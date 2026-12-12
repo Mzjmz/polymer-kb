@@ -1,0 +1,709 @@
+"""Polymer property vocabulary, unit whitelist, and value normalization (PRD §3.5)."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from polymer_kb.domain.intervals import parse_value_expression
+
+Converter = Callable[[float], float]
+
+UL94_RATINGS = frozenset({"V-0", "V-1", "V-2", "HB", "5VA", "5VB"})
+
+_SUPERSCRIPT_DIGITS = {
+    "⁰": "0",
+    "¹": "1",
+    "²": "2",
+    "³": "3",
+    "⁴": "4",
+    "⁵": "5",
+    "⁶": "6",
+    "⁷": "7",
+    "⁸": "8",
+    "⁹": "9",
+    "⁻": "-",
+    "⁺": "+",
+}
+_TEMPERATURE_PROPERTIES = frozenset(
+    {"hdt", "glass_transition_temp", "melting_temp"}
+)
+_CTE_EXP_RE = re.compile(r"^(?:10\^(-?\d+)|1e(-?\d+))/(k|degc|c)$")
+_CTE_BARE_RE = re.compile(r"^(?:1/)?(?:k|c|degc)(?:\^-1)?$|^/(?:k|c|degc)$")
+_CTE_PPM = frozenset({"ppm/k", "ppm/degc", "ppm/c"})
+_ENUM_UNIT_KEYS = frozenset({"", "-", "1", "enum", "ul94", "ul94rating"})
+_UL94_RE = re.compile(r"V-?([0-9])")
+
+
+class UnsupportedUnitError(ValueError):
+    """Source unit is outside the property whitelist."""
+
+    def __init__(
+        self,
+        property_name_std: str,
+        raw_unit: str | None,
+        message: str | None = None,
+    ) -> None:
+        self.property_name_std = property_name_std
+        self.raw_unit = raw_unit
+        detail = message or f"unit {raw_unit!r} is not allowed for {property_name_std}"
+        super().__init__(detail)
+
+
+class OutOfPhysicalBoundsError(ValueError):
+    """A converted SI endpoint is outside the property's physical bounds."""
+
+    def __init__(
+        self,
+        property_name_std: str,
+        si_lower: float | None,
+        si_upper: float | None,
+        message: str,
+    ) -> None:
+        self.property_name_std = property_name_std
+        self.si_lower = si_lower
+        self.si_upper = si_upper
+        super().__init__(message)
+
+
+class UnknownPropertyError(ValueError):
+    """``property_name_std`` is not in the 17-item vocabulary."""
+
+    def __init__(self, property_name_std: str) -> None:
+        self.property_name_std = property_name_std
+        super().__init__(f"unknown property_name_std: {property_name_std!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class PropertySpec:
+    """One standard property: category, SI unit, whitelist, bounds, and epsilon."""
+
+    category: str
+    property_name_std: str
+    si_unit: str
+    allowed_units: tuple[str, ...]
+    physical_min: float | None
+    physical_max: float | None
+    abs_eps: float | None
+    enum_values: frozenset[str] | None = None
+    rejected_units: tuple[str, ...] = ()
+
+    @property
+    def is_enum(self) -> bool:
+        return self.enum_values is not None
+
+
+@dataclass(frozen=True, slots=True)
+class PropertyNormalizationResult:
+    """Normalized value, or a marked rejection that must not be auto-admitted."""
+
+    property_name_std: str
+    raw_value_str: str
+    raw_unit: str | None
+    value_relation: str
+    si_unit: str | None
+    si_lower: float | None
+    si_upper: float | None
+    si_lower_inclusive: bool
+    si_upper_inclusive: bool
+    is_approximate: bool
+    enum_value_std: str | None
+    ok: bool
+    failure_reason: str | None = None
+    failure_code: str | None = None
+
+    def raise_for_status(self) -> None:
+        """Raise when the value is not admissible.
+
+        Physical-bound failures raise ``OutOfPhysicalBoundsError``. Other
+        marked rejections raise ``ValueError``.
+        """
+
+        if self.ok:
+            return
+        if self.failure_code == "out_of_physical_bounds":
+            raise OutOfPhysicalBoundsError(
+                self.property_name_std,
+                self.si_lower,
+                self.si_upper,
+                self.failure_reason or "out of physical bounds",
+            )
+        raise ValueError(self.failure_reason or self.failure_code or "normalization failed")
+
+
+def _multiply(factor: float) -> Converter:
+    def convert(value: float) -> float:
+        return value * factor
+
+    return convert
+
+
+def _divide(divisor: float) -> Converter:
+    def convert(value: float) -> float:
+        return value / divisor
+
+    return convert
+
+
+def _identity(value: float) -> float:
+    return value
+
+
+def _fahrenheit_to_celsius(value: float) -> float:
+    return (value - 32.0) * 5.0 / 9.0
+
+
+def _kelvin_to_celsius(value: float) -> float:
+    return value - 273.15
+
+
+_STRESS_UNITS: dict[str, Converter] = {
+    "mpa": _identity,
+    "gpa": _multiply(1000.0),
+    "psi": _multiply(0.00689476),
+}
+_PERCENT = {"%": _identity}
+
+_FACTOR_TABLES: dict[str, dict[str, Converter]] = {
+    "density": {
+        "g/cm3": _identity,
+        "g/cm^3": _identity,
+        "g/cc": _identity,
+        "kg/m3": _divide(1000.0),
+        "kg/m^3": _divide(1000.0),
+    },
+    "water_absorption_24h": dict(_PERCENT),
+    "mold_shrinkage": {
+        "%": _identity,
+        "mm/mm": _multiply(100.0),
+    },
+    "tensile_strength": _STRESS_UNITS,
+    "tensile_modulus": _STRESS_UNITS,
+    "elongation_at_break": dict(_PERCENT),
+    "flexural_strength": _STRESS_UNITS,
+    "flexural_modulus": _STRESS_UNITS,
+    "notched_impact_kj_m2": {
+        "kj/m2": _identity,
+        "kj/m^2": _identity,
+        "j/m2": _divide(1000.0),
+        "j/m^2": _divide(1000.0),
+    },
+    "notched_impact_j_m": {
+        "j/m": _identity,
+        "ft*lb/in": _multiply(53.3786),
+        "ft-lb/in": _multiply(53.3786),
+        "ftlb/in": _multiply(53.3786),
+        "ft*lbf/in": _multiply(53.3786),
+        "ft-lbf/in": _multiply(53.3786),
+        "ftlbf/in": _multiply(53.3786),
+    },
+    "volume_resistivity": {
+        "ohm*cm": _identity,
+        "ohm-cm": _identity,
+        "ohmcm": _identity,
+        "ohm*m": _multiply(100.0),
+        "ohm-m": _multiply(100.0),
+        "ohmm": _multiply(100.0),
+    },
+}
+
+
+def _spec(
+    category: str,
+    property_name_std: str,
+    si_unit: str,
+    allowed_units: tuple[str, ...],
+    physical_min: float | None,
+    physical_max: float | None,
+    abs_eps: float | None,
+    enum_values: frozenset[str] | None = None,
+    rejected_units: tuple[str, ...] = (),
+) -> PropertySpec:
+    return PropertySpec(
+        category=category,
+        property_name_std=property_name_std,
+        si_unit=si_unit,
+        allowed_units=allowed_units,
+        physical_min=physical_min,
+        physical_max=physical_max,
+        abs_eps=abs_eps,
+        enum_values=enum_values,
+        rejected_units=rejected_units,
+    )
+
+
+PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
+    {
+        spec.property_name_std: spec
+        for spec in (
+            _spec(
+                "Physical",
+                "density",
+                "g/cm3",
+                ("g/cm³", "g/cm3", "kg/m³ (÷1000)", "g/cc"),
+                0.8,
+                3.5,
+                1e-4,
+            ),
+            _spec(
+                "Physical",
+                "water_absorption_24h",
+                "%",
+                ("%",),
+                0.0,
+                15.0,
+                1e-4,
+            ),
+            _spec(
+                "Physical",
+                "mold_shrinkage",
+                "%",
+                ("%", "mm/mm (×100)"),
+                0.01,
+                5.0,
+                1e-4,
+            ),
+            _spec(
+                "Mechanical",
+                "tensile_strength",
+                "MPa",
+                ("MPa", "GPa (×1000)", "psi (×0.00689476)"),
+                5.0,
+                500.0,
+                1e-4,
+            ),
+            _spec(
+                "Mechanical",
+                "tensile_modulus",
+                "MPa",
+                ("MPa", "GPa (×1000)", "psi (×0.00689476)"),
+                50.0,
+                60000.0,
+                1e-3,
+            ),
+            _spec(
+                "Mechanical",
+                "elongation_at_break",
+                "%",
+                ("%",),
+                0.1,
+                1000.0,
+                1e-4,
+            ),
+            _spec(
+                "Mechanical",
+                "flexural_strength",
+                "MPa",
+                ("MPa", "GPa (×1000)", "psi (×0.00689476)"),
+                10.0,
+                600.0,
+                1e-4,
+            ),
+            _spec(
+                "Mechanical",
+                "flexural_modulus",
+                "MPa",
+                ("MPa", "GPa (×1000)", "psi (×0.00689476)"),
+                50.0,
+                60000.0,
+                1e-3,
+            ),
+            _spec(
+                "Mechanical",
+                "notched_impact_kj_m2",
+                "kJ/m2",
+                ("kJ/m²", "kJ/m2", "J/m² (÷1000)", "J/m2 (÷1000)"),
+                0.5,
+                200.0,
+                1e-4,
+                rejected_units=("J/m", "ft·lb/in"),
+            ),
+            _spec(
+                "Mechanical",
+                "notched_impact_j_m",
+                "J/m",
+                ("J/m", "ft·lb/in (×53.3786)"),
+                5.0,
+                2000.0,
+                1e-3,
+                rejected_units=("kJ/m²", "J/m²"),
+            ),
+            _spec(
+                "Thermal",
+                "hdt",
+                "degC",
+                ("°C", "°F ((F-32)×5/9)", "K (-273.15)"),
+                30.0,
+                350.0,
+                1e-4,
+            ),
+            _spec(
+                "Thermal",
+                "glass_transition_temp",
+                "degC",
+                ("°C", "°F ((F-32)×5/9)", "K (-273.15)"),
+                -120.0,
+                350.0,
+                1e-4,
+            ),
+            _spec(
+                "Thermal",
+                "melting_temp",
+                "degC",
+                ("°C", "°F ((F-32)×5/9)", "K (-273.15)"),
+                50.0,
+                420.0,
+                1e-4,
+            ),
+            _spec(
+                "Thermal",
+                "cte",
+                "ppm/K",
+                (
+                    "ppm/K",
+                    "ppm/°C",
+                    "10⁻⁶/K (×1)",
+                    "10^-6/K (×1)",
+                    "1e-6/K (×1)",
+                    "10⁻⁵/K (×10)",
+                    "10^-5/K (×10)",
+                    "1e-5/K (×10)",
+                    "10⁻⁴/K (×100)",
+                    "10^-4/K (×100)",
+                    "1e-4/K (×100)",
+                ),
+                1.0,
+                300.0,
+                1e-4,
+                rejected_units=("/K", "/°C", "1/K"),
+            ),
+            _spec(
+                "Electrical",
+                "volume_resistivity",
+                "Ohm*cm",
+                ("Ω·cm", "Ω·m (×100)"),
+                1e6,
+                1e19,
+                0.0,
+            ),
+            _spec(
+                "Electrical",
+                "dielectric_constant",
+                "dimensionless",
+                ("dimensionless",),
+                1.5,
+                20.0,
+                1e-4,
+            ),
+            _spec(
+                "Flame",
+                "ul94_rating",
+                "enum",
+                ("V-0", "V-1", "V-2", "HB", "5VA", "5VB"),
+                None,
+                None,
+                None,
+                enum_values=UL94_RATINGS,
+            ),
+        )
+    }
+)
+
+
+def get_property_spec(property_name_std: str) -> PropertySpec:
+    try:
+        return PROPERTY_VOCABULARY[property_name_std]
+    except KeyError as exc:
+        raise UnknownPropertyError(property_name_std) from exc
+
+
+def abs_eps_for(property_name_std: str) -> float:
+    """Absolute epsilon used by ``compute_tol``. Enum properties have none."""
+
+    spec = get_property_spec(property_name_std)
+    if spec.abs_eps is None:
+        raise ValueError(f"{property_name_std} has no abs_eps")
+    return spec.abs_eps
+
+
+def normalize_property_value(
+    property_name_std: str,
+    raw_value_str: str,
+    raw_unit: str | None = None,
+) -> PropertyNormalizationResult:
+    """Convert one raw value into SI bounds, an enum, or a marked rejection.
+
+    Unknown source units raise ``UnsupportedUnitError`` (including ``J/m`` on
+    ``notched_impact_kj_m2``, area units on ``notched_impact_j_m``, and a CTE
+    unit that omits its scale factor). ``±`` and bounded open intervals return
+    null SI bounds. Endpoints outside the physical window come back with
+    ``ok=False`` and ``failure_reason`` set; they are not admitted quietly.
+    """
+
+    spec = get_property_spec(property_name_std)
+    if spec.is_enum:
+        return _normalize_enum(spec, raw_value_str, raw_unit)
+
+    parsed = parse_value_expression(raw_value_str)
+    if parsed.value_relation in {"plus_minus_unsupported", "bounded_open_unsupported"}:
+        return _rejected_expression(spec, raw_value_str, raw_unit, parsed.value_relation)
+
+    converter = _resolve_converter(spec.property_name_std, raw_unit)
+    si_lower = None if parsed.raw_lower is None else converter(parsed.raw_lower)
+    si_upper = None if parsed.raw_upper is None else converter(parsed.raw_upper)
+    bounds_error = _bounds_error(spec, si_lower, si_upper)
+    if bounds_error is not None:
+        return PropertyNormalizationResult(
+            property_name_std=spec.property_name_std,
+            raw_value_str=raw_value_str,
+            raw_unit=raw_unit,
+            value_relation=parsed.value_relation,
+            si_unit=spec.si_unit,
+            si_lower=si_lower,
+            si_upper=si_upper,
+            si_lower_inclusive=parsed.lower_inc,
+            si_upper_inclusive=parsed.upper_inc,
+            is_approximate=parsed.is_approximate,
+            enum_value_std=None,
+            ok=False,
+            failure_reason=str(bounds_error),
+            failure_code="out_of_physical_bounds",
+        )
+    return PropertyNormalizationResult(
+        property_name_std=spec.property_name_std,
+        raw_value_str=raw_value_str,
+        raw_unit=raw_unit,
+        value_relation=parsed.value_relation,
+        si_unit=spec.si_unit,
+        si_lower=si_lower,
+        si_upper=si_upper,
+        si_lower_inclusive=parsed.lower_inc,
+        si_upper_inclusive=parsed.upper_inc,
+        is_approximate=parsed.is_approximate,
+        enum_value_std=None,
+        ok=True,
+    )
+
+
+def _rejected_expression(
+    spec: PropertySpec,
+    raw_value_str: str,
+    raw_unit: str | None,
+    value_relation: str,
+) -> PropertyNormalizationResult:
+    return PropertyNormalizationResult(
+        property_name_std=spec.property_name_std,
+        raw_value_str=raw_value_str,
+        raw_unit=raw_unit,
+        value_relation=value_relation,
+        si_unit=spec.si_unit,
+        si_lower=None,
+        si_upper=None,
+        si_lower_inclusive=False,
+        si_upper_inclusive=False,
+        is_approximate=False,
+        enum_value_std=None,
+        ok=False,
+        failure_reason=value_relation,
+        failure_code=value_relation,
+    )
+
+
+def _normalize_enum(
+    spec: PropertySpec,
+    raw_value_str: str,
+    raw_unit: str | None,
+) -> PropertyNormalizationResult:
+    if raw_unit is not None and _normalize_unit(raw_unit) not in _ENUM_UNIT_KEYS:
+        raise UnsupportedUnitError(spec.property_name_std, raw_unit)
+    rating = canonicalize_ul94_rating(raw_value_str)
+    if rating is None:
+        reason = f"unsupported ul94 rating: {raw_value_str!r}"
+        return PropertyNormalizationResult(
+            property_name_std=spec.property_name_std,
+            raw_value_str=raw_value_str,
+            raw_unit=raw_unit,
+            value_relation="enum",
+            si_unit=spec.si_unit,
+            si_lower=None,
+            si_upper=None,
+            si_lower_inclusive=False,
+            si_upper_inclusive=False,
+            is_approximate=False,
+            enum_value_std=None,
+            ok=False,
+            failure_reason=reason,
+            failure_code="unsupported_enum",
+        )
+    return PropertyNormalizationResult(
+        property_name_std=spec.property_name_std,
+        raw_value_str=raw_value_str,
+        raw_unit=raw_unit,
+        value_relation="enum",
+        si_unit=spec.si_unit,
+        si_lower=None,
+        si_upper=None,
+        si_lower_inclusive=False,
+        si_upper_inclusive=False,
+        is_approximate=False,
+        enum_value_std=rating,
+        ok=True,
+    )
+
+
+def canonicalize_ul94_rating(raw: str) -> str | None:
+    """Map ``V0`` / ``v-0`` onto the whitelist. Illegal ratings return None."""
+
+    compact = re.sub(r"[\s_]+", "", raw.strip().upper())
+    compact = compact.replace("–", "-").replace("—", "-").replace("−", "-")
+    match = _UL94_RE.fullmatch(compact)
+    if match is not None:
+        compact = f"V-{match.group(1)}"
+    if compact in UL94_RATINGS:
+        return compact
+    return None
+
+
+def _bounds_error(
+    spec: PropertySpec,
+    si_lower: float | None,
+    si_upper: float | None,
+) -> OutOfPhysicalBoundsError | None:
+    problems: list[str] = []
+    if si_lower is not None and spec.physical_min is not None and si_lower < spec.physical_min:
+        problems.append(f"si_lower {si_lower} < {spec.physical_min}")
+    if si_lower is not None and spec.physical_max is not None and si_lower > spec.physical_max:
+        problems.append(f"si_lower {si_lower} > {spec.physical_max}")
+    if si_upper is not None and spec.physical_min is not None and si_upper < spec.physical_min:
+        problems.append(f"si_upper {si_upper} < {spec.physical_min}")
+    if si_upper is not None and spec.physical_max is not None and si_upper > spec.physical_max:
+        problems.append(f"si_upper {si_upper} > {spec.physical_max}")
+    if not problems:
+        return None
+    detail = "; ".join(problems)
+    message = (
+        f"{spec.property_name_std} outside physical bounds "
+        f"[{spec.physical_min}, {spec.physical_max}]: {detail}"
+    )
+    return OutOfPhysicalBoundsError(spec.property_name_std, si_lower, si_upper, message)
+
+
+def _resolve_converter(property_name_std: str, raw_unit: str | None) -> Converter:
+    if property_name_std == "cte":
+        factor = _cte_factor(raw_unit)
+        return _multiply(factor)
+    if property_name_std in _TEMPERATURE_PROPERTIES:
+        return _temperature_converter(property_name_std, raw_unit)
+    if property_name_std == "dielectric_constant":
+        return _dielectric_converter(raw_unit)
+    table = _FACTOR_TABLES[property_name_std]
+    if raw_unit is None:
+        raise UnsupportedUnitError(property_name_std, raw_unit)
+    for key in _unit_lookup_keys(raw_unit):
+        converter = table.get(key)
+        if converter is not None:
+            return converter
+    raise UnsupportedUnitError(property_name_std, raw_unit)
+
+
+def _cte_factor(raw_unit: str | None) -> float:
+    if raw_unit is None or not str(raw_unit).strip():
+        raise UnsupportedUnitError(
+            "cte",
+            raw_unit,
+            "CTE unit is missing the required scale factor",
+        )
+    key = _normalize_unit(raw_unit).replace("{", "").replace("}", "")
+    if key in _CTE_PPM:
+        return 1.0
+    match = _CTE_EXP_RE.fullmatch(key)
+    if match is not None:
+        exponent = int(match.group(1) if match.group(1) is not None else match.group(2))
+        if exponent not in {-6, -5, -4}:
+            raise UnsupportedUnitError(
+                "cte",
+                raw_unit,
+                f"CTE scale 10^{exponent} is not in {{10^-6, 10^-5, 10^-4}}",
+            )
+        return float(10 ** (exponent + 6))
+    if _CTE_BARE_RE.fullmatch(key):
+        raise UnsupportedUnitError(
+            "cte",
+            raw_unit,
+            f"CTE unit {raw_unit!r} is missing the required scale factor",
+        )
+    raise UnsupportedUnitError("cte", raw_unit)
+
+
+def _temperature_converter(property_name_std: str, raw_unit: str | None) -> Converter:
+    if raw_unit is None:
+        raise UnsupportedUnitError(property_name_std, raw_unit)
+    key = _normalize_unit(raw_unit).replace("^", "")
+    if key in {"degc", "c"}:
+        return _identity
+    if key in {"degf", "f"}:
+        return _fahrenheit_to_celsius
+    if key == "k":
+        return _kelvin_to_celsius
+    raise UnsupportedUnitError(property_name_std, raw_unit)
+
+
+def _dielectric_converter(raw_unit: str | None) -> Converter:
+    if raw_unit is None:
+        return _identity
+    key = _normalize_unit(raw_unit)
+    if key in {"", "-", "1", "dimensionless", "unitless"}:
+        return _identity
+    raise UnsupportedUnitError("dielectric_constant", raw_unit)
+
+
+def _unit_lookup_keys(raw_unit: str) -> list[str]:
+    primary = _normalize_unit(raw_unit)
+    folded = primary.replace("^", "")
+    keys: list[str] = []
+    for key in (primary, folded):
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _normalize_unit(raw: str) -> str:
+    text = _apply_superscripts(raw)
+    text = re.sub(r"\s+", "", text)
+    text = (
+        text.replace("℃", "degC")
+        .replace("°C", "degC")
+        .replace("°F", "degF")
+        .replace("℉", "degF")
+        .replace("Ω", "ohm")
+        .replace("ω", "ohm")
+        .replace("µ", "u")
+        .replace("μ", "u")
+        .replace("·", "*")
+        .replace("⋅", "*")
+        .replace("∙", "*")
+        .replace("−", "-")
+        .replace("–", "-")
+        .replace("—", "-")
+        .replace("％", "%")
+    )
+    text = text.replace("ohm.", "ohm*")
+    return text.lower()
+
+
+def _apply_superscripts(text: str) -> str:
+    converted: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char not in _SUPERSCRIPT_DIGITS:
+            converted.append(char)
+            index += 1
+            continue
+        converted.append("^")
+        while index < len(text) and text[index] in _SUPERSCRIPT_DIGITS:
+            converted.append(_SUPERSCRIPT_DIGITS[text[index]])
+            index += 1
+    return "".join(converted)
