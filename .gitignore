@@ -1,4 +1,3 @@
-
 # AWR local runtime state
 .awr/state.db
 .awr/state.db-*
@@ -7,3 +6,33 @@
 .awr/cache/
 .awr/clients/
 .awr/executions/
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Local secrets
+.env
+.env.local
+.env.*.local
+
+# Docker bind mounts (PRD §2.2, all under this project tree)
+volumes/
+
+# Copyright and full-text egress (PRD §2.3)
+data/raw_pdfs/
+data/parsed_cache/
+data/llm_cache/
+data/eval/eval_traces/
+
+# Vendor PDFs stay out of the public repo.
+# OA / CC-BY / redacted synthetic fixtures under the two paths below may be committed.
+*.pdf
+!tests/fixtures/**/*.pdf
+!data/fixtures/**/*.pdf

@@ -1,0 +1,82 @@
+"""Process settings for the knowledge base.
+
+Loaded from the environment and an optional project ``.env``. This module
+must not import AWR: AWR is research-time status tracking only.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+from urllib.parse import quote_plus
+
+from pydantic import Field, computed_field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _under_root(root: Path, path: Path) -> Path:
+    if path.is_absolute():
+        return path
+    return root / path
+
+
+class Settings(BaseSettings):
+    """Local runtime settings. Defaults are safe for the D: docker stack."""
+
+    model_config = SettingsConfigDict(
+        env_file=_PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    pg_host: str = "127.0.0.1"
+    pg_port: int = 5432
+    pg_database: str = "polymer_kb"
+    pg_user: str = "polymer"
+    pg_password: str = Field(default="polymer_local_dev", repr=False)
+
+    milvus_uri: str = "http://127.0.0.1:19530"
+    milvus_collection_name: str = "polymer_knowledge_chunks"
+
+    retrieval_backend: Literal["milvus", "pg_local_fallback"] = "milvus"
+
+    mineru_api_base_url: str = "https://mineru.net/api/v4"
+    mineru_api_key: str = Field(default="", repr=False)
+    dashscope_api_key: str = Field(default="", repr=False)
+    dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    enable_headerless_table_merge: bool = False
+
+    project_root: Path = Field(default_factory=lambda: _PROJECT_ROOT)
+    data_dir: Path = Path("data")
+    parsed_cache_dir: Path = Path("data/parsed_cache")
+    llm_cache_dir: Path = Path("data/llm_cache")
+    eval_dir: Path = Path("data/eval")
+
+    @model_validator(mode="after")
+    def _resolve_paths(self) -> Settings:
+        root = self.project_root
+        object.__setattr__(self, "data_dir", _under_root(root, self.data_dir))
+        object.__setattr__(
+            self, "parsed_cache_dir", _under_root(root, self.parsed_cache_dir)
+        )
+        object.__setattr__(self, "llm_cache_dir", _under_root(root, self.llm_cache_dir))
+        object.__setattr__(self, "eval_dir", _under_root(root, self.eval_dir))
+        return self
+
+    @computed_field
+    @property
+    def database_url(self) -> str:
+        user = quote_plus(self.pg_user)
+        password = quote_plus(self.pg_password)
+        return (
+            f"postgresql://{user}:{password}"
+            f"@{self.pg_host}:{self.pg_port}/{self.pg_database}"
+        )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
