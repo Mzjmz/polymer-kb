@@ -1,0 +1,924 @@
+"""Aliyun Bailian DashScope client with a temperature lock and disk cache.
+
+PRD §4.2: structured extraction is cached at temperature 0 under
+``sha256([content_hash, model_id, prompt_version, schema_version])``.
+PRD §3.4: dense vectors are 1024-dimensional. The client never stores the
+API key or an ``Authorization`` header, and ``offline_replay_only`` refuses
+a miss instead of opening a socket.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import tempfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Self
+from urllib.parse import quote
+
+import httpx
+
+DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DEFAULT_RERANK_URL = (
+    "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+)
+DEFAULT_EMBEDDING_MODEL = "text-embedding-v3"
+DEFAULT_EMBEDDING_DIMENSIONS = 1024
+DEFAULT_RERANK_MODEL = "gte-rerank-v2"
+
+_EXTRACTION_NS = "extraction"
+_EMBEDDING_NS = "embedding"
+_RERANK_NS = "rerank"
+_RECORD_FIELDS = (
+    "cache_key",
+    "cached_at",
+    "model_id",
+    "payload",
+    "prompt_version",
+    "schema_version",
+    "temperature",
+    "usage",
+)
+_SENSITIVE_KEYS = frozenset(
+    {
+        "api_key",
+        "api-key",
+        "apikey",
+        "authorization",
+        "dashscope_api_key",
+        "x-api-key",
+    }
+)
+_BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_CACHE_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class DashScopeError(RuntimeError):
+    """Base failure for the DashScope client."""
+
+
+class DashScopeConfigError(DashScopeError):
+    """Live call is blocked because required client configuration is missing."""
+
+
+class NonZeroTemperatureError(ValueError):
+    """Caller asked for a temperature other than exactly 0."""
+
+
+class CacheMissInOfflineModeError(DashScopeError):
+    """Offline replay has no disk record and must not call the network."""
+
+
+class EmbeddingDimensionError(DashScopeError):
+    """A vector length does not match the requested dimension."""
+
+
+class DashScopeHTTPError(DashScopeError):
+    """DashScope returned a non-success status. The message is redacted."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        self.status_code = status_code
+        super().__init__(message)
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractionResponse:
+    """One structured-extraction result, either fresh or read from disk."""
+
+    cache_key: str
+    model_id: str
+    prompt_version: str
+    schema_version: str
+    content: str
+    parsed_json: Any
+    usage: dict[str, Any] | None
+    from_cache: bool
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingResponse:
+    """Vectors aligned to the original ``texts`` order."""
+
+    vectors: list[list[float]]
+    model_id: str
+    dimensions: int
+    cache_hits: int
+    cache_misses: int
+
+
+@dataclass(frozen=True, slots=True)
+class RerankItem:
+    """One reranked document. ``index`` refers to the request document list."""
+
+    index: int
+    relevance_score: float
+    document: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RerankResponse:
+    """Rerank results sorted by descending ``relevance_score``."""
+
+    results: list[RerankItem]
+    model_id: str
+    from_cache: bool
+
+
+def compute_extraction_cache_key(
+    content_hash: str,
+    model_id: str,
+    prompt_version: str,
+    schema_version: str,
+) -> str:
+    """Return the PRD §4.2 key for one structured extraction.
+
+    The digest is SHA-256 of a four-element JSON array
+    ``[content_hash, model_id, prompt_version, schema_version]``. Message
+    text is not part of the key; callers fold that identity into
+    ``content_hash``. Any one of the four values changes the digest.
+    """
+
+    return _sha256_json([content_hash, model_id, prompt_version, schema_version])
+
+
+def compute_embedding_cache_key(text: str, model_id: str, dimensions: int) -> str:
+    """Return the disk key for one embedding input."""
+
+    return _sha256_json([text, model_id, dimensions])
+
+
+def compute_rerank_cache_key(
+    query: str,
+    documents: Sequence[str],
+    model_id: str,
+    top_n: int | None,
+) -> str:
+    """Return the disk key for one rerank request.
+
+    Document order is significant because result indexes point into that
+    list. ``top_n`` is part of the key so a shorter cutoff cannot reuse a
+    longer response.
+    """
+
+    return _sha256_json([query, list(documents), model_id, top_n])
+
+
+def _sha256_json(value: Any) -> str:
+    encoded = json.dumps(
+        value,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _require_zero_temperature(temperature: object) -> None:
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
+        raise NonZeroTemperatureError("temperature must be exactly 0")
+    if temperature != 0:
+        raise NonZeroTemperatureError("temperature must be exactly 0")
+
+
+def _redact_text(text: str, secret: str) -> str:
+    redacted = text
+    if secret:
+        redacted = redacted.replace(secret, "[REDACTED]")
+        encoded = quote(secret, safe="")
+        if encoded and encoded != secret:
+            redacted = redacted.replace(encoded, "[REDACTED]")
+    return _BEARER_RE.sub("Bearer [REDACTED]", redacted)
+
+
+def _scrub(value: Any, secret: str) -> Any:
+    if isinstance(value, str):
+        return _redact_text(value, secret)
+    if isinstance(value, list):
+        return [_scrub(item, secret) for item in value]
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for key, item in value.items():
+            if str(key).lower() in _SENSITIVE_KEYS:
+                continue
+            cleaned[str(key)] = _scrub(item, secret)
+        return cleaned
+    return value
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` via a same-directory temp file and ``os.replace``.
+
+    The temporary file sits next to the destination so the replace stays on
+    one volume and a crash cannot leave a half-written cache record in place.
+    """
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _record(
+    *,
+    cache_key: str,
+    model_id: str,
+    prompt_version: str,
+    schema_version: str,
+    payload: dict[str, Any],
+    usage: dict[str, Any] | None,
+) -> dict[str, Any]:
+    return {
+        "cache_key": cache_key,
+        "model_id": model_id,
+        "prompt_version": prompt_version,
+        "schema_version": schema_version,
+        "temperature": 0,
+        "payload": payload,
+        "usage": usage,
+        "cached_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def _parse_json_text(content: str) -> Any | None:
+    stripped = content.strip()
+    if not stripped:
+        return None
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+
+
+def _usage(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    if "usage" not in payload or payload["usage"] is None:
+        return None
+    usage = payload["usage"]
+    if not isinstance(usage, dict):
+        raise DashScopeError("DashScope usage must be an object")
+    return dict(usage)
+
+
+def _chat_message(payload: Mapping[str, Any]) -> tuple[str, Any]:
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise DashScopeError("DashScope response missing choices")
+    first = choices[0]
+    if not isinstance(first, dict):
+        raise DashScopeError("DashScope response missing choices")
+    message = first.get("message")
+    if not isinstance(message, dict):
+        raise DashScopeError("DashScope response missing message content")
+    raw = message.get("content")
+    if raw is None:
+        return "", None
+    if isinstance(raw, str):
+        return raw, _parse_json_text(raw)
+    if isinstance(raw, (dict, list)):
+        content = json.dumps(
+            raw,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return content, raw
+    raise DashScopeError("DashScope message content is not text")
+
+
+def _chat_body(
+    model_id: str,
+    messages: Sequence[Mapping[str, Any]],
+    response_format: Mapping[str, Any] | None,
+    extra: Mapping[str, Any],
+) -> dict[str, Any]:
+    body: dict[str, Any] = dict(extra)
+    for key in list(body):
+        if str(key).lower() in _SENSITIVE_KEYS:
+            del body[key]
+    body["model"] = model_id
+    body["messages"] = [dict(message) for message in messages]
+    if response_format is not None:
+        body["response_format"] = dict(response_format)
+    body["temperature"] = 0
+    return body
+
+
+def _as_text_list(values: Sequence[str], name: str) -> list[str]:
+    if isinstance(values, str):
+        raise TypeError(f"{name} must be a sequence of strings, not a single string")
+    return list(values)
+
+
+def _finite_float(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DashScopeError(f"DashScope {label} is not a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise DashScopeError(f"DashScope {label} is not finite")
+    return number
+
+
+def _require_dimensions(vector: Sequence[float], dimensions: int) -> None:
+    if len(vector) != dimensions:
+        raise EmbeddingDimensionError(
+            f"embedding length {len(vector)} does not match dimensions {dimensions}"
+        )
+
+
+def _as_vector(raw: Any) -> list[float]:
+    if not isinstance(raw, list):
+        raise DashScopeError("DashScope embedding vector is not a list")
+    return [_finite_float(item, "embedding value") for item in raw]
+
+
+def _embedding_rows(payload: Mapping[str, Any]) -> list[tuple[int | None, list[float]]]:
+    raw_items: list[Any] | None = None
+    index_names: tuple[str, ...] = ("index",)
+    data = payload.get("data")
+    if isinstance(data, list):
+        raw_items = data
+    else:
+        output = payload.get("output")
+        if isinstance(output, dict) and isinstance(output.get("embeddings"), list):
+            raw_items = output["embeddings"]
+            index_names = ("text_index", "index")
+    if raw_items is None:
+        raise DashScopeError("DashScope embedding response missing vectors")
+    rows: list[tuple[int | None, list[float]]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            raise DashScopeError("DashScope embedding item is not an object")
+        index: int | None = None
+        for name in index_names:
+            candidate = item.get(name)
+            if isinstance(candidate, int) and not isinstance(candidate, bool):
+                index = candidate
+                break
+        rows.append((index, _as_vector(item.get("embedding"))))
+    return rows
+
+
+def _align_embeddings(
+    rows: Sequence[tuple[int | None, list[float]]],
+    expected: int,
+) -> list[list[float]]:
+    if len(rows) != expected:
+        raise DashScopeError(
+            "DashScope embedding response count does not match the request"
+        )
+    if any(index is None for index, _vector in rows):
+        if any(index is not None for index, _vector in rows):
+            raise DashScopeError("DashScope embedding response has an invalid index")
+        return [vector for _index, vector in rows]
+    ordered: list[list[float] | None] = [None] * expected
+    seen: set[int] = set()
+    for index, vector in rows:
+        if index is None or index < 0 or index >= expected or index in seen:
+            raise DashScopeError("DashScope embedding response has an invalid index")
+        seen.add(index)
+        ordered[index] = vector
+    if any(vector is None for vector in ordered):
+        raise DashScopeError("DashScope embedding response did not cover every input")
+    return [vector for vector in ordered if vector is not None]
+
+
+def _rerank_document(raw: Any) -> str | None:
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, dict):
+        text = raw.get("text")
+        if isinstance(text, str):
+            return text
+    return None
+
+
+def _rerank_rows(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    output = payload.get("output")
+    raw: Any = None
+    if isinstance(output, dict) and isinstance(output.get("results"), list):
+        raw = output["results"]
+    elif isinstance(payload.get("results"), list):
+        raw = payload["results"]
+    if not isinstance(raw, list):
+        raise DashScopeError("DashScope rerank response missing results")
+    rows: list[Mapping[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise DashScopeError("DashScope rerank result is not an object")
+        rows.append(item)
+    return rows
+
+
+def _parse_rerank(
+    payload: Mapping[str, Any],
+    documents: Sequence[str],
+) -> list[RerankItem]:
+    items: list[RerankItem] = []
+    for item in _rerank_rows(payload):
+        index_raw = item.get("index")
+        if isinstance(index_raw, bool) or not isinstance(index_raw, int):
+            raise DashScopeError("DashScope rerank result missing index")
+        document = _rerank_document(item.get("document"))
+        if document is None and 0 <= index_raw < len(documents):
+            document = documents[index_raw]
+        items.append(
+            RerankItem(
+                index=index_raw,
+                relevance_score=_finite_float(
+                    item.get("relevance_score"),
+                    "relevance_score",
+                ),
+                document=document,
+            )
+        )
+    items.sort(key=lambda row: (-row.relevance_score, row.index))
+    return items
+
+
+def _item_dict(item: RerankItem) -> dict[str, Any]:
+    return {
+        "index": item.index,
+        "relevance_score": item.relevance_score,
+        "document": item.document,
+    }
+
+
+def _require_record(data: Mapping[str, Any], cache_key: str) -> None:
+    missing = [field for field in _RECORD_FIELDS if field not in data]
+    if missing:
+        raise DashScopeError(f"corrupt cache file {cache_key}.json")
+    if data.get("cache_key") != cache_key:
+        raise DashScopeError(f"corrupt cache file {cache_key}.json")
+    temperature = data.get("temperature")
+    if isinstance(temperature, bool) or temperature != 0:
+        raise DashScopeError(f"corrupt cache file {cache_key}.json")
+
+
+def _extraction_from_record(
+    record: Mapping[str, Any],
+    *,
+    from_cache: bool,
+) -> ExtractionResponse:
+    payload = record.get("payload")
+    if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+        raise DashScopeError("corrupt extraction cache payload")
+    usage = record.get("usage")
+    if usage is not None and not isinstance(usage, dict):
+        raise DashScopeError("corrupt extraction cache usage")
+    return ExtractionResponse(
+        cache_key=str(record["cache_key"]),
+        model_id=str(record["model_id"]),
+        prompt_version=str(record["prompt_version"]),
+        schema_version=str(record["schema_version"]),
+        content=payload["content"],
+        parsed_json=payload.get("parsed_json"),
+        usage=dict(usage) if isinstance(usage, dict) else None,
+        from_cache=from_cache,
+    )
+
+
+def _vector_from_payload(payload: Mapping[str, Any], dimensions: int) -> list[float]:
+    if payload.get("dimensions") != dimensions:
+        raise EmbeddingDimensionError(
+            f"cached embedding dimensions do not match {dimensions}"
+        )
+    vector = _as_vector(payload.get("vector"))
+    _require_dimensions(vector, dimensions)
+    return vector
+
+
+def _rerank_from_record(record: Mapping[str, Any], *, from_cache: bool) -> RerankResponse:
+    payload = record.get("payload")
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        raise DashScopeError("corrupt rerank cache payload")
+    items: list[RerankItem] = []
+    for item in payload["results"]:
+        if not isinstance(item, dict):
+            raise DashScopeError("corrupt rerank cache payload")
+        index = item.get("index")
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise DashScopeError("corrupt rerank cache payload")
+        document = item.get("document")
+        if document is not None and not isinstance(document, str):
+            raise DashScopeError("corrupt rerank cache payload")
+        items.append(
+            RerankItem(
+                index=index,
+                relevance_score=_finite_float(item.get("relevance_score"), "relevance_score"),
+                document=document,
+            )
+        )
+    items.sort(key=lambda row: (-row.relevance_score, row.index))
+    return RerankResponse(
+        results=items,
+        model_id=str(record["model_id"]),
+        from_cache=from_cache,
+    )
+
+
+class DashScopeClient:
+    """Synchronous DashScope client with deterministic disk replay.
+
+    Pass ``transport`` or ``http_client`` for tests. The owned client is
+    closed by :meth:`close` and by the context manager. An injected client
+    stays open. ``offline_replay_only`` serves warm cache files and raises
+    :class:`CacheMissInOfflineModeError` on a miss without calling HTTP.
+    """
+
+    def __init__(
+        self,
+        cache_dir: str | os.PathLike[str],
+        *,
+        api_key: str | None = None,
+        base_url: str = DEFAULT_BASE_URL,
+        rerank_url: str = DEFAULT_RERANK_URL,
+        offline_replay_only: bool = False,
+        transport: httpx.BaseTransport | None = None,
+        http_client: httpx.Client | None = None,
+        timeout: float = 60.0,
+    ) -> None:
+        if http_client is not None and transport is not None:
+            raise DashScopeConfigError("pass only one of http_client or transport")
+        if not str(base_url).strip():
+            raise DashScopeConfigError("dashscope base_url is required")
+        if not str(rerank_url).strip():
+            raise DashScopeConfigError("dashscope rerank_url is required")
+        self._cache_dir = Path(cache_dir)
+        self._api_key = (api_key or "").strip()
+        self._base_url = str(base_url).strip()
+        self._rerank_url = str(rerank_url).strip()
+        self._offline_replay_only = offline_replay_only
+        self._owns_client = http_client is None
+        if http_client is None:
+            self._client = httpx.Client(transport=transport, timeout=timeout)
+        else:
+            self._client = http_client
+        self._closed = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the HTTP client when this object created it."""
+
+        if self._owns_client and not self._closed:
+            self._closed = True
+            self._client.close()
+
+    def __repr__(self) -> str:
+        return (
+            "DashScopeClient("
+            f"base_url={self._base_url!r}, "
+            f"cache_dir={self._cache_dir!r}, "
+            f"offline_replay_only={self._offline_replay_only!r})"
+        )
+
+    def extract_structured(
+        self,
+        content_hash: str,
+        messages: Sequence[Mapping[str, Any]],
+        model_id: str,
+        prompt_version: str,
+        schema_version: str,
+        temperature: float = 0.0,
+        response_format: Mapping[str, Any] | None = None,
+        extra_body: Mapping[str, Any] | None = None,
+    ) -> ExtractionResponse:
+        """Extract JSON at temperature 0, replaying ``cache_dir`` on a hit.
+
+        A hit performs no HTTP. A miss in offline mode raises
+        :class:`CacheMissInOfflineModeError`. Otherwise the client posts to
+        ``{base_url}/chat/completions`` and stores only the response record.
+        """
+
+        _require_zero_temperature(temperature)
+        extra = dict(extra_body) if extra_body is not None else {}
+        if "temperature" in extra:
+            _require_zero_temperature(extra["temperature"])
+        cache_key = compute_extraction_cache_key(
+            content_hash,
+            model_id,
+            prompt_version,
+            schema_version,
+        )
+        cached = self._load(_EXTRACTION_NS, cache_key)
+        if cached is not None:
+            self._require_extraction_meta(
+                cached,
+                model_id=model_id,
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+            )
+            return _extraction_from_record(cached, from_cache=True)
+        self._ensure_live("extraction")
+        payload = self._post_json(
+            self._url("chat/completions"),
+            _chat_body(model_id, messages, response_format, extra),
+        )
+        content, parsed = _chat_message(payload)
+        stored = self._store(
+            _EXTRACTION_NS,
+            _record(
+                cache_key=cache_key,
+                model_id=model_id,
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+                payload={"content": content, "parsed_json": parsed},
+                usage=_usage(payload),
+            ),
+        )
+        return _extraction_from_record(stored, from_cache=False)
+
+    def embed_texts(
+        self,
+        texts: Sequence[str],
+        model_id: str = DEFAULT_EMBEDDING_MODEL,
+        dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
+    ) -> EmbeddingResponse:
+        """Embed ``texts``, requesting only the inputs missing from disk.
+
+        Every returned vector has length ``dimensions`` (PRD default 1024)
+        and occupies the same position as its input text.
+        """
+
+        if isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions < 1:
+            raise ValueError("dimensions must be a positive integer")
+        text_list = _as_text_list(texts, "texts")
+        ordered: list[list[float] | None] = [None] * len(text_list)
+        miss_texts: list[str] = []
+        miss_slots: list[list[int]] = []
+        slot_of: dict[str, int] = {}
+        hits = 0
+        for position, text in enumerate(text_list):
+            cached_vector = self._read_embedding(text, model_id, dimensions)
+            if cached_vector is not None:
+                ordered[position] = cached_vector
+                hits += 1
+                continue
+            slot = slot_of.get(text)
+            if slot is None:
+                slot_of[text] = len(miss_texts)
+                miss_texts.append(text)
+                miss_slots.append([position])
+            else:
+                miss_slots[slot].append(position)
+        misses = len(text_list) - hits
+        if misses == 0:
+            return EmbeddingResponse(
+                vectors=[vector for vector in ordered if vector is not None],
+                model_id=model_id,
+                dimensions=dimensions,
+                cache_hits=hits,
+                cache_misses=0,
+            )
+        self._ensure_live("embedding")
+        fetched, usage = self._fetch_embeddings(miss_texts, model_id, dimensions)
+        for vector in fetched:
+            _require_dimensions(vector, dimensions)
+        for text, vector in zip(miss_texts, fetched, strict=True):
+            stored = self._store(
+                _EMBEDDING_NS,
+                _record(
+                    cache_key=compute_embedding_cache_key(text, model_id, dimensions),
+                    model_id=model_id,
+                    prompt_version="",
+                    schema_version="",
+                    payload={"vector": vector, "dimensions": dimensions},
+                    usage=usage,
+                ),
+            )
+            cleaned = _vector_from_payload(stored["payload"], dimensions)
+            for position in miss_slots[slot_of[text]]:
+                ordered[position] = cleaned
+        vectors = [vector for vector in ordered if vector is not None]
+        if len(vectors) != len(text_list):
+            raise DashScopeError("embedding result does not cover every input")
+        return EmbeddingResponse(
+            vectors=vectors,
+            model_id=model_id,
+            dimensions=dimensions,
+            cache_hits=hits,
+            cache_misses=misses,
+        )
+
+    def rerank(
+        self,
+        query: str,
+        documents: Sequence[str],
+        model_id: str = DEFAULT_RERANK_MODEL,
+        top_n: int | None = None,
+    ) -> RerankResponse:
+        """Rerank ``documents`` and sort by descending relevance score.
+
+        The request goes to ``rerank_url``. Both ``output.results`` and a
+        top-level ``results`` array are accepted. A second call with the
+        same query, documents, model, and ``top_n`` is served from disk.
+        """
+
+        if top_n is not None and (
+            isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1
+        ):
+            raise ValueError("top_n must be a positive integer or None")
+        docs = _as_text_list(documents, "documents")
+        if not docs:
+            return RerankResponse(results=[], model_id=model_id, from_cache=False)
+        cache_key = compute_rerank_cache_key(query, docs, model_id, top_n)
+        cached = self._load(_RERANK_NS, cache_key)
+        if cached is not None:
+            if cached.get("model_id") != model_id:
+                raise DashScopeError(f"corrupt cache file {cache_key}.json")
+            return _rerank_from_record(cached, from_cache=True)
+        self._ensure_live("rerank")
+        parameters: dict[str, Any] = {"return_documents": True}
+        if top_n is not None:
+            parameters["top_n"] = top_n
+        payload = self._post_json(
+            self._rerank_url,
+            {
+                "model": model_id,
+                "input": {"query": query, "documents": docs},
+                "parameters": parameters,
+            },
+        )
+        items = _parse_rerank(payload, docs)
+        if top_n is not None:
+            items = items[:top_n]
+        stored = self._store(
+            _RERANK_NS,
+            _record(
+                cache_key=cache_key,
+                model_id=model_id,
+                prompt_version="",
+                schema_version="",
+                payload={"results": [_item_dict(item) for item in items]},
+                usage=_usage(payload),
+            ),
+        )
+        return _rerank_from_record(stored, from_cache=False)
+
+    def _url(self, path: str) -> str:
+        return self._base_url.rstrip("/") + "/" + path.lstrip("/")
+
+    def _cache_path(self, namespace: str, cache_key: str) -> Path:
+        if namespace not in {_EXTRACTION_NS, _EMBEDDING_NS, _RERANK_NS}:
+            raise DashScopeError("unknown cache namespace")
+        if not _CACHE_KEY_RE.fullmatch(cache_key):
+            raise DashScopeError("invalid cache key")
+        return self._cache_dir / namespace / f"{cache_key}.json"
+
+    def _load(self, namespace: str, cache_key: str) -> dict[str, Any] | None:
+        path = self._cache_path(namespace, cache_key)
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raise DashScopeError(f"corrupt cache file {path.name}") from None
+        if not isinstance(data, dict):
+            raise DashScopeError(f"corrupt cache file {path.name}")
+        _require_record(data, cache_key)
+        return data
+
+    def _store(self, namespace: str, record: dict[str, Any]) -> dict[str, Any]:
+        cleaned = _scrub(record, self._api_key)
+        if not isinstance(cleaned, dict):
+            raise DashScopeError("cache record must be an object")
+        try:
+            text = json.dumps(
+                cleaned,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError):
+            raise DashScopeError("cache record is not JSON serializable") from None
+        text += "\n"
+        if self._api_key and self._api_key in text:
+            raise DashScopeError(
+                "refusing to persist a cache record that contains the API key"
+            )
+        cache_key = str(cleaned["cache_key"])
+        _atomic_write_text(self._cache_path(namespace, cache_key), text)
+        return cleaned
+
+    def _ensure_live(self, kind: str) -> None:
+        if self._offline_replay_only:
+            raise CacheMissInOfflineModeError(
+                f"offline replay has no cached {kind} response for this request"
+            )
+        if not self._api_key:
+            raise DashScopeConfigError(
+                "dashscope_api_key is required when the response is not already cached"
+            )
+
+    def _post_json(self, url: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        if not self._api_key:
+            raise DashScopeConfigError(
+                "dashscope_api_key is required when the response is not already cached"
+            )
+        try:
+            encoded = json.dumps(dict(body), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            raise DashScopeError("DashScope request body is not JSON serializable") from None
+        try:
+            response = self._client.post(
+                url,
+                content=encoded.encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Content-Type": "application/json",
+                },
+            )
+        except httpx.HTTPError:
+            raise DashScopeError("DashScope request failed") from None
+        if response.status_code < 200 or response.status_code >= 300:
+            self._raise_http(response)
+        try:
+            payload = response.json()
+        except json.JSONDecodeError:
+            raise DashScopeError("DashScope response was not JSON") from None
+        if not isinstance(payload, dict):
+            raise DashScopeError("DashScope response was not a JSON object")
+        return payload
+
+    def _raise_http(self, response: httpx.Response) -> None:
+        detail = _redact_text(
+            response.content.decode("utf-8", errors="replace"),
+            self._api_key,
+        ).strip()
+        if len(detail) > 500:
+            detail = detail[:500]
+        message = (
+            f"DashScope HTTP {response.status_code}: {detail}"
+            if detail
+            else f"DashScope HTTP {response.status_code}"
+        )
+        if self._api_key and self._api_key in message:
+            message = f"DashScope HTTP {response.status_code}"
+        raise DashScopeHTTPError(response.status_code, message)
+
+    def _require_extraction_meta(
+        self,
+        record: Mapping[str, Any],
+        *,
+        model_id: str,
+        prompt_version: str,
+        schema_version: str,
+    ) -> None:
+        if (
+            record.get("model_id") != model_id
+            or record.get("prompt_version") != prompt_version
+            or record.get("schema_version") != schema_version
+        ):
+            raise DashScopeError(f"corrupt cache file {record.get('cache_key')}.json")
+
+    def _read_embedding(
+        self,
+        text: str,
+        model_id: str,
+        dimensions: int,
+    ) -> list[float] | None:
+        cache_key = compute_embedding_cache_key(text, model_id, dimensions)
+        cached = self._load(_EMBEDDING_NS, cache_key)
+        if cached is None:
+            return None
+        if cached.get("model_id") != model_id:
+            raise DashScopeError(f"corrupt cache file {cache_key}.json")
+        payload = cached.get("payload")
+        if not isinstance(payload, dict):
+            raise DashScopeError(f"corrupt cache file {cache_key}.json")
+        return _vector_from_payload(payload, dimensions)
+
+    def _fetch_embeddings(
+        self,
+        texts: Sequence[str],
+        model_id: str,
+        dimensions: int,
+    ) -> tuple[list[list[float]], dict[str, Any] | None]:
+        payload = self._post_json(
+            self._url("embeddings"),
+            {"model": model_id, "input": list(texts), "dimensions": dimensions},
+        )
+        vectors = _align_embeddings(_embedding_rows(payload), len(texts))
+        return vectors, _usage(payload)
