@@ -22,7 +22,7 @@ work_items:
   kind: intake
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on: []
   title: 核对 PRD v2.5 目标、本机环境基线并完成 5 阶段 AWR 任务拆解
   summary: |-
@@ -30,7 +30,9 @@ work_items:
   acceptance:
   - 核对 docs/PRD.md v2.5 目标与 5 阶段范围，在工作账本中建立清晰依赖与验收标准。
   - 完成 Git 仓库初始化与合规基线检查，并确认 awr intake inspect 报告业务执行就绪。
-  next_action: 验证 awr intake inspect 业务就绪，提交初始 Git 基线并附证据完成 INTAKE-001。
+  next_action: Verify INTAKE-001 evidence and complete intake.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\intake-001-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== Stage 1：核心契约与事实底座 ====================
 - id: S1-01
