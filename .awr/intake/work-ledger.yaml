@@ -137,7 +137,7 @@ work_items:
   - stage-1
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S1-01
   - S1-02
@@ -149,7 +149,9 @@ work_items:
   acceptance:
   - DashScope 客户端强制 temperature=0，精确命中/失效落盘缓存（同输入二次调用零外部请求，改任一缓存键维度触发重建）。
   - Stage 1 全部离线与实库 pytest 100% 通过，Docker 基础设施全绿，src/polymer_kb/ 与 eval/ 零 AWR 依赖。
-  next_action: 下发 S1-05 给 Grok 4.7 xhigh 完成百炼客户端与测试，随后执行 Stage 1 全量回归验收并汇报用户确认进入 Stage 2。
+  next_action: "Grok 4.7 xhigh implements src/polymer_kb/clients/dashscope.py and tests; Brain audits cache key determinism, secret safety, and runs Stage 1 full regression."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s1-05-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== Stage 2：解析、校验与 PG 行级硬门控闭环 ====================
 - id: S2-01
