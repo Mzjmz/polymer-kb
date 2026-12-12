@@ -35,12 +35,12 @@ work_items:
 # ==================== Stage 1：核心契约与事实底座 ====================
 - id: S1-01
   goal: intake-goal
-  milestone: Stage-1
+  tags:
+  - stage-1
   priority: P0
   required: true
   status: ready
-  depends_on:
-  - INTAKE-001
+  depends_on: []
   title: Stage 1.1：项目骨架、D 盘虚拟环境、合规 .gitignore 与 docker-compose.yml
   summary: |-
     建立 D:\codeSpace\BigModel\polymer-kb 的标准 Python 项目结构（pyproject.toml、src/polymer_kb/、tests/、eval/、sql/、scripts/）、
@@ -55,7 +55,8 @@ work_items:
 
 - id: S1-02
   goal: intake-goal
-  milestone: Stage-1
+  tags:
+  - stage-1
   priority: P0
   required: true
   status: ready
@@ -78,7 +79,8 @@ work_items:
 
 - id: S1-03
   goal: intake-goal
-  milestone: Stage-1
+  tags:
+  - stage-1
   priority: P0
   required: true
   status: ready
@@ -98,7 +100,8 @@ work_items:
 
 - id: S1-04
   goal: intake-goal
-  milestone: Stage-1
+  tags:
+  - stage-1
   priority: P0
   required: true
   status: ready
@@ -120,7 +123,8 @@ work_items:
 
 - id: S1-05
   goal: intake-goal
-  milestone: Stage-1
+  tags:
+  - stage-1
   priority: P0
   required: true
   status: ready
@@ -140,7 +144,8 @@ work_items:
 # ==================== Stage 2：解析、校验与 PG 行级硬门控闭环 ====================
 - id: S2-01
   goal: intake-goal
-  milestone: Stage-2
+  tags:
+  - stage-2
   priority: P1
   required: true
   status: ready
@@ -158,7 +163,8 @@ work_items:
 
 - id: S2-02
   goal: intake-goal
-  milestone: Stage-2
+  tags:
+  - stage-2
   priority: P1
   required: true
   status: ready
@@ -174,7 +180,8 @@ work_items:
 
 - id: S2-03
   goal: intake-goal
-  milestone: Stage-2
+  tags:
+  - stage-2
   priority: P1
   required: true
   status: ready
@@ -190,7 +197,8 @@ work_items:
 
 - id: S2-04
   goal: intake-goal
-  milestone: Stage-2
+  tags:
+  - stage-2
   priority: P1
   required: true
   status: ready
@@ -206,7 +214,8 @@ work_items:
 # ==================== Stage 3：Milvus 混合索引与单事务分轨 Outbox 同步 ====================
 - id: S3-01
   goal: intake-goal
-  milestone: Stage-3
+  tags:
+  - stage-3
   priority: P1
   required: true
   status: ready
@@ -222,7 +231,8 @@ work_items:
 
 - id: S3-02
   goal: intake-goal
-  milestone: Stage-3
+  tags:
+  - stage-3
   priority: P1
   required: true
   status: ready
@@ -238,7 +248,8 @@ work_items:
 
 - id: S3-03
   goal: intake-goal
-  milestone: Stage-3
+  tags:
+  - stage-3
   priority: P1
   required: true
   status: ready
@@ -255,7 +266,8 @@ work_items:
 # ==================== Stage 4：FastAPI、FastMCP 与全量集成测试 ====================
 - id: S4-01
   goal: intake-goal
-  milestone: Stage-4
+  tags:
+  - stage-4
   priority: P1
   required: true
   status: ready
@@ -272,7 +284,8 @@ work_items:
 
 - id: S4-02
   goal: intake-goal
-  milestone: Stage-4
+  tags:
+  - stage-4
   priority: P1
   required: true
   status: ready
@@ -289,7 +302,8 @@ work_items:
 # ==================== Stage 5：冻结语料与 E0–E4b 七组单变量盲测归档 ====================
 - id: S5-01
   goal: intake-goal
-  milestone: Stage-5
+  tags:
+  - stage-5
   priority: P1
   required: true
   status: ready
@@ -305,7 +319,8 @@ work_items:
 
 - id: S5-02
   goal: intake-goal
-  milestone: Stage-5
+  tags:
+  - stage-5
   priority: P1
   required: true
   status: ready
