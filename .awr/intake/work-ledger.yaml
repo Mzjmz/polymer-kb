@@ -41,7 +41,7 @@ work_items:
   - stage-1
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on: []
   title: Stage 1.1：项目骨架、D 盘虚拟环境、合规 .gitignore 与 docker-compose.yml
   summary: |-
@@ -53,7 +53,9 @@ work_items:
   - .gitignore 严格排除商业原 PDF、data/parsed_cache/、data/llm_cache/、data/eval/eval_traces/、volumes/、.venv/、.env 与 .awr 运行时状态。
   - docker-compose.yml 钉死 PRD §2.2 内存上限并将全部卷挂载至 ./volumes/，docker compose up -d 拉起 PostgreSQL 16 与 Milvus Standalone 2.5+ 健康运行。
   - 静态检查确认 src/polymer_kb/ 与 eval/ 零 import 或依赖 awr。
-  next_action: 通过 AWR 编译最小上下文并下发给 Grok 4.7 xhigh 搭建项目骨架与 Docker 底座，随后执行 docker compose 与 pytest 验收。
+  next_action: "Grok 4.7 xhigh implements S1-01; Brain verifies docker compose, venv, pytest, gitignore and zero AWR coupling."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s1-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S1-02
   goal: intake-goal
