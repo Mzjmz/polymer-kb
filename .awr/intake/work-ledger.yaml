@@ -89,7 +89,7 @@ work_items:
   - stage-1
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S1-01
   - S1-02
@@ -102,7 +102,9 @@ work_items:
   - SQL 迁移在本地 Docker PostgreSQL 16 幂等执行成功，全部 L1–L4 表与索引创建完整。
   - 实库 pytest 验证 chk_mp_si_bounds_order、chk_mp_state_trust_matrix、chk_mp_searchable_value_valid 拒绝全部非法组合并放行全部合法状态。
   - 实库验证 v_searchable_properties 为普通逻辑视图（pg_class.relkind = 'v'）且事务提交立即可见，自动排除 pending_review/conflict/rejected/superseded/非最新版/unspecified。
-  next_action: 下发 S1-03 给 Grok 4.7 xhigh 编写 DDL 迁移、DB 封装与实库约束测试，并在 Docker PG 16 上独立验证。
+  next_action: "Grok 4.7 xhigh implements sql/001_init_schema.sql, src/polymer_kb/db/*, and live PG tests; Brain audits DDL and runs independent PG16 verification."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s1-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S1-04
   goal: intake-goal
