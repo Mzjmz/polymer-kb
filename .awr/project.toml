@@ -1,0 +1,13 @@
+[project]
+name = "polymer-kb"
+authority_mode = "source_first"
+authorized_roots = []
+context_profile = "minimal"
+
+[[sources]]
+domain = "ledger"
+role = "primary"
+path = ".awr/intake/work-ledger.yaml"
+adapter = "yaml-ledger-v1"
+
+[sources.options]

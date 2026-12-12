@@ -1,0 +1,321 @@
+goals:
+- id: intake-goal
+  status: active
+  title: 面向高分子材料 TDS 与科技文献的多模态解析与混合检索知识底座（Local MVP v2.5）
+  summary: |-
+    依据 docs/PRD.md（v2.5 建库级工程规格合同）在 D:\codeSpace\BigModel\polymer-kb 构建 Local MVP：
+    PostgreSQL 16（L1–L4 唯一事实源 + 行级/跨属性硬门控）+ Milvus Standalone 2.5+（L5 混合检索层）+
+    MinerU v4（契约断言 + 冻结缓存）+ 阿里云百炼 DashScope（temperature=0 + 确定性缓存）+ Layer 1–3 七组单变量评测闭环。
+    AWR 仅作研发期状态与交付审计层，与 src/polymer_kb/、eval/ 物理隔离。
+    Provenance: docs/PRD.md v2.5 & user directive.
+  success_criteria:
+  - 代码与 Docker 数据卷全落盘 D:\codeSpace\BigModel\polymer-kb，.gitignore 严守版权与全文出域红线。
+  - docker compose up -d 全绿，reconcile --check 分轨对账 0 差异；AWR 离线时主系统独立运行无报错。
+  - PRD 第 6.1 与 6.2 节全部 pytest 用例 100% 通过。
+  - 冻结语料清单 corpus_manifest.lock.json 与 dev_dataset.jsonl / test_dataset_v1.jsonl 锁定哈希落盘。
+  - 在 test_dataset_v1.jsonl 上完成 E0–E4b 单次正式盲测并只读归档 eval_report_v1_official.md（含 E4b 0 误放与逐题附录）。
+  - FastAPI 与 FastMCP 4 个工具验通并满足单元格级引用、完整条件回显、同桶多源全列与多桶分组告警。
+
+work_items:
+- id: INTAKE-001
+  goal: intake-goal
+  kind: intake
+  priority: P0
+  required: true
+  status: ready
+  depends_on: []
+  title: 核对 PRD v2.5 目标、本机环境基线并完成 5 阶段 AWR 任务拆解
+  summary: |-
+    已完成 docs/PRD.md（v2.5）全文审阅、本机资源核对（Python 3.12.1 / Docker 29.7.2 / D盘可用空间 / AWR 0.8.1 / Grok 4.7 xhigh）与 Stage 1–5 工作账本建档。
+  acceptance:
+  - 核对 docs/PRD.md v2.5 目标与 5 阶段范围，在工作账本中建立清晰依赖与验收标准。
+  - 完成 Git 仓库初始化与合规基线检查，并确认 awr intake inspect 报告业务执行就绪。
+  next_action: 验证 awr intake inspect 业务就绪，提交初始 Git 基线并附证据完成 INTAKE-001。
+
+# ==================== Stage 1：核心契约与事实底座 ====================
+- id: S1-01
+  goal: intake-goal
+  milestone: Stage-1
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - INTAKE-001
+  title: Stage 1.1：项目骨架、D 盘虚拟环境、合规 .gitignore 与 docker-compose.yml
+  summary: |-
+    建立 D:\codeSpace\BigModel\polymer-kb 的标准 Python 项目结构（pyproject.toml、src/polymer_kb/、tests/、eval/、sql/、scripts/）、
+    D 盘 .venv、符合 PRD §2.3 版权与出域红线的 .gitignore、配置模块（支持 RETRIEVAL_BACKEND=milvus|pg_local_fallback 且零 AWR 依赖），
+    以及内存上限钉死（postgres:1G、milvus:4G、minio:1G、etcd:512M）且卷全部 bind mount 到 ./volumes/ 的 docker-compose.yml。
+  acceptance:
+  - pyproject.toml、src/polymer_kb/config.py、.env.example 与目录骨架就绪，D 盘 .venv 可正常运行 pytest。
+  - .gitignore 严格排除商业原 PDF、data/parsed_cache/、data/llm_cache/、data/eval/eval_traces/、volumes/、.venv/、.env 与 .awr 运行时状态。
+  - docker-compose.yml 钉死 PRD §2.2 内存上限并将全部卷挂载至 ./volumes/，docker compose up -d 拉起 PostgreSQL 16 与 Milvus Standalone 2.5+ 健康运行。
+  - 静态检查确认 src/polymer_kb/ 与 eval/ 零 import 或依赖 awr。
+  next_action: 通过 AWR 编译最小上下文并下发给 Grok 4.7 xhigh 搭建项目骨架与 Docker 底座，随后执行 docker compose 与 pytest 验收。
+
+- id: S1-02
+  goal: intake-goal
+  milestone: Stage-1
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - S1-01
+  title: Stage 1.2：核心领域契约（intervals、NULL 三分支、物性词表、单位/标准归一、稳定 block_id 与 exact_tokens）
+  summary: |-
+    实现 PRD §3.1/§3.3/§3.4/§3.5 唯一真源领域模块：
+    domain/intervals.py（NormalizedInterval、InvalidIntervalError、tol(T)、strictly_left、intervals_intersect、interval_satisfies）、
+    domain/conditions.py（7 个可空条件列 NULL 三分支 cond_equal，严禁将 NULL 当 0）、
+    domain/properties.py（17 项高分子物性词表、白名单单位换算、J/m 与 kJ/m2 不可换算拒收、CTE 倍率校验、± 与有界半开/全开区间拒收、物理边界）、
+    domain/standards.py（主标准族 test_standard_family 与试样代号 specimen_code 归一）、
+    domain/identity.py（稳定哈希 block_id、parser_fingerprint 与单一真源 extract_exact_tokens）。
+  acceptance:
+  - intervals_intersect 全部 5 条 PRD §3.3 标准边界例（含开区间内侧点不误判、双 NULL 抛 InvalidIntervalError）与 strict_guaranteed/overlap_candidate 单测 100% 通过。
+  - NULL 三分支 cond_equal 覆盖全部 7 个可空条件列及 PRD §3.5 公差规则，且 NULL 永不当 0。
+  - 17 项物性词表、J/m vs kJ/m2 互拒、CTE 缺倍率拒收、185 ± 5 与 (100, 200] 拒收、ISO 527-2/1A vs 1B 归一单测 100% 通过。
+  - 稳定 block_id（增删无关块不变、同网格碰撞加 _c{n}）与 extract_exact_tokens（入库/查询对称，70G33 不命中 70G33L）单测 100% 通过。
+  next_action: 编译 S1-02 上下文并下发给 Grok 4.7 xhigh 实现核心领域模块与单元测试，验收 pytest 全部通过。
+
+- id: S1-03
+  goal: intake-goal
+  milestone: Stage-1
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - S1-01
+  - S1-02
+  title: Stage 1.3：PostgreSQL 16 L1–L4 表结构、可执行 CHECK 状态矩阵与普通逻辑 VIEW
+  summary: |-
+    编写 SQL 迁移脚本与 DB 访问层，在 PostgreSQL 16 中落地 raw_documents、parsed_blocks、material_grades、
+    entity_aliases、entity_relations、material_properties、milvus_sync_outbox（含 (chunk_id, seq_id DESC) 与 (status, seq_id ASC) 索引）、
+    review_queue、eval_runs、eval_traces；严格落实 PRD §3.2 三条可执行 CHECK 约束与普通逻辑 VIEW v_searchable_properties（严禁物化视图）。
+  acceptance:
+  - SQL 迁移在本地 Docker PostgreSQL 16 幂等执行成功，全部 L1–L4 表与索引创建完整。
+  - 实库 pytest 验证 chk_mp_si_bounds_order、chk_mp_state_trust_matrix、chk_mp_searchable_value_valid 拒绝全部非法组合并放行全部合法状态。
+  - 实库验证 v_searchable_properties 为普通逻辑视图（pg_class.relkind = 'v'）且事务提交立即可见，自动排除 pending_review/conflict/rejected/superseded/非最新版/unspecified。
+  next_action: 下发 S1-03 给 Grok 4.7 xhigh 编写 DDL 迁移、DB 封装与实库约束测试，并在 Docker PG 16 上独立验证。
+
+- id: S1-04
+  goal: intake-goal
+  milestone: Stage-1
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - S1-02
+  - S1-03
+  title: Stage 1.4：同文档 (grade_id, doc_id) 跨属性 AND SQL Builder 与强类型查询契约
+  summary: |-
+    实现 PRD §4.4/§4.5 的 PropertyPredicate、MultiPropertyFilterQuery 强类型 Pydantic 模型及参数化 PostgreSQL 硬门控查询引擎：
+    支持顶层过滤（grade/polymer_family/manufacturer/caller_scope_filter/min_trust_level）、strict_guaranteed/overlap_candidate、
+    与 strictly_left 完全对齐的 SQL 区间真值表、NULL 条件语义、默认同文档 (grade_id, doc_id) 交集与可选 allow_cross_doc_join=True 告警、
+    空交集直接结构化拒答、单桶完整条件回显、同桶多源全列（multi_source_values=True）与多桶分组告警（multi_condition_bucket_warning=True）。
+  acceptance:
+  - PropertyPredicate 与 MultiPropertyFilterQuery 字段及默认值与 PRD §4.5 1:1 一致。
+  - 实库 pytest 验证 > 220 对 exact(220.0001) 返回 TRUE、对 exact(220.0) 返回 FALSE、对 gt(220.0) 返回 TRUE；严格模式下 110-125 查 >= 120 为 FALSE。
+  - 实库验证默认按 (grade_id, doc_id) 跨属性 AND 交集，跨文档默认不拼合；allow_cross_doc_join=True 置 cross_document_synthesis_warning=True；空交集直接拒答。
+  - 实库验证显式条件不命中 NULL 行、单桶完整回显条件、同桶多源全列与多桶分组告警、caller_scope_filter 隔离。
+  next_action: 下发 S1-04 给 Grok 4.7 xhigh 实现查询模型、SQL Builder 与实库硬门控测试，验收全部边界用例。
+
+- id: S1-05
+  goal: intake-goal
+  milestone: Stage-1
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - S1-01
+  - S1-02
+  - S1-04
+  title: Stage 1.5：阿里云百炼 DashScope 客户端（temperature=0 + 确定性缓存）与 Stage 1 全量回归
+  summary: |-
+    实现 PRD §4.2 阿里云百炼 DashScope 客户端（LLM 结构化抽取 temperature=0 + 缓存键 sha256(content_hash+model_id+prompt_version+schema_version) 落盘 data/llm_cache/、
+    Embedding 1024 维接口、Reranker 接口，支持离线 Mock/Replay 确定性测试），并运行 Stage 1 全套单元与实库集成回归测试。
+  acceptance:
+  - DashScope 客户端强制 temperature=0，精确命中/失效落盘缓存（同输入二次调用零外部请求，改任一缓存键维度触发重建）。
+  - Stage 1 全部离线与实库 pytest 100% 通过，Docker 基础设施全绿，src/polymer_kb/ 与 eval/ 零 AWR 依赖。
+  next_action: 下发 S1-05 给 Grok 4.7 xhigh 完成百炼客户端与测试，随后执行 Stage 1 全量回归验收并汇报用户确认进入 Stage 2。
+
+# ==================== Stage 2：解析、校验与 PG 行级硬门控闭环 ====================
+- id: S2-01
+  goal: intake-goal
+  milestone: Stage-2
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S1-05
+  title: Stage 2.1：MinerU v4 契约解析客户端、离线缓存冻结、二维 table_grid_json 与安全续表/脚注绑定
+  summary: |-
+    实现 PRD §4.1 MinerU v4 Cloud API（file_urls 数组 + 无 Content-Type PUT + 轮询下载解压至 data/parsed_cache/{sha256}/{parser_fingerprint}/）与离线包读取、
+    Pydantic Schema 断言、冻结后禁重解析护栏、二维 table_grid_json（严格 has_valid_header 判定 + 本表专属 footnote_map）、
+    默认关闭无表头合并的安全续表合并，以及未合并无表头表整表 safe_deferral。
+  acceptance:
+  - test_stable_block_id.py 与 test_table_merge_and_footnote.py 全部正向与负例（含首行数据行判定 has_valid_header=False 整表 safe_deferral、一页双表防串扰、公式乘号 * 排除）100% 通过。
+  - 语料冻结标志存在时调用云端 MinerU API 直接报错阻断。
+  next_action: 待 Stage 1 验收通过并获用户确认启动 Stage 2 后，细化上下文并下发 Grok 执行。
+
+- id: S2-02
+  goal: intake-goal
+  milestone: Stage-2
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S2-01
+  title: Stage 2.2：入库前牌号收敛（禁吞对照牌号）、LLM 抽取与确定性校验器（1A/1B/2/3/4）
+  summary: |-
+    实现 PRD §4.2 resolve_or_create_grade_id（仅补商标与格式规范，绝不吞并对照牌号与未登记颜色后缀）、
+    基于百炼缓存的表格与正文结构化抽取，以及校验 1A/1B/2/3/4（单元格坐标精匹配、专属脚注子集来源校验、表题条件 Safe Deferral、单位与边界校验）。
+  acceptance:
+  - test_cell_role_grade_and_footnote_binding.py 全部牌号边界、角色默认 typical、列头矛盾 unspecified、无关脚注拦截与表题条件 safe_deferral 100% 通过。
+  next_action: 承接 S2-01 后下发 Grok 实现牌号收敛与确定性校验器。
+
+- id: S2-03
+  goal: intake-goal
+  milestone: Stage-2
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S2-02
+  title: Stage 2.3：冲突闭环引擎（跳过双空区间、专家双防线、改版解耦、单残留全量重检与二次全表扫描）与 CLI 复核队列
+  summary: |-
+    实现 PRD §3.5 完整冲突检测与裁决状态机及 CLI 复核工具（approve / edit_approve / reject / --supersede-existing），
+    确保前置跳过双空区间、自动抽取不冲击专家行、批准第二条冲突专家行默认 EXPERT_CONFLICT_BLOCKED、改版与单残留恢复后二次同键全表扫描。
+  acceptance:
+  - test_standards_conflicts_and_revisions.py 全部冲突、专家双防线、二次闭环扫描与改版用例 100% 通过。
+  next_action: 承接 S2-02 后下发 Grok 实现冲突状态机与复核 CLI。
+
+- id: S2-04
+  goal: intake-goal
+  milestone: Stage-2
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S2-03
+  title: Stage 2.4：Stage 2 首批 PDF/Fixture 端到端入库与 PG 行级/跨属性硬门控验收
+  summary: |-
+    使用首批 5 份公开/合成 TDS 与论文 Fixture 跑通 L1 -> L2 -> L3 -> L4 入库、复核队列裁决与 PG 行级/跨属性硬门控端到端闭环。
+  acceptance:
+  - 首批 5 份文档端到端入库、复核与 PG 硬门控查询验收通过，Stage 2 全部 pytest 100% 通过。
+  next_action: 承接 S2-03 完成端到端验证并汇报用户确认进入 Stage 3。
+
+# ==================== Stage 3：Milvus 混合索引与单事务分轨 Outbox 同步 ====================
+- id: S3-01
+  goal: intake-goal
+  milestone: Stage-3
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S2-04
+  title: Stage 3.1：Milvus 2.5+ Collection（Dense + BM25 + exact_tokens + footnote_text）、MilvusFilterBuilder 与 pg_local_fallback
+  summary: |-
+    实现 PRD §3.4 polymer_knowledge_chunks Collection（dense_vector 1024 + sparse_bm25 + sparse_exact + header/body/footnote_text）、
+    全条件 property_card 渲染模板、白名单转义 MilvusFilterBuilder 与低配 pg_local_fallback 后端。
+  acceptance:
+  - Milvus Collection 建表、过滤转义、property_card 全条件模板与 exact_tokens 同源测试 100% 通过。
+  next_action: 待 Stage 2 完成并启动 Stage 3 后下发 Grok 执行。
+
+- id: S3-02
+  goal: intake-goal
+  milestone: Stage-3
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S3-01
+  title: Stage 3.2：单事务 ready_for_index 入队、分轨串行 MilvusSyncWorker 与 reconcile 对账
+  summary: |-
+    实现 PRD §4.3 单事务原子入队、FOR UPDATE SKIP LOCKED 按 chunk_id 串行折叠至最大 seq_id 的分轨 Worker
+    （分支 0 未就绪保持 pending、分支 1 parsed_chunk 含表块 footnote_text、分支 2 property_card 实时重建与空删）及 reconcile --check/--repair。
+  acceptance:
+  - test_outbox_mode_b_and_tokens.py 全部 Outbox 分轨、串行折叠与 reconcile 0 差异验证通过。
+  next_action: 承接 S3-01 下发 Grok 实现 Outbox 同步与对账器。
+
+- id: S3-03
+  goal: intake-goal
+  milestone: Stage-3
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S3-02
+  title: Stage 3.3：精准三模式路由（E0–E4a 可关闭）、行级取证、模式 B 角色隔离与保护截断 Reranker
+  summary: |-
+    实现 PRD §4.4 模式 A/B/C 路由（单物性名不误杀机理题、模式 A 解析失败 structured_parse_failed 禁回落模式 B）、
+    G_rows.block_ids 作用域取证、模式 B raw_table_context 角色隔离、RRFRanker(k=60) 与表头/脚注保护截断 Reranker。
+  acceptance:
+  - 精准三模式路由、防绕过、Reranker 保护截断与 E0–E4a 路由开关测试 100% 通过。
+  next_action: 承接 S3-02 完成 Stage 3 全量回归并汇报用户确认进入 Stage 4。
+
+# ==================== Stage 4：FastAPI、FastMCP 与全量集成测试 ====================
+- id: S4-01
+  goal: intake-goal
+  milestone: Stage-4
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S3-03
+  title: Stage 4.1：FastAPI REST 接口、历史版次审计与 4 个强类型薄封装 FastMCP 工具
+  summary: |-
+    实现 PRD §4.5 FastAPI REST API（含 MultiPropertyFilterQuery 1:1 契约、单桶完整回显、同桶多源全列、多桶分组告警、
+    GET /api/v1/documents/{doc_id}/revisions 历史版次审计）与 FastMCP 4 个薄封装工具
+    （resolve_material_entity、query_structured_properties、search_literature_evidence、get_evidence_source）。
+  acceptance:
+  - FastAPI 与 FastMCP 4 个工具全部验通，强制返回单元格级 citation、完整条件对象、multi_source_values、trust_level、review_status、doc_revision、value_role 与多桶告警。
+  next_action: 待 Stage 3 完成并启动 Stage 4 后下发 Grok 执行。
+
+- id: S4-02
+  goal: intake-goal
+  milestone: Stage-4
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S4-01
+  title: Stage 4.2：全量 E2E 集成测试（test_e2e_sync_and_reparse.py）与 AWR 物理隔离验收
+  summary: |-
+    落地 PRD §6.2 test_e2e_sync_and_reparse.py：Docker PG 16 + Milvus 2.5+ 全链路摄入、Outbox 分轨同步与 reconcile 0 差异、
+    模式 A/B/C、CLI 审批含专家防矛盾、单残留重检与二次扫描、改版/重解析清理、FastAPI + FastMCP 验通及 AWR 离线独立运行验收。
+  acceptance:
+  - 第 6.1 与 6.2 节全部 pytest 100% 通过，reconcile --check 0 差异，AWR 离线时主系统无报错独立运行。
+  next_action: 承接 S4-01 完成 Stage 4 全量集成验收并汇报用户确认进入 Stage 5。
+
+# ==================== Stage 5：冻结语料与 E0–E4b 七组单变量盲测归档 ====================
+- id: S5-01
+  goal: intake-goal
+  milestone: Stage-5
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S4-02
+  title: Stage 5.1：语料扩充冻结（corpus_manifest.lock.json）、Dev/Test 隔离数据集构建与 Dev 调优
+  summary: |-
+    按 PRD §5.1 扩充并冻结公开语料（生成 corpus_manifest.lock.json 并锁定解析缓存严禁重调 MinerU），
+    构建隔离的 dev_dataset.jsonl（15–20 题）与 test_dataset_v1.jsonl（独立 40 题，复核阻塞题标 BLOCKED_BY_REVIEW），仅在 Dev Set 上完成调优。
+  acceptance:
+  - corpus_manifest.lock.json、dev_dataset.jsonl、test_dataset_v1.jsonl 落盘且锁定 SHA-256 哈希，未触碰 Test Set 调优。
+  next_action: 待 Stage 4 完成并启动 Stage 5 后在用户确认语料与 API 凭据后执行。
+
+- id: S5-02
+  goal: intake-goal
+  milestone: Stage-5
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - S5-01
+  title: Stage 5.2：test_dataset_v1.jsonl 单次正式盲测（E0–E4b 七组单变量）与只读归档报告
+  summary: |-
+    按 PRD §5.2/§5.3 在冻结 test_dataset_v1.jsonl 上单次执行 E0/E1/E2a/E2b/E3/E4a/E4b 七组单变量盲测，
+    输出并只读归档 data/eval/eval_report_v1_official.md（含 git_commit_sha、corpus_lock_sha256、test_set_sha256、Layer 1–3 指标、
+    Review-Gated Coverage、E4b 0 误放与 E0–E4a 误放对照、Safe Deferral 单独统计、异构+人工抽审一致率、完整 40 题逐题附录）。
+  acceptance:
+  - eval_report_v1_official.md 生成并只读归档，包含全部必需哈希、7 组消融指标、E4b 硬门控 0 误放红线达标及完整 40 题逐题附录。
+  next_action: 承接 S5-01 执行单次正式盲测并完成整项目最终验收。

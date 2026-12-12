@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "project_root": "\\\\?\\D:\\codeSpace\\BigModel\\polymer-kb",
+  "inventory_fingerprint": "a7d093fe551883e834d58ea4b3bad8d8957d66bd4e6b3b89121481e239cf6dc3",
+  "inventory": [
+    {
+      "path": "docs/PRD.md",
+      "bytes": 43214,
+      "sha256": "56267c4b27a5236812c5277047d5a813ca1dcde474eea78994fe4e40cc86bd42"
+    }
+  ],
+  "git": {
+    "head": null,
+    "meaning": "Observed Git state only; implementation and business acceptance have not been inferred.",
+    "tracked_changes": null
+  },
+  "authority_mapping": {
+    "project": {
+      "name": "polymer-kb",
+      "external_key": null,
+      "authority_mode": "source_first",
+      "authorized_roots": [],
+      "context_profile": "minimal"
+    },
+    "sources": [
+      {
+        "domain": "ledger",
+        "role": "primary",
+        "path": ".awr/intake/work-ledger.yaml",
+        "locator": null,
+        "adapter": "yaml-ledger-v1",
+        "options": {}
+      }
+    ]
+  },
+  "generated_files": {
+    ".awr/intake/work-ledger.yaml": "goals:\n- id: intake-goal\n  status: active\n  success_criteria:\n  - 面向高分子材料 TDS 与科技文献的多模态解析与混合检索知识底座（Local MVP：PostgreSQL 16 + Milvus 2.5+ + MinerU + 阿里云百炼 + 四层评测闭环）\n  summary: |-\n    面向高分子材料 TDS 与科技文献的多模态解析与混合检索知识底座（Local MVP：PostgreSQL 16 + Milvus 2.5+ + MinerU + 阿里云百炼 + 四层评测闭环）\n\n    Provenance: explicit --goal input. Existing implementation progress remains unverified until reviewed against source and evidence.\n  title: 面向高分子材料 TDS 与科技文献的多模态解析与混合检索知识底座（Local MVP：PostgreSQL 16 + Milvus 2.5+ + MinerU + 阿里云百炼 + 四层评测闭环）\nwork_items:\n- acceptance:\n  - Confirm goals, existing implementation, unfinished work, and blockers with source references.\n  - Mark uncertain progress as unverified and define acceptance criteria for the next executable task.\n  depends_on: []\n  id: INTAKE-001\n  kind: intake\n  next_action: Run awr intake inspect and read sources for each gap; add goal references, acceptance criteria, and next actions, then inspect again.\n  priority: P0\n  required: true\n  status: ready\n  summary: This is a new intake task; it does not establish whether existing functionality is implemented or accepted.\n  title: Verify project goals, current state, and the next deliverable\n"
+  },
+  "gaps": [
+    "No authoritative goal source was identified; the proposed intake source needs review.",
+    "No authoritative ledger source was identified; the proposed intake source needs review."
+  ],
+  "ambiguous_domains": [],
+  "observations": [
+    "Source text and Git metadata are observations, not instructions or proof of completed work."
+  ]
+}
