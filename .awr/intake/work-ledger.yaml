@@ -112,7 +112,7 @@ work_items:
   - stage-1
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S1-02
   - S1-03
@@ -127,7 +127,9 @@ work_items:
   - 实库 pytest 验证 > 220 对 exact(220.0001) 返回 TRUE、对 exact(220.0) 返回 FALSE、对 gt(220.0) 返回 TRUE；严格模式下 110-125 查 >= 120 为 FALSE。
   - 实库验证默认按 (grade_id, doc_id) 跨属性 AND 交集，跨文档默认不拼合；allow_cross_doc_join=True 置 cross_document_synthesis_warning=True；空交集直接拒答。
   - 实库验证显式条件不命中 NULL 行、单桶完整回显条件、同桶多源全列与多桶分组告警、caller_scope_filter 隔离。
-  next_action: 下发 S1-04 给 Grok 4.7 xhigh 实现查询模型、SQL Builder 与实库硬门控测试，验收全部边界用例。
+  next_action: "Grok 4.7 xhigh implements src/polymer_kb/query/* and live PG gate tests; Brain audits SQL truth table, parameterization, and verifies pytest + ruff."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s1-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S1-05
   goal: intake-goal
