@@ -63,7 +63,7 @@ work_items:
   - stage-1
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S1-01
   title: Stage 1.2：核心领域契约（intervals、NULL 三分支、物性词表、单位/标准归一、稳定 block_id 与 exact_tokens）
@@ -79,7 +79,9 @@ work_items:
   - NULL 三分支 cond_equal 覆盖全部 7 个可空条件列及 PRD §3.5 公差规则，且 NULL 永不当 0。
   - 17 项物性词表、J/m vs kJ/m2 互拒、CTE 缺倍率拒收、185 ± 5 与 (100, 200] 拒收、ISO 527-2/1A vs 1B 归一单测 100% 通过。
   - 稳定 block_id（增删无关块不变、同网格碰撞加 _c{n}）与 extract_exact_tokens（入库/查询对称，70G33 不命中 70G33L）单测 100% 通过。
-  next_action: 编译 S1-02 上下文并下发给 Grok 4.7 xhigh 实现核心领域模块与单元测试，验收 pytest 全部通过。
+  next_action: Grok 4.7 xhigh implements src/polymer_kb/domain/* and offline pytest; Brain audits every PRD mathematical/unit rule and verifies pytest + ruff.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s1-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S1-03
   goal: intake-goal
