@@ -1,0 +1,526 @@
+"""Milvus 2.5+ hybrid index for ``polymer_knowledge_chunks`` (PRD §3.4).
+
+Verified against live Milvus ``2.5.4``: ``searchable_text`` uses the built-in
+``{"type": "chinese"}`` analyzer, which tokenizes Chinese and English.
+``{"type": "whitespace"}`` is rejected by that server. ``exact_tokens`` uses
+``{"tokenizer": "whitespace"}`` so ``70G33`` does not match ``70G33L``.
+BM25 output fields are omitted on upsert; Milvus fills them from the functions.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from pymilvus import (
+    AnnSearchRequest,
+    DataType,
+    Function,
+    FunctionType,
+    MilvusClient,
+    RRFRanker,
+)
+
+from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.sync.filter_builder import MilvusFilterBuilder, RetrievalFilter
+from polymer_kb.sync.property_card import (
+    ChunkDocument,
+    chunk_from_mapping,
+    prepare_chunk_document,
+)
+
+DENSE_DIM = 1024
+CHANNEL_DENSE = "dense"
+CHANNEL_BM25 = "bm25"
+CHANNEL_EXACT = "exact"
+_COLLECTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,254}$")
+_TEXT_FIELDS = (
+    "chunk_id",
+    "chunk_kind",
+    "block_type",
+    "doc_id",
+    "block_id",
+    "doc_type",
+    "polymer_family",
+    "canonical_grade",
+    "page_no",
+    "bbox_json",
+    "trust_level",
+    "is_searchable",
+    "scope_tag",
+    "header_context",
+    "body_text",
+    "footnote_text",
+    "searchable_text",
+    "exact_tokens",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SearchHit:
+    """One hybrid-search hit. ``channels`` names the paths that produced it."""
+
+    chunk_id: str
+    score: float
+    chunk_kind: str
+    block_type: str
+    doc_id: str
+    block_id: str
+    doc_type: str
+    polymer_family: str
+    canonical_grade: str
+    page_no: int
+    bbox_json: str
+    trust_level: str
+    is_searchable: bool
+    scope_tag: str
+    header_context: str
+    body_text: str
+    footnote_text: str
+    searchable_text: str
+    exact_tokens: str
+    channels: tuple[str, ...]
+
+
+class VectorIndexBackend(Protocol):
+    """Shared surface for Milvus and the PostgreSQL fallback."""
+
+    def ensure_ready(self) -> None: ...
+
+    def upsert_chunks(self, chunks: Sequence[ChunkDocument]) -> None: ...
+
+    def delete_chunks(self, chunk_ids: Sequence[str]) -> None: ...
+
+    def get_chunks(self, chunk_ids: Sequence[str]) -> list[ChunkDocument]: ...
+
+    def list_chunk_ids(
+        self,
+        retrieval_filter: RetrievalFilter | None = None,
+        *,
+        chunk_kind: str | None = None,
+    ) -> list[str]: ...
+
+    def hybrid_search(
+        self,
+        query_text: str,
+        *,
+        query_vector: Sequence[float] | None = None,
+        retrieval_filter: RetrievalFilter | None = None,
+        top_k: int = 10,
+        use_dense: bool = True,
+        use_bm25: bool = True,
+        use_exact: bool = True,
+        rrf_k: int = 60,
+        alias_registry: Mapping[str, Any] | None = None,
+    ) -> list[SearchHit]: ...
+
+    def close(self) -> None: ...
+
+
+class MilvusIndexStore:
+    """Dense + BM25 + exact-token index on one Milvus collection."""
+
+    def __init__(
+        self,
+        uri: str,
+        collection_name: str = "polymer_knowledge_chunks",
+        *,
+        dense_dim: int = DENSE_DIM,
+        timeout: float = 30,
+    ) -> None:
+        if dense_dim != DENSE_DIM:
+            raise ValueError(f"dense_dim must be {DENSE_DIM}")
+        if not isinstance(collection_name, str) or not _COLLECTION_NAME.fullmatch(collection_name):
+            raise ValueError(f"invalid Milvus collection name: {collection_name!r}")
+        self.collection_name = collection_name
+        self.dense_dim = dense_dim
+        self._timeout = timeout
+        self._client: MilvusClient | None = MilvusClient(uri=uri, timeout=timeout)
+
+    @property
+    def client(self) -> MilvusClient:
+        if self._client is None:
+            raise RuntimeError("Milvus client is closed")
+        return self._client
+
+    def ensure_ready(self) -> None:
+        """Create the collection when it is missing, then load it."""
+
+        client = self.client
+        if not client.has_collection(self.collection_name):
+            client.create_collection(
+                collection_name=self.collection_name,
+                schema=_collection_schema(),
+                index_params=_index_params(client),
+                consistency_level="Strong",
+                timeout=self._timeout,
+            )
+        client.load_collection(self.collection_name, timeout=self._timeout)
+
+    def upsert_chunks(self, chunks: Sequence[ChunkDocument]) -> None:
+        if not chunks:
+            return
+        self.ensure_ready()
+        rows = [_milvus_row(chunk, self.dense_dim) for chunk in chunks]
+        client = self.client
+        for start in range(0, len(rows), 128):
+            client.upsert(
+                self.collection_name,
+                rows[start : start + 128],
+                timeout=self._timeout,
+            )
+        client.flush(self.collection_name, timeout=self._timeout)
+
+    def delete_chunks(self, chunk_ids: Sequence[str]) -> None:
+        ids = _id_list(chunk_ids)
+        if not ids:
+            return
+        self.ensure_ready()
+        client = self.client
+        client.delete(self.collection_name, ids=ids, timeout=self._timeout)
+        client.flush(self.collection_name, timeout=self._timeout)
+
+    def get_chunks(self, chunk_ids: Sequence[str]) -> list[ChunkDocument]:
+        ids = _id_list(chunk_ids)
+        if not ids:
+            return []
+        self.ensure_ready()
+        found: dict[str, Mapping[str, Any]] = {}
+        fields = [*_TEXT_FIELDS, "dense_vector"]
+        client = self.client
+        for start in range(0, len(ids), 100):
+            batch = ids[start : start + 100]
+            rows = client.query(
+                collection_name=self.collection_name,
+                ids=batch,
+                output_fields=fields,
+                consistency_level="Strong",
+                timeout=self._timeout,
+            )
+            for row in rows:
+                found[str(row["chunk_id"])] = row
+        return [chunk_from_mapping(found[chunk_id]) for chunk_id in ids if chunk_id in found]
+
+    def list_chunk_ids(
+        self,
+        retrieval_filter: RetrievalFilter | None = None,
+        *,
+        chunk_kind: str | None = None,
+    ) -> list[str]:
+        self.ensure_ready()
+        expr = _list_expr(retrieval_filter, chunk_kind)
+        iterator = self.client.query_iterator(
+            collection_name=self.collection_name,
+            batch_size=1000,
+            filter=expr,
+            output_fields=["chunk_id"],
+            consistency_level="Strong",
+            timeout=self._timeout,
+        )
+        found: list[str] = []
+        try:
+            while True:
+                page = iterator.next()
+                if not page:
+                    break
+                found.extend(str(row["chunk_id"]) for row in page)
+        finally:
+            iterator.close()
+        return sorted(set(found))
+
+    def hybrid_search(
+        self,
+        query_text: str,
+        *,
+        query_vector: Sequence[float] | None = None,
+        retrieval_filter: RetrievalFilter | None = None,
+        top_k: int = 10,
+        use_dense: bool = True,
+        use_bm25: bool = True,
+        use_exact: bool = True,
+        rrf_k: int = 60,
+        alias_registry: Mapping[str, Any] | None = None,
+    ) -> list[SearchHit]:
+        if not isinstance(query_text, str):
+            raise TypeError("query_text must be a string")
+        if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
+            raise ValueError("top_k must be a positive int")
+        if isinstance(rrf_k, bool) or not isinstance(rrf_k, int) or rrf_k < 1:
+            raise ValueError("rrf_k must be a positive int")
+        _check_filter(retrieval_filter)
+        self.ensure_ready()
+        filt = retrieval_filter or RetrievalFilter()
+        expr = filt.to_milvus_expr()
+        vector = _query_vector(query_vector, self.dense_dim) if use_dense else None
+        exact_query = ""
+        if use_exact:
+            exact_query = " ".join(extract_exact_tokens(query_text, alias_registry))
+        requests: list[tuple[str, AnnSearchRequest]] = []
+        if use_dense and vector is not None:
+            requests.append(
+                (
+                    CHANNEL_DENSE,
+                    AnnSearchRequest(
+                        data=[vector],
+                        anns_field="dense_vector",
+                        param={"metric_type": "COSINE", "params": {"ef": max(64, top_k)}},
+                        limit=top_k,
+                        expr=expr,
+                    ),
+                )
+            )
+        if use_bm25 and query_text.strip():
+            requests.append(
+                (
+                    CHANNEL_BM25,
+                    AnnSearchRequest(
+                        data=[query_text],
+                        anns_field="sparse_bm25",
+                        param={"metric_type": "BM25"},
+                        limit=top_k,
+                        expr=expr,
+                    ),
+                )
+            )
+        if use_exact and exact_query:
+            requests.append(
+                (
+                    CHANNEL_EXACT,
+                    AnnSearchRequest(
+                        data=[exact_query],
+                        anns_field="sparse_exact",
+                        param={"metric_type": "BM25"},
+                        limit=top_k,
+                        expr=expr,
+                    ),
+                )
+            )
+        if not requests:
+            return []
+        channels = tuple(name for name, _request in requests)
+        client = self.client
+        if len(requests) == 1:
+            name, request = requests[0]
+            raw = client.search(
+                collection_name=self.collection_name,
+                data=request.data,
+                anns_field=request.anns_field,
+                search_params=request.param,
+                filter=expr,
+                limit=top_k,
+                output_fields=list(_TEXT_FIELDS),
+                consistency_level="Strong",
+                timeout=self._timeout,
+            )
+            return _hits_from_results(raw, (name,))
+        raw = client.hybrid_search(
+            collection_name=self.collection_name,
+            reqs=[request for _name, request in requests],
+            ranker=RRFRanker(k=rrf_k),
+            limit=top_k,
+            output_fields=list(_TEXT_FIELDS),
+            consistency_level="Strong",
+            timeout=self._timeout,
+        )
+        return _hits_from_results(raw, channels)
+
+    def close(self) -> None:
+        client = self._client
+        self._client = None
+        if client is not None:
+            client.close()
+
+
+def _collection_schema() -> Any:
+    schema = MilvusClient.create_schema(auto_id=False, enable_dynamic_field=False)
+    schema.add_field("chunk_id", DataType.VARCHAR, is_primary=True, max_length=110)
+    schema.add_field("dense_vector", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
+    schema.add_field(
+        "searchable_text",
+        DataType.VARCHAR,
+        max_length=8192,
+        enable_analyzer=True,
+        analyzer_params={"type": "chinese"},
+    )
+    schema.add_field("sparse_bm25", DataType.SPARSE_FLOAT_VECTOR)
+    schema.add_field(
+        "exact_tokens",
+        DataType.VARCHAR,
+        max_length=2048,
+        enable_analyzer=True,
+        analyzer_params={"tokenizer": "whitespace"},
+        enable_match=True,
+    )
+    schema.add_field("sparse_exact", DataType.SPARSE_FLOAT_VECTOR)
+    schema.add_field("header_context", DataType.VARCHAR, max_length=1024)
+    schema.add_field("body_text", DataType.VARCHAR, max_length=6144)
+    schema.add_field("footnote_text", DataType.VARCHAR, max_length=2048)
+    schema.add_field("chunk_kind", DataType.VARCHAR, max_length=24)
+    schema.add_field("block_type", DataType.VARCHAR, max_length=24)
+    schema.add_field("doc_id", DataType.VARCHAR, max_length=64)
+    schema.add_field("block_id", DataType.VARCHAR, max_length=110)
+    schema.add_field("doc_type", DataType.VARCHAR, max_length=20)
+    schema.add_field("polymer_family", DataType.VARCHAR, max_length=32)
+    schema.add_field("canonical_grade", DataType.VARCHAR, max_length=128)
+    schema.add_field("page_no", DataType.INT32)
+    schema.add_field("bbox_json", DataType.VARCHAR, max_length=2048)
+    schema.add_field("trust_level", DataType.VARCHAR, max_length=24)
+    schema.add_field("is_searchable", DataType.BOOL)
+    schema.add_field("scope_tag", DataType.VARCHAR, max_length=32)
+    schema.add_function(
+        Function(
+            name="bm25_searchable",
+            function_type=FunctionType.BM25,
+            input_field_names=["searchable_text"],
+            output_field_names=["sparse_bm25"],
+        )
+    )
+    schema.add_function(
+        Function(
+            name="bm25_exact",
+            function_type=FunctionType.BM25,
+            input_field_names=["exact_tokens"],
+            output_field_names=["sparse_exact"],
+        )
+    )
+    return schema
+
+
+def _index_params(client: MilvusClient) -> Any:
+    params = client.prepare_index_params()
+    params.add_index(
+        field_name="dense_vector",
+        index_name="dense_vector_hnsw",
+        index_type="HNSW",
+        metric_type="COSINE",
+        params={"M": 16, "efConstruction": 200},
+    )
+    params.add_index(
+        field_name="sparse_bm25",
+        index_name="sparse_bm25_inverted",
+        index_type="SPARSE_INVERTED_INDEX",
+        metric_type="BM25",
+    )
+    params.add_index(
+        field_name="sparse_exact",
+        index_name="sparse_exact_inverted",
+        index_type="SPARSE_INVERTED_INDEX",
+        metric_type="BM25",
+    )
+    return params
+
+
+def _milvus_row(chunk: ChunkDocument, dense_dim: int) -> dict[str, Any]:
+    prepared = prepare_chunk_document(chunk)
+    vector = prepared.dense_vector
+    if vector is None:
+        raise ValueError(f"dense_vector is required for {prepared.chunk_id}")
+    if len(vector) != dense_dim:
+        raise ValueError(f"dense_vector must have {dense_dim} dimensions, got {len(vector)}")
+    return {
+        "chunk_id": prepared.chunk_id,
+        "dense_vector": [float(item) for item in vector],
+        "searchable_text": prepared.searchable_text,
+        "exact_tokens": prepared.exact_tokens,
+        "header_context": prepared.header_context,
+        "body_text": prepared.body_text,
+        "footnote_text": prepared.footnote_text,
+        "chunk_kind": prepared.chunk_kind,
+        "block_type": prepared.block_type,
+        "doc_id": prepared.doc_id,
+        "block_id": prepared.block_id,
+        "doc_type": prepared.doc_type,
+        "polymer_family": prepared.polymer_family,
+        "canonical_grade": prepared.canonical_grade,
+        "page_no": int(prepared.page_no),
+        "bbox_json": prepared.bbox_json,
+        "trust_level": prepared.trust_level,
+        "is_searchable": prepared.is_searchable,
+        "scope_tag": prepared.scope_tag,
+    }
+
+
+def _list_expr(retrieval_filter: RetrievalFilter | None, chunk_kind: str | None) -> str:
+    _check_filter(retrieval_filter)
+    parts: list[str] = []
+    if retrieval_filter is not None:
+        parts.append(retrieval_filter.to_milvus_expr())
+    if chunk_kind is not None:
+        parts.append(MilvusFilterBuilder().eq("chunk_kind", chunk_kind).build())
+    if not parts:
+        return 'chunk_id != ""'
+    return " and ".join(parts)
+
+
+def _check_filter(retrieval_filter: RetrievalFilter | None) -> None:
+    if retrieval_filter is not None and not isinstance(retrieval_filter, RetrievalFilter):
+        raise TypeError("retrieval_filter must be a RetrievalFilter")
+
+
+def _query_vector(query_vector: Sequence[float] | None, dense_dim: int) -> list[float] | None:
+    if query_vector is None:
+        return None
+    if isinstance(query_vector, (str, bytes)):
+        raise TypeError("query_vector must be a sequence of floats")
+    vector = [float(item) for item in query_vector]
+    if len(vector) != dense_dim:
+        raise ValueError(f"query_vector must have {dense_dim} dimensions, got {len(vector)}")
+    return vector
+
+
+def _id_list(chunk_ids: Sequence[str]) -> list[str]:
+    if isinstance(chunk_ids, (str, bytes)):
+        raise TypeError("chunk_ids must be a sequence of strings")
+    ids: list[str] = []
+    for chunk_id in chunk_ids:
+        if not isinstance(chunk_id, str) or chunk_id == "":
+            raise ValueError("chunk_ids must be non-empty strings")
+        ids.append(chunk_id)
+    return ids
+
+
+def _hits_from_results(raw: Any, channels: tuple[str, ...]) -> list[SearchHit]:
+    if not raw:
+        return []
+    rows = raw[0] if isinstance(raw[0], list) else raw
+    hits: list[SearchHit] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        entity = row.get("entity")
+        merged: dict[str, Any] = {}
+        if isinstance(entity, Mapping):
+            merged.update(entity)
+        for key, value in row.items():
+            if key not in {"entity", "distance", "id", "score"}:
+                merged.setdefault(key, value)
+        chunk_id = str(merged.get("chunk_id") or row.get("id") or "")
+        distance = row.get("distance", row.get("score", 0.0))
+        document = chunk_from_mapping({**merged, "chunk_id": chunk_id})
+        hits.append(
+            SearchHit(
+                chunk_id=document.chunk_id,
+                score=float(distance or 0.0),
+                chunk_kind=document.chunk_kind,
+                block_type=document.block_type,
+                doc_id=document.doc_id,
+                block_id=document.block_id,
+                doc_type=document.doc_type,
+                polymer_family=document.polymer_family,
+                canonical_grade=document.canonical_grade,
+                page_no=document.page_no,
+                bbox_json=document.bbox_json,
+                trust_level=document.trust_level,
+                is_searchable=document.is_searchable,
+                scope_tag=document.scope_tag,
+                header_context=document.header_context,
+                body_text=document.body_text,
+                footnote_text=document.footnote_text,
+                searchable_text=document.searchable_text,
+                exact_tokens=document.exact_tokens,
+                channels=channels,
+            )
+        )
+    return hits
