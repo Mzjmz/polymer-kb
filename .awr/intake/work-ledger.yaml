@@ -181,7 +181,7 @@ work_items:
   - stage-2
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S2-01
   title: Stage 2.2：入库前牌号收敛（禁吞对照牌号）、LLM 抽取与确定性校验器（1A/1B/2/3/4）
@@ -190,7 +190,9 @@ work_items:
     基于百炼缓存的表格与正文结构化抽取，以及校验 1A/1B/2/3/4（单元格坐标精匹配、专属脚注子集来源校验、表题条件 Safe Deferral、单位与边界校验）。
   acceptance:
   - test_cell_role_grade_and_footnote_binding.py 全部牌号边界、角色默认 typical、列头矛盾 unspecified、无关脚注拦截与表题条件 safe_deferral 100% 通过。
-  next_action: 承接 S2-01 后下发 Grok 实现牌号收敛与确定性校验器。
+  next_action: "Grok 4.7 xhigh implements grade_resolver.py, extractor.py, verifier.py, and offline unit tests; Brain audits all PRD §4.2/§6.1 rules and verifies pytest + ruff."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s2-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S2-03
   goal: intake-goal
