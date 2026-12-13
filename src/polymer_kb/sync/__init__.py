@@ -1,6 +1,12 @@
-"""Hybrid index sync: property cards, Milvus, and the PostgreSQL fallback."""
+"""Hybrid index sync: property cards, Milvus, and the PostgreSQL fallback.
+
+The outbox worker and reconciler are loaded on first attribute access so
+``python -m polymer_kb.sync.worker`` does not import the module twice.
+"""
 
 from __future__ import annotations
+
+from typing import Any
 
 from polymer_kb.config import Settings, get_settings
 from polymer_kb.sync.filter_builder import MilvusFilterBuilder, RetrievalFilter
@@ -19,6 +25,18 @@ from polymer_kb.sync.property_card import (
     truncate_utf8_bytes,
 )
 
+_WORKER_EXPORTS = (
+    "Embedder",
+    "MilvusSyncWorker",
+    "SyncBatchSummary",
+    "dashscope_embedder",
+)
+_RECONCILE_EXPORTS = (
+    "ReconcileReport",
+    "check_reconcile",
+    "repair_reconcile",
+)
+
 __all__ = [
     "ChunkDocument",
     "MilvusFilterBuilder",
@@ -34,6 +52,8 @@ __all__ = [
     "render_property_card_text",
     "truncate_utf8_bytes",
 ]
+__all__.extend(_WORKER_EXPORTS)
+__all__.extend(_RECONCILE_EXPORTS)
 
 
 def create_index_store(
@@ -56,3 +76,21 @@ def create_index_store(
         url = database_url or resolved.database_url
         return PgLocalFallbackStore(database_url=url, dense_dim=dense_dim)
     raise ValueError(f"unsupported retrieval_backend: {resolved.retrieval_backend!r}")
+
+
+def __getattr__(name: str) -> Any:
+    """Load the worker and reconciler the first time a caller asks for them."""
+
+    if name in _WORKER_EXPORTS:
+        from polymer_kb.sync import worker
+
+        value = getattr(worker, name)
+        globals()[name] = value
+        return value
+    if name in _RECONCILE_EXPORTS:
+        from polymer_kb.sync import reconcile
+
+        value = getattr(reconcile, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

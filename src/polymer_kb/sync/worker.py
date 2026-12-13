@@ -1,0 +1,878 @@
+"""Serial dual-track outbox worker (PRD §4.3).
+
+Pending rows for one ``chunk_id`` are locked with ``FOR UPDATE SKIP LOCKED``,
+folded to ``max(seq_id)``, and applied as one Milvus upsert or delete. Claimed
+ids are embedded in mini-batches; a failed batch rolls back and each chunk is
+retried alone. Branch 0 leaves ``pending`` / ``parsed`` / ``extracted``
+documents untouched, and those chunks sort after indexable work so they cannot
+stall ``drain``. Pass ``doc_ids`` or ``doc_id_prefix`` to drain one slice
+without reading other documents' outbox rows.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+from urllib.parse import quote
+
+from psycopg import Connection
+from psycopg.rows import dict_row
+
+from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.config import get_settings
+from polymer_kb.db.connection import connect
+from polymer_kb.sync.milvus_store import DENSE_DIM, VectorIndexBackend
+from polymer_kb.sync.property_card import (
+    ChunkDocument,
+    build_parsed_chunk,
+    build_property_card_chunk,
+)
+
+Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
+
+_NOT_READY = frozenset({"pending", "parsed", "extracted"})
+_BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_ERROR_LIMIT = 2000
+
+
+def dashscope_embedder(
+    client: DashScopeClient,
+    *,
+    model_id: str = "text-embedding-v3",
+    dimensions: int = 1024,
+    batch_size: int = 10,
+) -> Embedder:
+    """Embed with ``client.embed_texts`` in slices of at most 10 texts.
+
+    Empty strings never reach DashScope. Callers that know the chunk id should
+    pass that id instead of an empty string; a remaining blank becomes ``"_"``.
+    """
+
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    if isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions < 1:
+        raise ValueError("dimensions must be a positive integer")
+    limit = min(batch_size, 10)
+
+    def embed(texts: Sequence[str]) -> list[list[float]]:
+        if isinstance(texts, str):
+            raise TypeError("texts must be a sequence of strings")
+        safe: list[str] = []
+        for text in texts:
+            if not isinstance(text, str):
+                raise TypeError("texts must be a sequence of strings")
+            safe.append(text if text.strip() else "_")
+        vectors: list[list[float]] = []
+        for start in range(0, len(safe), limit):
+            batch = safe[start : start + limit]
+            response = client.embed_texts(batch, model_id=model_id, dimensions=dimensions)
+            got = response.vectors
+            if len(got) != len(batch):
+                raise RuntimeError("DashScope embedding count does not match the batch")
+            for vector in got:
+                if len(vector) != dimensions:
+                    raise RuntimeError(
+                        f"DashScope embedding length {len(vector)} != {dimensions}"
+                    )
+                vectors.append([float(item) for item in vector])
+        return vectors
+
+    return embed
+
+
+@dataclass(slots=True)
+class SyncBatchSummary:
+    """Counts for one ``run_once`` or for every batch ``drain`` absorbed."""
+
+    claimed_chunks: int = 0
+    folded_events: int = 0
+    deferred_branch0: int = 0
+    upserted_parsed_chunks: int = 0
+    deleted_parsed_chunks: int = 0
+    upserted_property_cards: int = 0
+    deleted_property_cards: int = 0
+    failed_chunks: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "claimed_chunks": self.claimed_chunks,
+            "folded_events": self.folded_events,
+            "deferred_branch0": self.deferred_branch0,
+            "upserted_parsed_chunks": self.upserted_parsed_chunks,
+            "deleted_parsed_chunks": self.deleted_parsed_chunks,
+            "upserted_property_cards": self.upserted_property_cards,
+            "deleted_property_cards": self.deleted_property_cards,
+            "failed_chunks": self.failed_chunks,
+            "errors": list(self.errors),
+        }
+
+    def absorb(self, other: SyncBatchSummary) -> None:
+        self.claimed_chunks += other.claimed_chunks
+        self.folded_events += other.folded_events
+        self.deferred_branch0 += other.deferred_branch0
+        self.upserted_parsed_chunks += other.upserted_parsed_chunks
+        self.deleted_parsed_chunks += other.deleted_parsed_chunks
+        self.upserted_property_cards += other.upserted_property_cards
+        self.deleted_property_cards += other.deleted_property_cards
+        self.failed_chunks += other.failed_chunks
+        self.errors.extend(other.errors)
+
+
+def normalize_doc_scope(
+    doc_ids: Sequence[str] | None,
+    doc_id_prefix: str | None,
+) -> tuple[tuple[str, ...] | None, str | None]:
+    """Return a tuple of doc ids and a literal prefix. Empty prefix is unset."""
+
+    if isinstance(doc_ids, str):
+        raise TypeError("doc_ids must be a sequence of strings")
+    if doc_ids is None:
+        ids: tuple[str, ...] | None = None
+    else:
+        ids = tuple(doc_ids)
+        if any(not isinstance(item, str) or item == "" for item in ids):
+            raise ValueError("doc_ids must be non-empty strings")
+    if doc_id_prefix is None:
+        prefix = None
+    elif not isinstance(doc_id_prefix, str):
+        raise TypeError("doc_id_prefix must be a string or None")
+    else:
+        prefix = doc_id_prefix or None
+    return ids, prefix
+
+
+def document_scope_clause(
+    doc_ids: tuple[str, ...] | None,
+    doc_id_prefix: str | None,
+    column: str,
+) -> tuple[str, dict[str, Any]]:
+    """SQL fragment that limits ``column`` to the optional doc scope."""
+
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if doc_ids is not None:
+        clauses.append(f"{column} = ANY(%(scope_doc_ids)s)")
+        params["scope_doc_ids"] = list(doc_ids)
+    if doc_id_prefix is not None:
+        clauses.append(f"{column} LIKE %(scope_prefix)s ESCAPE '\\'")
+        params["scope_prefix"] = _like_prefix(doc_id_prefix)
+    if not clauses:
+        return "", {}
+    return " AND " + " AND ".join(clauses), params
+
+
+def load_approved_alias_registry(conn: Connection[Any]) -> dict[str, list[str]]:
+    """Approved alias text to canonical grades, for ``extract_exact_tokens``."""
+
+    rows = _fetchall(
+        conn,
+        """
+        SELECT ea.alias_text, ea.alias_normalized, mg.canonical_grade
+        FROM entity_aliases ea
+        JOIN material_grades mg ON mg.grade_id = ea.grade_id
+        WHERE ea.approved IS TRUE
+        ORDER BY ea.alias_text, ea.alias_normalized, mg.canonical_grade
+        """,
+    )
+    registry: dict[str, list[str]] = {}
+    for row in rows:
+        canonical = str(row["canonical_grade"])
+        for key in (row["alias_text"], row["alias_normalized"]):
+            if not isinstance(key, str) or key.strip() == "":
+                continue
+            bucket = registry.setdefault(key, [])
+            if canonical not in bucket:
+                bucket.append(canonical)
+    return registry
+
+
+def redact_secrets(text: str) -> str:
+    """Remove configured API keys and bearer tokens from a stored error."""
+
+    settings = get_settings()
+    redacted = text
+    for secret in (settings.dashscope_api_key, settings.mineru_api_key):
+        if not secret:
+            continue
+        redacted = redacted.replace(secret, "[REDACTED]")
+        encoded = quote(secret, safe="")
+        if encoded and encoded != secret:
+            redacted = redacted.replace(encoded, "[REDACTED]")
+    return _BEARER_RE.sub("Bearer [REDACTED]", redacted)
+
+
+def embed_in_batches(
+    embed_fn: Embedder,
+    texts: Sequence[str],
+    batch_size: int,
+) -> list[list[float]]:
+    """Call ``embed_fn`` in slices and require one 1024-d vector per text."""
+
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("embed_batch_size must be a positive integer")
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), batch_size):
+        batch = list(texts[start : start + batch_size])
+        got = embed_fn(batch)
+        if len(got) != len(batch):
+            raise RuntimeError("embed_fn returned the wrong number of vectors")
+        for vector in got:
+            values = [float(item) for item in vector]
+            if len(values) != DENSE_DIM:
+                raise ValueError(
+                    f"dense vector must have {DENSE_DIM} dimensions, got {len(values)}"
+                )
+            vectors.append(values)
+    return vectors
+
+
+def attach_dense_vectors(
+    embed_fn: Embedder,
+    chunks: Sequence[ChunkDocument],
+    *,
+    batch_size: int,
+) -> list[ChunkDocument]:
+    """Embed each chunk's searchable text, falling back to ``chunk_id``."""
+
+    texts = [_embed_text(chunk) for chunk in chunks]
+    vectors = embed_in_batches(embed_fn, texts, batch_size)
+    return [
+        replace(chunk, dense_vector=vector)
+        for chunk, vector in zip(chunks, vectors, strict=True)
+    ]
+
+
+def load_admissible_parsed_chunk(
+    conn: Connection[Any],
+    chunk_id: str,
+    alias_registry: Mapping[str, Any] | None,
+) -> ChunkDocument | None:
+    """Build a parsed chunk when the document and block are both indexable.
+
+    ``None`` means the caller should delete the id. This never reads
+    ``v_searchable_properties``.
+    """
+
+    doc, block = _parsed_rows(conn, chunk_id)
+    if not _document_ready(doc) or block is None or block["is_active_parse"] is not True:
+        return None
+    return build_parsed_chunk(block, doc, alias_registry=alias_registry)
+
+
+def load_admissible_property_card(
+    conn: Connection[Any],
+    *,
+    grade_id: str | None,
+    doc_id: str,
+    alias_registry: Mapping[str, Any] | None,
+) -> ChunkDocument | None:
+    """Rebuild a property card from typical/nominal searchable rows.
+
+    ``None`` means no admissible card remains and the id should be deleted.
+    """
+
+    doc = _fetchone(
+        conn,
+        "SELECT * FROM raw_documents WHERE doc_id = %(doc_id)s",
+        {"doc_id": doc_id},
+    )
+    if not _document_ready(doc) or not isinstance(grade_id, str) or grade_id.strip() == "":
+        return None
+    grade = _fetchone(
+        conn,
+        """
+        SELECT grade_id, canonical_grade, polymer_family, manufacturer
+        FROM material_grades
+        WHERE grade_id = %(grade_id)s
+        """,
+        {"grade_id": grade_id},
+    )
+    if grade is None:
+        return None
+    rows = _fetchall(
+        conn,
+        """
+        SELECT v.*
+        FROM v_searchable_properties v
+        WHERE v.grade_id = %(grade_id)s
+          AND v.doc_id = %(doc_id)s
+          AND v.value_role IN ('typical', 'nominal')
+        """,
+        {"grade_id": grade_id, "doc_id": doc_id},
+    )
+    if not rows:
+        return None
+    return build_property_card_chunk(
+        rows,
+        grade_id=grade_id,
+        doc_id=doc_id,
+        canonical_grade=str(grade["canonical_grade"]),
+        doc_type=str(doc["doc_type"]),
+        polymer_family=str(grade["polymer_family"]),
+        scope_tag=str(doc["scope_tag"] or "public"),
+        alias_registry=alias_registry,
+        manufacturer=None if grade["manufacturer"] is None else str(grade["manufacturer"]),
+    )
+
+
+class MilvusSyncWorker:
+    """Fold the outbox into ``index_store`` in embed-sized mini-batches.
+
+    Each batch locks chunk ids in sorted order, embeds every upsert together,
+    and writes Milvus once. If that batch raises, the transaction rolls back
+    and the same ids are applied one chunk at a time.
+    """
+
+    def __init__(
+        self,
+        database_url: str,
+        index_store: VectorIndexBackend,
+        embed_fn: Embedder,
+        *,
+        max_retries: int = 5,
+        embed_batch_size: int = 10,
+        doc_ids: Sequence[str] | None = None,
+        doc_id_prefix: str | None = None,
+    ) -> None:
+        if not isinstance(database_url, str) or database_url == "":
+            raise ValueError("database_url is required")
+        if not callable(embed_fn):
+            raise TypeError("embed_fn must be callable")
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 1:
+            raise ValueError("max_retries must be a positive integer")
+        if (
+            isinstance(embed_batch_size, bool)
+            or not isinstance(embed_batch_size, int)
+            or embed_batch_size < 1
+        ):
+            raise ValueError("embed_batch_size must be a positive integer")
+        ids, prefix = normalize_doc_scope(doc_ids, doc_id_prefix)
+        self.database_url = database_url
+        self.index_store = index_store
+        self.embed_fn = embed_fn
+        self.max_retries = max_retries
+        self.embed_batch_size = embed_batch_size
+        self.doc_ids = ids
+        self.doc_id_prefix = prefix
+
+    def run_once(self, *, max_chunks: int = 100) -> SyncBatchSummary:
+        """Lock and fold up to ``max_chunks`` pending chunk ids."""
+
+        summary = SyncBatchSummary()
+        if isinstance(max_chunks, bool) or not isinstance(max_chunks, int) or max_chunks < 1:
+            return summary
+        with connect(self.database_url) as conn:
+            with conn.transaction():
+                chunk_ids = self._select_chunk_ids(conn, max_chunks)
+                registry = load_approved_alias_registry(conn)
+            size = self.embed_batch_size
+            for start in range(0, len(chunk_ids), size):
+                slice_ids = chunk_ids[start : start + size]
+                try:
+                    with conn.transaction():
+                        outcomes = self._apply_batch(conn, slice_ids, registry)
+                except Exception:  # noqa: BLE001 - roll the batch back and retry each chunk
+                    self._apply_each(conn, slice_ids, registry, summary)
+                    continue
+                for outcome in outcomes:
+                    _account_success(summary, outcome)
+        return summary
+
+    def drain(
+        self,
+        *,
+        max_chunks_per_batch: int = 100,
+        max_batches: int = 1000,
+    ) -> SyncBatchSummary:
+        """Repeat ``run_once`` until a batch does no upsert, delete, or retry.
+
+        Branch 0 deferrals stay pending, so a batch that only defers stops the
+        loop instead of spinning on the same rows.
+        """
+
+        total = SyncBatchSummary()
+        if (
+            isinstance(max_batches, bool)
+            or not isinstance(max_batches, int)
+            or max_batches < 1
+        ):
+            return total
+        for _ in range(max_batches):
+            batch = self.run_once(max_chunks=max_chunks_per_batch)
+            total.absorb(batch)
+            if _acted(batch) == 0:
+                break
+        return total
+
+    def _select_chunk_ids(self, conn: Connection[Any], max_chunks: int) -> list[str]:
+        scope_sql, scope_params = document_scope_clause(
+            self.doc_ids,
+            self.doc_id_prefix,
+            "o.doc_id",
+        )
+        params: dict[str, Any] = {
+            "max_retries": self.max_retries,
+            "max_chunks": max_chunks,
+            **scope_params,
+        }
+        # Indexable chunks (ready, failed, missing) sort ahead of Branch 0.
+        # A full page of unfinished documents must not stop drain() early.
+        rows = _fetchall(
+            conn,
+            f"""
+            SELECT o.chunk_id
+            FROM milvus_sync_outbox o
+            LEFT JOIN raw_documents rd ON rd.doc_id = o.doc_id
+            WHERE o.status = 'pending'
+              AND o.retry_count < %(max_retries)s
+              {scope_sql}
+            GROUP BY o.chunk_id
+            ORDER BY MAX(
+                CASE
+                    WHEN rd.parse_status IN ('pending', 'parsed', 'extracted') THEN 1
+                    ELSE 0
+                END
+            ) ASC, MIN(o.seq_id) ASC
+            LIMIT %(max_chunks)s
+            """,
+            params,
+        )
+        return [str(row["chunk_id"]) for row in rows]
+
+    def _apply_batch(
+        self,
+        conn: Connection[Any],
+        chunk_ids: Sequence[str],
+        registry: Mapping[str, Any],
+    ) -> list[_Outcome]:
+        plans: list[_ChunkPlan] = []
+        for chunk_id in sorted(chunk_ids):
+            rows = self._lock_pending(conn, chunk_id)
+            if rows is None:
+                continue
+            plans.append(self._plan_from_rows(conn, rows, registry))
+        upserts = [plan.chunk for plan in plans if plan.chunk is not None]
+        delete_ids = [plan.chunk_id for plan in plans if plan.action.startswith("delete")]
+        if upserts:
+            embedded = attach_dense_vectors(
+                self.embed_fn,
+                upserts,
+                batch_size=self.embed_batch_size,
+            )
+            self.index_store.upsert_chunks(embedded)
+        if delete_ids:
+            self.index_store.delete_chunks(delete_ids)
+        for plan in plans:
+            _finish_plan(conn, plan)
+        return [_Outcome(plan.action, plan.folded) for plan in plans]
+
+    def _apply_each(
+        self,
+        conn: Connection[Any],
+        chunk_ids: Sequence[str],
+        registry: Mapping[str, Any],
+        summary: SyncBatchSummary,
+    ) -> None:
+        for chunk_id in chunk_ids:
+            seq_ids: list[int] = []
+            try:
+                with conn.transaction():
+                    outcome = self._process_locked(conn, chunk_id, registry, seq_ids)
+                _account_success(summary, outcome)
+            except Exception as exc:
+                if not seq_ids:
+                    raise
+                _account_failure(summary, seq_ids, exc)
+                with conn.transaction():
+                    _bump_retry(conn, seq_ids, exc, self.max_retries)
+
+    def _process_locked(
+        self,
+        conn: Connection[Any],
+        chunk_id: str,
+        registry: Mapping[str, Any],
+        seq_ids: list[int],
+    ) -> _Outcome:
+        rows = self._lock_pending(conn, chunk_id)
+        if rows is None:
+            return _Outcome("skip", 0)
+        seq_ids.extend(int(row["seq_id"]) for row in rows)
+        plan = self._plan_from_rows(conn, rows, registry)
+        self._commit_plan(conn, plan)
+        return _Outcome(plan.action, plan.folded)
+
+    def _lock_pending(self, conn: Connection[Any], chunk_id: str) -> list[dict[str, Any]] | None:
+        locked = _fetchone(
+            conn,
+            """
+            SELECT pg_try_advisory_xact_lock(hashtext(%(chunk_id)s)::bigint) AS locked
+            """,
+            {"chunk_id": chunk_id},
+        )
+        if locked is None or not locked["locked"]:
+            return None
+        params = {"chunk_id": chunk_id, "max_retries": self.max_retries}
+        rows = _fetchall(
+            conn,
+            """
+            SELECT seq_id, chunk_id, chunk_kind, doc_id, grade_id, op_type,
+                   retry_count, status
+            FROM milvus_sync_outbox
+            WHERE chunk_id = %(chunk_id)s
+              AND status = 'pending'
+              AND retry_count < %(max_retries)s
+            ORDER BY seq_id ASC
+            FOR UPDATE SKIP LOCKED
+            """,
+            params,
+        )
+        total = _fetchone(
+            conn,
+            """
+            SELECT COUNT(*) AS n
+            FROM milvus_sync_outbox
+            WHERE chunk_id = %(chunk_id)s
+              AND status = 'pending'
+              AND retry_count < %(max_retries)s
+            """,
+            params,
+        )
+        if total is None or int(total["n"]) != len(rows) or not rows:
+            return None
+        return rows
+
+    def _plan_from_rows(
+        self,
+        conn: Connection[Any],
+        rows: Sequence[Mapping[str, Any]],
+        registry: Mapping[str, Any],
+    ) -> _ChunkPlan:
+        latest = max(rows, key=lambda row: int(row["seq_id"]))
+        max_seq = int(latest["seq_id"])
+        chunk_id = str(latest["chunk_id"])
+        kind = str(latest["chunk_kind"])
+        doc_id = str(latest["doc_id"])
+        grade_id = latest["grade_id"]
+        grade_text = grade_id if isinstance(grade_id, str) else None
+        seq_ids = tuple(int(row["seq_id"]) for row in rows)
+        doc = _fetchone(
+            conn,
+            "SELECT * FROM raw_documents WHERE doc_id = %(doc_id)s",
+            {"doc_id": doc_id},
+        )
+        base = {
+            "folded": len(rows),
+            "chunk_id": chunk_id,
+            "doc_id": doc_id,
+            "max_seq": max_seq,
+            "seq_ids": seq_ids,
+        }
+        if doc is not None and str(doc["parse_status"]) in _NOT_READY:
+            return _ChunkPlan(action="defer", chunk=None, **base)
+        if kind == "parsed_chunk":
+            chunk = load_admissible_parsed_chunk(conn, chunk_id, registry)
+            if chunk is None:
+                return _ChunkPlan(action="delete_parsed", chunk=None, **base)
+            return _ChunkPlan(action="upsert_parsed", chunk=chunk, **base)
+        if kind == "property_card":
+            card = load_admissible_property_card(
+                conn,
+                grade_id=grade_text,
+                doc_id=doc_id,
+                alias_registry=registry,
+            )
+            if card is None:
+                return _ChunkPlan(action="delete_card", chunk=None, **base)
+            return _ChunkPlan(action="upsert_card", chunk=card, **base)
+        raise ValueError(f"unsupported chunk_kind: {kind!r}")
+
+    def _commit_plan(self, conn: Connection[Any], plan: _ChunkPlan) -> None:
+        if plan.action == "defer":
+            return
+        if plan.chunk is None:
+            self.index_store.delete_chunks([plan.chunk_id])
+        else:
+            self._upsert(plan.chunk)
+        _finish_plan(conn, plan)
+
+    def _upsert(self, chunk: ChunkDocument) -> None:
+        prepared = attach_dense_vectors(
+            self.embed_fn,
+            [chunk],
+            batch_size=self.embed_batch_size,
+        )
+        self.index_store.upsert_chunks(prepared)
+
+
+@dataclass(frozen=True, slots=True)
+class _ChunkPlan:
+    action: str
+    folded: int
+    chunk_id: str
+    doc_id: str
+    max_seq: int
+    seq_ids: tuple[int, ...]
+    chunk: ChunkDocument | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Outcome:
+    action: str
+    folded: int
+
+
+def _acted(summary: SyncBatchSummary) -> int:
+    return (
+        summary.upserted_parsed_chunks
+        + summary.deleted_parsed_chunks
+        + summary.upserted_property_cards
+        + summary.deleted_property_cards
+        + summary.failed_chunks
+    )
+
+
+def _account_success(summary: SyncBatchSummary, outcome: _Outcome) -> None:
+    if outcome.action == "skip":
+        return
+    summary.claimed_chunks += 1
+    summary.folded_events += outcome.folded
+    if outcome.action == "defer":
+        summary.deferred_branch0 += 1
+    elif outcome.action == "upsert_parsed":
+        summary.upserted_parsed_chunks += 1
+    elif outcome.action == "delete_parsed":
+        summary.deleted_parsed_chunks += 1
+    elif outcome.action == "upsert_card":
+        summary.upserted_property_cards += 1
+    elif outcome.action == "delete_card":
+        summary.deleted_property_cards += 1
+    else:
+        raise ValueError(f"unsupported chunk outcome: {outcome.action!r}")
+
+
+def _account_failure(summary: SyncBatchSummary, seq_ids: Sequence[int], exc: Exception) -> None:
+    summary.claimed_chunks += 1
+    summary.folded_events += len(seq_ids)
+    summary.failed_chunks += 1
+    summary.errors.append(_error_text(exc))
+
+
+def _bump_retry(
+    conn: Connection[Any],
+    seq_ids: Sequence[int],
+    exc: Exception,
+    max_retries: int,
+) -> None:
+    conn.execute(
+        """
+        UPDATE milvus_sync_outbox
+        SET retry_count = retry_count + 1,
+            last_error = %(last_error)s,
+            status = CASE
+                WHEN retry_count + 1 >= %(max_retries)s THEN 'failed'
+                ELSE 'pending'
+            END
+        WHERE seq_id = ANY(%(seq_ids)s)
+          AND status = 'pending'
+        """,
+        {
+            "seq_ids": list(seq_ids),
+            "last_error": _error_text(exc),
+            "max_retries": max_retries,
+        },
+    )
+
+
+def _finish_plan(conn: Connection[Any], plan: _ChunkPlan) -> None:
+    if plan.action == "defer":
+        return
+    _mark_done(conn, plan.chunk_id, plan.max_seq, plan.seq_ids)
+    if plan.chunk is not None:
+        _touch_synced(conn, plan.doc_id)
+
+
+def _mark_done(
+    conn: Connection[Any],
+    chunk_id: str,
+    max_seq: int,
+    seq_ids: Sequence[int],
+) -> None:
+    conn.execute(
+        """
+        UPDATE milvus_sync_outbox
+        SET status = 'done',
+            processed_at = NOW(),
+            last_error = NULL
+        WHERE chunk_id = %(chunk_id)s
+          AND status = 'pending'
+          AND seq_id <= %(max_seq)s
+          AND seq_id = ANY(%(seq_ids)s)
+        """,
+        {"chunk_id": chunk_id, "max_seq": max_seq, "seq_ids": list(seq_ids)},
+    )
+
+
+def _touch_synced(conn: Connection[Any], doc_id: str) -> None:
+    conn.execute(
+        """
+        UPDATE raw_documents
+        SET milvus_synced_at = NOW(),
+            updated_at = NOW()
+        WHERE doc_id = %(doc_id)s
+        """,
+        {"doc_id": doc_id},
+    )
+
+
+def _error_text(exc: Exception) -> str:
+    text = redact_secrets(f"{type(exc).__name__}: {exc}")
+    if len(text) > _ERROR_LIMIT:
+        return text[:_ERROR_LIMIT]
+    return text
+
+
+def _embed_text(chunk: ChunkDocument) -> str:
+    if chunk.searchable_text.strip():
+        return chunk.searchable_text
+    if chunk.chunk_id.strip():
+        return chunk.chunk_id
+    return "_"
+
+
+def _document_ready(doc: Mapping[str, Any] | None) -> bool:
+    return (
+        doc is not None
+        and str(doc["parse_status"]) == "ready_for_index"
+        and doc["is_latest_revision"] is True
+    )
+
+
+def _parsed_rows(
+    conn: Connection[Any],
+    chunk_id: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    block = _fetchone(
+        conn,
+        "SELECT * FROM parsed_blocks WHERE block_id = %(block_id)s",
+        {"block_id": chunk_id},
+    )
+    if block is None:
+        return None, None
+    doc = _fetchone(
+        conn,
+        "SELECT * FROM raw_documents WHERE doc_id = %(doc_id)s",
+        {"doc_id": block["doc_id"]},
+    )
+    return doc, block
+
+
+def _like_prefix(prefix: str) -> str:
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped + "%"
+
+
+def _fetchall(
+    conn: Connection[Any],
+    sql: str,
+    params: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(sql, dict(params or {}))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def _fetchone(
+    conn: Connection[Any],
+    sql: str,
+    params: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    rows = _fetchall(conn, sql, params)
+    return rows[0] if rows else None
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry. Returns 1 when a chunk fails or the process raises."""
+
+    parser = _parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if isinstance(args.max_chunks, bool) or args.max_chunks < 1:
+        parser.error("--max-chunks must be a positive integer")
+    try:
+        summary = _run_cli(args)
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
+        print(redact_secrets(f"{type(exc).__name__}: {exc}"), file=sys.stderr)
+        return 1
+    _emit(summary, json_mode=args.json)
+    return 1 if summary.failed_chunks else 0
+
+
+def _run_cli(args: argparse.Namespace) -> SyncBatchSummary:
+    from polymer_kb.sync import create_index_store
+
+    settings = get_settings()
+    store = create_index_store(
+        settings,
+        collection_name=args.collection_name,
+        database_url=args.database_url,
+    )
+    client = DashScopeClient(
+        settings.llm_cache_dir,
+        api_key=settings.dashscope_api_key,
+        base_url=settings.dashscope_base_url,
+    )
+    try:
+        worker = MilvusSyncWorker(
+            args.database_url or settings.database_url,
+            store,
+            dashscope_embedder(client),
+            doc_ids=args.doc_id,
+        )
+        if args.drain:
+            return worker.drain(max_chunks_per_batch=args.max_chunks)
+        return worker.run_once(max_chunks=args.max_chunks)
+    finally:
+        client.close()
+        store.close()
+
+
+def _emit(summary: SyncBatchSummary, *, json_mode: bool) -> None:
+    payload = summary.as_dict()
+    if json_mode:
+        import json
+
+        print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        return
+    print(
+        "claimed={claimed_chunks} folded={folded_events} "
+        "deferred={deferred_branch0} upserted_parsed={upserted_parsed_chunks} "
+        "deleted_parsed={deleted_parsed_chunks} "
+        "upserted_cards={upserted_property_cards} "
+        "deleted_cards={deleted_property_cards} failed={failed_chunks}".format(**payload)
+    )
+    for error in payload["errors"]:
+        print(error, file=sys.stderr)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="polymer_kb.sync.worker",
+        description="Fold milvus_sync_outbox into the hybrid index.",
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--once", action="store_true", help="process one batch")
+    mode.add_argument("--drain", action="store_true", help="process until the scoped queue is idle")
+    parser.add_argument("--max-chunks", type=int, default=100)
+    parser.add_argument("--doc-id", action="append", default=None)
+    parser.add_argument("--collection-name", default=None)
+    parser.add_argument("--database-url", default=None)
+    parser.add_argument("--json", action="store_true")
+    return parser
+
+
+if __name__ == "__main__":
+    sys.exit(main())

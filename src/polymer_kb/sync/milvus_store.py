@@ -171,16 +171,19 @@ class MilvusIndexStore:
                 rows[start : start + 128],
                 timeout=self._timeout,
             )
-        client.flush(self.collection_name, timeout=self._timeout)
 
     def delete_chunks(self, chunk_ids: Sequence[str]) -> None:
         ids = _id_list(chunk_ids)
         if not ids:
             return
         self.ensure_ready()
-        client = self.client
-        client.delete(self.collection_name, ids=ids, timeout=self._timeout)
-        client.flush(self.collection_name, timeout=self._timeout)
+        self.client.delete(self.collection_name, ids=ids, timeout=self._timeout)
+
+    def flush(self) -> None:
+        """Seal segments on demand. Reads use Strong consistency without this."""
+
+        self.ensure_ready()
+        self.client.flush(self.collection_name, timeout=self._timeout)
 
     def get_chunks(self, chunk_ids: Sequence[str]) -> list[ChunkDocument]:
         ids = _id_list(chunk_ids)
