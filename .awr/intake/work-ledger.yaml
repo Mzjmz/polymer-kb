@@ -160,7 +160,7 @@ work_items:
   - stage-2
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S1-05
   title: Stage 2.1：MinerU v4 契约解析客户端、离线缓存冻结、二维 table_grid_json 与安全续表/脚注绑定
@@ -171,7 +171,9 @@ work_items:
   acceptance:
   - test_stable_block_id.py 与 test_table_merge_and_footnote.py 全部正向与负例（含首行数据行判定 has_valid_header=False 整表 safe_deferral、一页双表防串扰、公式乘号 * 排除）100% 通过。
   - 语料冻结标志存在时调用云端 MinerU API 直接报错阻断。
-  next_action: 待 Stage 1 验收通过并获用户确认启动 Stage 2 后，细化上下文并下发 Grok 执行。
+  next_action: Grok 4.7 xhigh implements S2-01 ingestion modules and offline tests; Brain audits all PRD §4.1/§6.1 edge cases and verifies pytest + ruff.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s2-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S2-02
   goal: intake-goal
