@@ -238,7 +238,7 @@ work_items:
   - stage-3
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S2-04
   title: Stage 3.1：Milvus 2.5+ Collection（Dense + BM25 + exact_tokens + footnote_text）、MilvusFilterBuilder 与 pg_local_fallback
@@ -247,7 +247,9 @@ work_items:
     全条件 property_card 渲染模板、白名单转义 MilvusFilterBuilder 与低配 pg_local_fallback 后端。
   acceptance:
   - Milvus Collection 建表、过滤转义、property_card 全条件模板与 exact_tokens 同源测试 100% 通过。
-  next_action: 待 Stage 2 完成并启动 Stage 3 后下发 Grok 执行。
+  next_action: Grok 4.7 xhigh implements Stage 3.1 vector index modules + tests; Brain independently audits and tests against live Milvus 2.5.4 + PG16.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s3-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S3-02
   goal: intake-goal
