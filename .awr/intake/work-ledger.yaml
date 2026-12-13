@@ -200,7 +200,7 @@ work_items:
   - stage-2
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S2-02
   title: Stage 2.3：冲突闭环引擎（跳过双空区间、专家双防线、改版解耦、单残留全量重检与二次全表扫描）与 CLI 复核队列
@@ -209,7 +209,9 @@ work_items:
     确保前置跳过双空区间、自动抽取不冲击专家行、批准第二条冲突专家行默认 EXPERT_CONFLICT_BLOCKED、改版与单残留恢复后二次同键全表扫描。
   acceptance:
   - test_standards_conflicts_and_revisions.py 全部冲突、专家双防线、二次闭环扫描与改版用例 100% 通过。
-  next_action: 承接 S2-02 后下发 Grok 实现冲突状态机与复核 CLI。
+  next_action: "Grok 4.7 xhigh implements conflicts.py, review_cli.py, and live PG tests; Brain audits all state transitions and runs independent PG16 verification."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s2-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S2-04
   goal: intake-goal
