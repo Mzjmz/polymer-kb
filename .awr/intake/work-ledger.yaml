@@ -219,7 +219,7 @@ work_items:
   - stage-2
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S2-03
   title: Stage 2.4：Stage 2 首批 PDF/Fixture 端到端入库与 PG 行级/跨属性硬门控验收
@@ -227,7 +227,9 @@ work_items:
     使用首批 5 份公开/合成 TDS 与论文 Fixture 跑通 L1 -> L2 -> L3 -> L4 入库、复核队列裁决与 PG 行级/跨属性硬门控端到端闭环。
   acceptance:
   - 首批 5 份文档端到端入库、复核与 PG 硬门控查询验收通过，Stage 2 全部 pytest 100% 通过。
-  next_action: 承接 S2-03 完成端到端验证并汇报用户确认进入 Stage 3。
+  next_action: "Grok 4.7 xhigh builds ingestion/pipeline.py + CLI + 5-fixture E2E live-PG test; Brain audits, runs live 2-PDF ingestion + PG gate verification, and closes Stage 2."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s2-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== Stage 3：Milvus 混合索引与单事务分轨 Outbox 同步 ====================
 - id: S3-01
