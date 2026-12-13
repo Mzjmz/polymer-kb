@@ -257,7 +257,7 @@ work_items:
   - stage-3
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S3-01
   title: Stage 3.2：单事务 ready_for_index 入队、分轨串行 MilvusSyncWorker 与 reconcile 对账
@@ -266,7 +266,9 @@ work_items:
     （分支 0 未就绪保持 pending、分支 1 parsed_chunk 含表块 footnote_text、分支 2 property_card 实时重建与空删）及 reconcile --check/--repair。
   acceptance:
   - test_outbox_mode_b_and_tokens.py 全部 Outbox 分轨、串行折叠与 reconcile 0 差异验证通过。
-  next_action: 承接 S3-01 下发 Grok 实现 Outbox 同步与对账器。
+  next_action: "Grok 4.7 xhigh implements worker.py, reconcile.py, and test_outbox_mode_b_and_tokens.py; Brain independently audits and runs live sync + reconcile=0 on both tests and the 2 real papers."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s3-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S3-03
   goal: intake-goal
