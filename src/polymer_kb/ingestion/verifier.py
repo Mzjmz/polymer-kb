@@ -1,0 +1,1186 @@
+"""Deterministic checks 1A, 1B, 2, and 3 (PRD §4.2 / §6.1).
+
+Check 4 (cross-row conflict closure) is intentionally not implemented here.
+Auto-approved drafts satisfy ``chk_mp_state_trust_matrix`` and
+``chk_mp_searchable_value_valid``. Anything else stays ``pending_review``
+with ``trust_level='model_extracted'`` and ``conflict_group_id`` null.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.intervals import InvalidIntervalError, parse_value_expression
+from polymer_kb.domain.properties import (
+    PROPERTY_VOCABULARY,
+    UnknownPropertyError,
+    UnsupportedUnitError,
+    normalize_property_value,
+)
+from polymer_kb.domain.standards import normalize_test_standard
+from polymer_kb.ingestion.block_builder import ParsedBlockDraft
+from polymer_kb.ingestion.extractor import (
+    BlockExtractionResult,
+    ExtractedPropertyCandidate,
+)
+from polymer_kb.ingestion.grade_resolver import (
+    DocumentGradeContext,
+    GradeResolution,
+    GradeStore,
+    clean_grade_surface,
+    resolve_or_create_grade_id,
+)
+
+ValueRole = Literal["typical", "nominal", "min", "max", "unspecified"]
+ReviewStatus = Literal["auto_approved", "pending_review"]
+ValueRelation = Literal[
+    "exact",
+    "range_closed",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "approx",
+    "enum",
+    "plus_minus_unsupported",
+    "bounded_open_unsupported",
+]
+ConditionState = Literal["dry", "conditioned", "unspecified"]
+
+_SAFE_REASONS = frozenset(
+    {
+        "headerless_table_unmerged",
+        "table_caption_condition_deferred",
+    }
+)
+_ROLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("min", re.compile(r"(?i)(?<![A-Za-z])(?:min(?:imum)?|最小值)(?![A-Za-z])")),
+    ("max", re.compile(r"(?i)(?<![A-Za-z])(?:max(?:imum)?|最大值)(?![A-Za-z])")),
+    ("typical", re.compile(r"(?i)(?<![A-Za-z])(?:typical|typ\.?|典型值)(?![A-Za-z])")),
+    ("nominal", re.compile(r"(?i)(?<![A-Za-z])(?:nominal|nom\.?|标称值)(?![A-Za-z])")),
+)
+_DECLARED_ROLES = {
+    "typical": "typical",
+    "typ": "typical",
+    "typ.": "typical",
+    "nominal": "nominal",
+    "nom": "nominal",
+    "nom.": "nominal",
+    "min": "min",
+    "minimum": "min",
+    "max": "max",
+    "maximum": "max",
+}
+_DRY_RE = re.compile(
+    r"(?i)(?<![A-Za-z])(?:dry(?:[\s\-]*as[\s\-]*molded)?|dam|干态|干燥)(?![A-Za-z])"
+)
+_COND_RE = re.compile(
+    r"(?i)(?<![A-Za-z])(?:conditioned|cond\.?|湿态|调湿)(?![A-Za-z])"
+)
+_DRY_STATES = frozenset({"dry", "dam", "干态", "干燥"})
+_COND_STATES = frozenset({"conditioned", "cond", "cond.", "wet", "湿态", "调湿"})
+_PLUS_MINUS_RE = re.compile(r"±|\+/-|\+/\s*-")
+_BRACKET_INTERVAL_RE = re.compile(r"[\[\(]\s*[^,\[\]]+,\s*[^,\[\]]+[\]\)]")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])([+\-−])?(\d+(?:\.\d+)?)(?!\d)")
+_MEASUREMENT_RE = re.compile(
+    r"(?i)(?:mpa|gpa|psi|kj\s*/\s*m|j\s*/\s*m|°\s*c|℃|deg\s*c|"
+    r"(?<![A-Za-z])mm(?![A-Za-z])|(?<![A-Za-z])hz(?![A-Za-z]))"
+)
+_GRADE_CODE_RE = re.compile(r"(?<![A-Za-z0-9])\d+[A-Za-z][A-Za-z0-9]*")
+_TEMP_RE = re.compile(r"(?i)(?:°\s*c|℃|deg\s*c|(?<![A-Za-z])c(?![A-Za-z]))")
+_HUMIDITY_RE = re.compile(r"(?i)(?:%|％|(?<![A-Za-z])rh(?![A-Za-z])|湿度)")
+_LOAD_RE = re.compile(r"(?i)(?:mpa|n/mm(?:2|²)?)")
+_THICK_RE = re.compile(r"(?i)(?<![A-Za-z])mm(?![A-Za-z])|毫米")
+_MANDATORY = {
+    "hdt": "condition_load_mpa",
+    "ul94_rating": "condition_thickness_mm",
+    "dielectric_constant": "condition_frequency_hz",
+}
+
+
+class VerifierReport(BaseModel):
+    """Serializable detail stored in ``verifier_report_json``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    passed: bool
+    is_safe_deferral: bool
+    reason_codes: list[str] = Field(default_factory=list)
+    value_role: ValueRole = "typical"
+    grade_id: str | None = None
+    checks: dict[str, Any] = Field(default_factory=dict)
+
+
+class VerifiedPropertyDraft(BaseModel):
+    """One property row after checks 1A/1B/2/3, shaped for ``material_properties``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    doc_id: str | None = None
+    block_id: str | None = None
+    grade_id: str | None = None
+    canonical_grade: str | None = None
+    property_category: str | None = None
+    property_name_std: str | None = None
+    property_name_raw: str | None = None
+    value_role: ValueRole = "typical"
+    raw_value_str: str | None = None
+    raw_unit: str | None = None
+    value_relation: ValueRelation = "exact"
+    si_lower: float | None = None
+    si_lower_inclusive: bool = True
+    si_upper: float | None = None
+    si_upper_inclusive: bool = True
+    is_approximate: bool = False
+    si_unit: str | None = None
+    enum_value_std: str | None = None
+    test_standard_raw: str | None = None
+    test_standard_family: str | None = None
+    specimen_code: str | None = None
+    condition_state: ConditionState = "unspecified"
+    condition_temp_c: float | None = None
+    condition_humidity_pct: float | None = None
+    condition_frequency_hz: float | None = None
+    condition_thickness_mm: float | None = None
+    condition_load_mpa: float | None = None
+    condition_extra_json: dict[str, Any] = Field(default_factory=dict)
+    source_row_idx: int | None = None
+    source_col_idx: int | None = None
+    bound_col_header: str | None = None
+    bound_footnote_markers: list[str] = Field(default_factory=list)
+    condition_provenance_json: dict[str, str] = Field(default_factory=dict)
+    evidence_quote: str | None = None
+    evidence_page: int | None = None
+    trust_level: Literal["model_extracted"] = "model_extracted"
+    review_status: ReviewStatus = "pending_review"
+    conflict_group_id: str | None = None
+    is_safe_deferral: bool = False
+    reason_codes: list[str] = Field(default_factory=list)
+    verifier_report_json: dict[str, Any] = Field(default_factory=dict)
+    llm_self_note: str | None = None
+    extraction_meta_json: dict[str, Any] = Field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Norm:
+    ok: bool
+    value_relation: ValueRelation
+    si_lower: float | None
+    si_upper: float | None
+    si_lower_inclusive: bool
+    si_upper_inclusive: bool
+    is_approximate: bool
+    si_unit: str | None
+    enum_value_std: str | None
+    property_category: str | None
+    test_standard_family: str | None
+    specimen_code: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _GradeChoice:
+    grade_id: str | None
+    canonical_grade: str | None
+    reasons: tuple[str, ...]
+
+
+def verify_extracted_candidate(
+    candidate: ExtractedPropertyCandidate,
+    block: ParsedBlockDraft,
+    doc_context: DocumentGradeContext,
+    grade_store: GradeStore,
+    *,
+    allow_auto_approve_min_max: bool = False,
+) -> VerifiedPropertyDraft:
+    """Run checks 1A, 1B, 2, and 3 on one candidate.
+
+    A headerless table is a safe deferral and is not auto-approved. ``min`` and
+    ``max`` stay in ``pending_review`` unless ``allow_auto_approve_min_max``.
+    """
+
+    if _is_headerless_table(block):
+        return _headerless_from_candidate(candidate, block)
+    return _verify_loaded(
+        candidate,
+        block,
+        doc_context,
+        grade_store,
+        allow_auto_approve_min_max=allow_auto_approve_min_max,
+    )
+
+
+def verify_block_extraction(
+    extraction: BlockExtractionResult,
+    block: ParsedBlockDraft,
+    doc_context: DocumentGradeContext,
+    grade_store: GradeStore,
+    *,
+    allow_auto_approve_min_max: bool = False,
+) -> list[VerifiedPropertyDraft]:
+    """Verify every candidate. An empty headerless extraction yields one deferral."""
+
+    headerless = _is_headerless_table(block) or extraction.safe_deferral
+    if headerless and not extraction.candidates:
+        return [_headerless_placeholder(block, extraction)]
+    drafts: list[VerifiedPropertyDraft] = []
+    for candidate in extraction.candidates:
+        draft = verify_extracted_candidate(
+            candidate,
+            block,
+            doc_context,
+            grade_store,
+            allow_auto_approve_min_max=allow_auto_approve_min_max,
+        )
+        if extraction.extraction_meta_json:
+            draft = draft.model_copy(
+                update={"extraction_meta_json": dict(extraction.extraction_meta_json)}
+            )
+        drafts.append(draft)
+    return drafts
+
+
+def _verify_loaded(
+    candidate: ExtractedPropertyCandidate,
+    block: ParsedBlockDraft,
+    doc_context: DocumentGradeContext,
+    grade_store: GradeStore,
+    *,
+    allow_auto_approve_min_max: bool,
+) -> VerifiedPropertyDraft:
+    grid = block.table_grid_json or {}
+    cell, coordinate_reasons = _locate_cell(candidate, block, grid)
+    value_reasons: list[str] = []
+    if cell is not None and not _value_in_cell(candidate.raw_value_str, str(cell.get("text") or "")):
+        value_reasons.append("cell_value_mismatch")
+
+    col_headers = _texts(cell.get("col_headers") if cell else None)
+    row_headers = _texts(cell.get("row_headers") if cell else None)
+    cell_text = str(cell.get("text") or "") if cell else ""
+    if cell is None:
+        role: ValueRole = "typical"
+        role_reasons: list[str] = []
+        state: ConditionState = "unspecified"
+        state_reasons: list[str] = []
+        grade = _GradeChoice(None, None, ())
+    else:
+        role, role_reasons = _resolve_role(
+            col_headers,
+            row_headers,
+            cell_text,
+            candidate.value_role,
+            allow_auto_approve_min_max=allow_auto_approve_min_max,
+        )
+        state, state_reasons = _resolve_state(candidate.condition_state, col_headers)
+        grade = _resolve_grade(
+            candidate,
+            col_headers,
+            row_headers,
+            doc_context,
+            grade_store,
+            table=str(block.block_type).lower() == "table",
+        )
+
+    provenance, condition_reasons = _check_conditions(
+        candidate,
+        state,
+        cell,
+        grid,
+        block,
+    )
+    norm, norm_reasons = _normalize(candidate)
+    mandatory_reasons = _mandatory(candidate)
+    check_1a = _dedupe(
+        [*coordinate_reasons, *value_reasons, *role_reasons, *state_reasons, *grade.reasons]
+    )
+    check_1b = _dedupe(condition_reasons)
+    check_2 = _dedupe(norm_reasons)
+    check_3 = _dedupe(mandatory_reasons)
+    reasons = _dedupe([*check_1a, *check_1b, *check_2, *check_3])
+    admits = _admits(reasons, grade.grade_id, role, norm)
+    if not admits and not reasons:
+        reasons = [_fallback_reason(grade.grade_id, role, norm)]
+    is_safe = bool(reasons) and set(reasons) <= _SAFE_REASONS
+    status: ReviewStatus = "auto_approved" if admits else "pending_review"
+    report = VerifierReport(
+        passed=status == "auto_approved",
+        is_safe_deferral=is_safe,
+        reason_codes=reasons,
+        value_role=role,
+        grade_id=grade.grade_id,
+        checks={
+            "1A": {"ok": not check_1a, "reasons": check_1a},
+            "1B": {
+                "ok": not check_1b,
+                "reasons": check_1b,
+                "provenance": provenance,
+            },
+            "2": {"ok": not check_2, "reasons": check_2},
+            "3": {"ok": not check_3, "reasons": check_3},
+            "allow_auto_approve_min_max": allow_auto_approve_min_max,
+        },
+    )
+    quote = cell_text if cell is not None and str(block.block_type).lower() == "table" else None
+    if not quote:
+        quote = candidate.evidence_quote
+    markers = (
+        _exclusive_markers(grid, candidate.source_row_idx, candidate.source_col_idx)
+        if cell is not None and str(block.block_type).lower() == "table"
+        else []
+    )
+    header = " | ".join(col_headers) if col_headers else None
+    return _draft_from_parts(
+        candidate,
+        block,
+        grade_id=grade.grade_id,
+        canonical_grade=grade.canonical_grade,
+        role=role,
+        state=state,
+        norm=norm,
+        status=status,
+        is_safe=is_safe,
+        reasons=reasons,
+        provenance=provenance,
+        evidence_quote=quote,
+        bound_col_header=header,
+        markers=markers,
+        report=report,
+    )
+
+
+def _is_headerless_table(block: ParsedBlockDraft) -> bool:
+    if str(block.block_type).lower() != "table":
+        return False
+    if block.safe_deferral:
+        return True
+    grid = block.table_grid_json or {}
+    return not bool(grid.get("has_valid_header"))
+
+
+def _headerless_from_candidate(
+    candidate: ExtractedPropertyCandidate,
+    block: ParsedBlockDraft,
+) -> VerifiedPropertyDraft:
+    report = _headerless_report()
+    return VerifiedPropertyDraft(
+        doc_id=block.doc_id,
+        block_id=block.block_id,
+        property_name_std=candidate.property_name_std or None,
+        property_name_raw=candidate.property_name_raw,
+        value_role="typical",
+        raw_value_str=candidate.raw_value_str or None,
+        raw_unit=candidate.raw_unit,
+        value_relation="exact",
+        condition_state="unspecified",
+        source_row_idx=candidate.source_row_idx,
+        source_col_idx=candidate.source_col_idx,
+        evidence_page=_page(candidate, block),
+        trust_level="model_extracted",
+        review_status="pending_review",
+        conflict_group_id=None,
+        is_safe_deferral=True,
+        reason_codes=["headerless_table_unmerged"],
+        verifier_report_json=report.model_dump(),
+        llm_self_note=candidate.llm_self_note,
+    )
+
+
+def _headerless_placeholder(
+    block: ParsedBlockDraft,
+    extraction: BlockExtractionResult,
+) -> VerifiedPropertyDraft:
+    report = _headerless_report()
+    return VerifiedPropertyDraft(
+        doc_id=block.doc_id,
+        block_id=block.block_id or extraction.block_id,
+        value_role="typical",
+        value_relation="exact",
+        evidence_page=block.page_no if block.page_no >= 1 else None,
+        trust_level="model_extracted",
+        review_status="pending_review",
+        conflict_group_id=None,
+        is_safe_deferral=True,
+        reason_codes=["headerless_table_unmerged"],
+        verifier_report_json=report.model_dump(),
+        extraction_meta_json=dict(extraction.extraction_meta_json),
+    )
+
+
+def _headerless_report() -> VerifierReport:
+    return VerifierReport(
+        passed=False,
+        is_safe_deferral=True,
+        reason_codes=["headerless_table_unmerged"],
+        value_role="typical",
+        checks={"1A": {"ok": False, "reasons": ["headerless_table_unmerged"]}},
+    )
+
+
+def _locate_cell(
+    candidate: ExtractedPropertyCandidate,
+    block: ParsedBlockDraft,
+    grid: dict[str, Any],
+) -> tuple[dict[str, Any] | None, list[str]]:
+    if str(block.block_type).lower() != "table":
+        return {
+            "text": block.content_text or "",
+            "row_headers": [],
+            "col_headers": [],
+            "footnote_markers": [],
+        }, []
+    row = candidate.source_row_idx
+    col = candidate.source_col_idx
+    if row is None or col is None:
+        return None, ["missing_cell_coordinate"]
+    cells = grid.get("cells") or []
+    header_count = int(grid.get("header_row_count") or 0)
+    if (
+        row < header_count
+        or row >= len(cells)
+        or col < 0
+        or col >= len(cells[row])
+    ):
+        return None, ["invalid_cell_coordinate"]
+    cell = cells[row][col]
+    if not isinstance(cell, dict):
+        return None, ["invalid_cell_coordinate"]
+    return cell, []
+
+
+def _value_in_cell(raw: str, cell_text: str) -> bool:
+    raw_n = _match_text(raw)
+    cell_n = _match_text(cell_text)
+    if not raw_n or not cell_n or not _bounded_contains(raw_n, cell_n):
+        return False
+    if _PLUS_MINUS_RE.search(cell_n) and not _PLUS_MINUS_RE.search(raw_n):
+        return False
+    dropped_interval = _BRACKET_INTERVAL_RE.search(cell_n) and not _BRACKET_INTERVAL_RE.search(
+        raw_n
+    )
+    return not dropped_interval
+
+
+def _match_text(text: str) -> str:
+    cleaned = text.replace("−", "-").replace("–", "-").replace("—", "-").replace("～", "~")
+    return " ".join(cleaned.split())
+
+
+def _bounded_contains(needle: str, haystack: str) -> bool:
+    pattern = re.escape(needle)
+    if needle[0].isdigit():
+        pattern = rf"(?<!\d){pattern}"
+    if needle[-1].isdigit():
+        pattern = rf"{pattern}(?!\d)(?!\.\d)"
+    return re.search(pattern, haystack) is not None
+
+
+def _resolve_role(
+    col_headers: list[str],
+    row_headers: list[str],
+    cell_text: str,
+    declared_raw: str | None,
+    *,
+    allow_auto_approve_min_max: bool,
+) -> tuple[ValueRole, list[str]]:
+    found = _roles_in(*col_headers, *row_headers, cell_text)
+    declared = _DECLARED_ROLES.get((declared_raw or "").strip().casefold())
+    if len(found) > 1:
+        return "unspecified", ["value_role_header_contradiction"]
+    if len(found) == 1:
+        role = found[0]
+        if declared is not None and declared != role:
+            return "unspecified", ["value_role_header_contradiction"]
+        if role in {"min", "max"} and not allow_auto_approve_min_max:
+            return role, ["min_max_requires_review"]  # type: ignore[return-value]
+        return role, []  # type: ignore[return-value]
+    return "typical", []
+
+
+def _roles_in(*texts: str) -> list[str]:
+    found: list[str] = []
+    for text in texts:
+        if not text:
+            continue
+        for role, pattern in _ROLE_PATTERNS:
+            if role not in found and pattern.search(text):
+                found.append(role)
+    return found
+
+
+def _resolve_state(
+    raw_state: str | None,
+    col_headers: list[str],
+) -> tuple[ConditionState, list[str]]:
+    header_states = _header_states(col_headers)
+    declared = _canonicalize_state(raw_state)
+    reasons: list[str] = []
+    if declared is None:
+        reasons.append("invalid_condition_state")
+        declared = "unspecified"
+    state: ConditionState = declared
+    if len(header_states) > 1:
+        reasons.append("condition_state_header_mismatch")
+    elif len(header_states) == 1:
+        header_state = header_states[0]
+        if state == "unspecified":
+            state = header_state
+        elif state != header_state:
+            reasons.append("condition_state_header_mismatch")
+    return state, reasons
+
+
+def _header_states(col_headers: list[str]) -> list[ConditionState]:
+    found: list[ConditionState] = []
+    for text in col_headers:
+        if _DRY_RE.search(text) and "dry" not in found:
+            found.append("dry")
+        if _COND_RE.search(text) and "conditioned" not in found:
+            found.append("conditioned")
+    return found
+
+
+def _canonicalize_state(value: str | None) -> ConditionState | None:
+    if value is None:
+        return "unspecified"
+    text = str(value).strip().casefold()
+    if text in {"", "unspecified", "none", "null"}:
+        return "unspecified"
+    if text in _DRY_STATES or text.startswith("dry"):
+        return "dry"
+    if text in _COND_STATES:
+        return "conditioned"
+    return None
+
+
+def _resolve_grade(
+    candidate: ExtractedPropertyCandidate,
+    col_headers: list[str],
+    row_headers: list[str],
+    doc_context: DocumentGradeContext,
+    grade_store: GradeStore,
+    *,
+    table: bool,
+) -> _GradeChoice:
+    if not table:
+        return _resolve_text_grade(candidate, doc_context, grade_store)
+    column, column_conflict = _resolve_headers(
+        _grade_authority_headers(col_headers),
+        doc_context,
+        grade_store,
+    )
+    if column_conflict:
+        return _GradeChoice(None, None, ("grade_header_contradiction",))
+    if _is_specific_grade(column):
+        return _agree_with_header(candidate, column, doc_context, grade_store)
+    row, row_conflict = _resolve_headers(
+        _grade_authority_headers(row_headers),
+        doc_context,
+        grade_store,
+    )
+    if row_conflict:
+        return _GradeChoice(None, None, ("grade_header_contradiction",))
+    if _is_specific_grade(row):
+        return _agree_with_header(candidate, row, doc_context, grade_store)
+    if doc_context.is_single_grade_table:
+        if column.resolved and column.grade_id is not None:
+            return _agree_with_header(candidate, column, doc_context, grade_store)
+        bound = resolve_or_create_grade_id(None, doc_context, grade_store)
+        if bound.resolved and bound.grade_id is not None:
+            return _agree_with_header(candidate, bound, doc_context, grade_store)
+    return _GradeChoice(None, None, ("unresolved_grade",))
+
+
+def _resolve_text_grade(
+    candidate: ExtractedPropertyCandidate,
+    doc_context: DocumentGradeContext,
+    grade_store: GradeStore,
+) -> _GradeChoice:
+    if candidate.grade_raw:
+        resolved = resolve_or_create_grade_id(candidate.grade_raw, doc_context, grade_store)
+    elif doc_context.is_single_grade_table:
+        resolved = resolve_or_create_grade_id(None, doc_context, grade_store)
+    else:
+        return _GradeChoice(None, None, ("unresolved_grade",))
+    if not resolved.resolved or resolved.grade_id is None:
+        return _GradeChoice(None, None, ("unresolved_grade",))
+    return _GradeChoice(resolved.grade_id, resolved.canonical_grade, ())
+
+
+def _agree_with_header(
+    candidate: ExtractedPropertyCandidate,
+    header: GradeResolution,
+    doc_context: DocumentGradeContext,
+    grade_store: GradeStore,
+) -> _GradeChoice:
+    reasons: list[str] = []
+    if candidate.grade_raw:
+        other = resolve_or_create_grade_id(candidate.grade_raw, doc_context, grade_store)
+        disagrees = (other.resolved and other.grade_id != header.grade_id) or (
+            not other.resolved and _looks_like_grade(candidate.grade_raw)
+        )
+        if disagrees:
+            reasons.append("grade_header_mismatch")
+    return _GradeChoice(header.grade_id, header.canonical_grade, tuple(reasons))
+
+
+def _is_specific_grade(item: GradeResolution) -> bool:
+    return bool(item.resolved and item.grade_id and item.match_kind != "generic_column")
+
+
+def _grade_authority_headers(headers: list[str]) -> list[str]:
+    """Drop measured-property headings so they cannot impersonate a grade.
+
+    ``Tensile Strength (MPa)`` and ``UL-94 (3.2 mm)`` name a property. A grade
+    code such as ``70G30HSL`` stays even when a unit is written beside it.
+    """
+
+    return [header for header in headers if not _is_measurement_header(header)]
+
+
+def _is_measurement_header(header: str) -> bool:
+    if _GRADE_CODE_RE.search(header):
+        return False
+    return _MEASUREMENT_RE.search(header) is not None
+
+
+def _resolve_headers(
+    col_headers: list[str],
+    doc_context: DocumentGradeContext,
+    grade_store: GradeStore,
+) -> tuple[GradeResolution, bool]:
+    cleaned = [header for header in col_headers if clean_grade_surface(header)]
+    if not cleaned:
+        return resolve_or_create_grade_id(None, doc_context, grade_store), False
+    resolutions = [
+        resolve_or_create_grade_id(header, doc_context, grade_store) for header in cleaned
+    ]
+    specific = [
+        item
+        for item in resolutions
+        if item.resolved and item.match_kind != "generic_column"
+    ]
+    if specific:
+        ids = {item.grade_id for item in specific}
+        if len(ids) > 1:
+            return specific[-1], True
+        return specific[-1], False
+    generic = [item for item in resolutions if item.resolved]
+    if generic:
+        return generic[-1], False
+    return resolutions[-1], False
+
+
+def _looks_like_grade(raw: str) -> bool:
+    for token in extract_exact_tokens(clean_grade_surface(raw)):
+        if any(char.isdigit() for char in token) and any(char.isalpha() for char in token):
+            return True
+    return False
+
+
+def _check_conditions(
+    candidate: ExtractedPropertyCandidate,
+    state: ConditionState,
+    cell: dict[str, Any] | None,
+    grid: dict[str, Any],
+    block: ParsedBlockDraft,
+) -> tuple[dict[str, str], list[str]]:
+    if cell is None:
+        return {}, []
+    table = str(block.block_type).lower() == "table"
+    exclusive = (
+        _exclusive_markers(grid, candidate.source_row_idx, candidate.source_col_idx)
+        if table
+        else []
+    )
+    sources = _whitelist_sources(cell, grid, exclusive, table)
+    others = _other_footnotes(grid, exclusive) if table else []
+    caption = block.caption or ""
+    provenance: dict[str, str] = {}
+    reasons: list[str] = []
+    for name, kind, value in _condition_fields(candidate, state):
+        label = _find_source(kind, value, sources)
+        if label is not None:
+            provenance[name] = label
+            continue
+        if _find_source(kind, value, others) is not None:
+            reasons.append("unrelated_footnote_leak")
+            continue
+        if caption and _evidence_matches(kind, value, caption):
+            reasons.append("table_caption_condition_deferred")
+            continue
+        reasons.append("ungrounded_condition")
+    return provenance, reasons
+
+
+def _condition_fields(
+    candidate: ExtractedPropertyCandidate,
+    state: ConditionState,
+) -> list[tuple[str, str, Any]]:
+    fields: list[tuple[str, str, Any]] = []
+    if candidate.condition_temp_c is not None:
+        fields.append(("condition_temp_c", "temp", candidate.condition_temp_c))
+    if candidate.condition_humidity_pct is not None:
+        fields.append(("condition_humidity_pct", "humidity", candidate.condition_humidity_pct))
+    if candidate.condition_load_mpa is not None:
+        fields.append(("condition_load_mpa", "load", candidate.condition_load_mpa))
+    if candidate.condition_thickness_mm is not None:
+        fields.append(("condition_thickness_mm", "thickness", candidate.condition_thickness_mm))
+    if candidate.condition_frequency_hz is not None:
+        fields.append(("condition_frequency_hz", "frequency", candidate.condition_frequency_hz))
+    if state != "unspecified":
+        fields.append(("condition_state", "state", state))
+    if candidate.test_standard_raw:
+        fields.append(("test_standard_raw", "standard", candidate.test_standard_raw))
+    return fields
+
+
+def _whitelist_sources(
+    cell: dict[str, Any],
+    grid: dict[str, Any],
+    exclusive: list[str],
+    table: bool,
+) -> list[tuple[str, str]]:
+    sources: list[tuple[str, str]] = []
+    text = str(cell.get("text") or "")
+    if text:
+        sources.append(("cell", text))
+    row_headers = _texts(cell.get("row_headers"))
+    if row_headers:
+        sources.append(("row_header", "\n".join(row_headers)))
+    col_headers = _texts(cell.get("col_headers"))
+    if col_headers:
+        sources.append(("col_header", "\n".join(col_headers)))
+    if table:
+        sources.extend(_footnote_sources(grid, exclusive))
+    elif text:
+        sources.append(("body", text))
+    return sources
+
+
+def _exclusive_markers(
+    grid: dict[str, Any],
+    row: int | None,
+    col: int | None,
+) -> list[str]:
+    cells = grid.get("cells") or []
+    if row is None or col is None or row < 0 or row >= len(cells):
+        return []
+    row_cells = cells[row]
+    if col < 0 or col >= len(row_cells):
+        return []
+    found: list[str] = []
+    found.extend(_texts(row_cells[col].get("footnote_markers")))
+    header_count = int(grid.get("header_row_count") or 0)
+    for header_row in range(min(header_count, len(cells))):
+        header_cells = cells[header_row]
+        if col < len(header_cells):
+            found.extend(_texts(header_cells[col].get("footnote_markers")))
+    row_headers = set(_texts(row_cells[col].get("row_headers")))
+    for index, sibling in enumerate(row_cells):
+        if index == col or not isinstance(sibling, dict):
+            continue
+        if str(sibling.get("text") or "") in row_headers:
+            found.extend(_texts(sibling.get("footnote_markers")))
+    return _dedupe(found)
+
+
+def _footnote_sources(
+    grid: dict[str, Any],
+    markers: list[str],
+) -> list[tuple[str, str]]:
+    sources: list[tuple[str, str]] = []
+    for marker in markers:
+        text = _lookup_footnote(grid.get("footnote_map") or {}, marker)
+        if text:
+            sources.append((f"footnote:{marker}", text))
+    return sources
+
+
+def _other_footnotes(
+    grid: dict[str, Any],
+    exclusive: list[str],
+) -> list[tuple[str, str]]:
+    exclusive_keys = {_norm_marker(marker) for marker in exclusive}
+    sources: list[tuple[str, str]] = []
+    for key, value in (grid.get("footnote_map") or {}).items():
+        if _norm_marker(str(key)) in exclusive_keys:
+            continue
+        text = str(value or "").strip()
+        if text:
+            sources.append((f"footnote:{key}", text))
+    return sources
+
+
+def _lookup_footnote(footnote_map: dict[str, Any], marker: str) -> str:
+    if marker in footnote_map and str(footnote_map[marker] or "").strip():
+        return str(footnote_map[marker])
+    wanted = _norm_marker(marker)
+    for key, value in footnote_map.items():
+        if _norm_marker(str(key)) == wanted and str(value or "").strip():
+            return str(value)
+    return ""
+
+
+def _norm_marker(marker: str) -> str:
+    text = str(marker).strip().strip("[]()（）")
+    return text.rstrip(".)）] ")
+
+
+def _find_source(kind: str, value: Any, sources: list[tuple[str, str]]) -> str | None:
+    for label, text in sources:
+        if _evidence_matches(kind, value, text):
+            return label
+    return None
+
+
+def _evidence_matches(kind: str, value: Any, text: str) -> bool:
+    if not text:
+        return False
+    if kind == "state":
+        if value == "dry":
+            return _DRY_RE.search(text) is not None
+        if value == "conditioned":
+            return _COND_RE.search(text) is not None
+        return False
+    if kind == "standard":
+        compact_value = re.sub(r"\s+", "", str(value)).casefold()
+        compact_text = re.sub(r"\s+", "", text).casefold()
+        return len(compact_value) >= 3 and compact_value in compact_text
+    return _number_in_context(float(value), text, kind)
+
+
+def _number_in_context(target: float, text: str, kind: str) -> bool:
+    for match in _NUMBER_RE.finditer(text):
+        number = _signed_number(match)
+        window = text[max(0, match.start() - 12) : match.end() + 20]
+        if kind == "frequency":
+            scale = _frequency_scale(window)
+            if scale is not None and _close(number * scale, target):
+                return True
+            continue
+        if not _close(number, target):
+            continue
+        if kind == "temp" and _TEMP_RE.search(window):
+            return True
+        if kind == "humidity" and _HUMIDITY_RE.search(window):
+            return True
+        if kind == "load" and _LOAD_RE.search(window):
+            return True
+        if kind == "thickness" and _THICK_RE.search(window):
+            return True
+    return False
+
+
+def _signed_number(match: re.Match[str]) -> float:
+    sign = match.group(1) or ""
+    if sign == "−":
+        sign = "-"
+    return float(f"{sign}{match.group(2)}")
+
+
+def _frequency_scale(window: str) -> float | None:
+    if re.search(r"(?i)ghz", window):
+        return 1e9
+    if re.search(r"(?i)mhz", window):
+        return 1e6
+    if re.search(r"(?i)khz", window):
+        return 1e3
+    if re.search(r"(?i)(?<![A-Za-z])hz(?![A-Za-z])", window):
+        return 1.0
+    return None
+
+
+def _close(left: float, right: float) -> bool:
+    scale = max(abs(left), abs(right), 1.0)
+    return abs(left - right) <= 1e-6 * scale + 1e-9
+
+
+def _normalize(candidate: ExtractedPropertyCandidate) -> tuple[_Norm, list[str]]:
+    standard = normalize_test_standard(candidate.test_standard_raw)
+    family = standard.family
+    specimen = standard.specimen_code
+    if not candidate.property_name_std:
+        return _empty_norm(family, specimen), ["missing_property_name"]
+    category = _category(candidate.property_name_std)
+    if not candidate.raw_value_str:
+        return _empty_norm(family, specimen, category), ["empty_value"]
+    try:
+        result = normalize_property_value(
+            candidate.property_name_std,
+            candidate.raw_value_str,
+            candidate.raw_unit,
+        )
+    except UnknownPropertyError:
+        return _empty_norm(family, specimen), ["unknown_property"]
+    except UnsupportedUnitError as exc:
+        relation = _relation_or_exact(candidate.raw_value_str)
+        return (
+            _null_norm(relation, family, specimen, category),
+            [_unit_reason(exc)],
+        )
+    except InvalidIntervalError:
+        return _null_norm("exact", family, specimen, category), ["invalid_interval"]
+    if result.ok:
+        return _from_result(result, family, specimen, category), []
+    if result.failure_code == "out_of_physical_bounds":
+        return _from_result(result, family, specimen, category, ok=False), [
+            "out_of_physical_bounds"
+        ]
+    relation = _as_relation(result.value_relation)
+    return _null_norm(relation, family, specimen, category), [
+        result.failure_code or "normalization_failed"
+    ]
+
+
+def _unit_reason(exc: UnsupportedUnitError) -> str:
+    if exc.property_name_std == "cte" and "scale" in str(exc).casefold():
+        return "cte_scale_missing"
+    return "unsupported_unit"
+
+
+def _relation_or_exact(raw_value_str: str) -> ValueRelation:
+    try:
+        return _as_relation(parse_value_expression(raw_value_str).value_relation)
+    except InvalidIntervalError:
+        return "exact"
+
+
+def _as_relation(value: str) -> ValueRelation:
+    allowed: set[str] = {
+        "exact",
+        "range_closed",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "approx",
+        "enum",
+        "plus_minus_unsupported",
+        "bounded_open_unsupported",
+    }
+    if value in allowed:
+        return value  # type: ignore[return-value]
+    return "exact"
+
+
+def _category(property_name_std: str) -> str | None:
+    spec = PROPERTY_VOCABULARY.get(property_name_std)
+    if spec is None:
+        return None
+    return spec.category
+
+
+def _mandatory(candidate: ExtractedPropertyCandidate) -> list[str]:
+    field_name = _MANDATORY.get(candidate.property_name_std)
+    if field_name is None:
+        return []
+    if getattr(candidate, field_name) is None:
+        return ["missing_mandatory_condition"]
+    return []
+
+
+def _empty_norm(
+    family: str | None,
+    specimen: str | None,
+    category: str | None = None,
+) -> _Norm:
+    return _null_norm("exact", family, specimen, category)
+
+
+def _null_norm(
+    relation: ValueRelation,
+    family: str | None,
+    specimen: str | None,
+    category: str | None,
+) -> _Norm:
+    return _Norm(
+        ok=False,
+        value_relation=relation,
+        si_lower=None,
+        si_upper=None,
+        si_lower_inclusive=False,
+        si_upper_inclusive=False,
+        is_approximate=False,
+        si_unit=None,
+        enum_value_std=None,
+        property_category=category,
+        test_standard_family=family,
+        specimen_code=specimen,
+    )
+
+
+def _from_result(
+    result: Any,
+    family: str | None,
+    specimen: str | None,
+    category: str | None,
+    *,
+    ok: bool | None = None,
+) -> _Norm:
+    return _Norm(
+        ok=result.ok if ok is None else ok,
+        value_relation=_as_relation(result.value_relation),
+        si_lower=result.si_lower,
+        si_upper=result.si_upper,
+        si_lower_inclusive=bool(result.si_lower_inclusive),
+        si_upper_inclusive=bool(result.si_upper_inclusive),
+        is_approximate=bool(result.is_approximate),
+        si_unit=result.si_unit,
+        enum_value_std=result.enum_value_std,
+        property_category=category,
+        test_standard_family=family,
+        specimen_code=specimen,
+    )
+
+
+def _admits(
+    reasons: list[str],
+    grade_id: str | None,
+    role: ValueRole,
+    norm: _Norm,
+) -> bool:
+    return (
+        not reasons
+        and grade_id is not None
+        and role != "unspecified"
+        and norm.ok
+        and _searchable(norm)
+    )
+
+
+def _searchable(norm: _Norm) -> bool:
+    relation = norm.value_relation
+    if relation in {"plus_minus_unsupported", "bounded_open_unsupported"}:
+        return False
+    lower = norm.si_lower
+    upper = norm.si_upper
+    if relation == "enum":
+        return norm.enum_value_std is not None and lower is None and upper is None
+    if relation == "exact":
+        return (
+            lower is not None
+            and upper == lower
+            and norm.si_lower_inclusive
+            and norm.si_upper_inclusive
+        )
+    if relation == "range_closed":
+        return (
+            lower is not None
+            and upper is not None
+            and norm.si_lower_inclusive
+            and norm.si_upper_inclusive
+        )
+    if relation == "gt":
+        return lower is not None and not norm.si_lower_inclusive and upper is None
+    if relation == "gte":
+        return lower is not None and norm.si_lower_inclusive and upper is None
+    if relation == "lt":
+        return lower is None and upper is not None and not norm.si_upper_inclusive
+    if relation == "lte":
+        return lower is None and upper is not None and norm.si_upper_inclusive
+    if relation == "approx":
+        return lower is not None and upper == lower and norm.is_approximate
+    return False
+
+
+def _fallback_reason(grade_id: str | None, role: ValueRole, norm: _Norm) -> str:
+    if grade_id is None:
+        return "unresolved_grade"
+    if role == "unspecified":
+        return "value_role_header_contradiction"
+    if not norm.ok:
+        return "normalization_failed"
+    return "searchable_value_invalid"
+
+
+def _draft_from_parts(
+    candidate: ExtractedPropertyCandidate,
+    block: ParsedBlockDraft,
+    *,
+    grade_id: str | None,
+    canonical_grade: str | None,
+    role: ValueRole,
+    state: ConditionState,
+    norm: _Norm,
+    status: ReviewStatus,
+    is_safe: bool,
+    reasons: list[str],
+    provenance: dict[str, str],
+    evidence_quote: str | None,
+    bound_col_header: str | None,
+    markers: list[str],
+    report: VerifierReport,
+) -> VerifiedPropertyDraft:
+    return VerifiedPropertyDraft(
+        doc_id=block.doc_id,
+        block_id=block.block_id,
+        grade_id=grade_id,
+        canonical_grade=canonical_grade,
+        property_category=norm.property_category,
+        property_name_std=candidate.property_name_std or None,
+        property_name_raw=candidate.property_name_raw,
+        value_role=role,
+        raw_value_str=candidate.raw_value_str or None,
+        raw_unit=candidate.raw_unit,
+        value_relation=norm.value_relation,
+        si_lower=norm.si_lower,
+        si_lower_inclusive=norm.si_lower_inclusive,
+        si_upper=norm.si_upper,
+        si_upper_inclusive=norm.si_upper_inclusive,
+        is_approximate=norm.is_approximate,
+        si_unit=norm.si_unit,
+        enum_value_std=norm.enum_value_std,
+        test_standard_raw=candidate.test_standard_raw,
+        test_standard_family=norm.test_standard_family,
+        specimen_code=norm.specimen_code,
+        condition_state=state,
+        condition_temp_c=candidate.condition_temp_c,
+        condition_humidity_pct=candidate.condition_humidity_pct,
+        condition_frequency_hz=candidate.condition_frequency_hz,
+        condition_thickness_mm=candidate.condition_thickness_mm,
+        condition_load_mpa=candidate.condition_load_mpa,
+        condition_extra_json=dict(candidate.condition_extra_json),
+        source_row_idx=candidate.source_row_idx,
+        source_col_idx=candidate.source_col_idx,
+        bound_col_header=bound_col_header,
+        bound_footnote_markers=markers,
+        condition_provenance_json=provenance,
+        evidence_quote=evidence_quote,
+        evidence_page=_page(candidate, block),
+        trust_level="model_extracted",
+        review_status=status,
+        conflict_group_id=None,
+        is_safe_deferral=is_safe,
+        reason_codes=reasons,
+        verifier_report_json=report.model_dump(),
+        llm_self_note=candidate.llm_self_note,
+    )
+
+
+def _page(candidate: ExtractedPropertyCandidate, block: ParsedBlockDraft) -> int | None:
+    if candidate.evidence_page is not None and candidate.evidence_page >= 1:
+        return candidate.evidence_page
+    if block.page_no >= 1:
+        return block.page_no
+    return None
+
+
+def _texts(value: Any) -> list[str]:
+    if not value:
+        return []
+    return [str(item) for item in value if str(item).strip()]
+
+
+def _dedupe(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in items:
+        if item in seen:
+            continue
+        seen.add(item)
+        unique.append(item)
+    return unique
