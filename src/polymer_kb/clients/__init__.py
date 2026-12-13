@@ -1,6 +1,8 @@
 """External service clients.
 
-Stage 1.5 exposes the Bailian DashScope client. MinerU stays a later stage.
+DashScope covers temperature-locked extraction, embeddings, and rerank.
+MinerU v4 covers the cloud parse contract, offline packages, and the frozen
+parse cache.
 """
 
 from polymer_kb.clients.dashscope import (
@@ -24,6 +26,20 @@ from polymer_kb.clients.dashscope import (
     compute_extraction_cache_key,
     compute_rerank_cache_key,
 )
+from polymer_kb.clients.mineru import (
+    MINERU_DEFAULT_BASE_URL,
+    FrozenCorpusReparseError,
+    MinerUClient,
+    MinerUConfigError,
+    MinerUContentBlock,
+    MinerUError,
+    MinerUExtractionError,
+    MinerUHTTPError,
+    MinerUMiddlePayload,
+    MinerUParseResult,
+    MinerUTimeoutError,
+    fingerprint_cache_dirname,
+)
 
 __all__ = [
     "DEFAULT_BASE_URL",
@@ -31,6 +47,7 @@ __all__ = [
     "DEFAULT_EMBEDDING_MODEL",
     "DEFAULT_RERANK_MODEL",
     "DEFAULT_RERANK_URL",
+    "MINERU_DEFAULT_BASE_URL",
     "CacheMissInOfflineModeError",
     "DashScopeClient",
     "DashScopeConfigError",
@@ -39,10 +56,21 @@ __all__ = [
     "EmbeddingDimensionError",
     "EmbeddingResponse",
     "ExtractionResponse",
+    "FrozenCorpusReparseError",
+    "MinerUClient",
+    "MinerUConfigError",
+    "MinerUContentBlock",
+    "MinerUError",
+    "MinerUExtractionError",
+    "MinerUHTTPError",
+    "MinerUMiddlePayload",
+    "MinerUParseResult",
+    "MinerUTimeoutError",
     "NonZeroTemperatureError",
     "RerankItem",
     "RerankResponse",
     "compute_embedding_cache_key",
     "compute_extraction_cache_key",
     "compute_rerank_cache_key",
+    "fingerprint_cache_dirname",
 ]
