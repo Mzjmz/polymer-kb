@@ -50,6 +50,14 @@ _REVIEW_EXPORTS = (
     "main",
     "reject_property",
 )
+_PIPELINE_EXPORTS = (
+    "DocumentMetadata",
+    "IngestionResult",
+    "ingest_mineru_payload",
+    "ingest_pdf_file",
+    "load_grade_store_from_db",
+    "sync_grade_store_to_db",
+)
 
 __all__ = [
     "AliasRecord",
@@ -84,15 +92,22 @@ __all__ = [
     "verify_extracted_candidate",
 ]
 __all__.extend(_REVIEW_EXPORTS)
+__all__.extend(_PIPELINE_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
-    """Load the review CLI on first use so ``python -m`` does not double-import it."""
+    """Load CLI modules on first use so ``python -m`` does not double-import them."""
 
     if name in _REVIEW_EXPORTS:
         from polymer_kb.ingestion import review_cli
 
         value = getattr(review_cli, name)
+        globals()[name] = value
+        return value
+    if name in _PIPELINE_EXPORTS:
+        from polymer_kb.ingestion import pipeline
+
+        value = getattr(pipeline, name)
         globals()[name] = value
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

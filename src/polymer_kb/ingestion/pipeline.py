@@ -1,0 +1,1149 @@
+"""Stage 2 ingestion from a MinerU payload through the Milvus outbox.
+
+L1 ``raw_documents``, L2 ``parsed_blocks``, L3 verification, and L4 grades run
+in the caller transaction. This module does not commit. The CLI commits only
+after ``ingest_pdf_file`` returns.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any, Literal
+
+from psycopg import Connection
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.clients.mineru import MinerUClient
+from polymer_kb.config import get_settings
+from polymer_kb.db.connection import connect
+from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.ingestion.block_builder import ParsedBlockDraft, build_parsed_blocks
+from polymer_kb.ingestion.conflicts import (
+    _atomic,
+    enqueue_property_card_outbox,
+    persist_verified_properties,
+    reconcile_conflict_groups_and_partition,
+    supersede_document_revision,
+)
+from polymer_kb.ingestion.extractor import extract_block_properties
+from polymer_kb.ingestion.grade_resolver import (
+    DocumentGradeContext,
+    GradeStore,
+    alias_key,
+    clean_grade_surface,
+)
+from polymer_kb.ingestion.verifier import VerifiedPropertyDraft, verify_block_extraction
+
+DocType = Literal["TDS", "PAPER", "PATENT"]
+PolymerFamily = Literal["PA66", "PC", "EPOXY", "MULTI"]
+TextExtractMode = Literal["auto", "all", "none"]
+
+_DOC_TYPES = frozenset({"TDS", "PAPER", "PATENT"})
+_FAMILIES = frozenset({"PA66", "PC", "EPOXY", "MULTI"})
+_TEXT_MODES = frozenset({"auto", "all", "none"})
+_GENERIC_HEADER_KEYS = frozenset(
+    {
+        "value",
+        "values",
+        "typical",
+        "typ",
+        "min",
+        "max",
+        "nominal",
+        "nom",
+        "dry",
+        "dam",
+        "cond",
+        "conditioned",
+        "property",
+        "properties",
+        "unit",
+        "units",
+        "standard",
+        "standards",
+        "method",
+        "methods",
+        "test method",
+        "item",
+        "name",
+        "parameter",
+        "典型值",
+        "干态",
+        "湿态",
+        "属性",
+        "单位",
+        "标准",
+    }
+)
+_MEASUREMENT_RE = re.compile(
+    r"(?i)(?<!\d)\d+(?:\.\d+)?\s*"
+    r"(?:MPa|GPa|psi|kJ/m|J/m|°C|℃|ppm/K|g/cm|Ω·cm|Ohm|%)"
+)
+_FLAME_RE = re.compile(r"(?i)\b(?:UL\s*94|V-0|V-1|V-2|5VA|5VB|HB)\b")
+_STANDARD_SIGNAL_RE = re.compile(r"(?i)(?:\bISO\b|\bASTM\b|GB/T)")
+_CITATION_RE = re.compile(r"(?i)(?:\bet\s+al\b|\bdoi\b|\bvol\.\b|\bpp\.\b|\[\d+\])")
+_AFFILIATION_RE = re.compile(
+    r"(?i)(?:\buniversity\b|\bdepartment\b|\binstitute\b|\blaboratory\b|\be-?mail\b|@)"
+)
+_SHA_RE = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentMetadata:
+    """Caller-supplied identity for one ingested document."""
+
+    doc_id: str | None = None
+    sha256: str | None = None
+    revision_group_key: str | None = None
+    doc_revision: str = "v1"
+    doc_type: DocType = "PAPER"
+    polymer_family: PolymerFamily = "MULTI"
+    manufacturer: str | None = None
+    scope_tag: str = "public"
+    source_url: str | None = None
+    file_name: str | None = None
+    primary_canonical_grade: str | None = None
+    parser_fingerprint: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.doc_type not in _DOC_TYPES:
+            raise ValueError(f"unsupported doc_type: {self.doc_type!r}")
+        if self.polymer_family not in _FAMILIES:
+            raise ValueError(f"unsupported polymer_family: {self.polymer_family!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionResult:
+    """Counts from one uncommitted Stage 2 ingestion."""
+
+    doc_id: str
+    sha256: str
+    revision_group_key: str
+    doc_revision: str
+    parser_fingerprint: str | None
+    parse_status: str
+    blocks_total: int
+    tables_total: int
+    tables_merged: int
+    headerless_safe_deferrals: int
+    blocks_extracted: int
+    candidates_extracted: int
+    properties_inserted: int
+    auto_approved_count: int
+    pending_review_count: int
+    conflict_count: int
+    safe_deferral_count: int
+    grades_created: int
+    outbox_parsed_chunk_count: int
+    outbox_property_card_count: int
+    superseded_doc_ids: list[str]
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-ready copy of this result."""
+
+        return asdict(self)
+
+
+def load_grade_store_from_db(conn: Connection[Any]) -> GradeStore:
+    """Hydrate grades and aliases already stored in PostgreSQL."""
+
+    store = GradeStore()
+    for row in _fetchall(
+        conn,
+        """
+        SELECT grade_id, canonical_grade, polymer_family, manufacturer,
+               base_grade_code, color_variant_code, exact_tokens
+        FROM material_grades
+        ORDER BY grade_id
+        """,
+    ):
+        store.register_grade(
+            grade_id=row["grade_id"],
+            canonical_grade=row["canonical_grade"],
+            polymer_family=row["polymer_family"],
+            manufacturer=row["manufacturer"],
+            base_grade_code=row["base_grade_code"],
+            color_variant_code=row["color_variant_code"],
+            exact_tokens=row["exact_tokens"],
+        )
+    for row in _fetchall(
+        conn,
+        """
+        SELECT alias_text, grade_id, alias_type, approved
+        FROM entity_aliases
+        ORDER BY alias_id
+        """,
+    ):
+        if store.get(row["grade_id"]) is None:
+            continue
+        store.register_alias(
+            row["alias_text"],
+            row["grade_id"],
+            approved=bool(row["approved"]),
+            alias_type=row["alias_type"] or "grade_alias",
+        )
+    return store
+
+
+def sync_grade_store_to_db(conn: Connection[Any], store: GradeStore) -> list[str]:
+    """Insert grades and aliases that are not already stored.
+
+    Existing ``grade_id`` or ``canonical_grade`` rows are left in place.
+    A canonical name owned by a different ``grade_id`` raises ``ValueError``
+    instead of inserting a property that would fail the foreign key.
+    Returns the ``grade_id`` values inserted by this call.
+    """
+
+    exported = store.export_rows()
+    grades = exported["material_grades"]
+    inserted: list[str] = []
+    if grades:
+        existing = _fetchall(
+            conn,
+            """
+            SELECT grade_id, canonical_grade
+            FROM material_grades
+            WHERE grade_id = ANY(%(ids)s)
+               OR canonical_grade = ANY(%(names)s)
+            """,
+            {
+                "ids": [row["grade_id"] for row in grades],
+                "names": [row["canonical_grade"] for row in grades],
+            },
+        )
+        by_id = {row["grade_id"]: row for row in existing}
+        by_name = {row["canonical_grade"]: row for row in existing}
+        for row in grades:
+            current = by_id.get(row["grade_id"]) or by_name.get(row["canonical_grade"])
+            if current is not None:
+                if current["grade_id"] != row["grade_id"]:
+                    raise ValueError(
+                        f"canonical grade {row['canonical_grade']!r} already belongs to "
+                        f"{current['grade_id']!r}"
+                    )
+                continue
+            new_id = _insert_grade(conn, row)
+            if new_id is not None:
+                inserted.append(new_id)
+                by_id[new_id] = row
+                by_name[row["canonical_grade"]] = row
+    for alias in exported["entity_aliases"]:
+        _insert_alias(conn, alias)
+    return inserted
+
+
+def ingest_mineru_payload(
+    conn: Connection[Any],
+    mineru_payload: Any,
+    metadata: DocumentMetadata,
+    *,
+    dashscope_client: DashScopeClient,
+    parser_run_id: str | None = None,
+    enable_headerless_table_merge: bool | None = None,
+    extract_text_blocks: TextExtractMode = "auto",
+    model_id: str = "qwen-plus",
+    prompt_version: str = "ext-v1",
+    schema_version: str = "mp-v1",
+) -> IngestionResult:
+    """Run L1 through the outbox for one MinerU payload. Does not commit."""
+
+    if extract_text_blocks not in _TEXT_MODES:
+        raise ValueError(f"unsupported extract_text_blocks: {extract_text_blocks!r}")
+    with _atomic(conn):
+        return _ingest_mineru_payload(
+            conn,
+            mineru_payload,
+            metadata,
+            dashscope_client=dashscope_client,
+            parser_run_id=parser_run_id,
+            enable_headerless_table_merge=enable_headerless_table_merge,
+            extract_text_blocks=extract_text_blocks,
+            model_id=model_id,
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+        )
+
+
+def ingest_pdf_file(
+    conn: Connection[Any],
+    pdf_path: str | Path,
+    metadata: DocumentMetadata | None = None,
+    *,
+    mineru_client: MinerUClient | None = None,
+    dashscope_client: DashScopeClient | None = None,
+    offline_zip_path: str | Path | None = None,
+    parser_run_id: str | None = None,
+    enable_headerless_table_merge: bool | None = None,
+    extract_text_blocks: TextExtractMode = "auto",
+    model_id: str = "qwen-plus",
+    prompt_version: str = "ext-v1",
+    schema_version: str = "mp-v1",
+) -> IngestionResult:
+    """Parse one PDF, or an offline MinerU package, then ingest the payload."""
+
+    path = Path(pdf_path)
+    pdf_bytes = path.read_bytes()
+    sha = hashlib.sha256(pdf_bytes).hexdigest()
+    meta = metadata or DocumentMetadata()
+    file_name = meta.file_name or path.name
+    meta = replace(meta, sha256=sha, file_name=file_name)
+    owned_mineru = mineru_client is None
+    owned_dashscope = dashscope_client is None
+    settings = get_settings()
+    if mineru_client is None:
+        mineru_client = MinerUClient(
+            settings.parsed_cache_dir,
+            api_key=settings.mineru_api_key,
+            base_url=settings.mineru_api_base_url,
+        )
+    if dashscope_client is None:
+        dashscope_client = DashScopeClient(
+            settings.llm_cache_dir,
+            api_key=settings.dashscope_api_key,
+            base_url=settings.dashscope_base_url,
+        )
+    try:
+        if offline_zip_path is not None:
+            parsed = mineru_client.load_offline_package(
+                offline_zip_path,
+                pdf_sha256=sha,
+            )
+        else:
+            parsed = mineru_client.parse_pdf(pdf_bytes, file_name=file_name)
+        meta = replace(
+            meta,
+            sha256=parsed.pdf_sha256,
+            parser_fingerprint=parsed.parser_fingerprint,
+            file_name=file_name,
+        )
+        return ingest_mineru_payload(
+            conn,
+            parsed.payload,
+            meta,
+            dashscope_client=dashscope_client,
+            parser_run_id=parser_run_id,
+            enable_headerless_table_merge=enable_headerless_table_merge,
+            extract_text_blocks=extract_text_blocks,
+            model_id=model_id,
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+        )
+    finally:
+        if owned_mineru:
+            mineru_client.close()
+        if owned_dashscope:
+            dashscope_client.close()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry. Returns 0 on success and 1 when ingestion fails."""
+
+    parser = _parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    try:
+        return _run_ingest(args)
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
+        print(_redact(f"{type(exc).__name__}: {exc}"), file=sys.stderr)
+        return 1
+
+
+def _ingest_mineru_payload(
+    conn: Connection[Any],
+    mineru_payload: Any,
+    metadata: DocumentMetadata,
+    *,
+    dashscope_client: DashScopeClient,
+    parser_run_id: str | None,
+    enable_headerless_table_merge: bool | None,
+    extract_text_blocks: TextExtractMode,
+    model_id: str,
+    prompt_version: str,
+    schema_version: str,
+) -> IngestionResult:
+    sha, doc_id, group, revision = _identity(metadata, mineru_payload)
+    fingerprint = _optional_text(metadata.parser_fingerprint, limit=64)
+    run_id = (parser_run_id or "").strip() or uuid.uuid4().hex
+    if len(run_id) > 64:
+        raise ValueError("parser_run_id exceeds 64 characters")
+    merge_headerless = (
+        get_settings().enable_headerless_table_merge
+        if enable_headerless_table_merge is None
+        else enable_headerless_table_merge
+    )
+    _upsert_document(
+        conn,
+        doc_id=doc_id,
+        sha256=sha,
+        revision_group_key=group,
+        doc_revision=revision,
+        doc_type=metadata.doc_type,
+        polymer_family=metadata.polymer_family,
+        manufacturer=_optional_text(metadata.manufacturer, limit=100),
+        scope_tag=_optional_text(metadata.scope_tag, limit=32) or "public",
+        parser_fingerprint=fingerprint,
+        source_url=metadata.source_url,
+        file_name=metadata.file_name,
+        parse_status="pending",
+    )
+    blocks = build_parsed_blocks(
+        doc_id,
+        run_id,
+        mineru_payload,
+        enable_headerless_table_merge=merge_headerless,
+    )
+    _retire_missing_blocks(conn, doc_id, [block.block_id for block in blocks])
+    for block in blocks:
+        _upsert_block(conn, block)
+    _set_status(conn, doc_id, "parsed")
+    # Retire this doc's previous parse, then older revisions, before any new
+    # property row is inserted. Otherwise the new value is scored against the
+    # row it is about to replace.
+    _retire_reparsed_document(conn, doc_id)
+    superseded = _other_revision_ids(conn, group, doc_id)
+    if superseded:
+        supersede_document_revision(conn, group, doc_id)
+    for block in blocks:
+        if not block.safe_deferral:
+            continue
+        reason = block.deferral_reason or "headerless_table_unmerged"
+        _open_block_review(
+            conn,
+            block_id=block.block_id,
+            doc_id=doc_id,
+            reason_code=reason,
+            is_safe=True,
+            payload={"block_id": block.block_id, "reason_code": reason},
+        )
+
+    store = load_grade_store_from_db(conn)
+    primary_id = _register_primary(store, metadata)
+    drafts, extracted, candidates = _extract_documents_blocks(
+        blocks,
+        store,
+        metadata,
+        primary_id,
+        dashscope_client,
+        extract_text_blocks=extract_text_blocks,
+        model_id=model_id,
+        prompt_version=prompt_version,
+        schema_version=schema_version,
+    )
+    _set_status(conn, doc_id, "extracted")
+    created = sync_grade_store_to_db(conn, store)
+    persistable = [draft for draft in drafts if draft.grade_id]
+    gradeless = [draft for draft in drafts if not draft.grade_id]
+    snapshots = persist_verified_properties(conn, persistable) if persistable else []
+    for draft in gradeless:
+        reason = draft.reason_codes[0] if draft.reason_codes else "unresolved_grade"
+        _open_block_review(
+            conn,
+            block_id=draft.block_id or "",
+            doc_id=doc_id,
+            reason_code=reason,
+            is_safe=bool(draft.is_safe_deferral),
+            payload=draft.model_dump(mode="json"),
+        )
+    _set_status(conn, doc_id, "ready_for_index")
+    parsed_count, card_count = _enqueue_current_outbox(conn, doc_id)
+    statuses = [snapshot.review_status for snapshot in snapshots]
+    return IngestionResult(
+        doc_id=doc_id,
+        sha256=sha,
+        revision_group_key=group,
+        doc_revision=revision,
+        parser_fingerprint=fingerprint,
+        parse_status="ready_for_index",
+        blocks_total=len(blocks),
+        tables_total=sum(block.block_type == "table" for block in blocks),
+        tables_merged=sum(
+            block.block_type == "table" and block.is_cross_page_merged for block in blocks
+        ),
+        headerless_safe_deferrals=sum(block.safe_deferral for block in blocks),
+        blocks_extracted=extracted,
+        candidates_extracted=candidates,
+        properties_inserted=len(snapshots),
+        auto_approved_count=statuses.count("auto_approved"),
+        pending_review_count=statuses.count("pending_review"),
+        conflict_count=statuses.count("conflict"),
+        safe_deferral_count=sum(draft.is_safe_deferral for draft in drafts),
+        grades_created=len(created),
+        outbox_parsed_chunk_count=parsed_count,
+        outbox_property_card_count=card_count,
+        superseded_doc_ids=superseded,
+    )
+
+
+def _extract_documents_blocks(
+    blocks: Sequence[ParsedBlockDraft],
+    store: GradeStore,
+    metadata: DocumentMetadata,
+    primary_id: str | None,
+    dashscope_client: DashScopeClient,
+    *,
+    extract_text_blocks: TextExtractMode,
+    model_id: str,
+    prompt_version: str,
+    schema_version: str,
+) -> tuple[list[VerifiedPropertyDraft], int, int]:
+    drafts: list[VerifiedPropertyDraft] = []
+    extracted = 0
+    candidates = 0
+    for block in blocks:
+        if not _should_extract(block, extract_text_blocks):
+            continue
+        extracted += 1
+        context = _grade_context(block, metadata, primary_id)
+        extraction = extract_block_properties(
+            block,
+            context,
+            dashscope_client,
+            model_id=model_id,
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+        )
+        candidates += len(extraction.candidates)
+        drafts.extend(
+            verify_block_extraction(extraction, block, context, store)
+        )
+    return drafts, extracted, candidates
+
+
+def _grade_context(
+    block: ParsedBlockDraft,
+    metadata: DocumentMetadata,
+    primary_id: str | None,
+) -> DocumentGradeContext:
+    return DocumentGradeContext(
+        primary_grade_id=primary_id,
+        primary_canonical_grade=_optional_text(metadata.primary_canonical_grade),
+        is_single_grade_table=_is_single_grade_table(block, primary_id),
+        polymer_family=metadata.polymer_family,
+        manufacturer=_optional_text(metadata.manufacturer, limit=100),
+        doc_id=block.doc_id,
+        allow_sample_codes=metadata.doc_type == "PAPER",
+    )
+
+
+def _register_primary(store: GradeStore, metadata: DocumentMetadata) -> str | None:
+    canonical = _optional_text(metadata.primary_canonical_grade)
+    if not canonical:
+        return None
+    record = store.register_grade(
+        canonical_grade=canonical,
+        polymer_family=metadata.polymer_family,
+        manufacturer=_optional_text(metadata.manufacturer, limit=100),
+    )
+    return record.grade_id
+
+
+def _is_single_grade_table(block: ParsedBlockDraft, primary_id: str | None) -> bool:
+    """True when comparison columns must not inherit the document primary."""
+
+    if not primary_id:
+        return False
+    if block.block_type != "table":
+        return True
+    grid = block.table_grid_json or {}
+    header_count = int(grid.get("header_row_count") or 0)
+    keys: set[str] = set()
+    for row in (grid.get("cells") or [])[:header_count]:
+        for cell in row:
+            text = str(cell.get("text") or "")
+            if _is_grade_header(text):
+                keys.add(alias_key(text))
+    return len(keys) < 2
+
+
+def _is_grade_header(text: str) -> bool:
+    cleaned = clean_grade_surface(text)
+    if not cleaned:
+        return False
+    if cleaned.casefold().rstrip(".") in _GENERIC_HEADER_KEYS:
+        return False
+    return any(_mixed_token(token) for token in extract_exact_tokens(cleaned))
+
+
+def _mixed_token(token: str) -> bool:
+    return any(char.isalpha() for char in token) and any(char.isdigit() for char in token)
+
+
+def _should_extract(block: ParsedBlockDraft, mode: TextExtractMode) -> bool:
+    if block.block_type == "table":
+        return True
+    if block.block_type != "text":
+        return False
+    text = (block.content_text or "").strip()
+    if not text or mode == "none":
+        return False
+    if mode == "all":
+        return True
+    return _auto_text_signal(text)
+
+
+def _auto_text_signal(text: str) -> bool:
+    measured = _MEASUREMENT_RE.search(text) is not None
+    flame = _FLAME_RE.search(text) is not None
+    standard = _STANDARD_SIGNAL_RE.search(text) is not None
+    if not (measured or flame or standard):
+        return False
+    if measured or flame:
+        return True
+    return _CITATION_RE.search(text) is None and _AFFILIATION_RE.search(text) is None
+
+
+def _identity(
+    metadata: DocumentMetadata,
+    payload: Any,
+) -> tuple[str, str, str, str]:
+    supplied = (metadata.sha256 or "").strip().lower()
+    if supplied:
+        if _SHA_RE.fullmatch(supplied) is None:
+            raise ValueError("sha256 must be 64 hex characters")
+        sha = supplied
+    else:
+        sha = _payload_sha256(payload)
+    doc_id = _optional_text(metadata.doc_id, limit=64) or f"doc_{sha[:12]}"
+    group = _optional_text(metadata.revision_group_key, limit=128) or doc_id
+    revision = _optional_text(metadata.doc_revision, limit=32) or "v1"
+    if len(doc_id) > 64:
+        raise ValueError("doc_id exceeds 64 characters")
+    if len(group) > 128:
+        raise ValueError("revision_group_key exceeds 128 characters")
+    return sha, doc_id, group, revision
+
+
+def _payload_sha256(payload: Any) -> str:
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _optional_text(value: str | None, *, limit: int | None = None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if limit is not None and len(text) > limit:
+        raise ValueError(f"value exceeds {limit} characters")
+    return text
+
+
+def _upsert_document(conn: Connection[Any], **row: Any) -> None:
+    conn.execute(
+        """
+        INSERT INTO raw_documents (
+            doc_id, sha256, revision_group_key, doc_revision, is_latest_revision,
+            doc_type, polymer_family, manufacturer, scope_tag, parser_fingerprint,
+            parse_status, source_url, file_name
+        ) VALUES (
+            %(doc_id)s, %(sha256)s, %(revision_group_key)s, %(doc_revision)s, TRUE,
+            %(doc_type)s, %(polymer_family)s, %(manufacturer)s, %(scope_tag)s,
+            %(parser_fingerprint)s, %(parse_status)s, %(source_url)s, %(file_name)s
+        )
+        ON CONFLICT (doc_id) DO UPDATE SET
+            sha256 = EXCLUDED.sha256,
+            revision_group_key = EXCLUDED.revision_group_key,
+            doc_revision = EXCLUDED.doc_revision,
+            is_latest_revision = TRUE,
+            doc_type = EXCLUDED.doc_type,
+            polymer_family = EXCLUDED.polymer_family,
+            manufacturer = EXCLUDED.manufacturer,
+            scope_tag = EXCLUDED.scope_tag,
+            parser_fingerprint = EXCLUDED.parser_fingerprint,
+            parse_status = EXCLUDED.parse_status,
+            source_url = EXCLUDED.source_url,
+            file_name = EXCLUDED.file_name,
+            updated_at = NOW()
+        """,
+        row,
+    )
+
+
+def _set_status(conn: Connection[Any], doc_id: str, status: str) -> None:
+    conn.execute(
+        """
+        UPDATE raw_documents
+        SET parse_status = %(status)s, updated_at = NOW()
+        WHERE doc_id = %(doc_id)s
+        """,
+        {"status": status, "doc_id": doc_id},
+    )
+
+
+def _retire_missing_blocks(
+    conn: Connection[Any],
+    doc_id: str,
+    keep_ids: Sequence[str],
+) -> None:
+    retired = _fetchall(
+        conn,
+        """
+        SELECT block_id
+        FROM parsed_blocks
+        WHERE doc_id = %(doc_id)s
+          AND NOT (block_id = ANY(%(keep)s))
+        ORDER BY block_id
+        """,
+        {"doc_id": doc_id, "keep": list(keep_ids)},
+    )
+    if not retired:
+        return
+    conn.execute(
+        """
+        UPDATE parsed_blocks
+        SET is_active_parse = FALSE
+        WHERE doc_id = %(doc_id)s
+          AND block_id = ANY(%(ids)s)
+        """,
+        {"doc_id": doc_id, "ids": [row["block_id"] for row in retired]},
+    )
+    for row in retired:
+        _enqueue_parsed_chunk(conn, row["block_id"], doc_id, "DELETE")
+
+
+def _upsert_block(conn: Connection[Any], block: ParsedBlockDraft) -> None:
+    row = {
+        "block_id": block.block_id,
+        "doc_id": block.doc_id,
+        "parser_run_id": block.parser_run_id,
+        "page_no": block.page_no,
+        "page_span": Jsonb(list(block.page_span or [])),
+        "reading_order_idx": block.reading_order_idx,
+        "block_type": block.block_type,
+        "section_path": block.section_path,
+        "bbox": Jsonb(list(block.bbox or [])),
+        "content_text": block.content_text,
+        "content_html": block.content_html,
+        "content_latex": block.content_latex,
+        "table_grid_json": Jsonb(block.table_grid_json)
+        if block.table_grid_json is not None
+        else None,
+        "linked_footnote_ids": Jsonb(list(block.linked_footnote_ids or [])),
+        "linked_footnote_text": block.linked_footnote_text,
+        "is_cross_page_merged": block.is_cross_page_merged,
+        "merge_audit_json": Jsonb(block.merge_audit_json)
+        if block.merge_audit_json is not None
+        else None,
+        "content_hash": block.content_hash,
+    }
+    conn.execute(
+        """
+        INSERT INTO parsed_blocks (
+            block_id, doc_id, parser_run_id, is_active_parse, page_no, page_span,
+            reading_order_idx, block_type, section_path, bbox, content_text,
+            content_html, content_latex, table_grid_json, linked_footnote_ids,
+            linked_footnote_text, is_cross_page_merged, merge_audit_json, content_hash
+        ) VALUES (
+            %(block_id)s, %(doc_id)s, %(parser_run_id)s, TRUE, %(page_no)s,
+            %(page_span)s, %(reading_order_idx)s, %(block_type)s, %(section_path)s,
+            %(bbox)s, %(content_text)s, %(content_html)s, %(content_latex)s,
+            %(table_grid_json)s, %(linked_footnote_ids)s, %(linked_footnote_text)s,
+            %(is_cross_page_merged)s, %(merge_audit_json)s, %(content_hash)s
+        )
+        ON CONFLICT (block_id) DO UPDATE SET
+            parser_run_id = EXCLUDED.parser_run_id,
+            is_active_parse = TRUE,
+            page_no = EXCLUDED.page_no,
+            page_span = EXCLUDED.page_span,
+            reading_order_idx = EXCLUDED.reading_order_idx,
+            block_type = EXCLUDED.block_type,
+            section_path = EXCLUDED.section_path,
+            bbox = EXCLUDED.bbox,
+            content_text = EXCLUDED.content_text,
+            content_html = EXCLUDED.content_html,
+            content_latex = EXCLUDED.content_latex,
+            table_grid_json = EXCLUDED.table_grid_json,
+            linked_footnote_ids = EXCLUDED.linked_footnote_ids,
+            linked_footnote_text = EXCLUDED.linked_footnote_text,
+            is_cross_page_merged = EXCLUDED.is_cross_page_merged,
+            merge_audit_json = EXCLUDED.merge_audit_json,
+            content_hash = EXCLUDED.content_hash
+        """,
+        row,
+    )
+
+
+def _retire_reparsed_document(conn: Connection[Any], doc_id: str) -> None:
+    """Supersede a previous parse of ``doc_id`` before new rows are inserted.
+
+    Latest property rows of this document become ``superseded``. Open review
+    items are dismissed with ``reviewer_note='reparsed'``. Affected conflict
+    partitions are reconciled so a surviving peer is not left in a dead group.
+    """
+
+    latest = _fetchall(
+        conn,
+        """
+        SELECT prop_id, grade_id, property_name_std
+        FROM material_properties
+        WHERE doc_id = %(doc_id)s
+          AND is_latest_revision = TRUE
+        ORDER BY prop_id
+        FOR UPDATE
+        """,
+        {"doc_id": doc_id},
+    )
+    open_reviews = _fetchall(
+        conn,
+        """
+        SELECT review_id
+        FROM review_queue
+        WHERE doc_id = %(doc_id)s
+          AND status = 'open'
+        ORDER BY review_id
+        FOR UPDATE
+        """,
+        {"doc_id": doc_id},
+    )
+    if not latest and not open_reviews:
+        return
+    if latest:
+        conn.execute(
+            """
+            UPDATE material_properties
+            SET review_status = 'superseded',
+                is_latest_revision = FALSE,
+                conflict_group_id = NULL,
+                updated_at = NOW()
+            WHERE doc_id = %(doc_id)s
+              AND is_latest_revision = TRUE
+            """,
+            {"doc_id": doc_id},
+        )
+    if open_reviews:
+        conn.execute(
+            """
+            UPDATE review_queue
+            SET status = 'dismissed',
+                reviewer_note = 'reparsed',
+                resolved_at = NOW()
+            WHERE doc_id = %(doc_id)s
+              AND status = 'open'
+            """,
+            {"doc_id": doc_id},
+        )
+    partitions = {
+        (str(row["grade_id"]), str(row["property_name_std"])) for row in latest
+    }
+    if partitions:
+        reconcile_conflict_groups_and_partition(conn, partitions)
+
+
+def _open_block_review(
+    conn: Connection[Any],
+    *,
+    block_id: str,
+    doc_id: str,
+    reason_code: str,
+    is_safe: bool,
+    payload: Mapping[str, Any],
+) -> None:
+    if not block_id:
+        return
+    reason = (reason_code or "unresolved_grade")[:64]
+    if _open_block_review_exists(conn, block_id, reason, payload):
+        return
+    conn.execute(
+        """
+        INSERT INTO review_queue (
+            prop_id, block_id, doc_id, reason_code, is_safe_deferral,
+            status, payload_json
+        ) VALUES (
+            NULL, %(block_id)s, %(doc_id)s, %(reason)s, %(is_safe)s,
+            'open', %(payload)s
+        )
+        """,
+        {
+            "block_id": block_id,
+            "doc_id": doc_id,
+            "reason": reason,
+            "is_safe": is_safe,
+            "payload": Jsonb(dict(payload)),
+        },
+    )
+
+
+def _open_block_review_exists(
+    conn: Connection[Any],
+    block_id: str,
+    reason: str,
+    payload: Mapping[str, Any],
+) -> bool:
+    """True when an open gradeless review already covers this draft.
+
+    ``headerless_table_unmerged`` stays one row per block. Other gradeless
+    drafts stay distinct by property name and raw value, so two deferred
+    properties from one block are not collapsed.
+    """
+
+    if reason == "headerless_table_unmerged":
+        current = _fetchone(
+            conn,
+            """
+            SELECT review_id
+            FROM review_queue
+            WHERE block_id = %(block_id)s
+              AND reason_code = %(reason)s
+              AND status = 'open'
+              AND prop_id IS NULL
+            LIMIT 1
+            """,
+            {"block_id": block_id, "reason": reason},
+        )
+        return current is not None
+    current = _fetchone(
+        conn,
+        """
+        SELECT review_id
+        FROM review_queue
+        WHERE block_id = %(block_id)s
+          AND reason_code = %(reason)s
+          AND status = 'open'
+          AND prop_id IS NULL
+          AND payload_json->>'property_name_std'
+              IS NOT DISTINCT FROM %(property_name_std)s
+          AND payload_json->>'raw_value_str'
+              IS NOT DISTINCT FROM %(raw_value_str)s
+        LIMIT 1
+        """,
+        {
+            "block_id": block_id,
+            "reason": reason,
+            "property_name_std": _payload_text(payload, "property_name_std"),
+            "raw_value_str": _payload_text(payload, "raw_value_str"),
+        },
+    )
+    return current is not None
+
+
+def _payload_text(payload: Mapping[str, Any], key: str) -> str | None:
+    if key not in payload or payload[key] is None:
+        return None
+    return str(payload[key])
+
+
+def _other_revision_ids(conn: Connection[Any], group: str, doc_id: str) -> list[str]:
+    rows = _fetchall(
+        conn,
+        """
+        SELECT doc_id
+        FROM raw_documents
+        WHERE revision_group_key = %(group)s
+          AND doc_id <> %(doc_id)s
+        ORDER BY doc_id
+        """,
+        {"group": group, "doc_id": doc_id},
+    )
+    return [row["doc_id"] for row in rows]
+
+
+def _enqueue_current_outbox(conn: Connection[Any], doc_id: str) -> tuple[int, int]:
+    blocks = _fetchall(
+        conn,
+        """
+        SELECT block_id
+        FROM parsed_blocks
+        WHERE doc_id = %(doc_id)s AND is_active_parse
+        ORDER BY reading_order_idx, block_id
+        """,
+        {"doc_id": doc_id},
+    )
+    for row in blocks:
+        _enqueue_parsed_chunk(conn, row["block_id"], doc_id, "UPSERT")
+    grades = _fetchall(
+        conn,
+        """
+        SELECT DISTINCT grade_id
+        FROM material_properties
+        WHERE doc_id = %(doc_id)s
+        ORDER BY grade_id
+        """,
+        {"doc_id": doc_id},
+    )
+    for row in grades:
+        enqueue_property_card_outbox(conn, row["grade_id"], doc_id, "UPSERT")
+    return len(blocks), len(grades)
+
+
+def _enqueue_parsed_chunk(
+    conn: Connection[Any],
+    block_id: str,
+    doc_id: str,
+    op_type: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO milvus_sync_outbox (
+            chunk_id, chunk_kind, doc_id, grade_id, op_type
+        ) VALUES (
+            %(chunk_id)s, 'parsed_chunk', %(doc_id)s, NULL, %(op_type)s
+        )
+        """,
+        {"chunk_id": block_id, "doc_id": doc_id, "op_type": op_type},
+    )
+
+
+def _insert_grade(conn: Connection[Any], row: Mapping[str, Any]) -> str | None:
+    cursor = conn.execute(
+        """
+        INSERT INTO material_grades (
+            grade_id, canonical_grade, polymer_family, manufacturer,
+            base_grade_code, color_variant_code, exact_tokens
+        ) VALUES (
+            %(grade_id)s, %(canonical_grade)s, %(polymer_family)s, %(manufacturer)s,
+            %(base_grade_code)s, %(color_variant_code)s, %(exact_tokens)s
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING grade_id
+        """,
+        dict(row),
+    )
+    found = cursor.fetchone()
+    if found is None:
+        return None
+    return str(found[0])
+
+
+def _insert_alias(conn: Connection[Any], row: Mapping[str, Any]) -> None:
+    conn.execute(
+        """
+        INSERT INTO entity_aliases (
+            grade_id, alias_text, alias_normalized, alias_type, approved
+        ) VALUES (
+            %(grade_id)s, %(alias_text)s, %(alias_normalized)s, %(alias_type)s, %(approved)s
+        )
+        ON CONFLICT (alias_normalized, grade_id) DO NOTHING
+        """,
+        dict(row),
+    )
+
+
+def _fetchall(
+    conn: Connection[Any],
+    sql: str,
+    params: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(sql, dict(params or {}))
+        return [dict(row) for row in cursor.fetchall()]
+
+
+def _fetchone(
+    conn: Connection[Any],
+    sql: str,
+    params: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    rows = _fetchall(conn, sql, params)
+    return rows[0] if rows else None
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="polymer_kb.ingestion.pipeline",
+        description="Ingest one polymer PDF into PostgreSQL.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    ingest = commands.add_parser("ingest", help="parse and ingest one PDF")
+    ingest.add_argument("pdf_path")
+    ingest.add_argument("--doc-id", default=None)
+    ingest.add_argument("--revision-group", default=None)
+    ingest.add_argument("--doc-revision", default="v1")
+    ingest.add_argument("--doc-type", choices=sorted(_DOC_TYPES), default="PAPER")
+    ingest.add_argument("--polymer-family", choices=sorted(_FAMILIES), default="MULTI")
+    ingest.add_argument("--manufacturer", default=None)
+    ingest.add_argument("--primary-grade", default=None)
+    ingest.add_argument("--scope-tag", default="public")
+    ingest.add_argument(
+        "--extract-text",
+        choices=tuple(sorted(_TEXT_MODES)),
+        default="auto",
+    )
+    ingest.add_argument("--model-id", default="qwen-plus")
+    ingest.add_argument("--offline-zip", default=None)
+    ingest.add_argument("--database-url", default=None)
+    ingest.add_argument("--json", action="store_true")
+    return parser
+
+
+def _run_ingest(args: argparse.Namespace) -> int:
+    metadata = DocumentMetadata(
+        doc_id=_blank(args.doc_id),
+        revision_group_key=_blank(args.revision_group),
+        doc_revision=args.doc_revision,
+        doc_type=args.doc_type,
+        polymer_family=args.polymer_family,
+        manufacturer=_blank(args.manufacturer),
+        scope_tag=args.scope_tag or "public",
+        primary_canonical_grade=_blank(args.primary_grade),
+    )
+    with connect(args.database_url) as conn:
+        result = ingest_pdf_file(
+            conn,
+            args.pdf_path,
+            metadata,
+            offline_zip_path=args.offline_zip,
+            extract_text_blocks=args.extract_text,
+            model_id=args.model_id,
+        )
+    payload = result.as_dict()
+    if args.json:
+        print(_redact(json.dumps(payload, ensure_ascii=False, sort_keys=True)))
+        return 0
+    print(_redact(_summary(payload)))
+    return 0
+
+
+def _summary(payload: Mapping[str, Any]) -> str:
+    fields = (
+        "doc_id",
+        "doc_revision",
+        "parse_status",
+        "blocks_total",
+        "tables_total",
+        "tables_merged",
+        "properties_inserted",
+        "auto_approved_count",
+        "pending_review_count",
+        "conflict_count",
+        "safe_deferral_count",
+        "grades_created",
+        "outbox_parsed_chunk_count",
+        "outbox_property_card_count",
+    )
+    return " ".join(f"{name}={payload.get(name)}" for name in fields)
+
+
+def _blank(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _redact(text: str) -> str:
+    settings = get_settings()
+    redacted = text
+    for secret in (settings.mineru_api_key, settings.dashscope_api_key):
+        if secret:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted
+
+
+if __name__ == "__main__":
+    sys.exit(main())

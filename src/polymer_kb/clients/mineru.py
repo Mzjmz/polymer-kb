@@ -540,9 +540,9 @@ class MinerUClient:
         transport: httpx.BaseTransport | None = None,
         http_client: httpx.Client | None = None,
         sleep_fn: Callable[[float], None] | None = None,
-        timeout: float = 60.0,
-        max_polls: int = 30,
-        poll_interval_s: float = 2.0,
+        timeout: float = 120.0,
+        max_polls: int = 90,
+        poll_interval_s: float = 3.0,
     ) -> None:
         if http_client is not None and transport is not None:
             raise MinerUConfigError("pass only one of http_client or transport")

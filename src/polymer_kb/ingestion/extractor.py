@@ -13,21 +13,104 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 from polymer_kb.ingestion.block_builder import ParsedBlockDraft
 from polymer_kb.ingestion.grade_resolver import DocumentGradeContext
 
-_SYSTEM_PROMPT = """You extract polymer material properties from one parsed block.
-Return a single JSON object {"candidates":[...]} and no markdown.
-Copy raw_value_str exactly from the cited cell. Do not invent numbers.
-For a table, source_row_idx and source_col_idx are 0-based indexes into
-table_grid_json.cells, and they must point at the value cell, not another column.
-Conditions may be copied only from that cell, its row_headers, its col_headers,
-or a footnote whose marker is on that cell or on those header cells.
-Do not copy a condition from an uncited footnote or from the table caption.
-value_role is typical, nominal, min, max, or unspecified.
-condition_state is dry, conditioned, or unspecified.
-Use null for unknown numeric conditions. Never substitute 0 for unknown.
-"""
+_CANDIDATE_FIELDS = (
+    "property_name_std",
+    "property_name_raw",
+    "grade_raw",
+    "value_role",
+    "raw_value_str",
+    "raw_unit",
+    "test_standard_raw",
+    "condition_state",
+    "condition_temp_c",
+    "condition_humidity_pct",
+    "condition_frequency_hz",
+    "condition_thickness_mm",
+    "condition_load_mpa",
+    "source_row_idx",
+    "source_col_idx",
+    "bound_col_header",
+    "bound_footnote_markers",
+    "evidence_quote",
+    "evidence_page",
+)
+_UL94_ENUM = "V-0, V-1, V-2, HB, 5VA, 5VB"
+
+
+def _vocabulary_clause() -> str:
+    """Spell the 17 standard names and the units the verifier will accept."""
+
+    lines = [
+        "property_name_std must be copied exactly from this 17-name vocabulary.",
+        "Do not invent synonyms, translations, abbreviations, or camelCase.",
+    ]
+    for name, spec in PROPERTY_VOCABULARY.items():
+        if spec.is_enum:
+            lines.append(
+                f"- {name}: enum only, one of {_UL94_ENUM}. raw_unit is null."
+            )
+            continue
+        allowed = ", ".join(spec.allowed_units)
+        rejected = ""
+        if spec.rejected_units:
+            rejected = " Rejected units: " + ", ".join(spec.rejected_units) + "."
+        lines.append(
+            f"- {name}: si_unit {spec.si_unit}. Allowed source units: {allowed}.{rejected}"
+        )
+    lines.extend(
+        [
+            "notched_impact_kj_m2 is area impact in kJ/m2.",
+            "Never put J/m or ft·lb/in on notched_impact_kj_m2;",
+            "those units belong only to notched_impact_j_m.",
+            "notched_impact_j_m is linear impact in J/m.",
+            "Never put kJ/m² or J/m² on notched_impact_j_m;",
+            "those units belong only to notched_impact_kj_m2.",
+            "cte requires a scale. Use ppm/K, ppm/°C, 10^-6/K, 10^-5/K,",
+            "or 10^-4/K. A bare /K, /°C, or 1/K is invalid.",
+            f"ul94_rating is only the enum {{{_UL94_ENUM}}}.",
+            "When the source states them, hdt needs condition_load_mpa,",
+            "ul94_rating needs condition_thickness_mm, and dielectric_constant",
+            "needs condition_frequency_hz. Leave a missing condition null.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+_SYSTEM_PROMPT = "\n".join(
+    [
+        "You extract polymer material properties from one parsed block.",
+        'Return one JSON object {"candidates":[...]} and no markdown.',
+        "Each candidate uses exactly these keys:",
+        ", ".join(_CANDIDATE_FIELDS) + ".",
+        "property_name_std, raw_value_str are required.",
+        "Use null for unknown strings and unknown numeric conditions.",
+        "Never substitute 0 for an unknown condition.",
+        "Copy raw_value_str exactly from the cited cell. Do not invent numbers.",
+        "Do not convert the number in raw_value_str; copy raw_unit beside it.",
+        "For a table, source_row_idx and source_col_idx are 0-based indexes",
+        "into table_grid_json.cells and must point at the value cell.",
+        "Conditions may be copied only from that cell, its row_headers,",
+        "its col_headers, or a footnote whose marker is on that cell or",
+        "on those header cells.",
+        "Do not copy a condition from an uncited footnote or the table caption.",
+        "value_role is typical, nominal, min, max, or unspecified.",
+        "condition_state is dry, conditioned, or unspecified.",
+        "grade_raw is the grade token printed on that value column, or null",
+        "when the table does not name a grade in the column header.",
+        "For sample-per-row academic tables, where row_headers has the sample",
+        "or formulation and col_headers has the property and unit, put the",
+        "sample name in grade_raw and the column-header unit in raw_unit.",
+        "Copy raw_value_str verbatim from the cell.",
+        "bound_footnote_markers lists only markers printed on the value cell",
+        "or its row and column headers.",
+        "evidence_quote is the value-cell text. evidence_page is the 1-based page.",
+        _vocabulary_clause(),
+    ]
+)
 
 
 class ExtractedPropertyCandidate(BaseModel):

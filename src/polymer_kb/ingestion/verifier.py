@@ -84,7 +84,8 @@ _COND_RE = re.compile(
 )
 _DRY_STATES = frozenset({"dry", "dam", "干态", "干燥"})
 _COND_STATES = frozenset({"conditioned", "cond", "cond.", "wet", "湿态", "调湿"})
-_PLUS_MINUS_RE = re.compile(r"±|\+/-|\+/\s*-")
+_PLUS_MINUS_RE = re.compile(r"±|\\pm|\+/-|\+/\s*-")
+_OUTER_MATH_RE = re.compile(r"^\$([^$]+)\$$")
 _BRACKET_INTERVAL_RE = re.compile(r"[\[\(]\s*[^,\[\]]+,\s*[^,\[\]]+[\]\)]")
 _NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])([+\-−])?(\d+(?:\.\d+)?)(?!\d)")
 _MEASUREMENT_RE = re.compile(
@@ -465,7 +466,13 @@ def _value_in_cell(raw: str, cell_text: str) -> bool:
 
 
 def _match_text(text: str) -> str:
+    """Normalize dashes, LaTeX ``\\pm``, and one outer ``$...$`` wrapper."""
+
     cleaned = text.replace("−", "-").replace("–", "-").replace("—", "-").replace("～", "~")
+    cleaned = cleaned.replace("\\pm", "±")
+    wrapped = _OUTER_MATH_RE.fullmatch(cleaned.strip())
+    if wrapped is not None:
+        cleaned = wrapped.group(1)
     return " ".join(cleaned.split())
 
 

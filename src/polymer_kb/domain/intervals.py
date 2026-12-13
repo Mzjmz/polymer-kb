@@ -44,7 +44,8 @@ _SUPERSCRIPT_DIGITS = {
     "⁻": "-",
     "⁺": "+",
 }
-_PLUS_MINUS_RE = re.compile(r"±|\+/-|\+/\s*-")
+_PLUS_MINUS_RE = re.compile(r"±|\\pm|\+/-|\+/\s*-")
+_OUTER_MATH_RE = re.compile(r"^\$([^$]+)\$$")
 _BRACKET_RE = re.compile(r"^\s*([\[\(])\s*(.*?)\s*,\s*(.*?)\s*([\]\)])\s*$")
 _COMPARATOR_RE = re.compile(r"^\s*(>=|<=|≥|≤|>|<)\s*(.+?)\s*$")
 _APPROX_RE = re.compile(
@@ -218,14 +219,15 @@ def interval_satisfies(
 def parse_value_expression(raw_value_str: str) -> ParsedValueExpression:
     """Parse a raw property value. Never silently closes an open interval.
 
-    ``185 ± 5`` and bounded half-open or fully open intervals are explicit
-    rejections. A reversed range such as ``200-100`` raises
-    ``InvalidIntervalError`` instead of swapping the endpoints.
+    ``185 ± 5``, LaTeX ``$13.7 \\pm 0.5$``, and bounded half-open or fully
+    open intervals are explicit rejections. A reversed range such as
+    ``200-100`` raises ``InvalidIntervalError`` instead of swapping the
+    endpoints.
     """
 
     if raw_value_str is None or not str(raw_value_str).strip():
         raise InvalidIntervalError("empty value expression")
-    raw = str(raw_value_str).strip()
+    raw = _prepare_expression(str(raw_value_str))
     if _PLUS_MINUS_RE.search(raw):
         return ParsedValueExpression("plus_minus_unsupported")
 
@@ -278,6 +280,16 @@ def parse_value_expression(raw_value_str: str) -> ParsedValueExpression:
             upper_inc=True,
         )
     raise InvalidIntervalError(f"unrecognized value expression: {raw!r}")
+
+
+def _prepare_expression(raw: str) -> str:
+    """Drop one outer ``$...$`` wrapper and spell LaTeX ``\\pm`` as ``±``."""
+
+    text = raw.strip()
+    wrapped = _OUTER_MATH_RE.fullmatch(text)
+    if wrapped is not None:
+        text = wrapped.group(1).strip()
+    return text.replace("\\pm", "±")
 
 
 def _require_comparable(interval: NormalizedInterval) -> None:

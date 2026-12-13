@@ -72,6 +72,97 @@ _TRAILING_COLOR_RE = re.compile(
     rf"(?i)^(?P<base>.+?)(?:\s+|-)+(?P<color>(?:{'|'.join(_COLOR_PREFIXES)})\d{{2,4}})$"
 )
 _HEADER_SPLIT_RE = re.compile(r"[\s/|+,，、]+")
+_LABEL_UNIT_PAREN_RE = re.compile(
+    r"^(?P<label>.+?)\s*[\(（]\s*(?P<unit>[^()（）]+)\s*[\)）]\s*$"
+)
+_STANDARD_LABEL_RE = re.compile(
+    r"(?i)^\s*(?:ISO|ASTM|IEC|DIN|JIS|GB/T|GB|UL|EN)(?:\b|[\d./-])"
+)
+_SHORT_SAMPLE_RE = re.compile(
+    r"^(?:(?i:neat|pure|blank|virgin|unfilled|control)\s+)?"
+    r"[A-Z]{1,12}(?:[-.][A-Z]{1,12})*$"
+)
+_STANDARD_BODIES = frozenset({"iso", "astm", "iec", "ul", "din", "en", "jis", "gb"})
+_ACADEMIC_HEADER_KEYS = frozenset(
+    {
+        "material",
+        "materials",
+        "sample",
+        "samples",
+        "specimen",
+        "specimens",
+        "formulation",
+        "formulations",
+        "grade",
+        "grades",
+        "composition",
+        "rating",
+        "ul-94",
+        "ul94",
+        "ul.94",
+        "ul-94 rating",
+        "ul94 rating",
+        "loi",
+        "layer/component",
+        "fragment type",
+        "material composition",
+        "property",
+        "properties",
+        "unit",
+        "units",
+        "standard",
+        "standards",
+        "method",
+        "methods",
+        "test",
+        "test method",
+        "item",
+        "name",
+        "parameter",
+        "样品",
+        "试样",
+        "配方",
+        "牌号",
+        "材料",
+        "等级",
+        "阻燃等级",
+        "测试项目",
+        "指标",
+        "体系",
+        "属性",
+        "性能",
+        "项目",
+        "单位",
+        "标准",
+        "名称",
+    }
+)
+_UNIT_BODIES = frozenset(
+    {
+        "%",
+        "％",
+        "s",
+        "sec",
+        "mpa",
+        "gpa",
+        "kpa",
+        "psi",
+        "mm",
+        "cm",
+        "nm",
+        "m",
+        "hz",
+        "n",
+        "j",
+        "kj",
+        "g",
+        "degc",
+        "c",
+        "phr",
+        "wt%",
+        "ohm",
+    }
+)
 
 MatchKind = Literal[
     "approved_alias",
@@ -88,6 +179,8 @@ class DocumentGradeContext:
 
     ``is_single_grade_table`` is per table. A multi-grade table must not inherit
     ``primary_grade_id`` for a column that has no grade token of its own.
+    ``allow_sample_codes`` is for academic papers. Commercial TDS leaves it
+    false so a short label such as ``EP`` stays unresolved.
     """
 
     primary_grade_id: str | None = None
@@ -96,6 +189,7 @@ class DocumentGradeContext:
     polymer_family: str = "MULTI"
     manufacturer: str | None = None
     doc_id: str | None = None
+    allow_sample_codes: bool = False
 
     def __post_init__(self) -> None:
         if self.polymer_family not in _POLYMER_FAMILIES:
@@ -320,6 +414,12 @@ def resolve_or_create_grade_id(
        (``NC010``, ``BK031``) gets its own ``grade_id``.
     4. An empty or generic value/state header binds ``primary_grade_id`` only
        when ``is_single_grade_table`` is true. Otherwise the result is unresolved.
+
+    With ``allow_sample_codes``, a formulation that contains ``+``, ``/``,
+    ``wt.%``, ``wt%``, or ``phr`` keeps that cleaned surface as its own grade.
+    A short letter code such as ``EP`` or ``Neat EP`` does too. Property
+    headers, units, and standards stay unresolved. The flag defaults to false,
+    so commercial TDS behavior is unchanged.
     """
 
     cleaned = clean_grade_surface(raw_grade)
@@ -331,9 +431,16 @@ def resolve_or_create_grade_id(
     if not cleaned or _is_generic_header(cleaned):
         return _bind_generic(raw_grade, doc_context, store)
 
+    if doc_context.allow_sample_codes and _is_non_grade_header(cleaned):
+        return _unresolved(raw_grade, "missing_grade_identifier")
+    if doc_context.allow_sample_codes and _is_composite_formulation(cleaned):
+        return _register_academic_sample(raw_grade, cleaned, doc_context, store)
+
     peeled, color = _peel_color(cleaned)
     models = _model_tokens(peeled)
     if not models:
+        if doc_context.allow_sample_codes and _is_short_sample_code(cleaned):
+            return _register_academic_sample(raw_grade, cleaned, doc_context, store)
         return _unresolved(raw_grade, "missing_grade_identifier")
 
     primary_models = _model_tokens(doc_context.primary_canonical_grade or "")
@@ -487,7 +594,7 @@ def _register_independent(
     store: GradeStore,
     doc_context: DocumentGradeContext,
     canonical: str,
-    base_code: str,
+    base_code: str | None,
     color: str | None,
 ) -> tuple[GradeRecord, bool]:
     existing = store.find_by_canonical(canonical)
@@ -498,10 +605,104 @@ def _register_independent(
         canonical_grade=canonical,
         polymer_family=doc_context.polymer_family,
         manufacturer=doc_context.manufacturer,
-        base_grade_code=base_code,
+        base_grade_code=base_code or None,
         color_variant_code=color,
     )
     return record, True
+
+
+def _register_academic_sample(
+    raw_grade: str | None,
+    cleaned: str,
+    doc_context: DocumentGradeContext,
+    store: GradeStore,
+) -> GradeResolution:
+    base = cleaned if len(cleaned) <= 64 else None
+    record, created = _register_independent(store, doc_context, cleaned, base, None)
+    return _from_record(raw_grade, record, "independent_grade", created=created)
+
+
+def _is_non_grade_header(cleaned: str) -> bool:
+    if _is_academic_header(cleaned) or _is_label_only_phrase(cleaned):
+        return True
+    if _is_standard_label(cleaned) or _is_label_unit_text(cleaned):
+        return True
+    return _looks_like_unit_segment(cleaned)
+
+
+def _is_academic_header(cleaned: str) -> bool:
+    key = cleaned.casefold().rstrip(".")
+    return key in _ACADEMIC_HEADER_KEYS or cleaned in _ACADEMIC_HEADER_KEYS
+
+
+def _is_label_only_phrase(cleaned: str) -> bool:
+    parts = [
+        part.strip(".")
+        for part in _HEADER_SPLIT_RE.split(cleaned.casefold())
+        if part.strip(".")
+    ]
+    if not parts:
+        return False
+    return all(
+        part in _ACADEMIC_HEADER_KEYS or part in _GENERIC_HEADERS or part in _LABEL_WORDS
+        for part in parts
+    )
+
+
+def _is_standard_label(cleaned: str) -> bool:
+    return _STANDARD_LABEL_RE.match(cleaned) is not None
+
+
+def _is_composite_formulation(cleaned: str) -> bool:
+    if len(cleaned) > 128 or not any(char.isalpha() for char in cleaned):
+        return False
+    if _is_non_grade_header(cleaned):
+        return False
+    folded = cleaned.casefold()
+    return any(marker in folded for marker in ("+", "/", "wt.%", "wt%", "phr"))
+
+
+def _is_short_sample_code(cleaned: str) -> bool:
+    if len(cleaned) > 48 or any(char.isdigit() for char in cleaned):
+        return False
+    if _SHORT_SAMPLE_RE.fullmatch(cleaned) is None:
+        return False
+    if _is_non_grade_header(cleaned):
+        return False
+    code = cleaned.split()[-1].casefold()
+    return code not in _STANDARD_BODIES
+
+
+def _is_label_unit_text(text: str) -> bool:
+    collapsed = " ".join(text.split())
+    paren = _LABEL_UNIT_PAREN_RE.fullmatch(collapsed)
+    if (
+        paren is not None
+        and any(char.isalpha() for char in paren.group("label"))
+        and _looks_like_unit_segment(paren.group("unit"))
+    ):
+        return True
+    if "/" not in collapsed:
+        return False
+    left, right = collapsed.rsplit("/", 1)
+    return any(char.isalpha() for char in left) and _looks_like_unit_segment(right)
+
+
+def _looks_like_unit_segment(segment: str) -> bool:
+    raw = " ".join(segment.split()).strip().strip("$").strip()
+    if not raw:
+        return False
+    folded = raw.casefold()
+    if "\\" in raw or "·" in raw or "⋅" in raw or "⁻" in raw or "²" in raw:
+        if any(token in folded for token in ("kj", "mpa", "gpa", "ohm", "deg", "°", "%")):
+            return True
+        if "\\cdot" in folded or "·" in raw or "⋅" in raw:
+            return any(token in folded for token in ("kj", "j", "m", "g"))
+        return False
+    body = folded.replace(" ", "").replace("℃", "degc").replace("°c", "degc")
+    if body in _UNIT_BODIES:
+        return True
+    return body.replace("wt.%", "wt%") in _UNIT_BODIES
 
 
 def _from_record(

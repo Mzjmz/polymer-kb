@@ -552,7 +552,7 @@ class DashScopeClient:
         offline_replay_only: bool = False,
         transport: httpx.BaseTransport | None = None,
         http_client: httpx.Client | None = None,
-        timeout: float = 60.0,
+        timeout: float = 180.0,
     ) -> None:
         if http_client is not None and transport is not None:
             raise DashScopeConfigError("pass only one of http_client or transport")

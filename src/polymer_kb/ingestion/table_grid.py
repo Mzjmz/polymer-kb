@@ -4,8 +4,10 @@ PRD §3.2 / §4.1. ``has_valid_header`` is true only for a non-empty ``<thead>``
 whose first row is not a data row, a ``<th>`` header row that is not a data
 row, or a first row that contains header words and is not a property / standard
 plus a measured value plus a unit. ``Tensile Strength | ISO 527 | 185 | MPa``
-is a data row. A ``*`` between operands (``E = F * L``, ``2 * 10^5``,
-``Ohm*cm``, ``1.2*10^4``) is multiplication, not a footnote marker.
+is a data row. A column label written as ``Tensile Strength (MPa)`` or
+``拉伸强度/MPa`` is a header cell when that row is not a data row. A ``*``
+between operands (``E = F * L``, ``2 * 10^5``, ``Ohm*cm``, ``1.2*10^4``) is
+multiplication, not a footnote marker.
 """
 
 from __future__ import annotations
@@ -46,6 +48,27 @@ _EN_HEADERS = frozenset(
         "item",
         "characteristic",
         "name",
+        "material",
+        "materials",
+        "sample",
+        "samples",
+        "specimen",
+        "specimens",
+        "formulation",
+        "formulations",
+        "grade",
+        "grades",
+        "composition",
+        "rating",
+        "ul-94",
+        "ul94",
+        "ul.94",
+        "ul-94 rating",
+        "ul94 rating",
+        "loi",
+        "layer/component",
+        "fragment type",
+        "material composition",
     }
 )
 _ZH_HEADERS = frozenset(
@@ -62,6 +85,16 @@ _ZH_HEADERS = frozenset(
         "干态",
         "湿态",
         "名称",
+        "样品",
+        "试样",
+        "配方",
+        "牌号",
+        "材料",
+        "等级",
+        "阻燃等级",
+        "测试项目",
+        "指标",
+        "体系",
     }
 )
 _STUB_LABELS = frozenset(
@@ -88,6 +121,24 @@ _STUB_LABELS = frozenset(
         "标准",
         "单位",
         "名称",
+        "material",
+        "materials",
+        "sample",
+        "samples",
+        "specimen",
+        "specimens",
+        "formulation",
+        "formulations",
+        "grade",
+        "grades",
+        "layer/component",
+        "fragment type",
+        "样品",
+        "试样",
+        "配方",
+        "牌号",
+        "材料",
+        "体系",
     }
 )
 _VALUE_LABELS = frozenset(
@@ -176,6 +227,44 @@ _LEADING_MARKER_RE = re.compile(
     r"(\d{1,2}|[A-Za-z])\)|(\d{1,2})\.|([*†‡]))"
 )
 _Y_EPS = 1.0
+_LABEL_UNIT_PAREN_RE = re.compile(
+    r"^(?P<label>.+?)\s*[\(（]\s*(?P<unit>[^()（）]+)\s*[\)）]\s*$"
+)
+_HEADER_UNIT_BODIES = frozenset(
+    {
+        "%",
+        "％",
+        "s",
+        "sec",
+        "min",
+        "h",
+        "mpa",
+        "gpa",
+        "kpa",
+        "pa",
+        "psi",
+        "mm",
+        "cm",
+        "um",
+        "nm",
+        "m",
+        "hz",
+        "khz",
+        "mhz",
+        "n",
+        "kn",
+        "j",
+        "kj",
+        "g",
+        "mg",
+        "kg",
+        "degc",
+        "c",
+        "phr",
+        "wt%",
+        "ohm",
+    }
+)
 
 
 @dataclass
@@ -628,7 +717,56 @@ def _is_header_semantic_cell(text: str) -> bool:
         return True
     if collapsed.casefold().rstrip(".") in _EN_HEADERS:
         return True
+    if _is_label_unit_header(collapsed):
+        return True
     return _is_grade_header(collapsed)
+
+
+def _is_label_unit_header(text: str) -> bool:
+    """True for ``label (unit)`` or ``label/unit`` column titles.
+
+    ``Tensile Strength (MPa)``, ``LOI/%``, and
+    ``缺口冲击强度/ $\\text{kJ} \\cdot \\text{m}^{-2}$`` are titles.
+    ``ADP/EP`` is not, because ``EP`` is not a unit. Callers still reject the
+    row when :func:`_is_pure_data_row` is true.
+    """
+
+    collapsed = _collapse(text)
+    paren = _LABEL_UNIT_PAREN_RE.fullmatch(collapsed)
+    if paren is not None and _has_letter(paren.group("label")) and _looks_like_unit_segment(
+        paren.group("unit")
+    ):
+        return True
+    if "/" not in collapsed:
+        return False
+    left, right = collapsed.rsplit("/", 1)
+    return _has_letter(left) and _looks_like_unit_segment(right)
+
+
+def _looks_like_unit_segment(segment: str) -> bool:
+    raw = _collapse(segment).strip().strip("$").strip()
+    if not raw:
+        return False
+    folded = raw.casefold()
+    if "\\" in raw or "·" in raw or "⋅" in raw or "⁻" in raw or "²" in raw:
+        if any(token in folded for token in ("kj", "mpa", "gpa", "ohm", "deg", "°", "%")):
+            return True
+        if "\\cdot" in folded or "·" in raw or "⋅" in raw:
+            return any(token in folded for token in ("kj", "j", "m", "g"))
+        return False
+    body = (
+        folded.replace(" ", "")
+        .replace("℃", "degc")
+        .replace("°c", "degc")
+        .replace("ºc", "degc")
+    )
+    if body in _HEADER_UNIT_BODIES:
+        return True
+    return body.replace("wt.%", "wt%") in _HEADER_UNIT_BODIES
+
+
+def _has_letter(text: str) -> bool:
+    return any(char.isalpha() for char in text)
 
 
 def _is_property_like(text: str) -> bool:
@@ -636,6 +774,8 @@ def _is_property_like(text: str) -> bool:
     if len(collapsed) < 2 or len(collapsed) > 80:
         return False
     if collapsed in _ZH_HEADERS or collapsed.casefold().rstrip(".") in _EN_HEADERS:
+        return False
+    if _is_label_unit_header(collapsed):
         return False
     if _is_standard_cell(collapsed) or _is_unit_cell(collapsed) or _is_grade_header(collapsed):
         return False
