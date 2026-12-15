@@ -46,7 +46,7 @@
 **`polymer-kb` 就是一个专治上述毛病的“零幻觉知识库底座”**：
 - **入库时**：用多模态解析器把 PDF 里的正文、表格、公式、脚注原样拆好，再把表格里的物性数值统一换算成标准单位，经过 4 关确定性代码校验（不对或存疑的拦下来让人工审），把**精确数字存进关系数据库（PostgreSQL）**，把**原文段落和干净属性卡存进向量搜索引擎（Milvus）**。
 - **查询时**：先判断你在问数字筛选还是科研机理——**查数字/筛牌号走精确 SQL 硬过滤（绝不让 AI 瞎猜）**，**查机理走三路混合检索 + 精排**，库里没有就直接拒答。
-- **重要提示（新手最常误解）**：`polymer-kb` 的在线 HTTP/MCP 接口返回的是**结构化 JSON 证据包**（精确数值 + 测试条件 + 页码/行列坐标 + 原文片段），**在线查询阶段故意不调用聊天大模型帮你“自由发挥写一段人话”**，以免引入二次幻觉。你可以直接读 JSON、接自己的前端页面，或通过 **MCP** 把它挂给 Cursor / Claude / DeepSeek 等 AI 助手，让助手基于这份零幻觉证据包来回答你。
+- **重要提示（新手最常误解）**：两种需求现在都能满足。想拿**纯结构化 JSON 证据**（精确数值、测试条件、页码/行列坐标、原文片段，这是零幻觉底座）时，调 **`POST /api/v1/query`**，或用 4 个 MCP 工具。想直接看一段带 **`[doc_id|block_id|p.N]`** 坐标、并且逐条验真过的自然语言时，调 **`POST /api/v1/answer`**。Mode A 的回答由代码按门控结果渲染，**不花聊天模型的钱**；Mode B/C 由 `qwen-plus` 严格根据已经检索到的证据来写，假引用会被自动丢掉。
 
 ### 0.2 零基础黑话白话词典（看到不懂的词随时回来查）
 
@@ -82,10 +82,12 @@
 | **1. 导入新 PDF（表格抽取）** | **阿里云百炼 `qwen-plus`**（`temperature=0`） | 从合法表格中抽取候选物性（随后由本地 Python 确定性代码校验） | ✅ 按块哈希 + 模型/提示词版本缓存至 `data/llm_cache/` |
 | **2. 同步向量库（Worker）** | **阿里云百炼 `text-embedding-v3`**（1024 维） | 把入库的原文块与属性卡转成 1024 维向量（每批最多 10 条） | ✅ 永久缓存至 `data/llm_cache/embedding/` |
 | **3. 在线查询（Mode A 精确查数）** | **仅查本地 PostgreSQL**（可选回捞原文走 Milvus） | 跨属性筛选、牌号查表；若不需向量补全，**0 次外部模型调用** | 全本地毫秒级 |
-| **3. 在线查询（Mode B / C 语义与机理）** | **百炼 `text-embedding-v3`** + **`gte-rerank-v2`** | 把提问转向量 + 对粗排 20 块做深度精排；**在线 API 不调用聊天大模型** | ✅ 相同提问命中 `data/llm_cache/` 零费用秒回 |
+| **3. 在线查询（Mode A 解析兜底）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="router-v1"`） | 只有确定性解析失败时，`llm_parser` 才尝试产出带 `predicates` 的严格结构体。仍不合法则 `structured_parse_failed`，不改走 Mode B | ✅ 同一问句命中 `data/llm_cache/` 零费用 |
+| **3. 在线查询（Mode B / C 检索）** | **百炼 `text-embedding-v3`** + **`gte-rerank-v2`** | 把提问转成向量，并对粗排候选做精排。`POST /api/v1/query` 到此返回 JSON，不合成人话 | ✅ 相同提问命中 `data/llm_cache/` 零费用秒回 |
+| **3. 在线回答 `POST /api/v1/answer`（Mode B / C）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="answer-v2"`） | 只根据已检索证据写自然语言，并验真 `[doc_id|block_id|p.N]`。Mode A 回答不调用聊天模型 | ✅ 相同问句与证据命中缓存则零费用，不再发 HTTP |
 | **4. 离线盲测评测（可选 `eval/`）** | `qwen-plus` + `deepseek-v4.1-flash` + `glm-5` | 仅跑 `eval/blind_eval.py` 盲测时用于生成评测答案与跨家族异构裁判打分 | ✅ 全部缓存至 `data/llm_cache/` |
 
-> **费用提醒**：阿里云百炼的免费试用额度通常只覆盖部分新模型，**`text-embedding-v3` 与 `gte-rerank-v2` 属于按量计费模型**（单次测试仅几厘钱，但账户一旦欠费会返回 `Arrearage` 错误）。请确保百炼账户状态正常即可。
+> **费用提醒**：阿里云百炼的免费试用额度通常只覆盖部分新模型，**`text-embedding-v3`、`gte-rerank-v2` 与 `qwen-plus` 都属于按量计费模型**（单次测试通常只是几厘到几分钱，但账户一旦欠费会返回 `Arrearage` 错误）。`llm_parser` 与 `POST /api/v1/answer` 的 Mode B/C 只在本地缓存未命中时才发 HTTP。Mode A 的筛选和 `/api/v1/answer` 的 Mode A 渲染不调用聊天模型。请确保百炼账户状态正常即可。
 
 ---
 
@@ -139,7 +141,7 @@ flowchart TB
         Router["三模式精准路由<br/>Mode A / Mode B / Mode C"]
         Gate["PG 跨属性 AND 硬门控<br/>(execute_pg_gate)"]
         Hybrid["Milvus 三路召回 (recall_k=20)<br/>+ RRF(k=60) + 保护截断 Rerank (gte-rerank-v2)"]
-        API["FastAPI REST (7 端点)<br/>+ FastMCP (4 强类型薄封装工具)"]
+        API["FastAPI REST (9 端点)<br/>+ FastMCP (4 强类型薄封装工具)"]
     end
 
     PDF --> MinerU --> L2Build --> L2
@@ -1137,6 +1139,8 @@ flowchart LR
     Mech -- "是" --> C["Mode C: gated_structured_facts<br/>+ 独立轨道 mechanism_context"]
 ```
 
+确定性解析没有得到合法谓词时，默认检索器会再交给 `qwen-plus` 的 `llm_parser`（`temperature=0`，`prompt_version="router-v1"`；命中本地缓存则不再发 HTTP）。结果仍不是带 `predicates` 的 `MultiPropertyFilterQuery` 时，才 `structured_parse_failed`，模式保持 A，不回落 Mode B，也不做向量检索。Mode B 在进入 Top-k 之前用 `is_literature_noise_hit` 丢掉参考文献条目、期刊前置信息（DOI、收稿日期、基金项目、作者简介、关键词等）、过短作者行和裸标题；属性卡与表格块不算噪声。
+
 ---
 
 ### 9.2 举例推演 1（Mode B）：召回了 A、B、C、D，怎么融合、怎么取 Top-K、怎么 Rerank、为什么取 A？
@@ -1291,8 +1295,9 @@ polymer-kb/
 │   │   ├── pg_gate.py                     # 硬门控执行、分桶、单桶回显、多源/多桶告警
 │   │   ├── router.py                      # 三模式精准路由与确定性结构化解析器
 │   │   ├── reranker.py                    # 表头/脚注保护截断 + 百炼 Reranker
-│   │   └── retriever.py                   # HybridRetriever（Mode A/B/C 与 E0–E4b 配置矩阵）
-│   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI 7 端点 REST 服务
+│   │   ├── retriever.py                   # HybridRetriever（Mode A/B/C 与 E0–E4b 配置矩阵）
+│   │   └── answerer.py                    # Mode A 确定性渲染；Mode B/C 接地合成与引用验真
+│   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI 9 端点 REST 服务
 │   └── mcp/server.py                      # FastMCP 4 个强类型薄封装工具（stdio 服务）
 ├── eval/                                  # Stage 5 评测框架（物理隔离：0 awr 导入）
 │   ├── tds_generator.py                   # 确定性开放基准 TDS PDF 生成器
@@ -1305,8 +1310,9 @@ polymer-kb/
 │   ├── dataset_hashes.lock.json           # 语料与 Dev/Test 双集 SHA-256 锁定文件
 │   ├── dev_dataset.jsonl                  # 18 题独立开发校准集
 │   ├── test_dataset_v1.jsonl              # 40 题独立正式盲测集
-│   └── eval_report_v1_official.md         # 只读归档官方盲测报告（含 40 题逐题附录）
-└── tests/                                 # 432 项单元与全量 E2E 集成测试
+│   ├── eval_report_v1_official.md         # 只读归档官方盲测报告（含 40 题逐题附录）
+│   └── eval_report_exploratory_post_peek.md # 探索性复测（不替代官方盲测基线）
+└── tests/                                 # 478 项单元与全量 E2E 集成测试
 ```
 
 ---
@@ -1396,14 +1402,16 @@ python -m venv .venv
 .\.venv\Scripts\uvicorn.exe polymer_kb.api.app:app --host 127.0.0.1 --port 8000
 ```
 
-打开 **`http://127.0.0.1:8000/docs`** 即可可视化调试全部 **7 个端点**（点 `Try it out` → 填 JSON → `Execute`，注意看 **`Server response → Response body`**，不是下方静态 `Example Value`）：
+打开 **`http://127.0.0.1:8000/docs`** 即可可视化调试全部 **9 个端点**（点 `Try it out` → 填 JSON → `Execute`，注意看 **`Server response → Response body`**，不是下方静态 `Example Value`）：
 
 | 方法与路径 | 功能 | 关键返回契约 |
 | :--- | :--- | :--- |
 | `GET /healthz` | 存活探测（不触发 DB/Milvus 连接） | `{"status":"ok","service":"polymer-kb"}` |
+| `GET /readyz` | 就绪探测：PG 四项计数 + 向量索引。未就绪时 HTTP 503 | `ReadinessResponse`：`status`（`ready` / `degraded`）、`postgres_ok`、`index_ok`、`outbox_pending`、`detail` |
 | `GET /api/v1/entities/resolve` | 牌号实体消歧 | `exact_canonical` / `approved_alias` / `exact_token` + `relations` |
-| `POST /api/v1/query/properties` | **1:1 `MultiPropertyFilterQuery`** PG 硬门控 | 单元格 `citation`、单桶完整 `conditions`、`multi_source_values`、`multi_condition_bucket_warning`、`cross_document_synthesis_warning` |
-| `POST /api/v1/query` | **三模式路由**（Mode A / B / C + `experiment_id` 开关） | `route`、`abstained`、`gated_structured_facts`、`supplementary_context`、`mechanism_context` |
+| `POST /api/v1/query/properties` | **1:1 `MultiPropertyFilterQuery`**（8 个顶层字段，含 `grades`）PG 硬门控 | 单元格 `citation`、单桶完整 `conditions`、`multi_source_values`、`multi_condition_bucket_warning`、`cross_document_synthesis_warning` |
+| `POST /api/v1/query` | **三模式路由**（Mode A / B / C + `experiment_id` 开关）。返回结构化 JSON | `route`、`abstained`、`gated_structured_facts`、`supplementary_context`、`mechanism_context` |
+| `POST /api/v1/answer` | 同一路由结果上的接地回答。Mode A 为 0 次聊天模型 | `AnswerResponse`：`answer_text`、`citations[].verified`、`warnings`、内嵌 `query_response` |
 | `POST /api/v1/search/literature` | 显式 Mode B 混合文献/卡片检索 | 显式 `evidence_role`、`can_promote_numbers_as_verified_fact`、`rerank_score`、`channels` |
 | `GET /api/v1/evidence/{block_id}` | 原文块与单元格溯源（可选 `prop_id`） | 完整原文、HTML、LaTeX、`table_grid_json`、`linked_footnote_text`；放行行返 `property_fact`，未放行行仅返 `property_audit` |
 | `GET /api/v1/documents/{doc_id}/revisions` | 历史版次审计 | 同 `revision_group_key` 下全部同域版次、活跃块数与各审核状态计数 |
@@ -1482,6 +1490,7 @@ python -m venv .venv
 - `allow_cross_doc_join`：是否允许跨多份文档拼凑同一牌号的不同物性（默认 `false`，强制同文档交集；设为 `true` 时若跨文档拼凑会自动打 `cross_document_synthesis_warning=true`）。
 - `min_trust_level`：最低可信等级门槛（`null` 不过滤，可设 `"model_extracted"` 或 `"expert_verified"` 仅查人工专家审批过的事实）。
 - `experiment_id`：消融配置切换（留空默认走线上完整 `E4b`；也可传 `"E1"` / `"E2a"` / `"E2b"` / `"E3"` / `"E4a"` / `"E4b"` 对比各通道效果）。
+- `grade` / `grades`：限定一个或多个标准牌号。`grades` 是字符串列表，会去空白、去空串并去重，再与 `grade` 合并。HTTP 的 `/api/v1/query/properties` 有 `grades`；MCP 的 `query_structured_properties` 目前没有这个参数。
 - `predicates[]`（`PropertyPredicate` 谓词数组，用于 `/api/v1/query/properties`）：`property_name_std`（17 项标准物性名）、`comparator`（`"eq"`/`"gt"`/`"gte"`/`"lt"`/`"lte"`/`"between"`）、`value_si`（单边界 SI 数值）或 `value_si_min` + `value_si_max`（`between` 双边界）、`enum_value_std`（UL94 等级如 `"V-0"`）、`range_match_policy`（`"strict_guaranteed"` 或 `"overlap_candidate"`）、`allow_approximate`（是否允许约数 `~v`，默认 `false`）、`value_role`（默认 `"typical_or_nominal"`）、以及可选的测试条件和容差字段（`condition_state`、`condition_temp_c`、`condition_load_mpa`、`condition_thickness_mm` 等）。
 
 **B. 返回字段关键含义**：
@@ -1510,13 +1519,18 @@ python -m venv .venv
    - `channels`：本次参与召回的通道列表（如 `["dense", "bm25", "exact"]`）。
    - 其余标量与文本字段（`doc_id`、`block_id`、`doc_type`、`polymer_family`、`canonical_grade`、`page_no`、`bbox_json`、`trust_level`、`scope_tag`、`header_context`、`body_text`、`footnote_text`）含义与 §6.1 Milvus 字段字典完全一致。
 
+4. **就绪与接地回答（`GET /readyz`、`POST /api/v1/answer`）**：
+   - `ReadinessResponse`：`status` 为 `"ready"`（HTTP 200）或 `"degraded"`（HTTP 503）。`postgres_ok` 与 `index_ok` 分别表示 4 项 PG 计数和向量索引探测是否成功。计数字段是 `documents_ready`、`active_blocks`、`searchable_properties`、`outbox_pending`（`milvus_sync_outbox.status = pending` 的条数，完全同步时期望 `0`）。`detail` 会把 Bearer、URL 密码和配置里的密钥脱敏成 `[REDACTED]`。`/healthz` 的 `ok` 只说明进程还在，不能代替这次检查。
+   - `AnswerResponse`：`answer_text` 是可读正文。Mode A 与 `structured_answer_text` 相同，且不调用聊天模型，也不额外花钱。Mode B 把文献合成写入 `answer_text` 与 `mechanism_answer_text`（`qwen-plus`，`temperature=0`，`prompt_version="answer-v2"`），并逐条验真 `[doc_id|block_id|p.N]`。Mode C 用 `[Verified Structured Properties]` 与 `[Literature Mechanism Context]` 分两段；机理缺失不挡住结构化结果，`warnings` 追加 `"no_grounded_literature_mechanism"`。正文含拒答句或为空白时 `abstention_reason` 为 `"insufficient_evidence"` 且 `citations` 清空；有引用但无一验过则为 `"unverified_citations"`。`query_response` 是同一次路由检索的完整结果。
+   - `MultiPropertyFilterQuery` 增加第 8 个顶层字段 `grades: list[str] | None`。列表去空白、去空串并按原文去重，再与 `grade` 按 casefold 合并。默认 `build_default_retriever` 接入 `llm_parser=dashscope_structured_query_parser`（`qwen-plus`，`temperature=0`）。确定性解析失败才调用它；仍不合法则 `structured_parse_failed`，不回落 Mode B。MCP 的 `query_structured_properties` 仍是 7 个参数，不含 `grades`。
+
 ### 11.4 启动与接入 FastMCP 服务（4 个强类型薄封装工具）
 
 > **stdio 为什么没有 HTTP 地址、4 个工具怎么逐项调用**见 [`USAGE_GUIDE.md`](USAGE_GUIDE.md) 第 2 章和第 4 章。
 
 FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，零重复 SQL）：
 1. `resolve_material_entity`
-2. `query_structured_properties`
+2. `query_structured_properties`（7 个参数，不含 `grades`；多牌号对比走 HTTP，或按牌号拆开调用）
 3. `search_literature_evidence`
 4. `get_evidence_source`
 
@@ -1569,6 +1583,12 @@ FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，
 - **Layer 1**：单元格-列头-角色抽取 F1 **`98.5%`**（P `67/69`, R `67/67`）；错误自动放行 **`0/56 = 0.0%`**；**Safe Deferral Rate = `121/281 = 43.1%`**（5 无表头表 + 86 `±` 行 + 30 缺条件行，与 74 条抽取失败分离统计）。
 - **Layer 3**：引用坐标合法率 **`91/91 = 100.0%`**；结构化事实精确率 **`20/21 = 95.2%`**；无答案拒答准确率 **`10/10 = 100.0%`**（Mode A `5/5` + Mode B `5/5`）；开放机理忠实度 **`4/7 = 57.1%`**（异构主裁判 `deepseek-v4.1-flash`，另附 `3/7 = 42.9%` ≥ 30% 盲审抽检表及 `glm-5` 跨族一致率 `2/3 = 66.7%`，人工列保留 `[ ]` 待签字）。
 
+探索性复测见 [`../data/eval/eval_report_exploratory_post_peek.md`](../data/eval/eval_report_exploratory_post_peek.md)。它不替代上面的只读官方盲测基线。
+
+Wave 1/2 优化后，该次复测的 `E4b` 结构化事实精确率提升至 **`21/21 = 100.0%`**，开放机理忠实度提升至 **`5/7 = 71.4%`**。
+
+硬门控正式误放仍为 **`0`**。
+
 ---
 
 ## 13. 测试验收、合规红线与 AWR 物理隔离
@@ -1577,7 +1597,7 @@ FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，
 # 静态检查
 .\.venv\Scripts\ruff.exe check src tests eval
 
-# 全量 432 项自动化测试（含 PRD §6.1 全部单元测试、§6.2 全链路 E2E 及 Stage 5 冻结校验）
+# 全量 478 项自动化测试（含 PRD §6.1 全部单元测试、§6.2 全链路 E2E 及 Stage 5 冻结校验）
 .\.venv\Scripts\pytest.exe -q
 
 # 校验冻结语料与线上索引 0 差异（0 MinerU 调用）
@@ -1601,4 +1621,4 @@ FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，
 | **4. 刚用 `pipeline ingest` 导入了新 PDF，但查机理搜不到？** | 入库管道只把同步事件写进了 PG 的 `milvus_sync_outbox`，还没刷进 Milvus | 运行 `.\.venv\Scripts\python.exe -m polymer_kb.sync.worker --drain --json`，再跑 `reconcile --check --json` 确认 `total_diff = 0` |
 | **5. PDF 明明有某个数字（如弯曲强度 `275 ± 10 MPa`），为什么查不到还拒答？** | 该行因为含 `±`、缺条件、单位非法或无表头，被确定性校验器安全拦进了 `review_queue`（处于 `pending_review`），视图 `v_searchable_properties` 禁止放行未审行 | 运行 `review_cli list --status open --json` 查看拦截原因码；确认无误后用 `review_cli approve` 或 `edit-approve` 人工批准，再跑 `worker --drain --json` 立即生效 |
 | **6. 电脑只有 8 GB 内存，起 Milvus 容器卡死或 OOM？** | Milvus + etcd + MinIO 组合对内存有一定要求 | 只启动 PG：`docker compose up -d postgres`，在 `.env` 设置 `RETRIEVAL_BACKEND=pg_local_fallback`，无需 Milvus 即可完整运行入库与查询 |
-| **7. 为什么查询接口返回的是一堆 JSON 而不是一段通顺的中文回答？** | `polymer-kb` 定位是**零幻觉知识库与证据底座**，在线接口刻意不调用聊天大模型自由发挥 | 拿到的 JSON 可直接渲染到业务前端表格，或按 §11.4 配置成 **MCP 工具**挂进 Cursor / Claude / AI Agent，由 AI 助手基于零幻觉证据为你组织自然语言回答 |
+| **7. 为什么有时拿到一堆 JSON，有时又能直接看到一段中文？** | 两条路都开着。`POST /api/v1/query` 和 4 个 MCP 工具返回结构化 JSON，这是零幻觉底座，不让聊天模型自由发挥。`POST /api/v1/answer` 在同一份证据上写人话：Mode A 用确定性模板，不花聊天模型的钱；Mode B/C 由 `qwen-plus`（`temperature=0`）只根据检索到的段落来写，并自动核对 `[doc_id|block_id|p.N]`，对不上的引用会被丢掉 | 要表格和精确数字时调 `/api/v1/query`。要带坐标验真的自然语言时调 `/api/v1/answer`。也可以按 §11.4 把 JSON 工具挂进 Cursor / Claude / AI Agent |

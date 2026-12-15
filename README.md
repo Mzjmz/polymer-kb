@@ -80,7 +80,7 @@ flowchart TB
         Router["三模式精准路由<br/>Mode A / Mode B / Mode C"]
         Gate["PG 跨属性 AND 硬门控<br/>(execute_pg_gate)"]
         Hybrid["Milvus 三路召回 (recall_k=20)<br/>+ RRF(k=60) + 保护截断 Rerank (gte-rerank-v2)"]
-        API["FastAPI REST (7 端点)<br/>+ FastMCP (4 强类型薄封装工具)"]
+        API["FastAPI REST (9 端点)<br/>+ FastMCP (4 强类型薄封装工具)"]
     end
 
     PDF --> MinerU --> L2Build --> L2
@@ -976,6 +976,8 @@ flowchart LR
     Mech -- "是" --> C["Mode C: gated_structured_facts<br/>+ 独立轨道 mechanism_context"]
 ```
 
+确定性解析没有得到合法谓词时，默认检索器会再交给 `qwen-plus` 的 `llm_parser`（`temperature=0`，`prompt_version="router-v1"`；命中本地缓存则不再发 HTTP）。结果仍不是带 `predicates` 的 `MultiPropertyFilterQuery` 时，才 `structured_parse_failed`，模式保持 A，不回落 Mode B，也不做向量检索。Mode B 在进入 Top-k 之前用 `is_literature_noise_hit` 丢掉参考文献条目、期刊前置信息（DOI、收稿日期、基金项目、作者简介、关键词等）、过短作者行和裸标题；属性卡与表格块不算噪声。
+
 ---
 
 ### 9.2 举例推演 1（Mode B）：召回了 A、B、C、D，怎么融合、怎么取 Top-K、怎么 Rerank、为什么取 A？
@@ -1124,8 +1126,9 @@ polymer-kb/
 │   │   ├── pg_gate.py                     # 硬门控执行、分桶、单桶回显、多源/多桶告警
 │   │   ├── router.py                      # 三模式精准路由与确定性结构化解析器
 │   │   ├── reranker.py                    # 表头/脚注保护截断 + 百炼 Reranker
-│   │   └── retriever.py                   # HybridRetriever（Mode A/B/C 与 E0–E4b 配置矩阵）
-│   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI 7 端点 REST 服务
+│   │   ├── retriever.py                   # HybridRetriever（Mode A/B/C 与 E0–E4b 配置矩阵）
+│   │   └── answerer.py                    # Mode A 确定性渲染；Mode B/C 接地合成与引用验真
+│   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI 9 端点 REST 服务
 │   └── mcp/server.py                      # FastMCP 4 个强类型薄封装工具（stdio 服务）
 ├── eval/                                  # Stage 5 评测框架（物理隔离：0 awr 导入）
 │   ├── tds_generator.py                   # 确定性开放基准 TDS PDF 生成器
@@ -1138,8 +1141,9 @@ polymer-kb/
 │   ├── dataset_hashes.lock.json           # 语料与 Dev/Test 双集 SHA-256 锁定文件
 │   ├── dev_dataset.jsonl                  # 18 题独立开发校准集
 │   ├── test_dataset_v1.jsonl              # 40 题独立正式盲测集
-│   └── eval_report_v1_official.md         # 只读归档官方盲测报告（含 40 题逐题附录）
-└── tests/                                 # 432 项单元与全量 E2E 集成测试
+│   ├── eval_report_v1_official.md         # 只读归档官方盲测报告（含 40 题逐题附录）
+│   └── eval_report_exploratory_post_peek.md # 探索性复测（不替代官方盲测基线）
+└── tests/                                 # 478 项单元与全量 E2E 集成测试
 ```
 
 ---
@@ -1165,6 +1169,8 @@ python -m venv .venv
 # 4. 执行幂等 SQL 迁移（建 10 张业务表 + CHECK 约束 + 普通逻辑 VIEW）
 .\.venv\Scripts\python.exe -m polymer_kb.db.migrate
 ```
+
+`.env.example` 的 20 个变量：`PG_HOST`、`PG_PORT`、`PG_DATABASE`、`PG_USER`、`PG_PASSWORD`、`MILVUS_URI`、`MILVUS_COLLECTION_NAME`、`MILVUS_PORT`、`MILVUS_METRICS_PORT`、`RETRIEVAL_BACKEND`、`MINERU_API_BASE_URL`、`MINERU_API_KEY`、`DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL`、`ENABLE_HEADERLESS_TABLE_MERGE`、`PROJECT_ROOT`、`DATA_DIR`、`PARSED_CACHE_DIR`、`LLM_CACHE_DIR`、`EVAL_DIR`。逐项含义见 [`docs/README_PLAIN.md`](docs/README_PLAIN.md)。
 
 *(低配降级：若机器内存不足 16 GB，仅运行 `docker compose up -d postgres`，在 `.env` 配置 `RETRIEVAL_BACKEND=pg_local_fallback` 即可无缝切换至 PG 本地回退索引。)*
 
@@ -1198,14 +1204,16 @@ python -m venv .venv
 .\.venv\Scripts\uvicorn.exe polymer_kb.api.app:app --host 127.0.0.1 --port 8000
 ```
 
-打开 **`http://127.0.0.1:8000/docs`** 即可可视化调试全部 **7 个端点**（点 `Try it out` → 填 JSON → `Execute`，注意看 **`Server response → Response body`**，不是下方静态 `Example Value`）：
+打开 **`http://127.0.0.1:8000/docs`** 即可可视化调试全部 **9 个端点**（点 `Try it out` → 填 JSON → `Execute`，注意看 **`Server response → Response body`**，不是下方静态 `Example Value`）：
 
 | 方法与路径 | 功能 | 关键返回契约 |
 | :--- | :--- | :--- |
 | `GET /healthz` | 存活探测（不触发 DB/Milvus 连接） | `{"status":"ok","service":"polymer-kb"}` |
+| `GET /readyz` | 就绪探测：PG 四项计数 + 向量索引。未就绪时 HTTP 503 | `ReadinessResponse`：`status`（`ready` / `degraded`）、`postgres_ok`、`index_ok`、`outbox_pending`、`detail` |
 | `GET /api/v1/entities/resolve` | 牌号实体消歧 | `exact_canonical` / `approved_alias` / `exact_token` + `relations` |
-| `POST /api/v1/query/properties` | **1:1 `MultiPropertyFilterQuery`** PG 硬门控 | 单元格 `citation`、单桶完整 `conditions`、`multi_source_values`、`multi_condition_bucket_warning`、`cross_document_synthesis_warning` |
-| `POST /api/v1/query` | **三模式路由**（Mode A / B / C + `experiment_id` 开关） | `route`、`abstained`、`gated_structured_facts`、`supplementary_context`、`mechanism_context` |
+| `POST /api/v1/query/properties` | **1:1 `MultiPropertyFilterQuery`**（8 个顶层字段，含 `grades`）PG 硬门控 | 单元格 `citation`、单桶完整 `conditions`、`multi_source_values`、`multi_condition_bucket_warning`、`cross_document_synthesis_warning` |
+| `POST /api/v1/query` | **三模式路由**（Mode A / B / C + `experiment_id` 开关）。返回结构化 JSON | `route`、`abstained`、`gated_structured_facts`、`supplementary_context`、`mechanism_context` |
+| `POST /api/v1/answer` | 同一路由结果上的接地回答。Mode A 为 0 次聊天模型 | `AnswerResponse`：`answer_text`、`citations[].verified`、`warnings`、内嵌 `query_response` |
 | `POST /api/v1/search/literature` | 显式 Mode B 混合文献/卡片检索 | 显式 `evidence_role`、`can_promote_numbers_as_verified_fact`、`rerank_score`、`channels` |
 | `GET /api/v1/evidence/{block_id}` | 原文块与单元格溯源（可选 `prop_id`） | 完整原文、HTML、LaTeX、`table_grid_json`、`linked_footnote_text`；放行行返 `property_fact`，未放行行仅返 `property_audit` |
 | `GET /api/v1/documents/{doc_id}/revisions` | 历史版次审计 | 同 `revision_group_key` 下全部同域版次、活跃块数与各审核状态计数 |
@@ -1238,13 +1246,18 @@ python -m venv .venv
    - `channels`：本次参与召回的通道列表（如 `["dense", "bm25", "exact"]`）。
    - 其余标量与文本字段（`doc_id`、`block_id`、`doc_type`、`polymer_family`、`canonical_grade`、`page_no`、`bbox_json`、`trust_level`、`scope_tag`、`header_context`、`body_text`、`footnote_text`）含义与 §6.1 Milvus 字段字典完全一致。
 
+4. **就绪与接地回答（`GET /readyz`、`POST /api/v1/answer`）**：
+   - `ReadinessResponse`：`status` 为 `"ready"`（HTTP 200）或 `"degraded"`（HTTP 503）。`postgres_ok` 与 `index_ok` 分别表示 4 项 PG 计数和向量索引探测是否成功。计数字段是 `documents_ready`、`active_blocks`、`searchable_properties`、`outbox_pending`（`milvus_sync_outbox.status = pending` 的条数，完全同步时期望 `0`）。`detail` 会把 Bearer、URL 密码和配置里的密钥脱敏成 `[REDACTED]`。
+   - `AnswerResponse`：`answer_text` 是可读正文。Mode A 与 `structured_answer_text` 相同，且不调用聊天模型。Mode B 把文献合成写入 `answer_text` 与 `mechanism_answer_text`（`qwen-plus`，`temperature=0`，`prompt_version="answer-v2"`），并逐条验真 `[doc_id|block_id|p.N]`。Mode C 用 `[Verified Structured Properties]` 与 `[Literature Mechanism Context]` 分两段；机理缺失不挡住结构化结果，`warnings` 追加 `"no_grounded_literature_mechanism"`。正文含拒答句或为空白时 `abstention_reason` 为 `"insufficient_evidence"` 且 `citations` 清空；有引用但无一验过则为 `"unverified_citations"`。`query_response` 是同一次路由检索的完整结果。
+   - `MultiPropertyFilterQuery` 增加第 8 个顶层字段 `grades: list[str] | None`。列表去空白、去空串并按原文去重，再与 `grade` 按 casefold 合并。默认 `build_default_retriever` 接入 `llm_parser=dashscope_structured_query_parser`（`qwen-plus`，`temperature=0`）。确定性解析失败才调用它；仍不合法则 `structured_parse_failed`，不回落 Mode B。MCP 的 `query_structured_properties` 仍是 7 个参数，不含 `grades`。
+
 ### 11.4 启动与接入 FastMCP 服务（4 个强类型薄封装工具）
 
 > **4 个工具的完整参数表、与 REST 的差异、调用 JSON 和本机验证脚本**见 [`docs/USAGE_GUIDE.md`](docs/USAGE_GUIDE.md) 第 4 章。
 
 FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，零重复 SQL）：
 1. `resolve_material_entity`
-2. `query_structured_properties`
+2. `query_structured_properties`（7 个参数，不含 `grades`；多牌号对比走 HTTP，或按牌号拆开调用）
 3. `search_literature_evidence`
 4. `get_evidence_source`
 
@@ -1289,6 +1302,12 @@ FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，
 - **Layer 1**：单元格-列头-角色抽取 F1 **`98.5%`**（P `67/69`, R `67/67`）；错误自动放行 **`0/56 = 0.0%`**；**Safe Deferral Rate = `121/281 = 43.1%`**（5 无表头表 + 86 `±` 行 + 30 缺条件行，与 74 条抽取失败分离统计）。
 - **Layer 3**：引用坐标合法率 **`91/91 = 100.0%`**；结构化事实精确率 **`20/21 = 95.2%`**；无答案拒答准确率 **`10/10 = 100.0%`**（Mode A `5/5` + Mode B `5/5`）；开放机理忠实度 **`4/7 = 57.1%`**（异构主裁判 `deepseek-v4.1-flash`，另附 `3/7 = 42.9%` ≥ 30% 盲审抽检表及 `glm-5` 跨族一致率 `2/3 = 66.7%`，人工列保留 `[ ]` 待签字）。
 
+探索性复测见 [`data/eval/eval_report_exploratory_post_peek.md`](data/eval/eval_report_exploratory_post_peek.md)。它不替代上面的只读官方盲测基线。
+
+Wave 1/2 优化后，该次复测的 `E4b` 结构化事实精确率提升至 **`21/21 = 100.0%`**，开放机理忠实度提升至 **`5/7 = 71.4%`**。
+
+硬门控正式误放仍为 **`0`**。
+
 ---
 
 ## 13. 测试验收、合规红线与 AWR 物理隔离
@@ -1297,7 +1316,7 @@ FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，
 # 静态检查
 .\.venv\Scripts\ruff.exe check src tests eval
 
-# 全量 432 项自动化测试（含 PRD §6.1 全部单元测试、§6.2 全链路 E2E 及 Stage 5 冻结校验）
+# 全量 478 项自动化测试（含 PRD §6.1 全部单元测试、§6.2 全链路 E2E 及 Stage 5 冻结校验）
 .\.venv\Scripts\pytest.exe -q
 
 # 校验冻结语料与线上索引 0 差异（0 MinerU 调用）
