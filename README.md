@@ -2,7 +2,7 @@
 
 面向高分子材料物性表（TDS）与中英文科学文献的本地可验证知识库引擎。基于 **PostgreSQL 16（L1–L4 事实真源）+ Milvus 2.5.4（L5 三路混合索引）+ MinerU v4（多模态版面解析）+ 阿里云百炼 DashScope（确定性缓存）+ FastAPI / FastMCP** 构建，核心目标是在工程选材与机理检索中实现：**跨属性精确筛选、硬门控 0 误放、单元格级原文溯源、以及无答案安全拒答**。
 
-> 本文档为完整技术手册：不仅涵盖安装与接口使用，还逐表给出了 **PostgreSQL 11 张表 + 1 逻辑视图** 与 **Milvus 21 个字段** 的职责和真实样例数据，并深度拆解了**切块策略（结构感知 + 逻辑父子双轨）**、**向量存储与 Outbox 同步**、**三路召回 + RRF + Top-K + Rerank 的完整数值推演示例**。
+> 本文档为完整技术手册：不仅涵盖安装与接口使用，还逐表逐字段给出了 **PostgreSQL 10 张核心业务表（全部 138 字段）+ 1 逻辑视图**、**Milvus 21 个字段** 与 **核心 API 返回字段** 的完整含义和真实样例数据，并深度拆解了**切块策略（结构感知 + 逻辑父子双轨）**、**向量存储与 Outbox 同步**、**三路召回 + RRF + Top-K + Rerank 的完整数值推演示例**。
 
 ---
 
@@ -12,7 +12,7 @@
 2. [整体架构与端到端数据流](#2-整体架构与端到端数据流)
 3. [材料分类、实体定义与 17 项物性标准体系](#3-材料分类实体定义与-17-项物性标准体系)
 4. [双库分工：哪些存关系库，哪些存向量库](#4-双库分工哪些存关系库哪些存向量库)
-5. [PostgreSQL 16 全表字典与真实样例数据（11 表 + 1 视图）](#5-postgresql-16-全表字典与真实样例数据11-表--1-视图)
+5. [PostgreSQL 16 全表字典与真实样例数据（10 表 + 1 视图）](#5-postgresql-16-全表字典与真实样例数据10-表--1-视图)
 6. [Milvus 2.5.4 Schema、索引参数与双轨真实样例](#6-milvus-254-schema索引参数与双轨真实样例)
 7. [切块策略深度拆解：递归？父子？还是结构感知？](#7-切块策略深度拆解递归父子还是结构感知)
 8. [从 PDF 到向量库：解析、校验、冲突闭环与 Outbox 同步全流程](#8-从-pdf-到向量库解析校验冲突闭环与-outbox-同步全流程)
@@ -177,16 +177,36 @@ flowchart TB
 
 ---
 
-## 5. PostgreSQL 16 全表字典与真实样例数据（11 表 + 1 视图）
+## 5. PostgreSQL 16 全表字典与真实样例数据（10 表 + 1 视图）
 
-以下所有样例数据均直接采样自本机实时运行的 `polymer_kb` 数据库（DDL 定义见 [`sql/001_init_schema.sql`](sql/001_init_schema.sql)）。
+以下所有字段定义 100% 对照 [`sql/001_init_schema.sql`](sql/001_init_schema.sql)，所有样例数据均直接采样自本机实时运行的 `polymer_kb` 数据库。
 
 ---
 
-### 5.1 L1：`raw_documents`（文档与版次主表）
+### 5.1 L1：`raw_documents`（文档与版次主表，共 16 字段）
 
-- **是干什么的**：记录每一份导入的 PDF 文档的指纹（SHA-256）、版次归属（`revision_group_key` + `doc_revision` + `is_latest_revision`）、文档与材料分类、解析器版本指纹以及同步状态机（`pending → parsed → extracted → ready_for_index / failed`）。同一份 TDS 升级 `v2` 时，`v1` 被标记 `is_latest_revision=FALSE`，仍留在表里用于 `/api/v1/documents/{doc_id}/revisions` 历史审计。
-- **全部字段**：`doc_id (PK)`, `sha256 (UNIQUE)`, `revision_group_key`, `doc_revision`, `is_latest_revision`, `doc_type`, `polymer_family`, `manufacturer`, `scope_tag`, `parser_fingerprint`, `parse_status`, `milvus_synced_at`, `source_url`, `file_name`, `created_at`, `updated_at`。
+- **是干什么的**：记录每一份导入 PDF 文档的内容指纹（SHA-256）、版次归属链（`v1 → v2`）、文档与高分子分类、解析器版本指纹、同步时间戳以及解析状态机。同一份 TDS 升级新版本时，旧版不会被物理删除，而是把 `is_latest_revision` 置为 `FALSE`，保留用于 `/api/v1/documents/{doc_id}/revisions` 历史审计。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `doc_id` | `VARCHAR(64) PRIMARY KEY` | 文档全局唯一 ID，入库时按 `doc_{sha256[:12]}` 确定性生成 |
+| `sha256` | `CHAR(64) NOT NULL UNIQUE` | 原始 PDF 文件的 SHA-256 十六进制哈希，用于全库幂等去重与 MinerU 缓存定位 |
+| `revision_group_key` | `VARCHAR(128) NOT NULL` | 文档版次族键；同一份 TDS/文献的不同修订版共享同一 `revision_group_key`（如 `"zytel_70g33l_tds"`），默认等于首个 `doc_id` |
+| `doc_revision` | `VARCHAR(32) NOT NULL` | 文档版本号标签（如 `"v1"`、`"v2"`、`"2026-02"`），配合版次族键区分新旧版本 |
+| `is_latest_revision` | `BOOLEAN NOT NULL DEFAULT TRUE` | 是否为该版次族当前最新有效版；设为 `FALSE` 后该文档的物性行与检索块会被下架 |
+| `doc_type` | `VARCHAR(20) NOT NULL` (`CHECK`) | 文档类型，仅允许 `'TDS'`（材料物性表）、`'PAPER'`（学术论文）、`'PATENT'`（专利） |
+| `polymer_family` | `VARCHAR(32) NOT NULL` (`CHECK`) | 高分子大类，仅允许 `'PA66'`、`'PC'`、`'EPOXY'`、`'MULTI'`（共混/跨家族/其他体系） |
+| `manufacturer` | `VARCHAR(100) NULL` | 生产商/品牌名（如 `"Celanese-Bench"`、`"BASF-Bench"`）；学术论文无生产商时为 `NULL` |
+| `scope_tag` | `VARCHAR(32) NOT NULL DEFAULT 'public'` | 可见域隔离标签（默认 `'public'`，可扩展 `'internal'`、`'lab'` 等），所有查询与审计强制等值过滤 |
+| `parser_fingerprint` | `VARCHAR(64) NULL` | 解析器与版本指纹（如 `"vlm:bef2c7d9"`），记录本次解析使用的 MinerU 后端与模型版本，用于判断是否需要重解析 |
+| `parse_status` | `VARCHAR(20) NOT NULL DEFAULT 'pending'` (`CHECK`) | 文档解析与抽取状态机：`'pending'`（待解析）→ `'parsed'`（L2 块已落库）→ `'extracted'`（L3 抽取完成）→ `'ready_for_index'`（校验与 Outbox 入队就绪，允许同步 Milvus）或 `'failed'`（失败） |
+| `milvus_synced_at` | `TIMESTAMPTZ NULL` | 最近一次由 `MilvusSyncWorker` 完成 Milvus 同步的 UTC 时间戳；尚未同步时为 `NULL` |
+| `source_url` | `TEXT NULL` | 文档原始下载链接或来源 URI（本地 PDF 导入时可为 `NULL`） |
+| `file_name` | `TEXT NULL` | 原始 PDF 文件名（仅文件名，不含宿主机敏感路径） |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 记录首次创建时间戳 |
+| `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 记录最近更新时间戳（状态机推进、改版切换或同步完成时更新） |
+
 - **真实样例数据（1 条 TDS + 1 条中文论文）**：
 
 ```json
@@ -204,6 +224,7 @@ flowchart TB
     "parser_fingerprint": "vlm:bef2c7d9",
     "parse_status": "ready_for_index",
     "milvus_synced_at": "2026-12-15 11:56:30+00:00",
+    "source_url": null,
     "file_name": "tds_pa66_zytel_70g33l.pdf"
   },
   {
@@ -219,6 +240,7 @@ flowchart TB
     "parser_fingerprint": "vlm:6fd2ddde",
     "parse_status": "ready_for_index",
     "milvus_synced_at": "2026-12-13 13:00:01+00:00",
+    "source_url": null,
     "file_name": "004_中国塑料_2026_二乙基次磷酸铝形貌调控及其在阻燃增韧环氧树脂中的应用.pdf"
   }
 ]
@@ -226,10 +248,41 @@ flowchart TB
 
 ---
 
-### 5.2 L2：`parsed_blocks`（多模态版面解析块表）
+### 5.2 L2：`parsed_blocks`（多模态版面解析块表，共 20 字段）
 
-- **是干什么的**：存储 MinerU v4 解析出的每一个语义块（正文、表格、公式、脚注、标题）。它是**原文溯源真源**：保存了稳定的 `block_id`、页面边界框 `bbox`、章节路径 `section_path`、二维表格网格 `table_grid_json`、绑定脚注 `linked_footnote_text` 以及续表合并审计。`CHECK` 约束强制要求 `block_type='table'` 时 `table_grid_json` 必不为空。
-- **全部字段**：`block_id (PK)`, `doc_id (FK)`, `parser_run_id`, `is_active_parse`, `page_no`, `page_span`, `reading_order_idx`, `block_type`, `section_path`, `bbox`, `content_text`, `content_html`, `content_latex`, `table_grid_json`, `linked_footnote_ids`, `linked_footnote_text`, `is_cross_page_merged`, `merge_audit_json`, `content_hash`, `created_at`。
+- **是干什么的**：存储 MinerU v4 解析出的每一个语义块（正文、表格、公式、脚注、标题）。它是**原文溯源真源**：保留稳定 `block_id`、页面边界框 `bbox`、章节路径 `section_path`、二维表格网格 `table_grid_json`、绑定脚注以及跨页续表合并审计。数据库约束 `chk_pb_table_grid_required` 强制要求 `block_type = 'table'` 时 `table_grid_json` 必不为空。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `block_id` | `VARCHAR(110) PRIMARY KEY` | 内容稳定块 ID：`{doc_id}_p{page}_{type}_{sha256(norm_text \| quantized_bbox_0.02)[:12]}`；同文档重解析时未变动块的 ID 保持不变 |
+| `doc_id` | `VARCHAR(64) NOT NULL FK` | 所属文档 ID（外键关联 `raw_documents.doc_id`，级联删除） |
+| `parser_run_id` | `VARCHAR(64) NOT NULL` | 本次解析批次的 UUID，用于区分同一文档不同解析运行（重解析时生成新 `parser_run_id`） |
+| `is_active_parse` | `BOOLEAN NOT NULL DEFAULT TRUE` | 是否为当前活跃生效的解析块；文档重解析升级后，被替代的旧批次块置为 `FALSE` 并从 Milvus 清除 |
+| `page_no` | `INT NOT NULL` (`CHECK >= 1`) | 块起始页码（从 1 开始，对应 PDF 实际物理页） |
+| `page_span` | `JSONB NOT NULL DEFAULT '[]'` | 该块跨越的所有页码数组（如单页 `[1]`，跨页续表合并后为 `[1, 2]`） |
+| `reading_order_idx` | `INT NOT NULL` | 文档内阅读顺序索引（整数递增），保证重排与跨页续表检测按视觉阅读顺序进行 |
+| `block_type` | `VARCHAR(20) NOT NULL` (`CHECK`) | 语义块类型，仅允许 `'text'`（正文段落）、`'table'`（完整表格）、`'formula'`（数学/化学公式）、`'footnote'`（页脚注释）、`'heading'`（标题） |
+| `section_path` | `TEXT NULL` | 当前块所属的章节面包屑路径（如 `"3 结果与讨论 > 3.2 阻燃性能分析"`），由标题栈自动继承 |
+| `bbox` | `JSONB NOT NULL DEFAULT '[]'` | 页面边界框坐标数组，格式 `[{"page": 1, "coords": [x0, y0, x1, y1]}]`（MinerU 归一化坐标系），供 PDF 前端高亮定位 |
+| `content_text` | `TEXT NULL` | 块的可读纯文本内容（表格块会渲染为 `\|` 分隔的行列纯文本） |
+| `content_html` | `TEXT NULL` | 原始 HTML 内容（主要供 `table` 块保留 `rowspan`/`colspan` 原始表格结构） |
+| `content_latex` | `TEXT NULL` | 原始 LaTeX 内容（主要供 `formula` 公式块保留精确公式语法） |
+| `table_grid_json` | `JSONB NULL` (`CHECK` 表块必填) | 解析并展开 `rowspan`/`colspan` 后的二维表格网格结构（内部子键见下方说明），确定性校验器 1A/1B 关直接核验此字段 |
+| `linked_footnote_ids` | `JSONB NOT NULL DEFAULT '[]'` | 绑定到该表格块的脚注 `block_id` 列表（按同页垂直距离和编号标记自动关联） |
+| `linked_footnote_text` | `TEXT NULL` | 绑定脚注的拼接纯文本（如 `"1) Dry as molded, 23 °C"`），同步进入 Milvus `footnote_text` 保护区 |
+| `is_cross_page_merged` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否为跨页续表合并产物（仅满足“显式续表词 + 无章节隔断 + 列数一致”才合并置 `TRUE`） |
+| `merge_audit_json` | `JSONB NULL` | 跨页续表合并的审计轨迹（记录被合并子块的原始 `block_id`、页码、续表判定信号与列数）；未合并时为 `NULL` |
+| `content_hash` | `CHAR(64) NOT NULL` | 块内容 SHA-256 哈希，也是 LLM 抽取缓存键（`[content_hash, model_id, prompt_version, schema_version]`）的组成部分 |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 块入库时间戳 |
+
+> **`table_grid_json` 内部子键说明**：
+> - `has_valid_header` (`bool`)：是否检测到合法语义表头行（首行本身为数值数据行时强制判 `false`，触发 `headerless_table_unmerged` 安全降级）；
+> - `header_row_count` (`int`)：表头占用的行数（支持多级复合表头）；
+> - `col_count` (`int`)：展开合并单元格后的总列数；
+> - `cells` (`list[list[dict]]`)：二维单元格矩阵，每个单元格含 `row`、`col`、`text`、以及表体单元对应的 `col_headers`（绑定的列头链路）；
+> - `footnote_map` (`dict[str, str]`)：脚注编号到注释正文的映射（如 `{"1": "Dry as molded, 23 °C"}`），用于 1B 关防串抄校验。
+
 - **真实样例数据（Zytel 70G33L 第 1 页力学表块）**：
 
 ```json
@@ -258,16 +311,29 @@ flowchart TB
   "linked_footnote_ids": ["doc_ad97454d247b_p1_footnote_570384720eb1"],
   "linked_footnote_text": "1) Dry as molded, 23 °C",
   "is_cross_page_merged": false,
+  "merge_audit_json": null,
   "content_hash": "fba971c3d384c769..."
 }
 ```
 
 ---
 
-### 5.3 L4：`material_grades`（材料标准牌号主表）
+### 5.3 L4：`material_grades`（材料标准牌号主表，共 8 字段）
 
-- **是干什么的**：全局材料牌号目录。每个独立牌号或未登记颜色变体都拥有唯一 `grade_id` 和 `canonical_grade (UNIQUE)`，同时预存同源 `exact_tokens` 用于精确实体消歧。
-- **全部字段**：`grade_id (PK)`, `canonical_grade (UNIQUE)`, `polymer_family`, `manufacturer`, `base_grade_code`, `color_variant_code`, `exact_tokens`, `created_at`。
+- **是干什么的**：全局材料牌号实体主目录。每个独立牌号、对照牌号、论文实验配方编号或未审批颜色变体都拥有唯一 `grade_id` 和 `canonical_grade (UNIQUE)`，同时预存同源 `exact_tokens` 用于精确实体消歧，严防串号吞并。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `grade_id` | `VARCHAR(64) PRIMARY KEY` | 牌号全局唯一 ID，按 `grade_{sha256(canonical_grade)[:12]}` 确定性生成 |
+| `canonical_grade` | `VARCHAR(128) NOT NULL UNIQUE` | 全局唯一规范标准牌号名（如 `"Zytel 70G33L"`、`"Zytel 70G30HSL"`、`"Makrolon 2405"`） |
+| `polymer_family` | `VARCHAR(32) NOT NULL` (`CHECK`) | 所属高分子大类，仅允许 `'PA66'`、`'PC'`、`'EPOXY'`、`'MULTI'` |
+| `manufacturer` | `VARCHAR(100) NULL` | 牌号所属厂商（如 `"Celanese-Bench"`、`"Covestro-Bench"`）；论文实验体系可为 `NULL` |
+| `base_grade_code` | `VARCHAR(64) NULL` | 拆离品牌前缀与颜色后缀后的基础牌号码（如 `"70G30HSL"`、`"2405"`）；若与主牌号未拆分可为 `NULL` |
+| `color_variant_code` | `VARCHAR(64) NULL` | 颜色或外观变体后缀码（如 `"NC010"`、`"BK010"`）；无颜色后缀的通用牌号为 `NULL` |
+| `exact_tokens` | `TEXT NULL` | 由同源 `extract_exact_tokens` 提取的空格分隔精确大写代号串（如 `"70G33L"`、`"2405"`），用于精确词元消歧与防前缀误命中 |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 牌号建档时间戳 |
+
 - **真实样例数据（主牌号与同表对照牌号独立建档）**：
 
 ```json
@@ -304,10 +370,21 @@ flowchart TB
 
 ---
 
-### 5.4 L4：`entity_aliases`（牌号审批别名表）
+### 5.4 L4：`entity_aliases`（牌号审批别名表，共 7 字段）
 
-- **是干什么的**：存放经人工/规则审批通过的牌号别名（如商标简写、旧商品名、历史料号）。只有 `approved = TRUE` 的记录才参与入库收敛、查询解析（`resolve_material_entity`）和 `extract_exact_tokens` 扩展，防止未审批噪声污染牌号映射。
-- **全部字段**：`alias_id (PK)`, `grade_id (FK)`, `alias_text`, `alias_normalized`, `alias_type`, `approved`, `created_at`（唯一约束 `UNIQUE(alias_normalized, grade_id)`）。
+- **是干什么的**：存放牌号的受控别名（如旧厂商商标、带 `®`/`™` 写法、历史料号、内部代号）。**只有 `approved = TRUE` 的别名才允许参与入库收敛、查询实体消歧（`resolve_material_entity`）和精确词元扩展**，防止未审核噪声把两个不同牌号误合并。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `alias_id` | `BIGSERIAL PRIMARY KEY` | 别名记录自增主键 |
+| `grade_id` | `VARCHAR(64) NOT NULL FK` | 指向标准牌号主表 `material_grades.grade_id`（级联删除） |
+| `alias_text` | `VARCHAR(160) NOT NULL` | 别名的原始展示写法（如 `"DuPont Zytel® 70G33L"`） |
+| `alias_normalized` | `VARCHAR(160) NOT NULL` | 去商标符号、统一空白与小写后的归一化匹配串（如 `"dupont zytel 70g33l"`）；与 `grade_id` 构成联合唯一键 `UNIQUE(alias_normalized, grade_id)` |
+| `alias_type` | `VARCHAR(32) NOT NULL DEFAULT 'grade_alias'` | 别名类别（如 `'grade_alias'`、`'legacy_brand'`、`'color_alias'`） |
+| `approved` | `BOOLEAN NOT NULL DEFAULT TRUE` | 审批开关；仅 `TRUE` 生效，未审批（`FALSE`）的候选别名绝不触发自动牌号合并 |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 别名创建时间戳 |
+
 - **典型样例数据**：
 
 ```json
@@ -323,10 +400,21 @@ flowchart TB
 
 ---
 
-### 5.5 L4：`entity_relations`（牌号关系表）
+### 5.5 L4：`entity_relations`（牌号关系表，共 7 字段）
 
-- **是干什么的**：记录牌号之间的结构化语义关系（如 `color_variant` 颜色变体、`compared_with` 同表对照牌号、`supersedes` 替代牌号），在调用 `/api/v1/entities/resolve` 时一并返回给工程师或 Agent。
-- **全部字段**：`relation_id (PK)`, `source_grade_id (FK)`, `target_grade_id (FK)`, `relation_type`, `doc_id (FK, NULLABLE)`, `metadata_json`, `created_at`。
+- **是干什么的**：记录牌号之间的结构化语义关系（如颜色变体 `color_variant`、同表对照牌号 `compared_with`、迭代替代 `supersedes`）。未审批颜色后缀不会吞并主牌号，而是各自独立建 `grade_id` 并在此表建边；调用 `/api/v1/entities/resolve` 时会自动带出关联关系。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `relation_id` | `BIGSERIAL PRIMARY KEY` | 关系边自增主键 |
+| `source_grade_id` | `VARCHAR(64) NOT NULL FK` | 关系起点牌号 `material_grades.grade_id`（如基础牌号 `Makrolon 2405`，级联删除） |
+| `target_grade_id` | `VARCHAR(64) NOT NULL FK` | 关系终点牌号 `material_grades.grade_id`（如变体牌号 `Makrolon 2405 NC010`，级联删除） |
+| `relation_type` | `VARCHAR(48) NOT NULL` | 语义关系类型，常见取值：`'color_variant'`（颜色变体）、`'compared_with'`（同表对照）、`'supersedes'`（替代关系） |
+| `doc_id` | `VARCHAR(64) NULL FK` | 该关系被发现的证据文档 ID（外键 `raw_documents.doc_id`，文档删除时 `SET NULL`） |
+| `metadata_json` | `JSONB NOT NULL DEFAULT '{}'` | 关系补充元数据（如颜色后缀、说明备注等 JSON 对象） |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 关系建立时间戳 |
+
 - **典型样例数据**：
 
 ```json
@@ -342,10 +430,82 @@ flowchart TB
 
 ---
 
-### 5.6 L3：`material_properties`（结构化高分子物性事实核心表）
+### 5.6 L3：`material_properties`（结构化高分子物性事实核心表，共 45 字段）
 
-- **是干什么的**：整个知识库最核心的事实表。记录每一条抽取出的高分子物性数值区间、完整测试条件、精确表格行列坐标与原文摘录、可信等级、审核/冲突状态与确定性校验报告。受数据库级 `chk_mp_si_bounds_order`、`chk_mp_state_trust_matrix`、`chk_mp_searchable_value_valid` 三重 `CHECK` 铁律硬保护。
-- **真实样例数据对比（左：放行行 `auto_approved`；右：`±` 拦截行 `pending_review`）**：
+- **是干什么的**：整个知识库最核心的结构化事实表。记录每一条抽取出的高分子物性数值区间、完整测试条件、精确表格行列坐标与原文摘录、可信等级、审核/冲突状态以及四关确定性校验报告。受数据库级 **`chk_mp_si_bounds_order`**（下界 `<=` 上界）、**`chk_mp_state_trust_matrix`**（审核状态 × 可信等级 × 冲突组 × 角色 × 关系合法组合矩阵）和 **`chk_mp_searchable_value_valid`**（放行行的区间端点、包含标志、近似标志与枚举互斥完整性）三重 `CHECK` 铁律硬保护。
+- **全字段含义字典（全部 45 字段，按职责分 5 组）**：
+
+#### （1）主外键与物性标识（7 字段）
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `prop_id` | `VARCHAR(64) PRIMARY KEY` | 物性事实全局唯一 ID（格式 `mp-{32位十六进制}`） |
+| `doc_id` | `VARCHAR(64) NOT NULL FK` | 来源文档 ID（关联 `raw_documents.doc_id`，级联删除） |
+| `block_id` | `VARCHAR(110) NOT NULL FK` | 来源解析块 ID（关联 `parsed_blocks.block_id`，级联删除）；Mode A 通过它精确回捞原表父块 |
+| `grade_id` | `VARCHAR(64) NOT NULL FK` | 所属材料牌号 ID（关联 `material_grades.grade_id`，`ON DELETE RESTRICT` 防误删已引用牌号） |
+| `property_category` | `VARCHAR(32) NOT NULL` | 物性大类：`Physical`（物理）、`Mechanical`（力学）、`Thermal`（热学）、`Electrical`（电学）、`Flame`（阻燃） |
+| `property_name_std` | `VARCHAR(64) NOT NULL` | 标准化物性名（严格对齐 §3.3 的 17 项词表，如 `tensile_strength`、`hdt`、`ul94_rating`） |
+| `property_name_raw` | `VARCHAR(255) NULL` | PDF 原文表格中出现的中英文原始物性名称（如 `"Tensile Modulus"`、`"弯曲强度"`） |
+
+#### （2）数值角色、原文值与 SI 标准化区间（11 字段）
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `value_role` | `VARCHAR(20) NOT NULL` (`CHECK`) | 数值工程角色：`'typical'`（典型值，无标默认）、`'nominal'`（名义值）、`'min'`（最小值，默认拦截待审）、`'max'`（最大值，默认拦截待审）、`'unspecified'`（列头冲突/不明，数据库 `CHECK` 禁止放行） |
+| `raw_value_str` | `VARCHAR(255) NULL` | 单元格中的原始数值字符串（如 `"7200"`、`"275 ± 10"`、`"> 220"`、`"V-0"`），完整保留供人工核对 |
+| `raw_unit` | `VARCHAR(64) NULL` | 表格中的原始单位字符串（如 `"MPa"`、`"GPa"`、`"psi"`、`"°F"`）；阻燃枚举或无量纲项可为 `NULL` |
+| `value_relation` | `VARCHAR(30) NOT NULL` (`CHECK`) | 数学区间关系：可放行 8 种（`'exact'` 精确点、`'range_closed'` 闭区间 `[a,b]`、`'gt'` `>`、`'gte'` `>=`、`'lt'` `<`、`'lte'` `<=`、`'approx'` `~v`、`'enum'` UL94 枚举）+ 显式拒收 2 种（`'plus_minus_unsupported'` `±` 行、`'bounded_open_unsupported'` 有界半开区间） |
+| `si_lower` | `DOUBLE PRECISION NULL` | 换算为标准 SI 单位后的区间下界；左无界（`lt`/`lte`）、枚举（`enum`）或拒收行（`±`）时为 `NULL` |
+| `si_lower_inclusive` | `BOOLEAN NOT NULL DEFAULT TRUE` | 下界是否闭区间包含（`TRUE` 表示 `[`，`FALSE` 表示 `(`；仅 `gt` 为 `FALSE`） |
+| `si_upper` | `DOUBLE PRECISION NULL` | 换算为标准 SI 单位后的区间上界；右无界（`gt`/`gte`）、枚举或拒收行时为 `NULL`；`exact`/`approx` 时恒等于 `si_lower` |
+| `si_upper_inclusive` | `BOOLEAN NOT NULL DEFAULT TRUE` | 上界是否闭区间包含（`TRUE` 表示 `]`，`FALSE` 表示 `)`；仅 `lt` 为 `FALSE`） |
+| `is_approximate` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否为约数（如 `~250`、`approx. 190`）；`value_relation='approx'` 时必须为 `TRUE`，默认查询除非开启 `allow_approximate=True` 否则不放行 |
+| `si_unit` | `VARCHAR(32) NULL` | 换算后的标准 SI 单位（严格对应 §3.3 词表，如 `MPa`、`degC`、`kJ/m2`、`g/cm3`、`enum`） |
+| `enum_value_std` | `VARCHAR(32) NULL` | 标准化枚举值（目前用于 `ul94_rating`：`'V-0'`/`'V-1'`/`'V-2'`/`'HB'`/`'5VA'`/`'5VB'`）；数值型物性恒为 `NULL` |
+
+#### （3）完整测试条件（10 字段）
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `test_standard_raw` | `VARCHAR(128) NULL` | 表格原文记载的测试标准（如 `"ISO 527-2/1A"`、`"ASTM D638"`、`"UL 94"`） |
+| `test_standard_family` | `VARCHAR(64) NULL` | 归一化后的标准族名（如 `"ISO 527"`、`"ISO 75"`、`"ISO 179"`、`"UL 94"`），用于同族跨版本比对 |
+| `specimen_code` | `VARCHAR(32) NULL` | 试样/方法后缀码（如 `"1A"`、`"1B"`、`"Af"`、`"Bf"`、`"1eA"`），防止 `ISO 527-2/1A` 与 `1B` 混桶 |
+| `condition_state` | `VARCHAR(20) NOT NULL DEFAULT 'unspecified'` (`CHECK`) | 调湿/预处理状态：`'dry'`（干态/DAM）、`'conditioned'`（调湿态，如 23 °C / 50% RH）、`'unspecified'`（未指明） |
+| `condition_temp_c` | `DOUBLE PRECISION NULL` | 测试温度，统一换算为摄氏度 `°C`（如 `23.0`）；未标明时为 `NULL`（容差 `±2 °C`） |
+| `condition_humidity_pct` | `DOUBLE PRECISION NULL` | 测试相对湿度 `%RH`（如 `50.0`）；干态或未标明时为 `NULL`（容差 `±5%`） |
+| `condition_frequency_hz` | `DOUBLE PRECISION NULL` | 介电/电学测试频率，统一换算为 `Hz`（如 `1000000.0` 表示 1 MHz；相对容差 `±5%`） |
+| `condition_thickness_mm` | `DOUBLE PRECISION NULL` | 试样厚度，统一换算为 `mm`（如 UL94 的 `0.8`、`1.6`、`3.2` mm；容差 `±0.05 mm`） |
+| `condition_load_mpa` | `DOUBLE PRECISION NULL` | 热变形/弯曲测试载荷，统一换算为 `MPa`（如 HDT 的 `1.8` 或 `0.45` MPa；容差 `±0.05 MPa`） |
+| `condition_extra_json` | `JSONB NOT NULL DEFAULT '{}'` | 其余非通用扩展条件（如测试速率 `5 mm/min`、拉伸方向 `parallel`/`normal` 等键值对） |
+
+#### （4）单元格级溯源与条件来源证据（8 字段）
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `source_row_idx` | `INTEGER NULL` | 该物性数值在 `table_grid_json.cells` 中的精确行号（0-based，表头为第 0 行） |
+| `source_col_idx` | `INTEGER NULL` | 该物性数值在 `table_grid_json.cells` 中的精确列号（0-based） |
+| `bound_col_header` | `TEXT NULL` | 该单元格绑定的列头文本（如 `"Zytel 70G33L"`），用于校验器 1B/3 关核验牌号与角色归属 |
+| `bound_footnote_markers` | `JSONB NOT NULL DEFAULT '[]'` | 该单元格或所在行引用到的脚注编号列表（如 `["1"]`、`["2"]`），校验器 1B 关严禁引用未绑定的无关脚注 |
+| `condition_provenance_json` | `JSONB NOT NULL DEFAULT '{}'` | 每个测试条件字段的出处追踪映射（如 `{"condition_state": "row_header", "condition_temp_c": "footnote:1"}`），确保条件非模型幻觉 |
+| `evidence_quote` | `TEXT NULL` | 从表格对应单元格截取的原文证据片段（如 `"7200"`），校验器 1A 关将其与 `table_grid_json[row][col]` 原文逐字核对 |
+| `evidence_page` | `INTEGER NULL` (`CHECK >= 1`) | 该物性在原 PDF 中出现的物理页码（≥ 1） |
+| `evidence_bbox` | `JSONB NULL` | 该物性对应表格块的页面边界框 JSON，供前端或审核员回看原文定位 |
+
+#### （5）可信度、审核状态机、冲突与校验审计（9 字段）
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `trust_level` | `VARCHAR(20) NOT NULL` (`CHECK`) | 数据可信等级：`'expert_verified'`（人工专家批准，最高权威）> `'model_extracted'`（LLM 抽取并通过确定性校验）> `'raw_fact'`（原始导入事实） |
+| `review_status` | `VARCHAR(20) NOT NULL` (`CHECK`) | 审核状态机：`'auto_approved'`（自动校验放行）、`'approved'`（专家人工批准，必配 `expert_verified`）、`'pending_review'`（拦截待人工复核）、`'conflict'`（同桶 >10% 冲突锁定）、`'rejected'`（人工驳回作废）、`'superseded'`（已被新版/新专家值替代） |
+| `conflict_group_id` | `VARCHAR(64) NULL` | 冲突组 ID；仅当 `review_status = 'conflict'` 时非空，同一冲突组的矛盾行共享同一 ID 并整体屏蔽 |
+| `is_latest_revision` | `BOOLEAN NOT NULL DEFAULT TRUE` | 所属文档是否为最新有效版次；文档升级 `v2` 时旧版物性行原子置为 `FALSE`（`superseded`）并退出线上检索 |
+| `verifier_report_json` | `JSONB NULL` | 四关确定性校验器输出的完整审计报告，包含 `passed`（布尔总结论）、`reason_codes`（失败原因码列表）、`checks`（`1A`/`1B`/`2`/`3` 四关逐项通过情况与详情） |
+| `llm_self_note` | `TEXT NULL` | 抽取 LLM 自行输出的备注或不确定性提示（仅供参考，不作为自动放行依据） |
+| `extraction_meta_json` | `JSONB NULL` | 抽取调用元信息 JSON，记录 `model_id`（如 `"qwen-plus"`）、`temperature`（`0`）、`prompt_version`（`"ext-v1"`）、`schema_version`（`"mp-v1"`）、`cache_key`、`from_cache` |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 物性行首次写入时间戳 |
+| `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 物性行最近更新时间戳（状态变更、冲突检测或人工审核时更新） |
+
+- **真实样例数据对比（第 1 条：放行行 `auto_approved`；第 2 条：`±` 拦截行 `pending_review`）**：
 
 ```json
 [
@@ -384,7 +544,14 @@ flowchart TB
     "trust_level": "model_extracted",
     "review_status": "auto_approved",
     "conflict_group_id": null,
-    "is_latest_revision": true
+    "is_latest_revision": true,
+    "extraction_meta_json": {
+      "model_id": "qwen-plus",
+      "temperature": 0,
+      "prompt_version": "ext-v1",
+      "schema_version": "mp-v1",
+      "from_cache": true
+    }
   },
   {
     "prop_id": "mp-2e1d1b765e974a519ffdb6678a2c5ee8",
@@ -418,21 +585,54 @@ flowchart TB
 
 ---
 
-### 5.7 逻辑视图：`v_searchable_properties`（可检索放行视图）
+### 5.7 逻辑视图：`v_searchable_properties`（可检索放行视图，共 50 列）
 
-- **是干什么的**：普通逻辑 `VIEW`（`pg_class.relkind = 'v'`，实时反映事务状态，无物化延迟），把 `material_properties`、`raw_documents`、`material_grades` 联表，**只暴露满足 4 个硬条件的行**：
-  1. `review_status IN ('auto_approved', 'approved')`
-  2. `conflict_group_id IS NULL`
-  3. `is_latest_revision = TRUE`
-  4. `value_role <> 'unspecified'`
-- **效果举例**：上面 5.6 里的第 1 条（`7200 MPa`）会立即出现在该视图中供 Mode A 查询和 `property_card` 生成；第 2 条（`275 ± 10 MPa`）因 `pending_review` 自动隐身，绝不会被线上查询误放。
+- **是干什么的**：普通逻辑 `VIEW`（数据库 `pg_class.relkind = 'v'`，非物化视图，因此审核批准、作废或改版后**毫秒级实时生效，零刷新延迟**）。所有线上 Mode A 硬门控 SQL 和 `property_card` 聚合器**严禁直查 `material_properties` 底表，只能查询此视图**。
+- **核心定义 SQL**：
+```sql
+CREATE OR REPLACE VIEW v_searchable_properties AS
+SELECT mp.*, rd.scope_tag, rd.doc_revision, mg.canonical_grade, mg.polymer_family, mg.manufacturer
+FROM material_properties mp
+JOIN raw_documents rd ON mp.doc_id = rd.doc_id
+JOIN material_grades mg ON mp.grade_id = mg.grade_id
+WHERE mp.review_status IN ('auto_approved', 'approved')
+  AND mp.conflict_group_id IS NULL
+  AND mp.is_latest_revision = TRUE
+  AND mp.value_role <> 'unspecified';
+```
+- **暴露字段说明**：包含 `material_properties` 的全部 **45 列**（含义见 §5.6），另联表附带 **5 个高频查询列**：
+
+| 联表新增字段 | 来源表 | 详细含义 |
+| :--- | :--- | :--- |
+| `scope_tag` | `raw_documents.scope_tag` | 文档可见域标签，供 Mode A 强制按 `caller_scope_filter` 隔离 |
+| `doc_revision` | `raw_documents.doc_revision` | 来源文档版本号（如 `"v1"`），直接透传到 API 返回结果 |
+| `canonical_grade` | `material_grades.canonical_grade` | 材料标准牌号名（如 `"Zytel 70G33L"`），供按牌号筛选与返回展示 |
+| `polymer_family` | `material_grades.polymer_family` | 材料高分子大类（如 `"PA66"`），供按大类筛选 |
+| `manufacturer` | `material_grades.manufacturer` | 牌号厂商（如 `"Celanese-Bench"`），供按厂商筛选 |
+
+- **放行效果举例**：§5.6 中的第 1 条（`7200 MPa`，`auto_approved`）会立刻出现在视图中供线上筛选和属性卡生成；第 2 条（`275 ± 10 MPa`，`pending_review`）则被视图 `WHERE` 条件硬拦截，彻底隐身。
 
 ---
 
-### 5.8 L4：`milvus_sync_outbox`（事务发件箱表）
+### 5.8 L4：`milvus_sync_outbox`（事务发件箱表，共 11 字段）
 
-- **是干什么的**：保证 PostgreSQL 与 Milvus 最终强一致的“消息发件箱”。文档入库置 `ready_for_index`、人工审核批准/作废、文档改版/重解析时，均在**同一 PG 事务内**向此表追加 `UPSERT` / `DELETE` 事件；后台 `MilvusSyncWorker` 按 `chunk_id` 把同一块的多次变更折叠到最大 `seq_id` 后串行落地 Milvus，消除并发乱序写覆盖。
-- **全部字段**：`seq_id (BIGSERIAL PK)`, `chunk_id`, `chunk_kind ('parsed_chunk'/'property_card')`, `doc_id (FK)`, `grade_id (FK)`, `op_type ('UPSERT'/'DELETE')`, `status ('pending'/'done'/'failed')`, `retry_count`, `last_error`, `created_at`, `processed_at`。
+- **是干什么的**：保证 PostgreSQL 与 Milvus 最终强一致的事务发件箱。每当文档入库置 `ready_for_index`、人工审核批准/驳回、或文档改版/重解析时，都在**同一 PG 事务内**向此表追加 `UPSERT` / `DELETE` 事件；后台 `MilvusSyncWorker` 通过 `FOR UPDATE SKIP LOCKED` 认领并把同一 `chunk_id` 的多次变更折叠到最大 `seq_id` 后串行落地 Milvus，消除并发乱序写覆盖。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `seq_id` | `BIGSERIAL PRIMARY KEY` | 单调递增全局事件序列号；同一 `chunk_id` 存在多条事件时，Worker 严格按最大 `seq_id` 决定最终状态 |
+| `chunk_id` | `VARCHAR(110) NOT NULL` | 目标 Milvus 主键（`parsed_chunk` 填 `block_id`；`property_card` 填 `card_{grade_id}_{doc_id}`） |
+| `chunk_kind` | `VARCHAR(24) NOT NULL` (`CHECK`) | 同步轨道类型：`'parsed_chunk'`（Track 1 原文块）或 `'property_card'`（Track 2 属性卡） |
+| `doc_id` | `VARCHAR(64) NOT NULL FK` | 关联文档 ID（外键 `raw_documents.doc_id`，级联删除）；Worker 优先消费 `parse_status='ready_for_index'` 文档的事件 |
+| `grade_id` | `VARCHAR(64) NULL FK` | 关联牌号 ID（`property_card` 轨道必填，用于回查 PG 实时重建卡片；`parsed_chunk` 轨道为 `NULL`） |
+| `op_type` | `VARCHAR(16) NOT NULL` (`CHECK`) | 同步操作类型：`'UPSERT'`（写入或覆盖更新）或 `'DELETE'`（从 Milvus 删除） |
+| `status` | `VARCHAR(16) NOT NULL DEFAULT 'pending'` | 消费状态：`'pending'`（待消费）、`'done'`（已落地 Milvus）、`'failed'`（重试失败留待排查） |
+| `retry_count` | `INT NOT NULL DEFAULT 0` (`CHECK >= 0`) | 该事件消费失败后的累计重试次数 |
+| `last_error` | `TEXT NULL` | 最近一次消费失败的异常栈/错误信息（单块隔离，不阻断同批其他块）；成功时为 `NULL` |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 事件入队时间戳 |
+| `processed_at` | `TIMESTAMPTZ NULL` | Worker 实际处理完成的 UTC 时间戳；未处理时为 `NULL` |
+
 - **真实样例数据（双轨各 1 条）**：
 
 ```json
@@ -445,7 +645,8 @@ flowchart TB
     "grade_id": null,
     "op_type": "UPSERT",
     "status": "done",
-    "retry_count": 0
+    "retry_count": 0,
+    "last_error": null
   },
   {
     "seq_id": 3724,
@@ -455,17 +656,42 @@ flowchart TB
     "grade_id": "grade_e81715b8f1db",
     "op_type": "UPSERT",
     "status": "done",
-    "retry_count": 0
+    "retry_count": 0,
+    "last_error": null
   }
 ]
 ```
 
 ---
 
-### 5.9 L4：`review_queue`（人工复核与安全转复核队列）
+### 5.9 L4：`review_queue`（人工复核与安全转复核队列，共 11 字段）
 
-- **是干什么的**：承接所有未通过确定性自动放行的块级/行级事项（如无表头表格、`±` 容差行、单位拒收、同桶 >10% 冲突组、与已有专家行冲突）。通过 `is_safe_deferral` 字段把“主动安全降级（不计为抽取失败）”和“抽取异常”彻底解耦。
-- **全部字段**：`review_id (PK)`, `prop_id (FK)`, `block_id (FK)`, `doc_id (FK)`, `reason_code`, `is_safe_deferral`, `status ('open'/'resolved'/'dismissed')`, `reviewer_note`, `payload_json`, `created_at`, `resolved_at`。
+- **是干什么的**：承接所有未通过确定性自动放行的块级/行级事项（如无表头表格、`±` 容差行、不支持的单位、缺必要条件、同桶 >10% 冲突组、与已有专家行矛盾）。约束 `chk_rq_has_target` 要求至少指向一个 `prop_id` 或 `block_id`。通过 `is_safe_deferral` 将“主动安全降级”与“抽取错误”在评测与运维中清晰解耦。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `review_id` | `BIGSERIAL PRIMARY KEY` | 复核工单自增主键 |
+| `prop_id` | `VARCHAR(64) NULL FK` | 行级复核指向的 `material_properties.prop_id`（块级降级如无表头整表时为 `NULL`） |
+| `block_id` | `VARCHAR(110) NULL FK` | 指向来源块 `parsed_blocks.block_id`，便于审核员一步定位原表（与 `prop_id` 至少一个非空） |
+| `doc_id` | `VARCHAR(64) NOT NULL FK` | 所属文档 ID（关联 `raw_documents.doc_id`，级联删除） |
+| `reason_code` | `VARCHAR(64) NOT NULL` | 标准化拦截/降级原因码（常见取值见下表） |
+| `is_safe_deferral` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否属于系统主动安全降级（`TRUE` 如无表头未合并表、表题条件待人工确认等，不计为模型抽取失败） |
+| `status` | `VARCHAR(20) NOT NULL DEFAULT 'open'` (`CHECK`) | 工单状态：`'open'`（待人工处理）、`'resolved'`（已通过 `review_cli approve/reject` 闭环）、`'dismissed'`（忽略关闭） |
+| `reviewer_note` | `TEXT NULL` | 人工审核员填写的审核依据备注（通过 CLI `--reviewer-note` 传入） |
+| `payload_json` | `JSONB NOT NULL DEFAULT '{}'` | 复核上下文扩展载荷（如冲突的 `expert_prop_ids`、涉及 `prop_id`/`block_id`、原因码明细） |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 工单创建时间戳 |
+| `resolved_at` | `TIMESTAMPTZ NULL` | 工单关闭时间戳；仍为 `'open'` 时为 `NULL` |
+
+> **常见 `reason_code` 含义速查**：
+> - `headerless_table_unmerged`（`is_safe_deferral=true`）：无合法表头且未满足续表合并条件，整表跳过 LLM 抽取直接安全降级；
+> - `table_caption_condition_deferred`（`is_safe_deferral=true`）：条件只出现在表题而非行/列/脚注，保守转人工确认；
+> - `plus_minus_unsupported`：数值含 `±`（如 `275 ± 10`），严禁当保证区间自动放行；
+> - `unsupported_unit` / `out_of_physical_bounds` / `unsupported_enum`：单位不在白名单（如 `kJ/m²` 与 `J/m` 混用）、超物理边界或非合法 UL94 枚举；
+> - `missing_mandatory_condition` / `ungrounded_condition` / `unrelated_footnote_leak`：缺失必填条件（如 HDT 缺载荷、UL94 缺厚度）、条件在表中无原文依据或串抄无关脚注；
+> - `cell_value_mismatch` / `invalid_cell_coordinate` / `grade_header_mismatch` / `unresolved_grade`：单元格坐标与原文不符、牌号与列头不一致或无法收敛牌号；
+> - `property_value_conflict` / `conflict_with_expert_verified` / `expert_row_superseded`：同桶 >10% 冲突、与已有专家批准值矛盾、或旧专家行被新专家值替代留痕。
+
 - **真实样例数据（1 条块级安全降级 + 1 条行级 `±` 复核）**：
 
 ```json
@@ -478,6 +704,7 @@ flowchart TB
     "reason_code": "headerless_table_unmerged",
     "is_safe_deferral": true,
     "status": "open",
+    "reviewer_note": null,
     "payload_json": {
       "block_id": "doc_44f9075302d6_p4_table_343c234fc6fc",
       "reason_code": "headerless_table_unmerged"
@@ -491,6 +718,7 @@ flowchart TB
     "reason_code": "plus_minus_unsupported",
     "is_safe_deferral": false,
     "status": "open",
+    "reviewer_note": null,
     "payload_json": {
       "prop_id": "mp-6518c9241e9845cca4bef47c68e3b488",
       "reason_code": "plus_minus_unsupported"
@@ -501,24 +729,58 @@ flowchart TB
 
 ---
 
-### 5.10 L4：`eval_runs` 与 `eval_traces`（评测主表与逐题轨迹表）
+### 5.10 L4：`eval_runs`（评测运行主表，共 7 字段）
 
-- **`eval_runs` 是干什么的**：保存每一次消融评测（`E0 / E1 / E2a / E2b / E3 / E4a / E4b`）的加密溯源哈希（代码 SHA、冻结语料锁 SHA、数据集 SHA）和完整汇总指标 JSON，保证评测完全可复现、可审计。
-- **`eval_traces` 是干什么的**：保存每次评测中每一道题的路由模式、命中文档/块、门控行、拒答原因、引用校验、异构裁判结论等全量明细轨迹（40 题 × 7 组 = 280 条）。
+- **是干什么的**：保存每一次消融评测（`E0` 至 `E4b`）的完整密码学溯源哈希与汇总指标 JSON，保证所有评测数字可回溯、可复现、防篡改。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `run_id` | `VARCHAR(64) PRIMARY KEY` | 评测运行唯一 ID（如 `"s502o-20261215T131415Z-E4b"`，含批次前缀、UTC 时间戳与实验组号） |
+| `experiment_id` | `VARCHAR(8) NOT NULL` (`CHECK`) | 消融实验组编号，仅允许 `'E0'`、`'E1'`、`'E2a'`、`'E2b'`、`'E3'`、`'E4a'`、`'E4b'` |
+| `git_commit_sha` | `VARCHAR(64) NOT NULL` | 运行本次评测时的代码仓库完整 Git Commit SHA-1（40 位），锁定代码快照 |
+| `corpus_lock_sha256` | `CHAR(64) NOT NULL` | `data/eval/corpus_manifest.lock.json` 的 SHA-256 哈希，锁定 12 份冻结语料快照 |
+| `dataset_sha256` | `CHAR(64) NOT NULL` | 本次所用评测集文件（如 `test_dataset_v1.jsonl`）的 SHA-256 哈希，防止评测集静默修改 |
+| `metrics_json` | `JSONB NOT NULL DEFAULT '{}'` | 该实验组完整汇总指标 JSON（含 `official` 标志、Doc/Block Recall/MRR/NDCG@5、硬门控误放数、引用合法率、精确率、拒答率、忠实度等） |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 本次评测完成入库时间戳 |
+
 - **真实样例数据**：
 
 ```json
-// eval_runs 样例
 {
   "run_id": "s502o-20261215T131415Z-E4b",
   "experiment_id": "E4b",
   "git_commit_sha": "ef1b46771b11018cebe5083f94de91a2930fc465",
   "corpus_lock_sha256": "a205e68f82cedc4a3ec14a58da2ed797e29b21c4f0f2b45c7a82eb9001cab4a6",
   "dataset_sha256": "841140e83c2aa29b313703d130bab899349fef0a63d458cd81a1a53390b25b5e",
-  "metrics_json": {"official": true, "doc_recall_at_5": 1.0, "block_recall_at_5": 0.9643, "false_admission_items": 0}
+  "metrics_json": {
+    "official": true,
+    "doc_recall_at_5": 1.0,
+    "block_recall_at_5": 0.9643,
+    "false_admission_items": 0
+  }
 }
+```
 
-// eval_traces 样例
+---
+
+### 5.11 L4：`eval_traces`（评测逐题明细轨迹表，共 6 字段）
+
+- **是干什么的**：记录每次 `eval_runs` 运行中每一道测试题的完整执行轨迹（40 题 × 7 组 = 280 条），供失败归因、盲审复核和官方报告逐题附录生成。
+- **全字段含义字典**：
+
+| 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
+| :--- | :--- | :--- |
+| `trace_id` | `BIGSERIAL PRIMARY KEY` | 逐题轨迹记录自增主键 |
+| `run_id` | `VARCHAR(64) NOT NULL FK` | 所属评测运行 ID（外键 `eval_runs.run_id`，级联删除） |
+| `item_id` | `VARCHAR(64) NULL` | 评测集题目唯一 ID（如 `"test-lookup-zytel-70g33l-dry-tensile"`） |
+| `route_mode` | `VARCHAR(32) NULL` | 实际执行的路由模式（如 `"A"`、`"B"`、`"C"`，或基线实验的 `"B"`） |
+| `detail_json` | `JSONB NOT NULL DEFAULT '{}'` | 逐题全量轨迹明细 JSON（含原始 `query`、召回文档/块列表、是否命中 `doc_hit`/`block_hit`、门控命中行、是否拒答及原因、是否误放、引用坐标校验分母/分子、异构裁判打分等） |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 轨迹落库时间戳 |
+
+- **真实样例数据**：
+
+```json
 {
   "trace_id": 410,
   "run_id": "s502o-20261215T131415Z-E4b",
@@ -535,37 +797,41 @@ flowchart TB
 }
 ```
 
+> **附：两张基础设施辅助表**（非 `001_init_schema.sql` 业务表，按需自动创建）：
+> - `schema_migrations`：由 `python -m polymer_kb.db.migrate` 自动创建，记录已执行的 SQL 迁移脚本名与时间以保证幂等；
+> - `pg_fallback_chunks`：仅在启用低配回退后端 `RETRIEVAL_BACKEND=pg_local_fallback`（或运行回退测试）时创建，用于在无 Milvus 环境下存放简化回退检索块。
+
 ---
 
 ## 6. Milvus 2.5.4 Schema、索引参数与双轨真实样例
 
 线上集合名为 `polymer_knowledge_chunks`（定义见 `src/polymer_kb/sync/milvus_store.py`），启用 `consistency_level="Strong"`（无需每次 upsert 阻塞 `flush` 即实现写后立即可读）。
 
-### 6.1 全部 21 个字段与索引配置
+### 6.1 全部 21 个字段与索引配置（完整字段含义字典）
 
-| # | 字段名 | Milvus 类型 | 最大字节/维度 | 索引 / 分词器 / 职责 |
-| :-: | :--- | :--- | :---: | :--- |
-| 1 | `chunk_id` | `VARCHAR (PK)` | 110 B | 主键（Track 1 = `block_id`；Track 2 = `card_{grade_id}_{doc_id}`） |
-| 2 | `dense_vector` | `FLOAT_VECTOR` | 1024 维 | **`HNSW`**（`metric_type=COSINE`, `M=16`, `efConstruction=200`）；`text-embedding-v3` 生成 |
-| 3 | `searchable_text` | `VARCHAR` | 8192 B | **`analyzer_params={"type": "chinese"}`**（兼容中英文），BM25 输入字段 |
-| 4 | `sparse_bm25` | `SPARSE_FLOAT_VECTOR` | 自动 | Milvus 内置 `Function(BM25)` 从 `searchable_text` 自动生成；**`SPARSE_INVERTED_INDEX (BM25)`** |
-| 5 | `exact_tokens` | `VARCHAR` | 2048 B | **`analyzer_params={"tokenizer": "whitespace"}`**, `enable_match=True`（精确牌号/标准词元） |
-| 6 | `sparse_exact` | `SPARSE_FLOAT_VECTOR` | 自动 | Milvus 内置 `Function(BM25)` 从 `exact_tokens` 自动生成；**`SPARSE_INVERTED_INDEX (BM25)`** |
-| 7 | `header_context` | `VARCHAR` | 1024 B | 标题/章节/表头保护区（Rerank 前置保留 ≤ 400 字） |
-| 8 | `body_text` | `VARCHAR` | 6144 B | 主体文本 / `\|` 分隔表体 / 属性卡主体（Rerank 保留 ≤ 2300 字） |
-| 9 | `footnote_text` | `VARCHAR` | 2048 B | 表块绑定脚注保护区（Rerank 后置保留 ≤ 500 字） |
-| 10 | `chunk_kind` | `VARCHAR` | 24 B | 轨道标量：`parsed_chunk` / `property_card` |
-| 11 | `block_type` | `VARCHAR` | 24 B | 形态标量：`text` / `table` / `formula` / `card` |
-| 12 | `doc_id` | `VARCHAR` | 64 B | 来源文档 ID |
-| 13 | `block_id` | `VARCHAR` | 110 B | 原文块 ID（`property_card` 聚合自多块时置 `""`） |
-| 14 | `doc_type` | `VARCHAR` | 20 B | `TDS` / `PAPER` / `PATENT` |
-| 15 | `polymer_family` | `VARCHAR` | 32 B | `PA66` / `PC` / `EPOXY` / `MULTI` |
-| 16 | `canonical_grade` | `VARCHAR` | 128 B | 属性卡填标准牌号；多牌号原表置 `""` |
-| 17 | `page_no` | `INT32` | — | PDF 页码 |
-| 18 | `bbox_json` | `VARCHAR` | 2048 B | 页面边界框 JSON |
-| 19 | `trust_level` | `VARCHAR` | 24 B | `raw_fact` / `model_extracted` / `expert_verified` |
-| 20 | `is_searchable` | `BOOL` | — | 是否允许检索 |
-| 21 | `scope_tag` | `VARCHAR` | 32 B | 可见域隔离标量（`public` / `internal`） |
+| # | 字段名 | Milvus 类型 | 最大字节/维度 | 索引 / 分词器配置 | 详细含义与取值说明 |
+| :-: | :--- | :--- | :---: | :--- | :--- |
+| 1 | `chunk_id` | `VARCHAR (PK)` | 110 B | 主键（`auto_id=False`） | 全局唯一检索块 ID：Track 1 原文块直接等于 PG `block_id`；Track 2 属性卡按 `card_{grade_id}_{doc_id}` 生成 |
+| 2 | `dense_vector` | `FLOAT_VECTOR` | 1024 维 | `HNSW`（`COSINE`, `M=16`, `efConstruction=200`） | 由百炼 `text-embedding-v3` 对 `searchable_text` 编码得到的 1024 维稠密语义向量，支撑通道 1 语义召回 |
+| 3 | `searchable_text` | `VARCHAR` | 8192 B | `analyzer={"type": "chinese"}` | 送入向量化与中文 BM25 的完整可检文本，由 `header_context + body_text + footnote_text` 拼接并按 UTF-8 字节边界安全截断 |
+| 4 | `sparse_bm25` | `SPARSE_FLOAT_VECTOR` | 自动生成 | `SPARSE_INVERTED_INDEX (BM25)` | Milvus 服务端内置 `Function(BM25)` 从 `searchable_text` 自动派生的稀疏词频向量（客户端 upsert 无需手填），支撑通道 2 中英文关键词召回 |
+| 5 | `exact_tokens` | `VARCHAR` | 2048 B | `analyzer={"tokenizer": "whitespace"}`, `enable_match=True` | 由同源 `extract_exact_tokens` 提取的空格分隔精确大写代号串（牌号、标准号、化学缩写、数值，如 `"70G33L ISO 527-2/1A"`），截断时严守空格边界不劈断牌号 |
+| 6 | `sparse_exact` | `SPARSE_FLOAT_VECTOR` | 自动生成 | `SPARSE_INVERTED_INDEX (BM25)` | Milvus 服务端内置 `Function(BM25)` 从 `exact_tokens` 自动派生的精确词元稀疏向量，支撑通道 3 精确代号召回（`70G33` 绝不命中 `70G33L`） |
+| 7 | `header_context` | `VARCHAR` | 1024 B | 标量存储 | 标题/章节路径/表头保护区（如文档标题 + 表格首行列头，或卡片的 `牌号 \| 家族 \| 厂商 \| doc_id`）；Rerank 强制前置保留 ≤ 400 字 |
+| 8 | `body_text` | `VARCHAR` | 6144 B | 标量存储 | 块主体内容（正文段落、`\|` 分隔的完整表体、或属性卡的全条件物性行列表）；Rerank 保留 ≤ 2300 字 |
+| 9 | `footnote_text` | `VARCHAR` | 2048 B | 标量存储 | 表格绑定的脚注正文（如 `"1) Dry as molded, 23 °C"`）；Rerank 强制后置保留 ≤ 500 字，防止长表格截断丢掉测试条件 |
+| 10 | `chunk_kind` | `VARCHAR` | 24 B | 标量过滤字段 | 轨道类型标量：`'parsed_chunk'`（Track 1 原文语义块）或 `'property_card'`（Track 2 全条件物性卡），用于控制消融开关与角色判定 |
+| 11 | `block_type` | `VARCHAR` | 24 B | 标量过滤字段 | 内容形态标量：`'text'` / `'table'` / `'formula'` / `'footnote'` / `'heading'`（Track 1）或 `'card'`（Track 2） |
+| 12 | `doc_id` | `VARCHAR` | 64 B | 标量过滤字段 | 来源文档 ID（对应 PG `raw_documents.doc_id`） |
+| 13 | `block_id` | `VARCHAR` | 110 B | 标量过滤字段 | 来源原文块 ID（对应 PG `parsed_blocks.block_id`）；Track 2 属性卡跨多块聚合时置空串 `""` |
+| 14 | `doc_type` | `VARCHAR` | 20 B | 标量过滤字段 | 来源文档类型：`'TDS'` / `'PAPER'` / `'PATENT'` |
+| 15 | `polymer_family` | `VARCHAR` | 32 B | 标量过滤字段 | 高分子大类：`'PA66'` / `'PC'` / `'EPOXY'` / `'MULTI'` |
+| 16 | `canonical_grade` | `VARCHAR` | 128 B | 标量过滤字段 | 标准牌号名；Track 2 属性卡恒填单一牌号（如 `"Zytel 70G33L"`），Track 1 多牌号对比原表或论文段落置空串 `""` |
+| 17 | `page_no` | `INT32` | 4 B | 标量存储 | 来源 PDF 物理页码（≥ 1） |
+| 18 | `bbox_json` | `VARCHAR` | 2048 B | 标量存储 | 来源块的页面边界框 JSON 字符串（如 `"[{\"coords\":[73.0,145.0,959.0,304.0],\"page\":1}]"`），供定位回看 |
+| 19 | `trust_level` | `VARCHAR` | 24 B | 标量过滤字段 | 可信等级：Track 1 原文块恒为 `'raw_fact'`；Track 2 属性卡按其所含放行事实取 `'model_extracted'` 或 `'expert_verified'` |
+| 20 | `is_searchable` | `BOOL` | 1 B | 标量过滤字段 | 是否允许被线上检索；MilvusFilterBuilder 每次检索均强制附带 `is_searchable == true` |
+| 21 | `scope_tag` | `VARCHAR` | 32 B | 标量过滤字段 | 可见域隔离标签（默认 `'public'`），MilvusFilterBuilder 强制按 `caller_scope_filter` 等值过滤 |
 
 ### 6.2 Milvus 双轨真实样例（直接采样自线上集合）
 
@@ -888,7 +1154,7 @@ docker compose up -d
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -e ".[dev]"
 
-# 4. 执行幂等 SQL 迁移（建 11 张表 + CHECK 约束 + 普通逻辑 VIEW）
+# 4. 执行幂等 SQL 迁移（建 10 张业务表 + CHECK 约束 + 普通逻辑 VIEW）
 .\.venv\Scripts\python.exe -m polymer_kb.db.migrate
 ```
 
@@ -933,6 +1199,34 @@ python -m venv .venv
 | `POST /api/v1/search/literature` | 显式 Mode B 混合文献/卡片检索 | 显式 `evidence_role`、`can_promote_numbers_as_verified_fact`、`rerank_score`、`channels` |
 | `GET /api/v1/evidence/{block_id}` | 原文块与单元格溯源（可选 `prop_id`） | 完整原文、HTML、LaTeX、`table_grid_json`、`linked_footnote_text`；放行行返 `property_fact`，未放行行仅返 `property_audit` |
 | `GET /api/v1/documents/{doc_id}/revisions` | 历史版次审计 | 同 `revision_group_key` 下全部同域版次、活跃块数与各审核状态计数 |
+
+#### 11.3.1 核心 API 返回字段含义字典（读懂 Swagger 响应）
+
+调用 `POST /api/v1/query`、`POST /api/v1/query/properties` 或 `POST /api/v1/search/literature` 时，响应体中的关键字段含义如下：
+
+1. **顶层路由响应 `RoutedQueryResponse`（`POST /api/v1/query`）**：
+   - `route`（`RouteDecisionPayload`）：`mode`（实际走的 `"A"` / `"B"` / `"C"`）、`triggered_mode_a`（是否命中结构化触发信号）、`trigger_reasons`（触发原因列表，如 `["comparator", "unit_value", "selection_intent"]`）、`has_mechanism_intent`（是否含机理问答意图）、`routing_enabled`（强路由总开关是否开启）。
+   - `abstained` / `abstention_reason`：是否安全拒答及原因（如 `"structured_parse_failed"`、`"empty_intersection"`、`"low_relevance"`、`"no_hits"`）。
+   - `gated_structured_facts`（`GatedQueryResult`）：**权威结构化数值真源**（仅 Mode A / C 填充，见下条）。
+   - `supplementary_context`（`list[EvidenceItemPayload]`）：Mode A 命中事实对应 `allowed_block_ids` 白名单内回捞的原表/原文佐证，**仅供核对上下文**。
+   - `mechanism_context`（`list[EvidenceItemPayload]`）：Mode B / C 独立机理轨道检索到的文献/属性卡证据列表。
+
+2. **结构化硬门控结果 `GatedQueryResult` 与单条事实 `GatedPropertyFact`**：
+   - `allow_cross_doc_join` / `cross_document_synthesis_warning`：是否允许跨文档拼接不同物性；当确实跨文档拼凑出候选牌号时自动置警告为 `true`。
+   - `multi_source_values`：同牌号同条件桶下存在多篇来源且差异 ≤ 10% 合法共存时为 `true`（提醒调用方全部列出，勿静默取均值）。
+   - `multi_condition_bucket_warning`：同一物性命中 ≥ 2 个不等价测试条件桶（如干态与湿态同时命中）时为 `true`，要求分桶呈现。
+   - `allowed_block_ids`：本次放行事实所对应的精确来源块白名单，严格限制后续原文补全范围。
+   - `buckets`（`list[ConditionBucketGroup]`）：按 `(grade_id, property_name_std, value_role_bucket, conditions)` 分桶后的结构化视图，每桶含完整 `conditions`（`ConditionEcho`）与 `facts`。
+   - `rows` 中的单条 `GatedPropertyFact`：除 §5.6 / §5.7 的标准物性字段外，额外包含 `match_certainty`（`"strict_guaranteed"` 严格满足区间 或 `"possible_overlap"` 仅重叠候选）、`predicate_idx`（命中的第几条查询谓词，0-based）、`conditions`（完整 10 项测试条件回显，空值字段显式保留 `null`）、`citation`（单元格级坐标：`doc_id`、`block_id`、`evidence_quote`、`evidence_page`、`evidence_bbox`、`source_row_idx`、`source_col_idx`、`bound_col_header`、`bound_footnote_markers`）。
+
+3. **向量/混合证据项 `EvidenceItemPayload`（出现在 `supplementary_context`、`mechanism_context`、`results`）**：
+   - `chunk_id` / `chunk_kind` / `block_type`：检索块主键、轨道类型（`parsed_chunk` / `property_card`）及形态（`table` / `text` / `formula` / `card`）。
+   - `evidence_role`：证据安全角色——`"verified_property_card"`（干净属性卡）、`"literature_text"`（论文机理正文）、`"raw_table_context"`（未经逐行审核的原始表格块）。
+   - `can_promote_numbers_as_verified_fact`：**防幻觉核心安全锁**——仅 `"verified_property_card"` 为 `true`；`"raw_table_context"` 与 `"literature_text"` 恒为 `false`，严禁上层 LLM 把原表里对照牌号或未审核 `±` 数字当作筛选结论输出！
+   - `retrieval_score`：Milvus 粗排得分（多路检索时为 RRF 融合分 $\sum \frac{1}{60 + \text{rank}_c}$，三路全第一上限约 `0.04918`）。
+   - `rerank_score`：阿里云百炼 `gte-rerank-v2` 精排相关性得分（`0~1`，越高越相关；未启用精排时为 `null`；Mode B 下若 Top-1 `< 0.25` 触发 `low_relevance` 拒答）。
+   - `channels`：本次参与召回的通道列表（如 `["dense", "bm25", "exact"]`）。
+   - 其余标量与文本字段（`doc_id`、`block_id`、`doc_type`、`polymer_family`、`canonical_grade`、`page_no`、`bbox_json`、`trust_level`、`scope_tag`、`header_context`、`body_text`、`footnote_text`）含义与 §6.1 Milvus 字段字典完全一致。
 
 ### 11.4 启动与接入 FastMCP 服务（4 个强类型薄封装工具）
 
