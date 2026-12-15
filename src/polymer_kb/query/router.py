@@ -90,8 +90,11 @@ _CLAUSE_SPLIT = re.compile(
     r"，并解释|,并解释|并解释|，并|,并|并且|且|；|;|\band\b",
     re.IGNORECASE,
 )
+# Optional hyphenated prefixes stay inside the brand, so ``e2e-Zytel 70G33L``
+# is one grade. A bare ``Zytel 70G33L`` still matches with zero prefixes.
 _BRAND_RE = re.compile(
-    r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,30})[ \t]+"
+    r"(?<![A-Za-z0-9])"
+    r"((?:[A-Za-z][A-Za-z0-9]{0,30}-){0,3}[A-Za-z][A-Za-z0-9]{1,30})[ \t]+"
     r"((?=[A-Za-z0-9./+\-]{4,})[A-Za-z0-9./+\-]*\d[A-Za-z0-9./+\-]*)(?![A-Za-z0-9])"
 )
 _BRAND_DENY = frozenset(
