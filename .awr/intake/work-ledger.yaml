@@ -336,7 +336,7 @@ work_items:
   - stage-5
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S4-02
   title: Stage 5.1：语料扩充冻结（corpus_manifest.lock.json）、Dev/Test 隔离数据集构建与 Dev 调优
@@ -345,7 +345,9 @@ work_items:
     构建隔离的 dev_dataset.jsonl（15–20 题）与 test_dataset_v1.jsonl（独立 40 题，复核阻塞题标 BLOCKED_BY_REVIEW），仅在 Dev Set 上完成调优。
   acceptance:
   - corpus_manifest.lock.json、dev_dataset.jsonl、test_dataset_v1.jsonl 落盘且锁定 SHA-256 哈希，未触碰 Test Set 调优。
-  next_action: 待 Stage 4 完成并启动 Stage 5 后在用户确认语料与 API 凭据后执行。
+  next_action: "Install pypdf/reportlab, dispatch S5-01 corpus builder + freeze + Dev/Test curation to Grok 4.7 xhigh; Brain verifies corpus_manifest.lock.json and Dev/Test isolation."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s5-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S5-02
   goal: intake-goal
