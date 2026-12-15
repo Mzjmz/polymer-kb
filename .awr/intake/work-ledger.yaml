@@ -355,7 +355,7 @@ work_items:
   - stage-5
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S5-01
   title: Stage 5.2：test_dataset_v1.jsonl 单次正式盲测（E0–E4b 七组单变量）与只读归档报告
@@ -365,4 +365,6 @@ work_items:
     Review-Gated Coverage、E4b 0 误放与 E0–E4a 误放对照、Safe Deferral 单独统计、异构+人工抽审一致率、完整 40 题逐题附录）。
   acceptance:
   - eval_report_v1_official.md 生成并只读归档，包含全部必需哈希、7 组消融指标、E4b 硬门控 0 误放红线达标及完整 40 题逐题附录。
-  next_action: 承接 S5-01 执行单次正式盲测并完成整项目最终验收。
+  next_action: "Dispatch S5-02 blind evaluation harness + single formal E0-E4b run + eval_report_v1_official.md archive to Grok 4.7 xhigh; Brain independently verifies all hashes, metrics, 0 false admission redline, and closes project."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s5-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
