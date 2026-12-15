@@ -296,7 +296,7 @@ work_items:
   - stage-4
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S3-03
   title: Stage 4.1：FastAPI REST 接口、历史版次审计与 4 个强类型薄封装 FastMCP 工具
@@ -306,7 +306,9 @@ work_items:
     （resolve_material_entity、query_structured_properties、search_literature_evidence、get_evidence_source）。
   acceptance:
   - FastAPI 与 FastMCP 4 个工具全部验通，强制返回单元格级 citation、完整条件对象、multi_source_values、trust_level、review_status、doc_revision、value_role 与多桶告警。
-  next_action: 待 Stage 3 完成并启动 Stage 4 后下发 Grok 执行。
+  next_action: "Dispatch S4-01 implementation to Grok 4.7 xhigh; Brain audits, tests live FastAPI+FastMCP, and records verified AWR evidence."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s4-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: S4-02
   goal: intake-goal
