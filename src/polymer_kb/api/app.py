@@ -1,0 +1,103 @@
+"""FastAPI transport over ``PolymerKBService``.
+
+``create_app()`` and the module-level ``app`` do not open PostgreSQL or
+Milvus. The default service builds a retriever on the first retrieval call.
+"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI, Query
+from fastapi.responses import JSONResponse
+
+from polymer_kb.api.schemas import (
+    DocumentRevisionsResponse,
+    EvidenceSourceResponse,
+    HealthResponse,
+    LiteratureSearchRequest,
+    LiteratureSearchResponse,
+    ResolveEntityResponse,
+    RoutedQueryRequest,
+    RoutedQueryResponse,
+)
+from polymer_kb.api.service import PolymerKBService
+from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
+
+
+def create_app(service: PolymerKBService | None = None) -> FastAPI:
+    """Build the REST app. Pass ``service`` to inject fakes or a live stack."""
+
+    resolved = service if service is not None else PolymerKBService()
+    app = FastAPI(title="polymer-kb", version="0.1.0")
+    app.state.service = resolved
+
+    @app.get("/healthz", response_model=HealthResponse)
+    def healthz() -> HealthResponse:
+        return resolved.health()
+
+    @app.get("/api/v1/entities/resolve", response_model=ResolveEntityResponse)
+    def resolve_entity(
+        query: str,
+        polymer_family: str | None = None,
+        manufacturer: str | None = None,
+        limit: int = Query(default=10, ge=1, le=100),
+    ) -> ResolveEntityResponse:
+        return resolved.resolve_material_entity(
+            query,
+            polymer_family=polymer_family,
+            manufacturer=manufacturer,
+            limit=limit,
+        )
+
+    @app.post("/api/v1/query/properties", response_model=GatedQueryResult)
+    def query_properties(body: MultiPropertyFilterQuery) -> GatedQueryResult:
+        return resolved.query_structured_properties(body)
+
+    @app.post("/api/v1/query", response_model=RoutedQueryResponse)
+    def routed_query(body: RoutedQueryRequest) -> RoutedQueryResponse:
+        return resolved.routed_query(body)
+
+    @app.post("/api/v1/search/literature", response_model=LiteratureSearchResponse)
+    def search_literature(body: LiteratureSearchRequest) -> LiteratureSearchResponse:
+        return resolved.search_literature_evidence(body)
+
+    @app.get("/api/v1/evidence/{block_id}", response_model=EvidenceSourceResponse)
+    def evidence_source(
+        block_id: str,
+        prop_id: str | None = None,
+        caller_scope_filter: str = "public",
+    ) -> EvidenceSourceResponse | JSONResponse:
+        found = resolved.get_evidence_source(
+            block_id,
+            prop_id=prop_id,
+            caller_scope_filter=caller_scope_filter,
+        )
+        if not found.found:
+            return JSONResponse(status_code=404, content=found.model_dump(mode="json"))
+        return found
+
+    @app.get(
+        "/api/v1/documents/{doc_id}/revisions",
+        response_model=DocumentRevisionsResponse,
+    )
+    def document_revisions(
+        doc_id: str,
+        caller_scope_filter: str = "public",
+    ) -> DocumentRevisionsResponse | JSONResponse:
+        found = resolved.get_document_revisions(
+            doc_id,
+            caller_scope_filter=caller_scope_filter,
+        )
+        if found is None:
+            return JSONResponse(
+                status_code=404,
+                content={"detail": "not_found_or_out_of_scope"},
+            )
+        return found
+
+    return app
+
+
+app = create_app()
+
+
+__all__ = ["app", "create_app"]

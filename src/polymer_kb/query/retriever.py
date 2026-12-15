@@ -280,12 +280,21 @@ class HybridRetriever:
         min_trust_level: TrustLevel | None = None,
         config: RetrievalConfig | None = None,
         alias_registry: Mapping[str, Any] | None = None,
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        canonical_grade: str | None = None,
     ) -> QueryResponse:
         """Answer ``query_text`` under ``config`` or this retriever's config.
 
         A caller-supplied ``structured_query`` forces Mode A, or Mode C when
         the text also asks for a mechanism, but only while routing is enabled.
         Ablation configs ignore that object and stay on Mode B.
+
+        ``polymer_family``, ``doc_type``, and ``canonical_grade`` are optional
+        literature filters. ``None`` leaves the retrieval filter unchanged.
+        They apply to Mode B, to Mode C mechanism hits, and to Mode A
+        supplementary chunks. Existing callers that omit them stay on the
+        previous filter.
         """
 
         if not isinstance(query_text, str):
@@ -314,6 +323,9 @@ class HybridRetriever:
                 caller_scope_filter=caller_scope_filter,
                 config=cfg,
                 alias_registry=aliases,
+                polymer_family=polymer_family,
+                doc_type=doc_type,
+                canonical_grade=canonical_grade,
             )
         gated = self._run_gate(
             query_text,
@@ -324,6 +336,9 @@ class HybridRetriever:
             min_trust_level=min_trust_level,
             config=cfg,
             alias_registry=aliases,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            canonical_grade=canonical_grade,
         )
         if gated.abstained or decision.mode == "A":
             return gated
@@ -332,6 +347,9 @@ class HybridRetriever:
             caller_scope_filter=caller_scope_filter,
             config=cfg,
             alias_registry=aliases,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            canonical_grade=canonical_grade,
         )
         mechanism = [] if literature.abstained else literature.items
         return _response(
@@ -350,11 +368,16 @@ class HybridRetriever:
         caller_scope_filter: str = "public",
         config: RetrievalConfig | None = None,
         alias_registry: Mapping[str, Any] | None = None,
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        canonical_grade: str | None = None,
     ) -> LiteratureSearchResult:
         """Hybrid literature search for Mode B and for ``search_literature_evidence``.
 
         This method does not route. ``E1``–``E3`` pass only ``parsed_chunk``.
-        ``E4a`` and ``E4b`` also pass ``property_card``.
+        ``E4a`` and ``E4b`` also pass ``property_card``. Optional
+        ``polymer_family``, ``doc_type``, and ``canonical_grade`` narrow the
+        same ``RetrievalFilter``. ``None`` does not add a clause.
         """
 
         cfg = config if config is not None else (self.config or RetrievalConfig())
@@ -364,6 +387,9 @@ class HybridRetriever:
             is_searchable=True,
             caller_scope_filter=caller_scope_filter,
             chunk_kinds=kinds,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            canonical_grade=canonical_grade,
         )
         hits = self._search(query_text, retrieval_filter, cfg, aliases)
         if not hits:
@@ -448,12 +474,18 @@ class HybridRetriever:
         caller_scope_filter: str,
         config: RetrievalConfig,
         alias_registry: Mapping[str, Any] | None,
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        canonical_grade: str | None = None,
     ) -> QueryResponse:
         literature = self.search_literature(
             query_text,
             caller_scope_filter=caller_scope_filter,
             config=config,
             alias_registry=alias_registry,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            canonical_grade=canonical_grade,
         )
         if literature.abstained:
             return _response(
@@ -481,6 +513,9 @@ class HybridRetriever:
         min_trust_level: TrustLevel | None,
         config: RetrievalConfig,
         alias_registry: Mapping[str, Any] | None,
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        canonical_grade: str | None = None,
     ) -> QueryResponse:
         try:
             if structured_query is None:
@@ -524,6 +559,9 @@ class HybridRetriever:
             caller_scope_filter=caller_scope_filter,
             config=config,
             alias_registry=alias_registry,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            canonical_grade=canonical_grade,
         )
         return _response(
             query=query_text,
@@ -541,6 +579,9 @@ class HybridRetriever:
         caller_scope_filter: str,
         config: RetrievalConfig,
         alias_registry: Mapping[str, Any] | None,
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        canonical_grade: str | None = None,
     ) -> list[EvidenceItem]:
         if not config.fetch_mode_a_supplementary_context or not gated.allowed_block_ids:
             return []
@@ -550,6 +591,9 @@ class HybridRetriever:
             is_searchable=True,
             caller_scope_filter=caller_scope_filter,
             chunk_ids=allowed,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            canonical_grade=canonical_grade,
         )
         hits = [
             hit
