@@ -1,0 +1,1448 @@
+{
+  "document_count": 12,
+  "documents": [
+    {
+      "auto_approved": 0,
+      "blocks_total": 112,
+      "conflict": 0,
+      "doc_id": "doc_44f9075302d6",
+      "doc_type": "PAPER",
+      "file_name": "004_中国塑料_2026_二乙基次磷酸铝形貌调控及其在阻燃增韧环氧树脂中的应用.pdf",
+      "headerless_tables": 0,
+      "language": "zh",
+      "manufacturer": null,
+      "parse_cache_files": [
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/8d6f4bb3-f2cd-42d6-8aa0-5a9508ab6f03_content_list.json",
+          "sha256": "298840c35ebfbd04e2b8bba44060d41661388ecdb7f04ff988d7c69e985f6f15"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/8d6f4bb3-f2cd-42d6-8aa0-5a9508ab6f03_content_list_v2.json",
+          "sha256": "322b4973135798dab6015346a0b068073a29ce137b39971c819f6a2e8e75d36f"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/8d6f4bb3-f2cd-42d6-8aa0-5a9508ab6f03_model.json",
+          "sha256": "42df033f256f42a8f4cb2bb07d279597cf005da70ea3eee16c9e555a8fe7ad7b"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/8d6f4bb3-f2cd-42d6-8aa0-5a9508ab6f03_origin.pdf",
+          "sha256": "7abb8de1a7cd574f61c0879d5686ce80fa75b581db2dc9079060792f7f1e6aa7"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/cache_meta.json",
+          "sha256": "4176b8d417307f0fe94068d196a30362e8b9d4441c830823d3737e34253429c1"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/full.md",
+          "sha256": "858b08d35f6301ce60d5381f6b6132de3e44e6fd593bfbfdf4ed065d54f26c7a"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/13fb1ede59771c9fe980cf549d07429c412008920cdcdb82024512293a8921ac.jpg",
+          "sha256": "6e8b9fe6ea6e5c003abd46ef718e5d6650d009329ed88fbd094a1ca6d748cdc3"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/2e3f26d2639b631e90730e36a49b5ff3b883cf3c91f7360401199a7dcbf11682.jpg",
+          "sha256": "72db436f33f90727002a7f7d9e8379191e121864d43bfcb3ec384d1023400823"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/41f7b5ca8eda88013f7308dc4e122163bf44d6c6e19e338394cd5f845aeb82bf.jpg",
+          "sha256": "4dc51f3c1b321c881ccfade420863867ebcba80f65b81707600805fecf335ec1"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/51016a12fe3567ad9e8cc1dd4097286a928ce2af94df6a42f2df756a630bef79.jpg",
+          "sha256": "365e6fe03d4dc925853524f0a699c4c2f45114e610ee83d1c6201412eab54b4b"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/8eedccb73fb8e0a5ba3c94041bf75741aab4d4b9032fe2874ffdeb018f7a8cb2.jpg",
+          "sha256": "7aa8f6d569d4be0cd069d4befae26d9c90f82fc53e3c03883f1243cfca19a017"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/a6d18e6c47b67cd36abbe930e45b4bd7fc53ceba7d4ddc45cf7d2bcf8b3019a3.jpg",
+          "sha256": "e9852d29ec6af2b61bfe2b47522b5a0375118a7da1d05d2520d30b8183ec945b"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/bb51c2a3c5d6f502ad2d3db5923b76831d367fcd55d1f8c6d49f5282c4027769.jpg",
+          "sha256": "8e97fe3f0eeffd8c43a9389a325a74b43b318edb0526618fa6e31ef0224db9b6"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/c2a6b39ad784687a9f615d1ad6f1a4b7c26a81de14f465561f763d88e873ffd6.jpg",
+          "sha256": "929b10b59e63276fff17a2af92955956a36c90168a7443b59c7dec43678b18a8"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/ce591ea7d29a6851c73d531a559aff62c337631b778d83dbe7750e25bb8d9e21.jpg",
+          "sha256": "bec454d5de17993b8e793e90111ea933ef86cf39ced38a4757bd3fd14754c5d4"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/d40adb108434bf54f1ee6f5c636bbc4133a6d60a1032afc9cb8d0fd06e8092b9.jpg",
+          "sha256": "2fc67b308fdf34bb870d34d630260cfbe4821d8a509f57f709beadaba7a18466"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/images/f09825fe47893967f8da3f8797c20226c37a542078c9149ee5f4d21e13d9cb17.jpg",
+          "sha256": "3ec75177e4fcb9019911c1e827a3620a1e6ae90b9300cde7c33370a572f8d8d7"
+        },
+        {
+          "path": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4/vlm__6fd2ddde/layout.json",
+          "sha256": "ec58e52baba32a0746418e5a728f7be8e27576d6ac0350c2603d3c37419e5809"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:6fd2ddde",
+      "pdf_bytes": 860006,
+      "pdf_sha256": "44f9075302d66a360a9c733faf556aa298f4f6b5162bf9f9e58d8cfdffc632a4",
+      "pending_review": 23,
+      "plus_minus_unsupported": 15,
+      "polymer_family": "EPOXY",
+      "primary_canonical_grade": null,
+      "safe_deferral": 0,
+      "searchable_properties": 0,
+      "skipped_existing": true,
+      "source_kind": "paper",
+      "tables_total": 2
+    },
+    {
+      "auto_approved": 0,
+      "blocks_total": 187,
+      "conflict": 0,
+      "doc_id": "doc_366c0edd881c",
+      "doc_type": "PAPER",
+      "file_name": "081_Polymers_2026_High-Performance PA6 Composites Reinforced with Recycled Aramid Fibers from Fire.pdf",
+      "headerless_tables": 0,
+      "language": "en",
+      "manufacturer": null,
+      "parse_cache_files": [
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/30c75abf-ff3c-423a-823a-1e3d4003ca57_content_list.json",
+          "sha256": "2ecf5899ba3776ce365b544a0d37f7a726bc5e082e684048aa5a6c13347fed3f"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/30c75abf-ff3c-423a-823a-1e3d4003ca57_content_list_v2.json",
+          "sha256": "868c52a4bc4afa2e1e0662935478ac3429acca0e628a23b0b6f034be551be179"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/30c75abf-ff3c-423a-823a-1e3d4003ca57_model.json",
+          "sha256": "dad930ccb29c05bc08bf8b7952acd80337f982a798b22d4e3552de3a2a82564c"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/30c75abf-ff3c-423a-823a-1e3d4003ca57_origin.pdf",
+          "sha256": "0be0ad85f72b9e17cd971dd650d47d1e8689a4b82ec2077b8e57f1ee6e9aa918"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/cache_meta.json",
+          "sha256": "65768f0fd8aadeed589ecace3835cc596f8dc5f8750d507c44527153edaecac3"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/full.md",
+          "sha256": "16a457f64ae393245d7d05e56bb3f5493d13aec30eedc194e1d5fb8d344b9002"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/0fd4b8b4e8be4fc23a66cc3fee4016dc858841e398c0d6a1c9a751b37b1c81e9.jpg",
+          "sha256": "0399acad680f9af81588076cd82b6b3b15ecb8f067dfb569851e9315f49d9d8c"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/181aed84be092c3dcacaed666dc756d956dcf0a8ecc1ae57e4a0e1ec9a80aa28.jpg",
+          "sha256": "3dd19844d3b785971afb7971ec75fc2e4c276e1ee68cb9a381972854d53a2261"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/1f589485de5a204f845729dfe85648fb4d1407c240f67fa3912f9cb7e35a16b6.jpg",
+          "sha256": "d8f48cb53577be3a2a9d6c38768d4a9d083680fb429b7f2410aaa1c8b172b499"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/2bc3db27daa8db1912e1f2a258973962f6fe3f063f882712b129591a7928b82b.jpg",
+          "sha256": "d4ed3c1513c62eeba385784ba95a790502768f67c3cd76c78ade2f6ac4618665"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/3ffe9cb8f42ab3feff44647ece4f36838ee178d76a5a8e2370b0ba8d31db4e21.jpg",
+          "sha256": "1fc6571ed54f6086e0372e3d963dc1f66b8ba44e3b726431eb1a20abf8aae7b5"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/4e3af61c3f3eb95d555974662720ef4295e65b9cd5c3194ca56b1e64296888c0.jpg",
+          "sha256": "178bedd1252e626a3707f9798e7ca4eb298b52a80c29b065cef4bcbb29e6687d"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/5882073e4e3b233a8f0daa86cba357909066f898dbdeedf92cc01d215280a274.jpg",
+          "sha256": "58f2f7a83390d1aac1363a6eeaa73d150c7d0f4be67b5da7b1639ce634e2a74b"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/599ba8d4c11e4124312a6a7739063a7558101cdfee46ee17ef16092a1246e7a0.jpg",
+          "sha256": "6d6a3af4a46823628627ca9877813846738b187be74aa5b430cadbdb0dd4bbc1"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/59eebb282afce2782b76e779f8b348ffd3252fbeb6f31176759c02108217a664.jpg",
+          "sha256": "1718f5ad2354fb1d76ee359deb3e8081bb2f82591512acbcf16281efc941915f"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/674b53d558e3486577a3c49d184d586ac5d0f807141ae6761fca1daa1dc33f7e.jpg",
+          "sha256": "22d825fb5c8b7af947dbeecc58be54ca9dd293714c5804d918f20d89af134615"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/6d6683b0cf94d4cf50b5521fa067cdba8e96ca411883d2171358a28c422c8376.jpg",
+          "sha256": "96d1d7dc5eff10a6c042a8cff7597769aa6ac246eddf7c54b79efc4f491442df"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/6f4d71801e6246b6dc7a17d04eb8b83a72ddec2c2013ab7641e6710c8f257479.jpg",
+          "sha256": "95c6f5623ac07cdb61bb9d80bad2a29844f67c9c81e093882667103c481ac011"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/8b5f5ac32603f66d684dbb156d6d5ebf58d53509fd34e2f90d06b70cbb37a698.jpg",
+          "sha256": "d8e023bdc7a524d950405b48d3399455d4d206598a9f150856ee8fe112b6185d"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/996b8452d8578029f4f681f098492f72c0ff618354b573b96f69d699a9677c54.jpg",
+          "sha256": "b9f5539f10c3f8d1ccd0a5855cd3decd8bced3c335c7b892011342647a497aa7"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/bb08c1a87fe1a64e561c7f2128e26822a8e1dcd07366e79beee911670fa9a103.jpg",
+          "sha256": "474fff0aca3d7c272f487df736a40e9a80756a70549a89c909354967bb70f06a"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/bf10798a36cb803f98bb05645cd71d3842591a345b6194925ad52ac4aa810fe9.jpg",
+          "sha256": "939623615175fad5bea447ff70912a4c7d4f6eb3ecf74924ac87947a8d0ab4e0"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/c0da9b1911dec77d72e19f7e1ec48b593ef733d3ba4075d01a021b2b72884810.jpg",
+          "sha256": "9da8f701c8e86ec29d65bf454360cfb4b2d46cc03929a2e7638ef86a50478aac"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/c7863ce46065caa821c28e7bc3ade3f8a8ef723e9fd9b79a742683c5e12f870f.jpg",
+          "sha256": "f268e4feda44fe070e34cb0ab7f0c48ead8e01004141c8d9436e02658315e810"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/d5a7ff70e0cbaf876db37045f40efa94a2d69577098ff41ddd853537df08a6eb.jpg",
+          "sha256": "2a0c42e4a1e34fbd5876a0890ab5f0f770c0498e418cb024d4a963c302b3d4ec"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/f54c751df466138fe2923cf36a52f79963d661f555b4561c977e36ced5316ff0.jpg",
+          "sha256": "798a542c6dc1abb69c22dc98c366f4423273cc5d5fd266f7abe2ad15433a0ea0"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/fa5403535ae848bcb7998bf36361a2a2edb385e1182627de5323268b9c51efdc.jpg",
+          "sha256": "027d86a146828e3136350387b4566b09039a8ec14a84c7f4a9b5ac0b3f3cbff9"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/images/fdeafff03c63941c58fd4974d4d7e0a64d436eef7280a7b1427c650bccf4d0cd.jpg",
+          "sha256": "deb74c5ee146cb150a6277eb91ac62eb2ac2fa39a4a1afc2639f00b285d07e4e"
+        },
+        {
+          "path": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857/vlm__8811b086/layout.json",
+          "sha256": "c0f7cf1505ba46fe7dc4ebfd9451a153b15d763a673bcdd5d130d96239012a8b"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:8811b086",
+      "pdf_bytes": 1774220,
+      "pdf_sha256": "366c0edd881c3e475c7d8ce903792eb62651e4dfb827456fa5e37b8dfe081857",
+      "pending_review": 44,
+      "plus_minus_unsupported": 36,
+      "polymer_family": "MULTI",
+      "primary_canonical_grade": null,
+      "safe_deferral": 0,
+      "searchable_properties": 0,
+      "skipped_existing": true,
+      "source_kind": "paper",
+      "tables_total": 8
+    },
+    {
+      "auto_approved": 0,
+      "blocks_total": 106,
+      "conflict": 0,
+      "doc_id": "doc_63f4226c821e",
+      "doc_type": "PAPER",
+      "file_name": "002_中国塑料_2026_无卤阻燃聚碳酸酯作用机理及研究进展.pdf",
+      "headerless_tables": 0,
+      "language": "zh",
+      "manufacturer": null,
+      "parse_cache_files": [
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/45666ecf-5e93-4792-a0fe-f310fc487427_content_list.json",
+          "sha256": "62fa5f55b8c2c26a0fffaca6df7dd20c53efbdf19043fa732a2294036e5a032e"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/45666ecf-5e93-4792-a0fe-f310fc487427_content_list_v2.json",
+          "sha256": "b9af0992716dd17eebd32bef27c67b638ffff49bfb052aa9fc7b77eacc96a60b"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/45666ecf-5e93-4792-a0fe-f310fc487427_model.json",
+          "sha256": "77bcb86e062645b5b512c22f346c7357c92ad626686f6580f3ca7c8512433402"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/45666ecf-5e93-4792-a0fe-f310fc487427_origin.pdf",
+          "sha256": "55249c57438ca1271ba57b5f2eaabfe10dec8cbf399b08fd98bc1a935e970b90"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/cache_meta.json",
+          "sha256": "9685bf744e299393092800a4bc9ff1bf21bad38f7bca13c284f7eb7afed45bd8"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/full.md",
+          "sha256": "580489ba0d239dacbad73e2e80ce9c06fb033ec3c639e841348ff1920ee3b48b"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/images/375bdc671fb123330bc8223ea54536572b5065fdc13ae0ea652a1de9e340a4bb.jpg",
+          "sha256": "cc669b8400fbb31de8af555b161134b64330d8716ff84835660649bbc07de3d5"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/images/552c59cf3a6384939c072a09236afeac38e6a8917e8a443cedfd2e7f5b6a49d1.jpg",
+          "sha256": "8794e41eef9fac49a4372e7db3c9f1c7a5732087c6dceaa7d0f34b6f22d9d269"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/images/d4a17032a808427ef20fcb5fe72511b27a4c59f2aa192ba15797079d11e60708.jpg",
+          "sha256": "74d5a207802dfcb3b571a447db2d47eb883912cb0400fb1bd2e457c1e813b71d"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/images/d6128df77b45cd9f822330923b1850f3611bea8e7ca02e2b9422fa0837dfea4e.jpg",
+          "sha256": "ae354eedb5fdd5d1647884a41064e5c7939361f03b3ad1dae6675d1a8772f7df"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/images/ff838f95c4ff80de814d5c808f66bbd0f410fa1a9a590d3ff2accd754a55e213.jpg",
+          "sha256": "5702fd4fa5c0e875685d8fef2ef9f1a5a13031ba09dcf50b3a6f2d4da0171cbe"
+        },
+        {
+          "path": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06/vlm__04bc6caf/layout.json",
+          "sha256": "dec2d2480ceb310584483b679126712ba07dfb55a2bb9c15c35e5469407ec0ac"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:04bc6caf",
+      "pdf_bytes": 962322,
+      "pdf_sha256": "63f4226c821eeef11f41dc6cc5ea8bfa598b44446d7cace484dcfab0ca375f06",
+      "pending_review": 0,
+      "plus_minus_unsupported": 0,
+      "polymer_family": "PC",
+      "primary_canonical_grade": null,
+      "safe_deferral": 0,
+      "searchable_properties": 0,
+      "skipped_existing": true,
+      "source_kind": "paper",
+      "tables_total": 0
+    },
+    {
+      "auto_approved": 0,
+      "blocks_total": 124,
+      "conflict": 0,
+      "doc_id": "doc_3a5ad346dccb",
+      "doc_type": "PAPER",
+      "file_name": "014_中国塑料_2026_微胶囊型自修复碳纤维增强环氧基复合材料的成型性能研究.pdf",
+      "headerless_tables": 0,
+      "language": "zh",
+      "manufacturer": null,
+      "parse_cache_files": [
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/81fa2bfa-a427-49b2-967c-0931cdda38c2_content_list.json",
+          "sha256": "4f1c5ccda1fba0b81acf351924c5aa65dab421069d6544f458be034d0c0e4e41"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/81fa2bfa-a427-49b2-967c-0931cdda38c2_content_list_v2.json",
+          "sha256": "1aadd4409bfa212ad715965efd9a29f1f0d5f1186f11e8b2c0fb4e721bbec9c0"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/81fa2bfa-a427-49b2-967c-0931cdda38c2_model.json",
+          "sha256": "d740a8262be3dbf970c1bf759e6b44b6da4f2905e502174dcc55b8532b7da8ff"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/81fa2bfa-a427-49b2-967c-0931cdda38c2_origin.pdf",
+          "sha256": "aa8906256c66df8faae1695658baf5c26e9bb14e958c6b91807150e68e481bbd"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/cache_meta.json",
+          "sha256": "b577918290a15186a35c71dc786ae14652e4e7e27acd3edf05b897aeaeeb910d"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/full.md",
+          "sha256": "a084f781a0f388eadfa4b1fe0b90e3567d6292c53e446fa3f21038d8dd415f43"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/18a54c6484d84212f6339da31eb8adab47aafadcb9d1611d0339e3cfe763b6db.jpg",
+          "sha256": "972b15cee6a12da61b565c247b933d1bfc6f5a88ad2231c9c58d1b3f65492fc6"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/2afbe4d08c96766018812d7b4a91891074c2c1c6303a7a90353bc20527cfffa8.jpg",
+          "sha256": "72f0279155d2f6a4df0ccca70dcaa936bc8f52d14915e39caeaf9dcc2c3e8dba"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/2ba873abf19b37d1afe37ac4b4cf72d1061277e487edda02fbc3a100d61e9609.jpg",
+          "sha256": "3aabc8461013dd439c12bd8bd500d20fea95ba42b84a922c2f5fdf554fd364a2"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/325403af7956ccf4904014ae2fc9a032ae5d0db4f83c96dc4e4e36a2a18cbe26.jpg",
+          "sha256": "962c912602e8b2b6b17487c29ba2e10cbe3f0aa4fd5655d4b5377f133ed8452f"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/37fb7d69e1634d6752b130e124dcbbde98cc4431713446c02341336dbe7943a3.jpg",
+          "sha256": "c82c543ea36ada09d3df525e57232bc138b56a0e55551bb768b65b629f527618"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/40ea4df69b8556bfe5005c3315d8655cdad90f4c308d745182924db182ebee1b.jpg",
+          "sha256": "ea5edf5aef3d92ee73cd2643038347103a0dbb58b8d139ad9f166b10ca5dc617"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/457ed15886780e8e2496c018023ce8c7cdfecb531a9d569953218a7ccc3b64cc.jpg",
+          "sha256": "94028a2c993f8a7646b62be8c1252f19981cfa66116b925f413a4e60f53c48bc"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/494619b9834bb6e509ff548652119ed26da5178d78d901621ee5b4a5e735b79c.jpg",
+          "sha256": "ad350d549a03b04a8735b101a829e43e32b2e97a5b22febbd5fb3b9d573f30d0"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/6d67d0abf126ea45b5757a3eb29610be9e7f287bb1fe83d290c55562fdeec916.jpg",
+          "sha256": "238cfef59b713666abe36161b78b1ca5e18c32f54be874f8641d1625f3c1fc96"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/6e6219ff631bf854de0df8909211e39dafd250c7e943dd90090cac43a8983058.jpg",
+          "sha256": "3667faf3b96b625aa2a3fb67b032b99c4ca74df4fbfab419a205ea42b19f4c2b"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/72ab45c9f185767436566c7b442b696183aa4ae9301ed0b847eff8b978aaad91.jpg",
+          "sha256": "c099de8f3f40afd2b9753c99b8296c1761732f047f9f86c6fc892ba34164b0f4"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/7a0c3310923c3878a86e0351d2f514f8afab4d70acdd4563c8944c0419072f0a.jpg",
+          "sha256": "99f43611e0fb0739a43b1a98d92b62b0016adf82e6bedfdf7dab2b39c0770fc8"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/7d48c1c45f2c7e369c68fada7a6b5066d54cf8f508d7c4b72e0f8a148fab8db7.jpg",
+          "sha256": "f4ef973fb55b811441f78ea1f9cef233f128d58e008f9a9b4bdaa148e0094841"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/8638108c654a90b43d04d7c40344b310015b993b92f461371690a7a2630ee25c.jpg",
+          "sha256": "7bd650d32aa2e7f649b04432f2a3e1de192e7177feb4b7f8f6cf7a4a356d285e"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/8b23cd27e7dae6b7a56a91ae46a7994ff0e031d3e222b42ea052bde76db10795.jpg",
+          "sha256": "d744e1fb26ef5e91bdbf2d80dea4b0b25d162011368bd4d1fb36ea265cf8a973"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/8d962bf5c89cd46a171a750fdc7459235f9480b2a1a0add22f87d5ead63c3e67.jpg",
+          "sha256": "57dcac14dfb2960a83a2c08c08a82b3537385c332ff2962d311dad8ffef8f17a"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/9396086fd7ff46cd3be3e08cf501f7c3cb06953883e7bd21f7799f4ef1dc889c.jpg",
+          "sha256": "2a0f3a026ae1b7f54bc9b85abd83236fb885656d08bc7386dc44021fd9ea680d"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/979d12932106d8c154982e5c7f2267b0e5b234111e0c2f940058b0f80ab8b655.jpg",
+          "sha256": "7d8e2fa33c1b7756e17f2062371cd543e5d183995d863bbd97f30f11b4b5d1b9"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/984815e351593fb3eac85459c09ec2b19450959c0fffb405ddb841732d1981ec.jpg",
+          "sha256": "385588e56cc7ff0c7e5738579cc192cd9756016fb32bf3bbb306c73fd210db73"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/ad674683846a3e7eb117ad482a503582db4e3c5a1a21962ec47d28619db9b2fa.jpg",
+          "sha256": "caa32ee6ae6d44e00dff1b103b060db71797fa284f31cebbe4a65e5b2fb08041"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/c0f97ad78814274d6f3ffca68d491dd132d45567bc6c25f29ebe86e47544ed67.jpg",
+          "sha256": "818edd96b1d1a12082ca97a7eb4e8d5496ee50cd89d19772e185123d3014aabc"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/c9905a9df7f7a43d64071e170c35abfaf3a1f97ee92528026c9f877b59fb8e4e.jpg",
+          "sha256": "4530b6f3168bf918af0e2dc05f48274063b4b80ee1895cca3374cf1ed04bdbe6"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/ca35f4717f99370bf0620112aa628ab2dae83d1d8a1d6125e6a73b03dc396c36.jpg",
+          "sha256": "67640b4035162e45fe2ebd91e005e41441dc9b26ff9ac0e6343177c09e170569"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/d7b78926272b9391cf8feeef6c93df888a6dedb43a72456d621cedf361ecc7d4.jpg",
+          "sha256": "ad581f1496c146819e1b5f88c77ed242c97b51de84e112bee67ddcb1134ff646"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/e323169bb6bcb496436a4b27b0058eb5364cf20e402aa81de7a4a1a74b1ea031.jpg",
+          "sha256": "d21adc834671cef4fe44309160f2b1117f8aee4c6c7149c7768448b84b61d480"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/e4f0c51bc66d34e81deb29ae28d3c1a93b14e680e802847f868439569e758118.jpg",
+          "sha256": "075acc18e3594c707832ba0690fbfb090c2bb530f9d05669be24cec92d368c17"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/e57697187faa7b26922259eb73df336f737e5135e30f7de0e56ad482aa4d80ac.jpg",
+          "sha256": "2ca0ac1441b38326f251fd66071a5db3da31023a52b5a68008729c8cd2752987"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/images/f7bf567240167586c735716e980f92a6646e602a7f554f740123c1f0e3159f22.jpg",
+          "sha256": "6f3eb1a6ecaebd5f0bfffe18aaa93215a9bf444751064c6b57d11deed6c88cc3"
+        },
+        {
+          "path": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0/vlm__d644817d/layout.json",
+          "sha256": "a967311d1e7b80f135c52f50ccb890a596a8a717d6d685cda28bf53d1d940d7c"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:d644817d",
+      "pdf_bytes": 2774399,
+      "pdf_sha256": "3a5ad346dccbdbf2a355396fa78040fd075e641d32d45b8e6681e91295f94fb0",
+      "pending_review": 0,
+      "plus_minus_unsupported": 0,
+      "polymer_family": "EPOXY",
+      "primary_canonical_grade": null,
+      "safe_deferral": 0,
+      "searchable_properties": 0,
+      "skipped_existing": true,
+      "source_kind": "paper",
+      "tables_total": 1
+    },
+    {
+      "auto_approved": 3,
+      "blocks_total": 138,
+      "conflict": 0,
+      "doc_id": "doc_6ac241e86034",
+      "doc_type": "PAPER",
+      "file_name": "028_中国塑料_2026_氮磷超支化阻燃剂的合成及其在环氧树脂中的应用.pdf",
+      "headerless_tables": 0,
+      "language": "zh",
+      "manufacturer": null,
+      "parse_cache_files": [
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/a5b8b2da-9d36-4a18-b319-0e8de16d2ef8_content_list.json",
+          "sha256": "a2ca2b41883cb1ab5cafb7f1875a5541d7d1917f0812dc80cdb49d11d0bddd1f"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/a5b8b2da-9d36-4a18-b319-0e8de16d2ef8_content_list_v2.json",
+          "sha256": "70e113298ed29ecff4d842a35768091368e4d06046d9e3b78bfda35cfd6197ac"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/a5b8b2da-9d36-4a18-b319-0e8de16d2ef8_model.json",
+          "sha256": "9e621f24d758c3d18a52c528223c029e12b4c2f199748fe841e0a99566b04c1f"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/a5b8b2da-9d36-4a18-b319-0e8de16d2ef8_origin.pdf",
+          "sha256": "ca2032cf76efd84f190a8c385ec1429387e88bb4e5d062594a845dd2b4296471"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/cache_meta.json",
+          "sha256": "77f706e324dbdd183919e32d19371fa9e8ed8ebd79cba66ba37f5c7f683188c5"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/full.md",
+          "sha256": "0539fa004de87a3a34860c701f821ec7c4600ac6c8c922d5be3a1f24a184fe6f"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/03193aa2d1015d0644859be9ef190b92bd940df292fbcde2fc2f22f04822a3f1.jpg",
+          "sha256": "65ea50a9133cb305a9106eb600670714d89ac5ad82e353c69b98be67fe82f3ee"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/14ed99970b053df162a4385b9c25b03d7898c42a133a990e9f14ecc865fd9bb5.jpg",
+          "sha256": "95614ba911fe231cba03f401d7f266e42b2db8fb60a90fffca3fb0372fac7dff"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/166ed1447e6d8ba8dc2b953f22b8f7a6fde718f8c01248e8a865d307a01004e7.jpg",
+          "sha256": "85e5801dafaf9c5c768090e0a45c871d76fe6a29b4c7ee722ddbedfa7925ac05"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/1ca269313aa7ce79d9d2d420bcc6e327b2c09de7280a1539838bd84422b5c33f.jpg",
+          "sha256": "b8a73215a150615ef7eb88b47afc1fb97ba3be4a4d983f0372e23d34d715e9c2"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/1d355c71f486d1030c5892e9f879f58de9908150d5d58665ecaafa3d075286c2.jpg",
+          "sha256": "ced39de45f446083321a80ce80cff1e3237e57561294a300bf5a1dc7c99a8a5c"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/1ee729f90d47616dda56dfe90a7c516c71b49f6bbde1ab80b20c8495b9d9322e.jpg",
+          "sha256": "aa605ad9dc36b284c554aba38ae45941a2d5bae7a497edb348d55ad2c14d30ec"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/274694fc620c1eb79acc19228145fd3a6a52f9fb911a27bf38f91f7a933dda93.jpg",
+          "sha256": "8f4cd80b3303eaf20ab08eee8dfa0268b41fbcb848ef4d78ae72c9ec4be08ac9"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/27bce994a69477ed846fcce637c8203706d2ff1e1365482553164fcb07122160.jpg",
+          "sha256": "ab1a7fcebc43114219e003f9646257aa23ae78799e1be7bf9bd1d041c2746947"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/2cf8f1b9740d88d80ec5162a77e638269b5a15ba7d3de1c57ac9dd1ba69ad011.jpg",
+          "sha256": "228670c1b0bba577b5b15471b96a879118724ec0d54c69b06377c99729949d4d"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/39725be689868f196d822b125ad8b1e7dbc85d0f06fc918cda4cc3604aa1cd65.jpg",
+          "sha256": "5cebe13a376ca16cac4245fb3f4d50cdd1a83b930fb8c5d74d9bce0a40e4ab48"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/53c6824ab55267995e969e7afe47922a23227d22593b512306332ea40d9881a3.jpg",
+          "sha256": "07b5abebb86c9627bd2b44429ae0a4298163589b35f9c8c340cd2e2f34279ef1"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/54972cc5ce076c783aab063362ff8620fff357a5a34560c41cc005763706a82c.jpg",
+          "sha256": "3a94484af485f25fd9ba625f0f4eb9862b119de02b780d5c8d18697f066f733b"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/6fda859ad01471904dcebebcffdbb1c82fb59e02f8305daea8d5dd037cb9e930.jpg",
+          "sha256": "e8560277f6c9c5789773845d6595d1fbfdeedb15340264e4e1a5be2e1171979e"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/7d222e837cdd13225c9ff895716aa2e9d3c4943e5c605d5743a3f29b446d8911.jpg",
+          "sha256": "201d3dae38ad2ab320c351aa73e42f83ee65f149f1ba8d7081aae1568e7463c4"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/88290fceea9fc2680e4aedf95d6cc0f34a23c1c1fc098685e27a18bc52cc754a.jpg",
+          "sha256": "5709fce8ed8e74e218b99d3f0f93808b767cf607d78a4c155fb9a5848ebd45a4"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/89205e786248cb52042a2336b7b83759b1b968036d48735e175dc9088b64dbbf.jpg",
+          "sha256": "3308c4ee0a3a2d740de3244a8834736df5422671950cabb93cc28a329b3e2a13"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/8cbec3be66230ec4b7a9c9b0621a11c6efc450183070c4e181b9976ce22581e0.jpg",
+          "sha256": "aa0a81a035bf7dbe87278f77c8127c4dfee1026160b16219b3f41331bef93b3a"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/8d2a8bc5ccad21c80676e2a0e0f420c607ec5571ed0fc1c4b24311794f35b408.jpg",
+          "sha256": "d86dcf5b88c0cc0be1a0c10178506225fbd7cb2c8170cd3cee76514105b64cdf"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/9813cfa5658b7cffc277242bccaf2a8a0516000ecb4b06c596709440e1b0d6ed.jpg",
+          "sha256": "2180dd8805e12c4f95ecf9cb504134b45ba999b9ff42168e1bc4a0cd44775f25"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/a19537ff2db929f2ac0158334d39f322dd2bbf5de16f4cb83075d24507a2515c.jpg",
+          "sha256": "87bdc830dc1abc1c21cca8fd0fa4165befa79ded122f97cb64bdca1e8b357d6c"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/b1231c16c7667ecd76a55f6d23e553db21b7be507739a3346de7d7989bc2168d.jpg",
+          "sha256": "18d1d104a19c2e5d0d24b0b5345d22b3240c5545c19ce6c30aabfb50597a66a7"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/b307e7357a88396c8829ce9c389528f1360d3faff632134a3b55bd8a55705b72.jpg",
+          "sha256": "f98d5d66d25166d43da09d8f5d76077da5d2c6bb706cbb261a28d0c7e5f39b3a"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/c08edeb4c2009ad97f854ab43f1c80e73f2e66b2dd4ff572f8462aeca5c93bb6.jpg",
+          "sha256": "9e6584b8ef2edd4c84da89a276ef831e49381d19c00d1491657700c079529c34"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/d565202d07caed7d8f64ec5f97872e680e57b0695d9493dc76251c2e10683eb4.jpg",
+          "sha256": "90ac659cf9c19e014d8be678370530c62d21000e8522ef6f594a456b8bbb048d"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/e94603ced2e7b562ec8d39e75fc1522cc134c8d4878181bf3c25576f8ac60184.jpg",
+          "sha256": "9973e675468156d6181e61a9ac70310e80c30a99866b7f9f7a1583d40179b6df"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/images/e95675b18c5cccc143e5e5ab3063d024ba15ab7e1997343c67c9ee2afdf5363c.jpg",
+          "sha256": "f84afce6d64ea87ef906de972b701f9939d618fbe2a12da0aeee21a81d12093f"
+        },
+        {
+          "path": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a/vlm__dd45a142/layout.json",
+          "sha256": "33b3a689806eec65e60c2b4b32c3566f61d24b0155ae08cf5cc6b15a416e0eea"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:dd45a142",
+      "pdf_bytes": 1968913,
+      "pdf_sha256": "6ac241e86034066c8a895bd71504e92873bbf7979fdec94c0d804a9263c28e2a",
+      "pending_review": 41,
+      "plus_minus_unsupported": 16,
+      "polymer_family": "EPOXY",
+      "primary_canonical_grade": null,
+      "safe_deferral": 0,
+      "searchable_properties": 3,
+      "skipped_existing": true,
+      "source_kind": "paper",
+      "tables_total": 5
+    },
+    {
+      "auto_approved": 15,
+      "blocks_total": 157,
+      "conflict": 0,
+      "doc_id": "doc_c7c76519f665",
+      "doc_type": "PAPER",
+      "file_name": "041_ACSOmega_2026_Polycarbonate Composites Reinforced with Spartium junceum L. Fibers A Promising.pdf",
+      "headerless_tables": 2,
+      "language": "en",
+      "manufacturer": null,
+      "parse_cache_files": [
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/2f586c27-f872-4e7f-b2bd-87999dd6200e_content_list.json",
+          "sha256": "57dbf84ca82108145267aecaa9829f1ec1ad2dbdaa2bde79404c263d5f3df147"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/2f586c27-f872-4e7f-b2bd-87999dd6200e_content_list_v2.json",
+          "sha256": "405255bd537214434f2d30b093a5812477db72c7f1461e52d6467e7ffee21d4d"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/2f586c27-f872-4e7f-b2bd-87999dd6200e_model.json",
+          "sha256": "57e36bb7c303f00ebccd8c4b101dfe36a4158bab9efddceb0b1c78cc6e557553"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/2f586c27-f872-4e7f-b2bd-87999dd6200e_origin.pdf",
+          "sha256": "455763a02ce290ed411a8cfb01847a93cfb53eb1b1ee8e63a71cc6f3771a4fe3"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/cache_meta.json",
+          "sha256": "07a178320cbcc371af598e06fe61a4e3c1be5652b8c05f8771c9a1e5fa4ed461"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/full.md",
+          "sha256": "1846cb7e91d8b35c651b3f69463e925bc12370742370aff7c01d7b86548437d1"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/019bd5156b1a3536a7439142a5e932ffd33bada7d9f005e3f7831bddeff22e01.jpg",
+          "sha256": "f40db6c2bbb797677a049be1325889fc78295acb91d281dcbcf65469db626737"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/0e2c51a49497622a0344e76b33873d18e847b237341cea82c35f0a436314b90d.jpg",
+          "sha256": "ab9461aeae5942a629a964eb41a8b56412f6a739ebc9f8c348fc3ed474140660"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/1ce02bb0b8b6f001eb3448716373dc61f14df4c376cb84c3fc9d674adc79de07.jpg",
+          "sha256": "81bff8312171056b3bac30d18489d7594a455178cfccbfddf997ddef867a28b6"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/218e682f7dc243cd2ae4a530b8ca698ad9b892275b54ac3b197384841e8aa2a1.jpg",
+          "sha256": "8e92b2c695592d6ad8f586c9cc6edd342a255ae501a8887e189b6d99315e38da"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/21dd2776d6fe9a827eec53f8069f116159f0bc8e1fa0f1018827f52e32eb2253.jpg",
+          "sha256": "1919f1a13f91a87138ae453e8ac0d43e16aab7ce7c33e7fa96010d30634876cf"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/3db46875a58d1b782d6c0a8fa65cccdae6724469ae845143115d08f441e6278a.jpg",
+          "sha256": "a9fe72376e7f63a9cdf19daaa5624cb12524c06aeaf855aa59f0825d964d9b62"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/40991b42bfcb0087ee6d915ef452ef87038998ab6ad1464f4d0028160c0d3a60.jpg",
+          "sha256": "f583a535b7d0997063dd740c77c906ca27ef58296f79c5d37778907e5966a785"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/582ed8c2aeec41b7f1ef3ca3052ac012bb3321a54307222e0e4c71310a359379.jpg",
+          "sha256": "d3e0d9bd02ddf55e3866c37989c73f8cdc992ebcca31c3b93111861a6c803971"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/59b8e56c9c0d1c43405320a3e57a196b0aa77a51c306bf3c87894a8f72ab06e4.jpg",
+          "sha256": "9c2a54cd8e5c3a8e7054d7e412aae8777c2a223bd4511a4af224511879b53641"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/5e7aa23995632ae85cd345ac6be47722eb815fcb9366ec20c26455e59bdfe7f7.jpg",
+          "sha256": "c8180346f711031afed912587bc42d80d9f64c2003760b0c18ca4877c5197f67"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/67cae3d723352bc1d75bc60a25f7259946ef24c2fb880a5da1d4ddfc89d53b1a.jpg",
+          "sha256": "ce7fd08206c3d3342748eaad15648b49e2bcf4e374b69fb2ad190a64079705be"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/6ac3c2188a0b7af3470d5bf3ebfb67fb023bae929243f7892f42183683e96791.jpg",
+          "sha256": "2ba890e43d6fc8d8f6dbc416b60c49d98ab5cc5d508a46b7f20ec8605c6ecfba"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/6c1ec2afa10de43a0fa6abff89a425b587cbfcda23dc6452cbaad815d41c0270.jpg",
+          "sha256": "7feee52b5eafa676bf2ef0113ac5af62daa48bb283019fdae3a2b414264254d5"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/6c99b7921e4ab007bafb7dba31c3ca3ec081376b412e01c7b3253e7ad20ce9eb.jpg",
+          "sha256": "566ef5534e3f2589bd3ce0e74678265ff007a972ebe79300e3aa346c22d0e100"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/7622f148f5b4b644c8d94caf38a8093f9df20191b2b4661b96b5caf81e1b814d.jpg",
+          "sha256": "41715839d5e0a06fd17da83383bf417e4dea565febc32065be4756ece7eb66c8"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/7a43f68b2fbb54f06b644cc9d5b26baf613425de454963f796bf8d9d276e5527.jpg",
+          "sha256": "22067b01de7986951d409aae4638077cfc17d7c71732ade78dc04086b06ddc16"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/8f88bcc59ebe56a41e106b0edc5312cdaa87942cc0541c2beeded55c824686cd.jpg",
+          "sha256": "894ee6cbeb2e9132fad0061713055584f3db4530f8602867748014944c4ec414"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/907d4d6fa99259177222c3734d29d8e0553079dbcc3819fc39b5d72b429d3264.jpg",
+          "sha256": "fb9c3233ae9652e7aefd712dd05f3718da7a7936d2dc8a60286cadd0855f00b1"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/9f806cc28a5bcf80680b6d71a0125e7b2df76cea71c3f94c5f11b76dd1f3e080.jpg",
+          "sha256": "ebc730d2f9b8155d9bf8745fa8a400757741cbe437bbd5b24b14830f555d0366"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/a9fc4c79b17527b8ff8f64ac4e0b2de9b39ed2419af5d028d306eed91ed470a0.jpg",
+          "sha256": "ee08480715234333306e39a1b02f472ee9ef83bdcd340eba23a8007b6a2aae00"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/acacad6393f6d838e8619243646144ebed1e1b4e875977efeddeeb0b7f6a4980.jpg",
+          "sha256": "c3f4b9001cdc86652814f9e1a5e6eb2a8e5d1744fd594702f34b9d463432711a"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/ad8d4164492b86f55a4f5e4c401b86640ef6f09b01e15b6aa18dfee23181bb9e.jpg",
+          "sha256": "b6483706674f9e5586a21018d9b8d9d9421ebe7f48852b5ccc6b5b311574a769"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/b1407ad650b504851a55f65c498db054710123160e4cce07ca8b3d3c10ab191b.jpg",
+          "sha256": "6ccd24b754aa6f4ff0094535c5c27a04caa042cf7c76c516b6f0598f808b380f"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/cfd5387c8dd139654b90ed63e73cf10912480b9df077f9233a3399eb74e47a5f.jpg",
+          "sha256": "81f873fce5b4d31428b239a8fb28b10c3f2a661ae843731caad49755a339573f"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/d2b19831d44f0638584378197562ea3c132d1fc5801cc9ac2d5f944ed7d33f86.jpg",
+          "sha256": "4ba2f25f992406283a5fbf83cd171422ec58090e394ce40ccd775e12a212e218"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/d65443d8222582a1948cf7a688f9e46eb8ef61ce981ee5ad5731ad33db8ad5d8.jpg",
+          "sha256": "c64fbed828981edb35372180172ce0d7b11644967fe4118104c616ebfabed4ba"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/e25059bd2092aec7d26d5df593d62a689092ac089c194d3899d3bbbb64721306.jpg",
+          "sha256": "1f22953684fd8959cb7404cfaa9b97f50cbd405d40f81d3c36932358636b052d"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/eaf3917e3d818b18d599f586d1858f908161c74208f28f95aac8e97ca18d628d.jpg",
+          "sha256": "56f4f51fc4b59db6520168eb595f7568dffa85f644c9b4f54e11206442b46304"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/f3c0e2c8e7ca3a1e4ca7a17f6a3f8ce8004b2368f522f733cc7b655e47b05311.jpg",
+          "sha256": "1812f7d2c53771f8bb31577c9302beff438f35087a667f8e21b0c616a52bd5e7"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/images/fad2deddee8edbf08bd4fccb0199379440792a536e83377c07bc872c060b0682.jpg",
+          "sha256": "1e8079e233ace55c953edbc953bce0970d3b97e24c40cf392e14c958b386b32a"
+        },
+        {
+          "path": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7/vlm__699b592e/layout.json",
+          "sha256": "70862fc00931284fdf26441dcd4635e41f44e3f8799fb54886cf2552316ee18f"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:699b592e",
+      "pdf_bytes": 6108946,
+      "pdf_sha256": "c7c76519f66566aeef954c23fc1d4928b091cfc7fb39a094b025f6db900c5ee7",
+      "pending_review": 38,
+      "plus_minus_unsupported": 15,
+      "polymer_family": "PC",
+      "primary_canonical_grade": null,
+      "safe_deferral": 2,
+      "searchable_properties": 15,
+      "skipped_existing": true,
+      "source_kind": "paper",
+      "tables_total": 7
+    },
+    {
+      "auto_approved": 0,
+      "blocks_total": 102,
+      "conflict": 0,
+      "doc_id": "doc_5863868aff23",
+      "doc_type": "PAPER",
+      "file_name": "080_Polymers_2026_Synergistic Flame Retardancy of Epoxy Resin with Aminated Multi-Walled Carbon Na.pdf",
+      "headerless_tables": 0,
+      "language": "en",
+      "manufacturer": null,
+      "parse_cache_files": [
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/bf30bdb8-d475-42f5-ac5f-2cc5f751399f_content_list.json",
+          "sha256": "4cf9b9568107aaa39631d0f11f35346589a1db867045fd5b69cea779347daff7"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/bf30bdb8-d475-42f5-ac5f-2cc5f751399f_content_list_v2.json",
+          "sha256": "f849060c74fc85cce8de4e4ae97fdf9ff6d8fb088c5c90928c3f7e208f567109"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/bf30bdb8-d475-42f5-ac5f-2cc5f751399f_model.json",
+          "sha256": "f44d59b72a3e835ba942acb3b1d82c1946ed1b9d6a639b3ed007647d05441bab"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/bf30bdb8-d475-42f5-ac5f-2cc5f751399f_origin.pdf",
+          "sha256": "625f26f7494a81f2e79a89677127f4515a85f1a2d9356f0fce0bcd2fb02cab27"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/cache_meta.json",
+          "sha256": "379b6843c4112cee3fb23ab9057d7e693dfff9c6d9dcaa84c51abe7b7f4bea9b"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/full.md",
+          "sha256": "67ae30fb1e12208d83628fd8d5205d9c16b5cf02d67ba69f6f3c8e1b75c783c1"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/09ebe247897827dedfc10862a3a82b4a988763273908eed6443fee3a614e0f44.jpg",
+          "sha256": "4305bd4ead8dab1cbbaa297ac413b4b18d2bfe7e1208d3d3934beec2df6514e4"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/18bc9fb59123787238146b5bb7e8c164c4ad2c45d52e1311a8c51a0fcd05926b.jpg",
+          "sha256": "9f0d5da516b83ef9c10adc0251dba45a338a4c558715593a9e4b3891d6f3b123"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/18ce34352c52f472f437fdc1697f6f78245fd2a7255b2bdc52a1c8c5da366421.jpg",
+          "sha256": "bb475aeb8ff05a93fbdd141e68a0c56386a7b49a0d4edc59880b0aecd11810f1"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/281d5db1e614983b14806eae3397fb11a90c8d7516c3f3a2561185d4c10aedb9.jpg",
+          "sha256": "585ffadbbc0709be8d37149873f1fefc6754d9d97800d17584bec863b883e617"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/3f5633097e2979b16d37c0086a5aa5f8a78c9d6ad5caafd0f12d0c227c70a368.jpg",
+          "sha256": "473d500be234a42d8ab51e910751b590bb0abeee6cd7a2cb495b77cbf67d7c6d"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/42397739dfe355d644bf139c334733f2919f96d9461068020dc2eb560a7948b2.jpg",
+          "sha256": "e1c3702647a0b8597b0155dba57a85db9df678333254045f1218df87ab20b1ad"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/49a52defd26b28bf9116491c7d1b065e8acf3c537e6adfee62413a5598d80df0.jpg",
+          "sha256": "61a5667490567ebf0183c29d1a77b5b0b964bb81eebc18ea53fc4367deec7eac"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/4cc43451481e5555fb193b6061e57f7770b3c142f46b7bd35505ddbd1e2b98d1.jpg",
+          "sha256": "88c061dfc722efcb641eb96996b42d53ca5f71561f8d5e8b587b81c6e723bb31"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/5006f8838d5b7fec792b74d72260e7608a49163c1530df8169aaf8d72935de2b.jpg",
+          "sha256": "5788ccd78c9b10ace5b5961b5e2b141f4dc649dccba072af88becbe0bcb47bf8"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/5dfffe8effc1809f273835aff42d05ddbf5ca24dcf7420ca2543e7360c854ada.jpg",
+          "sha256": "76227c6b507a37f459e777cc3dbf2ac163519034ef72e0b3d3af6e2fec0796d8"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/61ce3441db9c1abbf8cb2024a22d29563d32f2c0a260c9d3fc1a4f45bbb0badc.jpg",
+          "sha256": "219971548f6b1f3098d70489da1cec87b5b0cf8e140ce4f63afb7518738e9aee"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/6adccc3569edf217896901bc474c7aa5d483a02eb2d1e50862aad62b3838cac0.jpg",
+          "sha256": "4487389706266bb90af584a96dc9021d540c67edfe2fdc81b34429a520ba1ace"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/718776d90efd5f678bf926fe071481b812bfe734d4bcc2676aa1fa25a82a474f.jpg",
+          "sha256": "09cbc27a30436b5e699944a2590b444998198c23308af28304780a99158ed8c5"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/7b4b6ac12fa0b4bb2799a78cc98718f5faa5b615efb134ecb1c45836d56aeb8a.jpg",
+          "sha256": "a088682039167d446a00c8940d6f444231da60804e8943a7400880a88909528a"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/822aef3c1d2c1e822feb01f62e566a5a47ba5aed7b7694277a450eb0d95c1b59.jpg",
+          "sha256": "526572a0e8d67f27c3b6a1bbcb1238eb30b68ceca9af16b4897010c1c892f8c8"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/8f61ecd4665bdcc2166edb4791fc53f018bd9684046e1bec2b9776e143ef429d.jpg",
+          "sha256": "02fb19b657ff28c257d3ec2952d140b589cb53d74d88d81fffbde84ef3a61ba1"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/916df1ce997726b0dd907e3da0888ff9d779ac1aaad38d17fdead40a71f5c10f.jpg",
+          "sha256": "0297d28a7a3aa846ddcdf548c87132f13f7f0df332eac4e9a55b9efe17ab546d"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/ae09cdaf3f19c99549e95bf59afc10fe7218bf5fecf473fe1ef8982db57adc99.jpg",
+          "sha256": "53dbf497ee7b12f529df44e167d24b333dc118719cb2718dca6d6bf44fd6b8c0"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/b2b4ced46541130016775aa98b154d6fc1f4bc99974b5634f2b0c70331270e79.jpg",
+          "sha256": "f67be6066bb3bedf82e8873109b7cee6fb78251d8c0e5e0de1665d6c0cde48d1"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/c493f2b6182432d591f00b23e1276ec7c548024184c1435ee7867d5248e38d45.jpg",
+          "sha256": "2ebad1f0e158378656c71919e10487acc30693e34f5c4b1d2d4c88329dbf5a76"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/ce748eee54f9ae7c3dc43979d18b850428c6c1c4380e2a0dffd4f8bd89ab26ac.jpg",
+          "sha256": "654388c95cbe0989fe6c8c84b9c8365595837195372bbf6bfb34abf024985b1d"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/ce9e3940bb108ab1de8d8178fdcde8d01a787f41bfd831ecefcde3a6bdf729b1.jpg",
+          "sha256": "19510f052264e53864c14daee6dd03dd941208cda4b0df402ca4b0612b5409b8"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/d3f83d85d4723ca4a63e79b53e7b598338e84b54500202d22b60de449136b7cc.jpg",
+          "sha256": "99c13863cf0f6353e1d32b9e8dc727762c0bb8cc4d1fa4112b48faaf73f8a173"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/d4b9ade50d41f6a61fa83c45579d697ce12f452dd25ccc39ae3f7c1a274b5345.jpg",
+          "sha256": "740743c60956c0949a99e7aaf062b0ec952b6a0098a79ac7f2112c746f648b88"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/e5c5bcc35d4a4100a2f7efc9a93fe6bb66be8c89e88a9d55abb6982e94a25b63.jpg",
+          "sha256": "f2add0e6afa7fc87cbbd1d88ff443145ace8fbac31582f2afe41b6cd49f4bb65"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/images/fd7672e5e5790df958d2985ed07949583c3d9924a51252450106f482dad7ebd8.jpg",
+          "sha256": "7a50803b40d28ef0109a832c198344c80fd1b356da5ce9b168f3d0ec728f92a5"
+        },
+        {
+          "path": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254/vlm__6fd2ddde/layout.json",
+          "sha256": "7820aabaaaf1f81bcdf8fac80b492ffe2dfc7411270a000b041732e6a172a952"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:6fd2ddde",
+      "pdf_bytes": 6676040,
+      "pdf_sha256": "5863868aff23146b7f59a1362d4ce567e4cccd7e9f45c3ef63e5eec384c4f254",
+      "pending_review": 25,
+      "plus_minus_unsupported": 0,
+      "polymer_family": "EPOXY",
+      "primary_canonical_grade": null,
+      "safe_deferral": 0,
+      "searchable_properties": 0,
+      "skipped_existing": true,
+      "source_kind": "paper",
+      "tables_total": 3
+    },
+    {
+      "auto_approved": 12,
+      "blocks_total": 102,
+      "conflict": 0,
+      "doc_id": "doc_9aa0d2d91a1f",
+      "doc_type": "PAPER",
+      "file_name": "082_RSCAdv_2025_A novel DOPO-containing polymer derived from a main-chain benzoxazine synthesis,.pdf",
+      "headerless_tables": 0,
+      "language": "en",
+      "manufacturer": null,
+      "parse_cache_files": [
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/2f6264db-dd1f-4f0b-b110-df4de41a76d8_content_list.json",
+          "sha256": "1caf7a33cf349acd530d997c14368536f3b036a43146766af86610d443b8d627"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/2f6264db-dd1f-4f0b-b110-df4de41a76d8_content_list_v2.json",
+          "sha256": "c92c662a9d312bc6f0d8258444348e7c969c808c7a705084f63fc3453c396689"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/2f6264db-dd1f-4f0b-b110-df4de41a76d8_model.json",
+          "sha256": "1b082526b7745c25e654f4b97faaf68d3395d925c26d271e04060fe7a9aefd9c"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/2f6264db-dd1f-4f0b-b110-df4de41a76d8_origin.pdf",
+          "sha256": "b8b643519b86f5efc7bc926e14fc63121795d3c2b8b4cbc06e5b0be30da798a6"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/cache_meta.json",
+          "sha256": "5280391e8c6fe4d1ad55211035e405a8fefe6039e4a29d7bf1610664b6f31d20"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/full.md",
+          "sha256": "3a11fb7c998b15445798be09778970bd239af532a704876e9b199fbfc6280087"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/10eb1842237db967df88a9aaeca9a743fe1f8e882e33cafd87b8d18172494d0b.jpg",
+          "sha256": "fe21d4b905e3c521b8cc9678b4703d853b406f624174a8905ba631607c7db92b"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/14b81613128198d23446e46569ff12a953ae83eb5df1609c8e815b94091ce3db.jpg",
+          "sha256": "5b3e44fd3db0d7776a8a87e7b201d2550120a68e96835dc2a2dcb54d9bfabb7a"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/1815c4d070ffad1bdc9025160fce63d6a59b30e9dbf79bd87453a9652212fc54.jpg",
+          "sha256": "8947ef08a90f77fa7a05e36be2f2504aa2ab0d15f980112c098842d0d8083c47"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/1c40853dec36d35a5705f7acfe8d74d6536b732fceacc25327b22e0836646c5e.jpg",
+          "sha256": "adbd27c100aeee40b69e02aae969575aa1c6a8ab66e3f8425d9c4ee02cd43999"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/2031a6703d5d295c162e37ab4dce9deff520beb032da77580c4de9f675d9c61a.jpg",
+          "sha256": "5a58cc2b7cb4abe65edda8b17cfeccb7609ade05a4995a6c8807cc3a7223d47b"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/226ecdcd58efed08b4496b4e49d30b8aec377b3d84a15c1f4ebdf23bfdbc6a7e.jpg",
+          "sha256": "3178f16d7907cc3bfa0e1b62f25015c91314d05b882e4287419fd5aaf58eef44"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/2498616c46ef6b2814cf8df62a2c1ca0bdc51075837fa327f720c390dda559ce.jpg",
+          "sha256": "5d1e63102601cc749b033e9d7d544ebddb7f41a5fba9c7420c73278c4e884d93"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/26c3f817dcc9da4347964a6b0cfae1ac021295163e95fc1a43e148e8c4621b95.jpg",
+          "sha256": "47f975ddccc182a2c0fcdb51982ff6ee3aec393d472e615d1006d1908d17f2a9"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/2aa89a7597c53893fe5f2e10b7461c9319cfe80f3c0dc595561961b31355100f.jpg",
+          "sha256": "0b138862259f42d207f375a6aa4ca3501fe707f2845af92cab1b55e1bb1105c4"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/2b0854e1e83950a54ff6d6b5171dddaed28cb32f7471938c72a1201c9517ad17.jpg",
+          "sha256": "04ca54a1ec36d32fbcb807fd8ffb3517d97c8e26f17481a37892ffe1ef63045e"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/3cc1439562cd3b44f4cbc1671c568acd6adc721c9c2b8787e40ae25d4d24fec8.jpg",
+          "sha256": "1bd35a8ebbcad0ea4eaf0a8bb8d803eef046100a376f644a8fa0a175f2d4c3c2"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/542d935fbeb36da966587b2543ab6b47334425d1063a69994fa0b064946f01b3.jpg",
+          "sha256": "f6a670016874d47ca4deb94453696d7c63862ca6aef2fadb11a511d2b8c44dda"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/60607750c1d2f5c49285811f570ae497cb3e2fe531e97399a560d8201980cc34.jpg",
+          "sha256": "aea2c97d1d1f481a7b2f0821f4aa3384c7905337449c49ffe4cf66a2bc2212e4"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/65cbbace7dc67367b4af2c3aa773a240ab2702fa6c1d67d00f86ad018fa1cde6.jpg",
+          "sha256": "f68efcebc819b297829ffea0ea8bea066f745b7a1c8bf6b24c7cefc6b3da0e19"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/69eae534d7801298b7a700f980ef6dbe51c1608603c2a3566d7201b1769e3d7a.jpg",
+          "sha256": "1fa6c50dfc44587793f385121d6da29b8e01b8dfcc528c94f473d037ff4cc59f"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/6bd878893389e9df073ce94991f5aa1a08b9da5b59e6bdcb6ab5a4cf79e91296.jpg",
+          "sha256": "6cc7f10c930e96597b37ef8a45e414c41d3e0ba83aed11d8c6d51e3727cc4e80"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/71306dea5375fa8a53fc30bc62683a43dff4273593ed5e5b0cc0231e7679ef58.jpg",
+          "sha256": "8534419320696fd1d235bb8944f5b8591d643c664f2a7363d951b449fbc7f6b4"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/7c76c377325d556998687a712af9a6e1503f9476c995192f88ca13bbbb370560.jpg",
+          "sha256": "adac5ab466c96699231f186da2c03532e8d2c1789e9cf3e6bd82e9d0db0b60e2"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/7d2bf5e8fb6aa2a908aacc72180f9f01f5c95dfdc959c43a2e5b6a48a365a0d4.jpg",
+          "sha256": "0b10d407f01597e737d82549502dc49b385029e3951481953d5f123d293ccc2a"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/7e10ebc9477ea62d440eb73efe1ee24dab117ec297a34addaeb679ebb4e32f01.jpg",
+          "sha256": "315c8900c9e0007ed34cc011abc7780435f8998e1446ca40d7455346af9e58ab"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/84575d1874ed5f6d93c49625af923d53b7440453b862af214707b7b1fa7ef505.jpg",
+          "sha256": "e1efb6f20862b95b209890f5fc4f26b8bf728ad45d1a0f5d30618b263410c2cf"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/89bd3ee6c8a06de848cbc26fcebb32e8f4f83e070fd5a3b7efd418e62a3b4146.jpg",
+          "sha256": "6816d7c203d737575da8e0dcf6456245f963a458099d54874292310cb8ddc8a7"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/98cc12ae572adbfdd4c45e76667e31c34a8b0cae2a017fec75f921784edacd6c.jpg",
+          "sha256": "c1a571df795c1f4033f975071fa8a3416cce68103147ef0842d4f31c2d55287f"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/9dbd12e24e858a25a904726a405dd7e96c1937d70d255b103ca3cf6daeb42ddb.jpg",
+          "sha256": "996d7347e19e0e00106a340f5d3080b08a0201e4d8e412759c90d07168239314"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/a6406bad14c9879d6f1f7e1e3aa0e528ebe437ebde9ba25810992fdb1d4710a9.jpg",
+          "sha256": "d879dcd0c784ace7b09a08cf8a58e1c4a2aba7d7d59e5d55b4dec0870cbc60e2"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/b1b84541b32d429e14c03af0c9461aa863468568ba7cb73d94479efe4f4d3b1e.jpg",
+          "sha256": "6ee982c40b025166e02d4e03f244c1266dc0e2a5613b851554e83872e2126f09"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/c07c92bf2e667305c370c58790accb18b3a0aee578d8bda1e46dad4f160e509f.jpg",
+          "sha256": "1bfe1147adae9bd8b26cae066ca3d9b28463f24d37485829e952adb178637e5f"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/c2bdcc4770c354cf4f0932994cf6ca100ddad143cc3e77cd079766adba2c96d0.jpg",
+          "sha256": "0f0ffad25aa26c770de7e57e101702253693087bee81c938468f2899c3894d70"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/cf7320b43009f180ba3b915cfd2984eb71389d93e14332b811b1e386527e48d4.jpg",
+          "sha256": "e942bab9e9b9a85ffd1e1c251d37e61abd4d1ff0b2f142fd13eb3d8be57712f8"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/da988f02ff1b595e71f81829642845e849f76c65b082d2c37960605ce6f22a3c.jpg",
+          "sha256": "ab4f225386460f1bec4c14d93407c00ba73ee1945805d6af90a68194a5ed48a6"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/e791e3751d3ec35761d5813fa26917519dcaf06d5ba7227ee8d831f1b4cbf0c3.jpg",
+          "sha256": "9103812797914b33a65c0677cab0295d33409bc913ea976315c67edd628c212d"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/f0314d8df434c02ee33109058f52901b32fe4b16d738050ece91020bb80953c5.jpg",
+          "sha256": "657a5fec340dfe447353ebf17244ff19f6fffda3395d12f58430e7429ea15b92"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/images/f794e105817bc284fd8384f29d111c538d232b309806155512083d9de2aa2bf4.jpg",
+          "sha256": "bddc566db3404c4bc867b5ef7dca0afa5a70482ab9f57d87f910e50a6f082cb0"
+        },
+        {
+          "path": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786/vlm__dd45a142/layout.json",
+          "sha256": "b972ac9aa147fe20f47c5e44f712039ee64c4f826ff633702778b7cb553fcd42"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:dd45a142",
+      "pdf_bytes": 2101838,
+      "pdf_sha256": "9aa0d2d91a1fffcb53b8f7f8d7e63e52bef7ee8709d24b1e48d6138b1651b786",
+      "pending_review": 6,
+      "plus_minus_unsupported": 0,
+      "polymer_family": "EPOXY",
+      "primary_canonical_grade": null,
+      "safe_deferral": 0,
+      "searchable_properties": 12,
+      "skipped_existing": true,
+      "source_kind": "paper",
+      "tables_total": 3
+    },
+    {
+      "auto_approved": 16,
+      "blocks_total": 9,
+      "conflict": 0,
+      "doc_id": "doc_ad97454d247b",
+      "doc_type": "TDS",
+      "file_name": "tds_pa66_zytel_70g33l.pdf",
+      "headerless_tables": 0,
+      "language": "en",
+      "manufacturer": "Celanese-Bench",
+      "parse_cache_files": [
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/6324065d-0737-4e74-aae0-3451bc8b046e_content_list.json",
+          "sha256": "4b3a932590b73415ce23dfe839f0c60abafb2b66f74d36167c1549fc03d0172e"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/6324065d-0737-4e74-aae0-3451bc8b046e_content_list_v2.json",
+          "sha256": "db2d54b02024013afe21de93752f4ddae5dc5a89df082bed01051d98d04ea787"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/6324065d-0737-4e74-aae0-3451bc8b046e_model.json",
+          "sha256": "9920e6bfb162780309741cedb1cf8700b9af05eafe86fb0738391cf470c22983"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/6324065d-0737-4e74-aae0-3451bc8b046e_origin.pdf",
+          "sha256": "5f394e05f8f31044919ba6e8c10ecc4f4b0f6984a121cf1e0e20c90cc81bddf5"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/cache_meta.json",
+          "sha256": "b535f0ddce25a80e325ed7abc8c6bee756cffa8e31994cde6ca6e3b04403db2f"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/full.md",
+          "sha256": "a5129b37afa4a8febfab602df21b7f7141d897c269acd53fee8cb752bab5a4f3"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/images/8f2c43c76c6e6673233d8b3c8f295308d4b5a5299bd74933aac45d8710cb4a6a.jpg",
+          "sha256": "034d9c8dbed5a976fb453f5924464ad5e9e861f8555b16ac821366447ac61e9d"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/images/a48cb725942b7a34a1dff1a17ec79dec3f740f4f2ba676126c0b131d6b1887a1.jpg",
+          "sha256": "1dec7e826cecdf8fd1b0655092198ecbd589c92cfe5d548a4e1e20cbd92130fb"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/images/bb0a5e0380a8fdaa26482dc103d841139f9556e14f040c6e6b6ad6c293a77960.jpg",
+          "sha256": "1894689c59e309b7384968959e2889919c72a7de5a49170e98c6bea836b67ddf"
+        },
+        {
+          "path": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e/vlm__bef2c7d9/layout.json",
+          "sha256": "ef4c158d47f0a96f05f668b339eb41f303d8a274afb7708fecce5ce6430d0eae"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:bef2c7d9",
+      "pdf_bytes": 136274,
+      "pdf_sha256": "ad97454d247b6338f270c75bdf9a04e338f0fb7f8a7704abfcb68746e793729e",
+      "pending_review": 4,
+      "plus_minus_unsupported": 2,
+      "polymer_family": "PA66",
+      "primary_canonical_grade": "Zytel 70G33L",
+      "safe_deferral": 0,
+      "searchable_properties": 16,
+      "skipped_existing": true,
+      "source_kind": "tds",
+      "tables_total": 3
+    },
+    {
+      "auto_approved": 12,
+      "blocks_total": 5,
+      "conflict": 0,
+      "doc_id": "doc_f58a43e2c572",
+      "doc_type": "TDS",
+      "file_name": "tds_pa66_ultramid_a3wg6.pdf",
+      "headerless_tables": 1,
+      "language": "en",
+      "manufacturer": "BASF-Bench",
+      "parse_cache_files": [
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/25120d72-a8d4-442b-bbf9-e80951c804c7_content_list.json",
+          "sha256": "ee0ba04109a4dcaba7da9eb2f03b96662e7f315113345d0c4339e0c42a176d78"
+        },
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/25120d72-a8d4-442b-bbf9-e80951c804c7_content_list_v2.json",
+          "sha256": "1d0a9c2d90f6ea36acb875bf0186deb0d2a3357f9723930e8ff4c8709b9e0946"
+        },
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/25120d72-a8d4-442b-bbf9-e80951c804c7_model.json",
+          "sha256": "84047ed45d025cb65cb459ab9e46d0bf587d6cfbe4057845c8bbc7869fc86244"
+        },
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/25120d72-a8d4-442b-bbf9-e80951c804c7_origin.pdf",
+          "sha256": "13f20ae5a0b3f1101a1b585eeb63982b4a59ac445a3e2344b086f0f87ea76a4f"
+        },
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/cache_meta.json",
+          "sha256": "1940ddddf2e47f6bbe6e692be4f6a8c1d1e2b49941c8f4c9347d735be7ee183e"
+        },
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/full.md",
+          "sha256": "057c571e6c876765900338f14a2cd126acced54fb7248649bab9ba6c48f4d013"
+        },
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/images/6dd544bcd3a8767db3c461b5094863c26e729f90a0d7f017b42530eb1e2791d6.jpg",
+          "sha256": "8070a7a19c2eae5b1779ca7cec08cc2ae33a3859f26784bf4a9347e482de8d04"
+        },
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/images/b384ebde01703e7c6d47d8dbb71723b85542bb06a56e5d53b55b5b846c739aea.jpg",
+          "sha256": "a42388cdb27a4e414b5c040631d6e24a1a2274a5e59f7441a74d170e25808793"
+        },
+        {
+          "path": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd/vlm__28743992/layout.json",
+          "sha256": "d39163aa21fe330b7733b6be9422d303e0a208c4a70d2bfeda07faf033018177"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:28743992",
+      "pdf_bytes": 131883,
+      "pdf_sha256": "f58a43e2c57210ec2f0588e78542c74a7b187d7a7d471c2d999f1cb26d12f2dd",
+      "pending_review": 2,
+      "plus_minus_unsupported": 0,
+      "polymer_family": "PA66",
+      "primary_canonical_grade": "Ultramid A3WG6",
+      "safe_deferral": 1,
+      "searchable_properties": 12,
+      "skipped_existing": true,
+      "source_kind": "tds",
+      "tables_total": 2
+    },
+    {
+      "auto_approved": 16,
+      "blocks_total": 6,
+      "conflict": 0,
+      "doc_id": "doc_ea85f30fed7c",
+      "doc_type": "TDS",
+      "file_name": "tds_pc_makrolon_2405.pdf",
+      "headerless_tables": 1,
+      "language": "en",
+      "manufacturer": "Covestro-Bench",
+      "parse_cache_files": [
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/cache_meta.json",
+          "sha256": "cccbeb398b615ee02eb877da02909f24cb5bfd0d1cea1c4c4f765332d37ba2f0"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/d490c068-109d-4b66-8f3b-8e21c49b0d73_content_list.json",
+          "sha256": "01b30f07475c5faf9fe5ee1e577d42507a5b59e6e4a10df6f29d87e72f585b37"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/d490c068-109d-4b66-8f3b-8e21c49b0d73_content_list_v2.json",
+          "sha256": "79ed97c063248d3837549b073d137e5c98a2949057ad3e2b705bdfec5f90c9c8"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/d490c068-109d-4b66-8f3b-8e21c49b0d73_model.json",
+          "sha256": "4e544be66bfa59cf5e261241b032145814b53bcf746449b12b43c7e02b9dca54"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/d490c068-109d-4b66-8f3b-8e21c49b0d73_origin.pdf",
+          "sha256": "8d0c057bbdac6f43a32f35dc5c413ed06cdf5248601afca06d1a724c79e8aba6"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/full.md",
+          "sha256": "4651b308766c672bc79bedeb44843cb2e16a34f85647ed4bd4d172a28f31254c"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/images/951c3508a281b270981f18fac383f6befd84984dc0d39d8dfe7d31e552a6d1f2.jpg",
+          "sha256": "f3f30e2138e741feceb4d51bce7269285b7ad8dd6d9f2979d6eff332ca401102"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/images/d88dbd005aab22164aa0101e2cb4d69e789f5a992d59908e075f3517303ac9f3.jpg",
+          "sha256": "691409504b93c649e548eabc6237e97e91d5d487bd599a240b4175f7f9efb966"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/images/dfb751cca11be7a2374799444d3f41fa503025f1426e0a87664efaca8ac655fe.jpg",
+          "sha256": "f593a65a9d1af838c200745ed4740247f7602d1c0b317290a6100ba4ec7296e5"
+        },
+        {
+          "path": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d/vlm__860c9f67/layout.json",
+          "sha256": "e73d48cc9b84a0179dd1e768dc4195a9e6d8215823d62d8f143fdf9739422997"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:860c9f67",
+      "pdf_bytes": 135219,
+      "pdf_sha256": "ea85f30fed7c7066ae5456317cba4a948756e1baeec8cb765c0d4ea0e705088d",
+      "pending_review": 3,
+      "plus_minus_unsupported": 0,
+      "polymer_family": "PC",
+      "primary_canonical_grade": "Makrolon 2405",
+      "safe_deferral": 1,
+      "searchable_properties": 16,
+      "skipped_existing": true,
+      "source_kind": "tds",
+      "tables_total": 3
+    },
+    {
+      "auto_approved": 12,
+      "blocks_total": 7,
+      "conflict": 0,
+      "doc_id": "doc_c75c12713829",
+      "doc_type": "TDS",
+      "file_name": "tds_epoxy_araldite_ly556.pdf",
+      "headerless_tables": 1,
+      "language": "en",
+      "manufacturer": "Huntsman-Bench",
+      "parse_cache_files": [
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/cache_meta.json",
+          "sha256": "c7287e9a4d114e7ac02b93b6e1b9d9ac53b9fe480547ce2d64f5b804f7728d74"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/d7065be9-0006-44aa-afe0-b76a72a2d848_content_list.json",
+          "sha256": "e9cf1bd4c24fc2fda72e95f6449802f7d885259ff25b02b32ac5f5a8e6dd4ba9"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/d7065be9-0006-44aa-afe0-b76a72a2d848_content_list_v2.json",
+          "sha256": "ab27b2d89f473ccaca65f3bc4d197c7eae2051ae86f8344d5e198469d8f231c7"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/d7065be9-0006-44aa-afe0-b76a72a2d848_model.json",
+          "sha256": "86ac1b6e4d68a6e592a32900a606f05c9e7c8f7ea3c83d3f629e32db72ec0b7a"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/d7065be9-0006-44aa-afe0-b76a72a2d848_origin.pdf",
+          "sha256": "20f4c7943af9298931c716758c691b1a4026d5cca160678d1347fd46508832da"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/full.md",
+          "sha256": "cf88893364825f3b57f631d7c855c7bc961a368016714ac11c3c680ba19b9170"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/images/4f6cbe57fd713fba1217d6e6d74bedaf5a110b51d29b1a6ae9bcec368bb329fa.jpg",
+          "sha256": "42713d48bac1b896ade6cbb62a0c021eaa95e3a2882d39fc480f17862a1767f8"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/images/63e571303d3e9d228b051de6d814200198b9555b063aa9ccdee5d946d5bb4534.jpg",
+          "sha256": "57b47b45c2de0bb540fdab19a8d724328a0c93d5437dbcc1986e3cdcab0f1d6f"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/images/d271a31cfe830af8f21d50db828d7daf2da8be8ea4ace11eb1dfadcbb8d17dea.jpg",
+          "sha256": "a321c3c2729d8a370d6093aa6440a41a2202048f4ff1f3216917c3ed8f14c93b"
+        },
+        {
+          "path": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c/vlm__dacff9a3/layout.json",
+          "sha256": "6b4f72253672fb56434fb08ec47a34f9839c0ff85e41cd639a80360e48e0f859"
+        }
+      ],
+      "parse_status": "ready_for_index",
+      "parser_fingerprint": "vlm:dacff9a3",
+      "pdf_bytes": 134079,
+      "pdf_sha256": "c75c1271382971bf7126c06564578ac052d70e91908016b1037ded7d90f29d2c",
+      "pending_review": 4,
+      "plus_minus_unsupported": 2,
+      "polymer_family": "EPOXY",
+      "primary_canonical_grade": "Araldite LY 556",
+      "safe_deferral": 1,
+      "searchable_properties": 12,
+      "skipped_existing": true,
+      "source_kind": "tds",
+      "tables_total": 3
+    }
+  ],
+  "e0_chunk_chars": 800,
+  "e0_chunk_count": 459,
+  "e0_chunk_overlap": 120,
+  "e0_collection_name": "polymer_eval_e0_pypdf",
+  "e1_to_e4b_collection_name": "polymer_knowledge_chunks",
+  "frozen": true,
+  "layer1": {
+    "auto_approved": 86,
+    "blocks_total": 1055,
+    "conflict": 0,
+    "headerless_tables": 5,
+    "pending_review": 190,
+    "plus_minus_unsupported": 86,
+    "property_cards": 22,
+    "safe_deferral": 5,
+    "searchable_properties": 86,
+    "tables_total": 40
+  },
+  "mineru_locked": true,
+  "reconcile": {
+    "actual_parsed_chunks": 1055,
+    "actual_property_cards": 22,
+    "expected_parsed_chunks": 1055,
+    "expected_property_cards": 22,
+    "total_diff": 0
+  },
+  "reconcile_total_diff": 0
+}

@@ -97,6 +97,21 @@ _BRAND_RE = re.compile(
     r"((?:[A-Za-z][A-Za-z0-9]{0,30}-){0,3}[A-Za-z][A-Za-z0-9]{1,30})[ \t]+"
     r"((?=[A-Za-z0-9./+\-]{4,})[A-Za-z0-9./+\-]*\d[A-Za-z0-9./+\-]*)(?![A-Za-z0-9])"
 )
+# ``Araldite LY 556`` keeps a short all-caps middle token. The 4-character
+# code rule above stays in place so ``HDT 220`` is still not a grade.
+_BRAND_MIDDLE_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"([A-Za-z][A-Za-z0-9]{2,30})[ \t]+"
+    r"([A-Z]{2,4})[ \t]+"
+    r"(\d{3,5})(?![A-Za-z0-9])"
+)
+# ``Epon 828`` is a brand plus a 3-digit code. Longer codes stay on ``_BRAND_RE``.
+_BRAND_NUM3_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"([A-Za-z][A-Za-z0-9]{2,30})[ \t]+"
+    r"(\d{3})(?![A-Za-z0-9])"
+)
+_MIDDLE_DENY = frozenset({"iso", "astm", "iec", "din", "jis", "ul", "gb", "en"})
 _BRAND_DENY = frozenset(
     {
         "iso",
@@ -140,6 +155,14 @@ _BRAND_DENY = frozenset(
         "below",
         "least",
         "most",
+        "under",
+        "over",
+        "per",
+        "via",
+        "using",
+        "after",
+        "before",
+        "into",
         "within",
         "about",
         "grade",
@@ -834,14 +857,44 @@ def _grade_token(text: str, alias_registry: Mapping[str, Any] | None) -> str | N
     return None
 
 
+def _accepted_brand(brand: str) -> bool:
+    return brand.casefold() not in _BRAND_DENY
+
+
+def _brand_middle(text: str) -> str | None:
+    for found in _BRAND_MIDDLE_RE.finditer(text):
+        brand, middle, code = found.group(1), found.group(2), found.group(3)
+        if not _accepted_brand(brand):
+            continue
+        if middle.casefold() in _MIDDLE_DENY or middle.casefold() in _BRAND_DENY:
+            continue
+        return " ".join(f"{brand} {middle} {code}".split())
+    return None
+
+
+def _brand_num3(text: str) -> str | None:
+    for found in _BRAND_NUM3_RE.finditer(text):
+        brand, code = found.group(1), found.group(2)
+        if not _accepted_brand(brand):
+            continue
+        return f"{brand} {code}"
+    return None
+
+
 def _find_grade(text: str, alias_registry: Mapping[str, Any] | None) -> str | None:
+    middle = _brand_middle(text)
+    if middle is not None:
+        return middle
     for found in _BRAND_RE.finditer(text):
         brand, code = found.group(1), found.group(2)
-        if brand.casefold() in _BRAND_DENY:
+        if not _accepted_brand(brand):
             continue
         if len(code) < 4 or not any(char.isdigit() for char in code):
             continue
         return " ".join(f"{brand} {code}".split())
+    short = _brand_num3(text)
+    if short is not None:
+        return short
     alias = _alias_grade(text, alias_registry)
     if alias is not None:
         return alias
@@ -1167,8 +1220,9 @@ def _parse_deterministic(
         if prop.frequency_hz is not None:
             kwargs["condition_frequency_hz"] = prop.frequency_hz
         if standard is not None and standard.family is not None:
+            # Filter the normalized family (UL94 and "UL 94" are both "UL 94").
+            # The query surface is not the citation stored on the fact row.
             kwargs["test_standard_family"] = standard.family
-            kwargs["test_standard_raw"] = standard.raw
             if standard.specimen_code is not None:
                 kwargs["specimen_code"] = standard.specimen_code
         predicates.append(PropertyPredicate(**kwargs))

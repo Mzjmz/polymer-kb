@@ -328,6 +328,22 @@ def test_explicit_structured_query_forces_mode_a_or_c(
     assert rerank.calls == 0
 
 
+def test_multiword_and_three_digit_grades_stay_specific() -> None:
+    araldite = parse_structured_query("What is the dry tensile strength of Araldite LY 556?")
+    assert araldite.grade == "Araldite LY 556"
+    assert araldite.predicates[0].property_name_std == "tensile_strength"
+    epon = parse_structured_query("Epon 828 的干态拉伸强度是多少？")
+    assert epon.grade == "Epon 828"
+    screen = parse_structured_query("筛选干态拉伸强度不低于 190 MPa 的 PA66 牌号")
+    assert screen.grade is None
+    assert screen.polymer_family == "PA66"
+    hdt = parse_structured_query("HDT at least 220 °C")
+    assert hdt.grade is None
+    assert hdt.predicates[0].property_name_std == "hdt"
+    assert route_query("Araldite LY 556").mode == "B"
+    assert route_query("Epon 828").mode == "B"
+
+
 def test_parser_grade_lookup_and_screening() -> None:
     chinese = parse_structured_query("Zytel 70G33L 的拉伸模量是多少？")
     assert chinese.grade == "Zytel 70G33L"

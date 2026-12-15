@@ -1,0 +1,16 @@
+{
+  "corpus_manifest_lock_sha256": "a205e68f82cedc4a3ec14a58da2ed797e29b21c4f0f2b45c7a82eb9001cab4a6",
+  "dev_blocked_by_review": 1,
+  "dev_dataset_sha256": "3797bf3c02864b2a5dfe93f72baa3dcf613b732343dbd59c3c3163b804d8d954",
+  "dev_item_count": 18,
+  "test_blocked_by_review": 2,
+  "test_counts": {
+    "condition_grade_comparison": 7,
+    "interval_filter": 8,
+    "lookup": 8,
+    "mechanism_qa": 7,
+    "unanswerable_abstention": 10
+  },
+  "test_dataset_v1_sha256": "841140e83c2aa29b313703d130bab899349fef0a63d458cd81a1a53390b25b5e",
+  "test_item_count": 40
+}
