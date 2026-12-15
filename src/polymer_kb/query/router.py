@@ -9,6 +9,8 @@ question is not refused as ``structured_parse_failed``.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -16,8 +18,10 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.domain.properties import (
+    PROPERTY_VOCABULARY,
     UnsupportedUnitError,
     canonicalize_ul94_rating,
     normalize_property_value,
@@ -422,6 +426,7 @@ class _Prop:
     value_si_max: float | None = None
     enum_value: str | None = None
     valued: bool = False
+    condition_state: str | None = None
     load_mpa: float | None = None
     temp_c: float | None = None
     thickness_mm: float | None = None
@@ -811,36 +816,88 @@ def _bounded_phrase(text: str, alias: str) -> bool:
     return pattern.search(text) is not None
 
 
-def _alias_grade(text: str, alias_registry: Mapping[str, Any] | None) -> str | None:
+def _accepted_brand(brand: str) -> bool:
+    return brand.casefold() not in _BRAND_DENY
+
+
+def _brand_middle_spans(text: str) -> list[tuple[int, int, str]]:
+    spans: list[tuple[int, int, str]] = []
+    for found in _BRAND_MIDDLE_RE.finditer(text):
+        brand, middle, code = found.group(1), found.group(2), found.group(3)
+        if not _accepted_brand(brand):
+            continue
+        if middle.casefold() in _MIDDLE_DENY or middle.casefold() in _BRAND_DENY:
+            continue
+        spans.append((found.start(), found.end(), " ".join(f"{brand} {middle} {code}".split())))
+    return spans
+
+
+def _brand_spans(text: str) -> list[tuple[int, int, str]]:
+    spans: list[tuple[int, int, str]] = []
+    for found in _BRAND_RE.finditer(text):
+        brand, code = found.group(1), found.group(2)
+        if not _accepted_brand(brand):
+            continue
+        if len(code) < 4 or not any(char.isdigit() for char in code):
+            continue
+        spans.append((found.start(), found.end(), " ".join(f"{brand} {code}".split())))
+    return spans
+
+
+def _brand_num3_spans(text: str) -> list[tuple[int, int, str]]:
+    spans: list[tuple[int, int, str]] = []
+    for found in _BRAND_NUM3_RE.finditer(text):
+        brand, code = found.group(1), found.group(2)
+        if not _accepted_brand(brand):
+            continue
+        spans.append((found.start(), found.end(), f"{brand} {code}"))
+    return spans
+
+
+def _alias_surface(canonicals: Any) -> str | None:
+    values = [canonicals] if isinstance(canonicals, str) else canonicals
+    for canonical in values:
+        if isinstance(canonical, str) and canonical.strip():
+            cleaned = canonical.replace("®", " ").replace("™", " ").replace("©", " ")
+            return " ".join(cleaned.split())
+    return None
+
+
+def _alias_spans(
+    text: str,
+    alias_registry: Mapping[str, Any] | None,
+) -> list[tuple[int, int, str]]:
     if not alias_registry:
-        return None
-    haystack = re.sub(r"\s+", " ", text).strip()
-    found: list[str] = []
+        return []
     try:
         items = list(alias_registry.items())
     except (TypeError, ValueError):
-        return None
+        return []
+    spans: list[tuple[int, int, str]] = []
     for alias, canonicals in items:
         if not isinstance(alias, str) or not alias.strip():
             continue
-        if not _bounded_phrase(haystack, alias):
-            continue
-        values = [canonicals] if isinstance(canonicals, str) else canonicals
         try:
-            for canonical in values:
-                if isinstance(canonical, str) and canonical.strip():
-                    surface = " ".join(canonical.replace("®", " ").replace("™", " ").split())
-                    if surface not in found:
-                        found.append(surface)
+            surface = _alias_surface(canonicals)
         except TypeError:
-            return None
-    if not found:
-        return None
-    return found[0]
+            return []
+        if not surface or not _bounded_phrase(text, alias):
+            continue
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9]){re.escape(alias.strip())}(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
+        for found in pattern.finditer(text):
+            spans.append((found.start(), found.end(), surface))
+    return spans
 
 
-def _grade_token(text: str, alias_registry: Mapping[str, Any] | None) -> str | None:
+def _grade_token_spans(
+    text: str,
+    alias_registry: Mapping[str, Any] | None,
+) -> list[tuple[int, int, str]]:
     standards = [_Span(item.start, item.end) for item in _find_standards(text)]
+    spans: list[tuple[int, int, str]] = []
     for token in _safe_tokens(text, alias_registry):
         if len(token) < 4:
             continue
@@ -849,56 +906,41 @@ def _grade_token(text: str, alias_registry: Mapping[str, Any] | None) -> str | N
         if token.upper() in _NOT_GRADE_TOKENS:
             continue
         occurrences = list(re.finditer(re.escape(token), text, re.IGNORECASE))
-        if occurrences and all(
-            _covered(found.start(), found.end(), standards) for found in occurrences
-        ):
+        free = [
+            found
+            for found in occurrences
+            if not _covered(found.start(), found.end(), standards)
+        ]
+        if occurrences and not free:
             continue
-        return token
-    return None
+        for found in free:
+            spans.append((found.start(), found.end(), token))
+    return spans
 
 
-def _accepted_brand(brand: str) -> bool:
-    return brand.casefold() not in _BRAND_DENY
+def _find_grades(text: str, alias_registry: Mapping[str, Any] | None) -> list[str]:
+    """Distinct grade mentions in left-to-right order, longest span first."""
 
-
-def _brand_middle(text: str) -> str | None:
-    for found in _BRAND_MIDDLE_RE.finditer(text):
-        brand, middle, code = found.group(1), found.group(2), found.group(3)
-        if not _accepted_brand(brand):
+    matches: list[tuple[int, int, Any]] = []
+    matches.extend(_brand_middle_spans(text))
+    matches.extend(_brand_spans(text))
+    matches.extend(_brand_num3_spans(text))
+    matches.extend(_alias_spans(text, alias_registry))
+    matches.extend(_grade_token_spans(text, alias_registry))
+    grades: list[str] = []
+    seen: set[str] = set()
+    for _start, _end, surface in _greedy_spans(matches):
+        key = str(surface).casefold()
+        if not key or key in seen:
             continue
-        if middle.casefold() in _MIDDLE_DENY or middle.casefold() in _BRAND_DENY:
-            continue
-        return " ".join(f"{brand} {middle} {code}".split())
-    return None
-
-
-def _brand_num3(text: str) -> str | None:
-    for found in _BRAND_NUM3_RE.finditer(text):
-        brand, code = found.group(1), found.group(2)
-        if not _accepted_brand(brand):
-            continue
-        return f"{brand} {code}"
-    return None
+        seen.add(key)
+        grades.append(str(surface))
+    return grades
 
 
 def _find_grade(text: str, alias_registry: Mapping[str, Any] | None) -> str | None:
-    middle = _brand_middle(text)
-    if middle is not None:
-        return middle
-    for found in _BRAND_RE.finditer(text):
-        brand, code = found.group(1), found.group(2)
-        if not _accepted_brand(brand):
-            continue
-        if len(code) < 4 or not any(char.isdigit() for char in code):
-            continue
-        return " ".join(f"{brand} {code}".split())
-    short = _brand_num3(text)
-    if short is not None:
-        return short
-    alias = _alias_grade(text, alias_registry)
-    if alias is not None:
-        return alias
-    return _grade_token(text, alias_registry)
+    grades = _find_grades(text, alias_registry)
+    return grades[0] if grades else None
 
 
 def _condition_state(text: str) -> str | None:
@@ -911,6 +953,47 @@ def _condition_state(text: str) -> str | None:
     if wet:
         return "conditioned"
     return None
+
+
+def _assign_condition_states(
+    text: str,
+    clauses: list[tuple[int, int]],
+    properties: list[_Prop],
+    valued: list[_Prop],
+) -> None:
+    """Apply one global state, or one state per clause when both appear.
+
+    A lookup that names dry and conditioned together keeps ``condition_state``
+    unset so the gate returns both buckets. A single clause that mixes both
+    states with a numeric constraint stays fail-closed.
+    """
+
+    dry = _DRY_RE.search(text) is not None
+    wet = _WET_RE.search(text) is not None
+    if dry and wet:
+        if not valued:
+            return
+        for start, end in clauses:
+            clause = text[start:end]
+            local_dry = _DRY_RE.search(clause) is not None
+            local_wet = _WET_RE.search(clause) is not None
+            local_props = [prop for prop in properties if start <= prop.start < end]
+            if local_dry and local_wet and any(prop.valued for prop in local_props):
+                raise _Incomplete
+            if local_dry and not local_wet:
+                state: str | None = "dry"
+            elif local_wet and not local_dry:
+                state = "conditioned"
+            else:
+                state = None
+            for prop in local_props:
+                prop.condition_state = state
+        return
+    state = _condition_state(text)
+    if state is None:
+        return
+    for prop in properties:
+        prop.condition_state = state
 
 
 def _split_clauses(text: str, protected: list[_Span]) -> list[tuple[int, int]]:
@@ -1146,8 +1229,16 @@ def _parse_deterministic(
     if len(set(families)) > 1:
         raise _Incomplete
     family = families[0] if families else None
-    state = _condition_state(text)
-    grade = _find_grade(text, alias_registry)
+    found_grades = _find_grades(text, alias_registry)
+    if len(found_grades) >= 2:
+        grade: str | None = None
+        grades: list[str] | None = found_grades
+    elif len(found_grades) == 1:
+        grade = found_grades[0]
+        grades = None
+    else:
+        grade = None
+        grades = None
     ratings = _find_ratings(text)
     if len(ratings) > 1:
         raise _Incomplete
@@ -1189,10 +1280,11 @@ def _parse_deterministic(
                 prop.enum_value = rating
                 prop.valued = True
     valued = [prop for prop in properties if prop.valued]
+    _assign_condition_states(text, clauses, properties, valued)
     lookup = _LOOKUP_RE.search(text) is not None
     if valued:
         selected = valued
-    elif properties and (lookup or grade or _screening(text)):
+    elif properties and (lookup or found_grades or _screening(text)):
         selected = properties
     else:
         raise _Incomplete
@@ -1209,8 +1301,8 @@ def _parse_deterministic(
             kwargs["value_si"] = prop.value_si
         if prop.enum_value is not None:
             kwargs["enum_value_std"] = prop.enum_value
-        if state is not None:
-            kwargs["condition_state"] = state
+        if prop.condition_state is not None:
+            kwargs["condition_state"] = prop.condition_state
         if prop.load_mpa is not None:
             kwargs["condition_load_mpa"] = prop.load_mpa
         if prop.temp_c is not None:
@@ -1230,6 +1322,7 @@ def _parse_deterministic(
         raise _Incomplete
     return MultiPropertyFilterQuery(
         grade=grade,
+        grades=grades,
         polymer_family=family,
         predicates=predicates,
         allow_cross_doc_join=allow_cross_doc_join,
@@ -1238,11 +1331,77 @@ def _parse_deterministic(
     )
 
 
+def _query_parser_system_prompt() -> str:
+    lines = [
+        "Convert one polymer materials question into a MultiPropertyFilterQuery JSON object.",
+        "Allowed properties and their SI units:",
+    ]
+    for name, spec in PROPERTY_VOCABULARY.items():
+        unit = "enum" if spec.si_unit == "enum" else spec.si_unit
+        lines.append(f"- {name}: {unit}")
+    lines.extend(
+        [
+            "JSON schema:",
+            json.dumps(MultiPropertyFilterQuery.model_json_schema(), ensure_ascii=False),
+            "If the query asks for a property that is not in this 17-item vocabulary",
+            "(for example LOI, limiting oxygen index, MFR, char yield, or flexural strain),",
+            "or the question cannot be mapped unambiguously, return {\"unparseable\": true}.",
+            "Never invent numbers, units, or grades that are not written in the query.",
+            "Return JSON only.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def dashscope_structured_query_parser(
+    client: DashScopeClient,
+    *,
+    model_id: str = "qwen-plus",
+    prompt_version: str = "router-v1",
+) -> LLMParser:
+    """Temperature-0 cached parser. Invalid or out-of-vocabulary JSON returns None."""
+
+    system_prompt = _query_parser_system_prompt()
+
+    def parse(query_text: str) -> MultiPropertyFilterQuery | None:
+        try:
+            content_hash = hashlib.sha256(query_text.encode("utf-8")).hexdigest()
+            response = client.extract_structured(
+                content_hash=content_hash,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": query_text},
+                ],
+                model_id=model_id,
+                prompt_version=prompt_version,
+                schema_version="mpfq-v1",
+                temperature=0.0,
+                response_format={"type": "json_object"},
+            )
+        except Exception:  # noqa: BLE001 — any model or transport failure stays fail-closed
+            return None
+        payload = response.parsed_json
+        if not isinstance(payload, dict) or payload.get("unparseable") is True:
+            return None
+        if not payload.get("predicates"):
+            return None
+        try:
+            parsed = MultiPropertyFilterQuery.model_validate(payload)
+        except ValidationError:
+            return None
+        if not parsed.predicates:
+            return None
+        return parsed
+
+    return parse
+
+
 __all__ = [
     "LLMParser",
     "RouteDecision",
     "RouteMode",
     "StructuredParseError",
+    "dashscope_structured_query_parser",
     "parse_structured_query",
     "route_query",
 ]

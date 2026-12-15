@@ -680,8 +680,47 @@ def _unit_lookup_keys(raw_unit: str) -> list[str]:
     return keys
 
 
+_LATEX_COMMAND_RE = re.compile(
+    r"\\(?:operatorname|mathrm|text|rm)\s*\{([^{}]*)\}",
+    re.IGNORECASE,
+)
+_LATEX_DEGC_RE = re.compile(
+    r"\^\s*\{\s*\\circ\s*\}\s*C|\^\s*\\circ\s*C|\\circ\s*C",
+    re.IGNORECASE,
+)
+_LATEX_DEGF_RE = re.compile(
+    r"\^\s*\{\s*\\circ\s*\}\s*F|\^\s*\\circ\s*F|\\circ\s*F",
+    re.IGNORECASE,
+)
+
+
+def _unwrap_latex_unit(raw: str) -> str:
+    """Turn MinerU math markup into a plain unit before lookup."""
+
+    text = raw
+    for _ in range(8):
+        updated = _LATEX_COMMAND_RE.sub(r"\1", text)
+        if updated == text:
+            break
+        text = updated
+    text = _LATEX_DEGC_RE.sub("degC", text)
+    text = _LATEX_DEGF_RE.sub("degF", text)
+    text = (
+        text.replace("\\Omega", "ohm")
+        .replace("\\omega", "ohm")
+        .replace("\\mu", "u")
+        .replace("\\cdot", "*")
+        .replace("\\times", "*")
+        .replace("\\,", "")
+        .replace("\\ ", "")
+        .replace("~", "")
+    )
+    return text.replace("$", "").replace("{", "").replace("}", "")
+
+
 def _normalize_unit(raw: str) -> str:
-    text = _apply_superscripts(raw)
+    text = _unwrap_latex_unit(raw)
+    text = _apply_superscripts(text)
     text = re.sub(r"\s+", "", text)
     text = (
         text.replace("℃", "degC")

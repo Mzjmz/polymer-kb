@@ -85,12 +85,28 @@ class MultiPropertyFilterQuery(BaseModel):
     """Cross-property AND query. Default intersection is one document."""
 
     grade: str | None = None
+    grades: list[str] | None = None
     polymer_family: str | None = None
     manufacturer: str | None = None
     predicates: list[PropertyPredicate] = Field(..., min_length=1)
     allow_cross_doc_join: bool = False  # 默认同文档 (grade_id, doc_id) 交集
     caller_scope_filter: str = "public"  # 调用方传入过滤条件（非鉴权）
     min_trust_level: Literal["model_extracted", "expert_verified"] | None = None
+
+    @model_validator(mode="after")
+    def _normalize_grades(self) -> MultiPropertyFilterQuery:
+        if self.grades is None:
+            return self
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in self.grades:
+            text = item.strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            cleaned.append(text)
+        self.grades = cleaned or None
+        return self
 
 
 class CellCitation(BaseModel):

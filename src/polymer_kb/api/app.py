@@ -6,15 +6,21 @@ Milvus. The default service builds a retriever on the first retrieval call.
 
 from __future__ import annotations
 
-from fastapi import FastAPI, Query
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Query, Response
 from fastapi.responses import JSONResponse
 
 from polymer_kb.api.schemas import (
+    AnswerRequest,
+    AnswerResponse,
     DocumentRevisionsResponse,
     EvidenceSourceResponse,
     HealthResponse,
     LiteratureSearchRequest,
     LiteratureSearchResponse,
+    ReadinessResponse,
     ResolveEntityResponse,
     RoutedQueryRequest,
     RoutedQueryResponse,
@@ -24,15 +30,33 @@ from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
 
 def create_app(service: PolymerKBService | None = None) -> FastAPI:
-    """Build the REST app. Pass ``service`` to inject fakes or a live stack."""
+    """Build the REST app. Pass ``service`` to inject fakes or a live stack.
 
+    A service created here is closed on shutdown. An injected service is not.
+    """
+
+    owns_service = service is None
     resolved = service if service is not None else PolymerKBService()
-    app = FastAPI(title="polymer-kb", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        if owns_service:
+            resolved.close()
+
+    app = FastAPI(title="polymer-kb", version="0.1.0", lifespan=lifespan)
     app.state.service = resolved
 
     @app.get("/healthz", response_model=HealthResponse)
     def healthz() -> HealthResponse:
         return resolved.health()
+
+    @app.get("/readyz", response_model=ReadinessResponse)
+    def readyz(response: Response) -> ReadinessResponse:
+        body = resolved.readiness()
+        if body.status != "ready":
+            response.status_code = 503
+        return body
 
     @app.get("/api/v1/entities/resolve", response_model=ResolveEntityResponse)
     def resolve_entity(
@@ -55,6 +79,10 @@ def create_app(service: PolymerKBService | None = None) -> FastAPI:
     @app.post("/api/v1/query", response_model=RoutedQueryResponse)
     def routed_query(body: RoutedQueryRequest) -> RoutedQueryResponse:
         return resolved.routed_query(body)
+
+    @app.post("/api/v1/answer", response_model=AnswerResponse)
+    def answer(body: AnswerRequest) -> AnswerResponse:
+        return resolved.answer_query(body)
 
     @app.post("/api/v1/search/literature", response_model=LiteratureSearchResponse)
     def search_literature(body: LiteratureSearchRequest) -> LiteratureSearchResponse:

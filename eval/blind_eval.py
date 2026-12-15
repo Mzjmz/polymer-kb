@@ -77,17 +77,21 @@ CROSS_MODEL = "glm-5"
 ANSWER_MODEL = "qwen-plus"
 EMBED_MODEL = "text-embedding-v3"
 RERANK_MODEL = "gte-rerank-v2"
-ANSWER_PROMPT_VERSION = "s5-02-answer-v1"
+ANSWER_PROMPT_VERSION = "s5-02-answer-v2"
 JUDGE_PROMPT_VERSION = "s5-02-judge-v1"
 _E0_ID_RE = re.compile(r"^e0_(doc_[0-9a-f]+)_p(\d{3})_\d{3}$")
 _RETRY_STATUS = {429, 500, 502, 503}
 
 ANSWER_SYSTEM = (
     "You answer polymer questions using only the passages in the user message. "
-    "If the passages do not contain enough evidence to answer the question, "
+    "If the passages do not address the asked topic, material, or mechanism at all, "
     f"output exactly this line and nothing else:\n{ABSTAIN_PHRASE}\n"
-    "When the passages do answer, cite every factual claim with "
-    "[doc_id|block_id|p.N] using only coordinates printed on the passages. "
+    "When the passages directly state or summarize the relevant mechanism, role, "
+    "or experimental finding, including at a review, abstract, or conclusion level, "
+    "write a concise synthesis in the question's language and cite every factual claim "
+    "with [doc_id|block_id|p.N] using only coordinates printed on the passages. "
+    "Do not abstain only because a passage summarizes the mechanism concisely "
+    "instead of giving atomistic equations. "
     "Do not invent grades, numbers, standards, or mechanisms. "
     "Do not use knowledge from outside the passages."
 )

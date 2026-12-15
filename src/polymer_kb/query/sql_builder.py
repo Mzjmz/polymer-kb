@@ -110,6 +110,43 @@ def _grade_norm(grade: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _one_grade_clause(grade_name: str, norm_name: str) -> str:
+    """One grade match. ``grade`` / ``grade_norm`` keep the single-grade SQL."""
+
+    return (
+        "("
+        f"v.grade_id = %({grade_name})s"
+        f" OR LOWER(v.canonical_grade) = LOWER(%({grade_name})s)"
+        f" OR LOWER(v.canonical_grade) = LOWER(%({norm_name})s)"
+        " OR EXISTS ("
+        "SELECT 1 FROM entity_aliases ea"
+        " WHERE ea.grade_id = v.grade_id"
+        " AND ea.approved = TRUE"
+        f" AND LOWER(ea.alias_normalized) = LOWER(%({norm_name})s)"
+        ")"
+        ")"
+    )
+
+
+def _grade_targets(query: MultiPropertyFilterQuery) -> list[str]:
+    """``grade`` then ``grades``, de-duplicated by casefold, first surface kept."""
+
+    raw: list[str] = []
+    if query.grade is not None:
+        raw.append(query.grade)
+    if query.grades:
+        raw.extend(query.grades)
+    targets: list[str] = []
+    seen: set[str] = set()
+    for grade in raw:
+        key = grade.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        targets.append(grade)
+    return targets
+
+
 def _shared_clauses(
     query: MultiPropertyFilterQuery,
     params: dict[str, Any],
@@ -127,22 +164,20 @@ def _shared_clauses(
     if query.manufacturer is not None:
         params["manufacturer"] = query.manufacturer
         clauses.append("LOWER(v.manufacturer) = LOWER(%(manufacturer)s)")
-    if query.grade is not None:
-        params["grade"] = query.grade
-        params["grade_norm"] = _grade_norm(query.grade)
-        clauses.append(
-            "("
-            "v.grade_id = %(grade)s"
-            " OR LOWER(v.canonical_grade) = LOWER(%(grade)s)"
-            " OR LOWER(v.canonical_grade) = LOWER(%(grade_norm)s)"
-            " OR EXISTS ("
-            "SELECT 1 FROM entity_aliases ea"
-            " WHERE ea.grade_id = v.grade_id"
-            " AND ea.approved = TRUE"
-            " AND LOWER(ea.alias_normalized) = LOWER(%(grade_norm)s)"
-            ")"
-            ")"
-        )
+    targets = _grade_targets(query)
+    if len(targets) == 1:
+        params["grade"] = targets[0]
+        params["grade_norm"] = _grade_norm(targets[0])
+        clauses.append(_one_grade_clause("grade", "grade_norm"))
+    elif len(targets) >= 2:
+        parts: list[str] = []
+        for index, target in enumerate(targets):
+            grade_name = f"grade_{index}"
+            norm_name = f"grade_norm_{index}"
+            params[grade_name] = target
+            params[norm_name] = _grade_norm(target)
+            parts.append(_one_grade_clause(grade_name, norm_name))
+        clauses.append("(" + " OR ".join(parts) + ")")
     return clauses
 
 

@@ -216,7 +216,53 @@ class HealthResponse(BaseModel):
     service: str = "polymer-kb"
 
 
+class ReadinessResponse(BaseModel):
+    """Readiness payload. ``degraded`` means PostgreSQL or the index is unavailable."""
+
+    status: Literal["ready", "degraded"]
+    postgres_ok: bool
+    index_ok: bool
+    retrieval_backend: str
+    documents_ready: int = 0
+    active_blocks: int = 0
+    searchable_properties: int = 0
+    outbox_pending: int = 0
+    detail: str | None = None
+
+
+class AnswerCitationPayload(BaseModel):
+    """One citation returned by ``POST /api/v1/answer``."""
+
+    doc_id: str
+    block_id: str
+    page_no: int
+    evidence_role: str
+    verified: bool = True
+
+
+class AnswerRequest(RoutedQueryRequest):
+    """Routed question whose answer is synthesized from the retrieval result."""
+
+
+class AnswerResponse(BaseModel):
+    """Grounded answer. ``query_response`` is the underlying routed retrieval."""
+
+    query: str
+    route: RouteDecisionPayload
+    abstained: bool
+    abstention_reason: str | None = None
+    answer_text: str
+    structured_answer_text: str | None = None
+    mechanism_answer_text: str | None = None
+    citations: list[AnswerCitationPayload] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    query_response: RoutedQueryResponse
+
+
 __all__ = [
+    "AnswerCitationPayload",
+    "AnswerRequest",
+    "AnswerResponse",
     "DocumentRevisionEntry",
     "DocumentRevisionsResponse",
     "EntityRelationSummary",
@@ -226,6 +272,7 @@ __all__ = [
     "LiteratureSearchRequest",
     "LiteratureSearchResponse",
     "MaterialEntityMatch",
+    "ReadinessResponse",
     "ResolveEntityResponse",
     "RouteDecisionPayload",
     "RoutedQueryRequest",

@@ -108,6 +108,12 @@ _SYSTEM_PROMPT = "\n".join(
         "bound_footnote_markers lists only markers printed on the value cell",
         "or its row and column headers.",
         "evidence_quote is the value-cell text. evidence_page is the 1-based page.",
+        "Extract only properties that genuinely match one of the 17 standard properties.",
+        "Never force-map an out-of-vocabulary measurement into an unrelated property.",
+        "Omit Limiting Oxygen Index (LOI), TGA temperatures (T5%, T10%, Tmax, Tp),",
+        "char residue or char yield (Yc), Melt Flow Rate (MFR/MFI),",
+        "cone calorimetry (PHRR, THR, TTI), and relative change columns such as",
+        "Tensile strength change (%) or Young's modulus change (%).",
         _vocabulary_clause(),
     ]
 )

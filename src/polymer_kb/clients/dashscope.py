@@ -15,7 +15,8 @@ import math
 import os
 import re
 import tempfile
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +58,14 @@ _SENSITIVE_KEYS = frozenset(
 )
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _CACHE_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+_RETRY_AFTER_STATUS = frozenset({429, 503})
+_RETRY_AFTER_CAP_S = 10.0
+_TRANSIENT_HTTPX = (
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+)
 
 
 class DashScopeError(RuntimeError):
@@ -184,6 +193,21 @@ def _require_zero_temperature(temperature: object) -> None:
         raise NonZeroTemperatureError("temperature must be exactly 0")
     if temperature != 0:
         raise NonZeroTemperatureError("temperature must be exactly 0")
+
+
+def _retry_after_delay(response: httpx.Response) -> float | None:
+    """Return a numeric Retry-After delay capped at 10 seconds."""
+
+    raw = response.headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return min(value, _RETRY_AFTER_CAP_S)
 
 
 def _redact_text(text: str, secret: str) -> str:
@@ -553,7 +577,19 @@ class DashScopeClient:
         transport: httpx.BaseTransport | None = None,
         http_client: httpx.Client | None = None,
         timeout: float = 180.0,
+        max_retries: int = 3,
+        retry_backoff_s: float = 0.5,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+            raise ValueError("max_retries must be an integer >= 0")
+        if (
+            isinstance(retry_backoff_s, bool)
+            or not isinstance(retry_backoff_s, (int, float))
+            or not math.isfinite(float(retry_backoff_s))
+            or retry_backoff_s < 0
+        ):
+            raise ValueError("retry_backoff_s must be a number >= 0")
         if http_client is not None and transport is not None:
             raise DashScopeConfigError("pass only one of http_client or transport")
         if not str(base_url).strip():
@@ -565,6 +601,9 @@ class DashScopeClient:
         self._base_url = str(base_url).strip()
         self._rerank_url = str(rerank_url).strip()
         self._offline_replay_only = offline_replay_only
+        self._max_retries = max_retries
+        self._retry_backoff_s = float(retry_backoff_s)
+        self._sleep_fn = time.sleep if sleep_fn is None else sleep_fn
         self._owns_client = http_client is None
         if http_client is None:
             self._client = httpx.Client(transport=transport, timeout=timeout)
@@ -833,6 +872,10 @@ class DashScopeClient:
             )
 
     def _post_json(self, url: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        if self._offline_replay_only:
+            raise CacheMissInOfflineModeError(
+                "offline replay has no cached response for this request"
+            )
         if not self._api_key:
             raise DashScopeConfigError(
                 "dashscope_api_key is required when the response is not already cached"
@@ -841,26 +884,45 @@ class DashScopeClient:
             encoded = json.dumps(dict(body), ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
             raise DashScopeError("DashScope request body is not JSON serializable") from None
-        try:
-            response = self._client.post(
-                url,
-                content=encoded.encode("utf-8"),
-                headers={
-                    "Authorization": f"Bearer {self._api_key}",
-                    "Content-Type": "application/json",
-                },
-            )
-        except httpx.HTTPError:
-            raise DashScopeError("DashScope request failed") from None
-        if response.status_code < 200 or response.status_code >= 300:
+        payload_bytes = encoded.encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        attempt = 0
+        while True:
+            try:
+                response = self._client.post(url, content=payload_bytes, headers=headers)
+            except _TRANSIENT_HTTPX:
+                if attempt >= self._max_retries:
+                    raise DashScopeError("DashScope request failed") from None
+                self._sleep_before_retry(attempt, None)
+                attempt += 1
+                continue
+            except httpx.HTTPError:
+                raise DashScopeError("DashScope request failed") from None
+            if 200 <= response.status_code < 300:
+                try:
+                    payload = response.json()
+                except json.JSONDecodeError:
+                    raise DashScopeError("DashScope response was not JSON") from None
+                if not isinstance(payload, dict):
+                    raise DashScopeError("DashScope response was not a JSON object")
+                return payload
+            if response.status_code in _RETRYABLE_STATUS and attempt < self._max_retries:
+                self._sleep_before_retry(attempt, response)
+                attempt += 1
+                continue
             self._raise_http(response)
-        try:
-            payload = response.json()
-        except json.JSONDecodeError:
-            raise DashScopeError("DashScope response was not JSON") from None
-        if not isinstance(payload, dict):
-            raise DashScopeError("DashScope response was not a JSON object")
-        return payload
+
+    def _sleep_before_retry(self, attempt: int, response: httpx.Response | None) -> None:
+        delay = self._retry_backoff_s * (2 ** attempt)
+        if response is not None and response.status_code in _RETRY_AFTER_STATUS:
+            retry_after = _retry_after_delay(response)
+            if retry_after is not None:
+                delay = retry_after
+        if delay > 0:
+            self._sleep_fn(delay)
 
     def _raise_http(self, response: httpx.Response) -> None:
         detail = _redact_text(

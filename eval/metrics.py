@@ -680,28 +680,56 @@ def _required_measurements(
     numbers: list[str] = []
     seen_numbers: set[str] = set()
     enums: list[str] = []
-    clauses = [part for part in re.split(r"[。；;]|\band\b|和", reference) if part.strip()]
-    for clause in clauses or [reference]:
-        spans = _mention_spans(clause, catalog)
-        for match in _NUMBER_RE.finditer(clause):
-            number = match.group(1)
-            key = _number_key(number)
-            if key in query_numbers or key in seen_numbers:
-                continue
-            grade = _nearest_grade(match.start(), match.end(), spans)
-            if grade is not None and expected and grade not in expected:
-                continue
-            seen_numbers.add(key)
-            numbers.append(number)
-        for match in _ENUM_RE.finditer(clause):
-            enum_value = match.group(0)
-            if enum_value in query_enums or enum_value in enums:
-                continue
-            grade = _nearest_grade(match.start(), match.end(), spans)
-            if grade is not None and expected and grade not in expected:
-                continue
-            enums.append(enum_value)
+    sentences = [part for part in re.split(r"[。；;]", reference) if part.strip()]
+    sub_split = re.compile(r"\band\b|和", re.IGNORECASE)
+    for sentence in sentences or [reference]:
+        inherited_grade: str | None = None
+        subclauses = [part for part in sub_split.split(sentence) if part.strip()]
+        for clause in subclauses or [sentence]:
+            spans = _mention_spans(clause, catalog)
+            if spans:
+                inherited_grade = max(spans, key=lambda item: item[1])[2]
+            for match in _NUMBER_RE.finditer(clause):
+                if _span_overlaps(match.start(), match.end(), spans):
+                    continue
+                number = match.group(1)
+                key = _number_key(number)
+                if key in query_numbers or key in seen_numbers:
+                    continue
+                grade = (
+                    _nearest_grade(match.start(), match.end(), spans)
+                    if spans
+                    else inherited_grade
+                )
+                if grade is not None and expected and grade not in expected:
+                    continue
+                seen_numbers.add(key)
+                numbers.append(number)
+            for match in _ENUM_RE.finditer(clause):
+                if _span_overlaps(match.start(), match.end(), spans):
+                    continue
+                enum_value = match.group(0)
+                if enum_value in query_enums or enum_value in enums:
+                    continue
+                grade = (
+                    _nearest_grade(match.start(), match.end(), spans)
+                    if spans
+                    else inherited_grade
+                )
+                if grade is not None and expected and grade not in expected:
+                    continue
+                enums.append(enum_value)
     return numbers, enums
+
+
+def _span_overlaps(
+    start: int,
+    end: int,
+    spans: Sequence[tuple[int, int, str]],
+) -> bool:
+    """True when a measurement sits inside a grade mention such as ``LY 556``."""
+
+    return any(start < span_end and end > span_start for span_start, span_end, _grade in spans)
 
 
 def answer_enums(query: str, reference_answer: str) -> list[str]:

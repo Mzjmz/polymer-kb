@@ -8,7 +8,8 @@ on first use so importing the API does not open PostgreSQL or Milvus.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+import re
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
@@ -16,6 +17,9 @@ from typing import Any
 from psycopg.rows import dict_row
 
 from polymer_kb.api.schemas import (
+    AnswerCitationPayload,
+    AnswerRequest,
+    AnswerResponse,
     DocumentRevisionEntry,
     DocumentRevisionsResponse,
     EntityRelationSummary,
@@ -25,6 +29,7 @@ from polymer_kb.api.schemas import (
     LiteratureSearchRequest,
     LiteratureSearchResponse,
     MaterialEntityMatch,
+    ReadinessResponse,
     ResolveEntityResponse,
     RouteDecisionPayload,
     RoutedQueryRequest,
@@ -35,6 +40,12 @@ from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.ingestion.grade_resolver import alias_key
+from polymer_kb.query.answerer import (
+    GroundedAnswer,
+    SynthesizeFn,
+    dashscope_answer_synthesizer,
+    synthesize_grounded_answer,
+)
 from polymer_kb.query.models import (
     CellCitation,
     ConditionEcho,
@@ -50,11 +61,24 @@ from polymer_kb.query.retriever import (
     QueryResponse,
     RetrievalConfig,
 )
-from polymer_kb.sync import create_index_store
+from polymer_kb.query.router import dashscope_structured_query_parser
+from polymer_kb.sync import MilvusIndexStore, create_index_store
 from polymer_kb.sync.worker import dashscope_embedder
 
 _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
+_BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_URL_PASSWORD_RE = re.compile(r"(://[^:\s/]+:)([^@\s/]+)@")
+_READINESS_SQL = """
+SELECT
+    (SELECT COUNT(*)::int FROM raw_documents
+      WHERE parse_status = 'ready_for_index') AS documents_ready,
+    (SELECT COUNT(*)::int FROM parsed_blocks
+      WHERE is_active_parse) AS active_blocks,
+    (SELECT COUNT(*)::int FROM v_searchable_properties) AS searchable_properties,
+    (SELECT COUNT(*)::int FROM milvus_sync_outbox
+      WHERE status = 'pending') AS outbox_pending
+"""
 
 
 def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
@@ -73,13 +97,16 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         api_key=settings.dashscope_api_key,
         base_url=settings.dashscope_base_url,
     )
-    return HybridRetriever(
+    retriever = HybridRetriever(
         index_store=store,
         embed_fn=dashscope_embedder(client),
         rerank_fn=dashscope_reranker(client),
         database_url=url,
         conn=None,
+        llm_parser=dashscope_structured_query_parser(client),
     )
+    retriever._owned_dashscope_client = client
+    return retriever
 
 
 class PolymerKBService:
@@ -92,16 +119,59 @@ class PolymerKBService:
         conn: Any = None,
         retriever: HybridRetriever | None = None,
         retriever_factory: Callable[[], HybridRetriever] | None = None,
+        synthesize_fn: SynthesizeFn | None = None,
     ) -> None:
         self._database_url = database_url
         self._conn = conn
         self._retriever = retriever
         self._retriever_factory = retriever_factory
+        self._synthesize_fn = synthesize_fn
+        self._built_synthesize_fn: SynthesizeFn | None = None
+        self._owned_clients: list[DashScopeClient] = []
+        self._owned_retriever: HybridRetriever | None = None
+        self._closed = False
 
     def health(self) -> HealthResponse:
         """Return liveness without touching PostgreSQL or Milvus."""
 
         return HealthResponse()
+
+    def readiness(self) -> ReadinessResponse:
+        """Check PostgreSQL counts and vector-store readiness. Secrets stay redacted."""
+
+        try:
+            return self._readiness_checked()
+        except Exception as exc:  # noqa: BLE001 - readiness must degrade, never raise
+            return ReadinessResponse(
+                status="degraded",
+                postgres_ok=False,
+                index_ok=False,
+                retrieval_backend="unknown",
+                detail=_redact_detail(str(exc) or exc.__class__.__name__),
+            )
+
+    def close(self) -> None:
+        """Close resources this service created. Caller-injected objects stay open."""
+
+        if self._closed:
+            return
+        self._closed = True
+        self._built_synthesize_fn = None
+        retriever = self._owned_retriever
+        self._owned_retriever = None
+        try:
+            if retriever is not None:
+                if self._retriever is retriever:
+                    self._retriever = None
+                store = getattr(retriever, "index_store", None)
+                closer = getattr(store, "close", None)
+                if callable(closer):
+                    closer()
+        finally:
+            clients = list(self._owned_clients)
+            self._owned_clients = []
+            for client in clients:
+                client.close()
 
     def resolve_material_entity(
         self,
@@ -159,40 +229,39 @@ class PolymerKBService:
                 """,
                 {"polymer_family": family, "manufacturer": maker},
             )
-        by_grade: dict[str, list[dict[str, Any]]] = {}
-        for alias in aliases:
-            if not alias.get("approved"):
-                continue
-            by_grade.setdefault(str(alias["grade_id"]), []).append(alias)
-        found: list[MaterialEntityMatch] = []
-        for grade in grades:
-            kind = _match_grade(text, grade, by_grade.get(str(grade["grade_id"]), []))
-            if kind is None:
-                continue
-            match_kind, matched_text = kind
-            found.append(
-                MaterialEntityMatch(
-                    grade_id=str(grade["grade_id"]),
-                    canonical_grade=str(grade["canonical_grade"]),
-                    polymer_family=str(grade["polymer_family"]),
-                    manufacturer=_text_or_none(grade.get("manufacturer")),
-                    base_grade_code=_text_or_none(grade.get("base_grade_code")),
-                    color_variant_code=_text_or_none(grade.get("color_variant_code")),
-                    match_kind=match_kind,
-                    matched_text=matched_text,
+            by_grade: dict[str, list[dict[str, Any]]] = {}
+            for alias in aliases:
+                if not alias.get("approved"):
+                    continue
+                by_grade.setdefault(str(alias["grade_id"]), []).append(alias)
+            found: list[MaterialEntityMatch] = []
+            for grade in grades:
+                kind = _match_grade(text, grade, by_grade.get(str(grade["grade_id"]), []))
+                if kind is None:
+                    continue
+                match_kind, matched_text = kind
+                found.append(
+                    MaterialEntityMatch(
+                        grade_id=str(grade["grade_id"]),
+                        canonical_grade=str(grade["canonical_grade"]),
+                        polymer_family=str(grade["polymer_family"]),
+                        manufacturer=_text_or_none(grade.get("manufacturer")),
+                        base_grade_code=_text_or_none(grade.get("base_grade_code")),
+                        color_variant_code=_text_or_none(grade.get("color_variant_code")),
+                        match_kind=match_kind,
+                        matched_text=matched_text,
+                    )
+                )
+            found.sort(
+                key=lambda item: (
+                    _KIND_RANK[item.match_kind],
+                    item.canonical_grade,
+                    item.grade_id,
                 )
             )
-        found.sort(
-            key=lambda item: (
-                _KIND_RANK[item.match_kind],
-                item.canonical_grade,
-                item.grade_id,
-            )
-        )
-        chosen = found[:limit]
-        if not chosen:
-            return response
-        with self._connection() as conn:
+            chosen = found[:limit]
+            if not chosen:
+                return response
             relations = _relations_for(conn, [item.grade_id for item in chosen])
         for item in chosen:
             item.relations = [
@@ -234,6 +303,30 @@ class PolymerKBService:
             config=config,
         )
         return _routed_response(response)
+
+    def answer_query(self, request: AnswerRequest) -> AnswerResponse:
+        """Route one question and synthesize a grounded answer."""
+
+        config = _retrieval_config(
+            experiment_id=request.experiment_id,
+            top_k=request.top_k,
+            include_property_cards=request.include_property_cards,
+            enable_mode_a_routing=request.enable_mode_a_routing,
+            fetch_mode_a_supplementary_context=request.fetch_mode_a_supplementary_context,
+        )
+        response = self._require_retriever().query(
+            request.query,
+            structured_query=request.structured_query,
+            caller_scope_filter=request.caller_scope_filter,
+            allow_cross_doc_join=request.allow_cross_doc_join,
+            min_trust_level=request.min_trust_level,
+            config=config,
+        )
+        grounded = synthesize_grounded_answer(
+            response,
+            synthesize_fn=self._answer_synthesize_fn(),
+        )
+        return _answer_response(grounded)
 
     def search_literature_evidence(
         self,
@@ -491,10 +584,95 @@ class PolymerKBService:
         if self._retriever is not None:
             return self._retriever
         if self._retriever_factory is not None:
-            self._retriever = self._retriever_factory()
-            return self._retriever
-        self._retriever = build_default_retriever(self._database_url)
-        return self._retriever
+            return self._remember_owned_retriever(self._retriever_factory())
+        return self._remember_owned_retriever(build_default_retriever(self._database_url))
+
+    def _remember_owned_retriever(self, retriever: HybridRetriever) -> HybridRetriever:
+        self._retriever = retriever
+        self._owned_retriever = retriever
+        client = getattr(retriever, "_owned_dashscope_client", None)
+        if isinstance(client, DashScopeClient) and client not in self._owned_clients:
+            self._owned_clients.append(client)
+        return retriever
+
+    def _answer_synthesize_fn(self) -> SynthesizeFn:
+        if self._synthesize_fn is not None:
+            return self._synthesize_fn
+
+        def lazy(query: str, passages: Sequence[Mapping[str, Any]]) -> str:
+            built = self._built_synthesize_fn
+            if built is None:
+                built = self._build_answer_synthesizer()
+                self._built_synthesize_fn = built
+            return built(query, passages)
+
+        return lazy
+
+    def _build_answer_synthesizer(self) -> SynthesizeFn:
+        client = None
+        if self._retriever is not None:
+            found = getattr(self._retriever, "_owned_dashscope_client", None)
+            if isinstance(found, DashScopeClient):
+                client = found
+        if client is None:
+            settings = get_settings()
+            client = DashScopeClient(
+                settings.llm_cache_dir,
+                api_key=settings.dashscope_api_key,
+                base_url=settings.dashscope_base_url,
+            )
+            self._owned_clients.append(client)
+        return dashscope_answer_synthesizer(client)
+
+    def _readiness_checked(self) -> ReadinessResponse:
+        backend = _retrieval_backend()
+        postgres_ok = False
+        documents_ready = 0
+        active_blocks = 0
+        searchable_properties = 0
+        outbox_pending = 0
+        details: list[str] = []
+        try:
+            with self._connection() as conn:
+                row = _fetchone(conn, _READINESS_SQL, {})
+            if row is None:
+                raise RuntimeError("postgres readiness returned no row")
+            documents_ready = int(row["documents_ready"])
+            active_blocks = int(row["active_blocks"])
+            searchable_properties = int(row["searchable_properties"])
+            outbox_pending = int(row["outbox_pending"])
+            postgres_ok = True
+        except Exception as exc:  # noqa: BLE001 - a database error degrades readiness
+            details.append(_redact_detail(str(exc) or exc.__class__.__name__))
+        index_ok, index_detail = self._check_index(backend)
+        if index_detail:
+            details.append(index_detail)
+        ready = postgres_ok and index_ok
+        return ReadinessResponse(
+            status="ready" if ready else "degraded",
+            postgres_ok=postgres_ok,
+            index_ok=index_ok,
+            retrieval_backend=backend,
+            documents_ready=documents_ready,
+            active_blocks=active_blocks,
+            searchable_properties=searchable_properties,
+            outbox_pending=outbox_pending,
+            detail="; ".join(details) or None,
+        )
+
+    def _check_index(self, backend: str) -> tuple[bool, str | None]:
+        retriever = self._retriever
+        if retriever is not None:
+            try:
+                retriever.index_store.ensure_ready()
+            except Exception as exc:  # noqa: BLE001 - index errors degrade readiness
+                return False, _redact_detail(str(exc) or exc.__class__.__name__)
+            return True, None
+        if backend == "pg_local_fallback":
+            return True, None
+        if backend != "milvus":
+            return False, "unsupported retrieval backend"
+        return _probe_milvus()
 
     @contextmanager
     def _connection(self) -> Iterator[Any]:
@@ -529,6 +707,31 @@ def _retrieval_config(
     if not changes:
         return config
     return replace(config, **changes)
+
+
+def _answer_response(grounded: GroundedAnswer) -> AnswerResponse:
+    routed = _routed_response(grounded.query_response)
+    return AnswerResponse(
+        query=grounded.query,
+        route=routed.route,
+        abstained=grounded.abstained,
+        abstention_reason=grounded.abstention_reason,
+        answer_text=grounded.answer_text,
+        structured_answer_text=grounded.structured_answer_text,
+        mechanism_answer_text=grounded.mechanism_answer_text,
+        citations=[
+            AnswerCitationPayload(
+                doc_id=item.doc_id,
+                block_id=item.block_id,
+                page_no=item.page_no,
+                evidence_role=item.evidence_role,
+                verified=item.verified,
+            )
+            for item in grounded.citations
+        ],
+        warnings=list(grounded.warnings),
+        query_response=routed,
+    )
 
 
 def _routed_response(response: QueryResponse) -> RoutedQueryResponse:
@@ -714,6 +917,52 @@ def _fetchone(conn: Any, sql: str, params: dict[str, Any]) -> dict[str, Any] | N
     if not rows:
         return None
     return rows[0]
+
+
+def _retrieval_backend() -> str:
+    try:
+        return get_settings().retrieval_backend
+    except Exception:  # noqa: BLE001 - settings failures stay a non-secret label
+        return "unknown"
+
+
+def _probe_milvus() -> tuple[bool, str | None]:
+    """Check that the configured collection exists. Do not create it."""
+
+    settings = get_settings()
+    store: MilvusIndexStore | None = None
+    try:
+        store = MilvusIndexStore(
+            uri=settings.milvus_uri,
+            collection_name=settings.milvus_collection_name,
+            timeout=3.0,
+        )
+        if not store.client.has_collection(store.collection_name):
+            return False, "milvus collection is not ready"
+        store.client.load_collection(store.collection_name, timeout=3.0)
+        return True, None
+    except Exception as exc:  # noqa: BLE001 - probe failures degrade readiness
+        return False, _redact_detail(str(exc) or exc.__class__.__name__)
+    finally:
+        if store is not None:
+            store.close()
+
+
+def _redact_detail(text: str) -> str:
+    redacted = _BEARER_RE.sub("Bearer [REDACTED]", text)
+    redacted = _URL_PASSWORD_RE.sub(r"\1[REDACTED]@", redacted)
+    try:
+        settings = get_settings()
+    except Exception:  # noqa: BLE001 - redaction still returns the scrubbed text
+        return redacted
+    for secret in (
+        settings.dashscope_api_key,
+        settings.mineru_api_key,
+        settings.pg_password,
+    ):
+        if secret:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    return redacted
 
 
 def _blank_to_none(value: str | None) -> str | None:

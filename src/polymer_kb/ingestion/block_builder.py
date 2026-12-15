@@ -17,6 +17,7 @@ from typing import Any
 
 from polymer_kb.domain.identity import assign_block_ids
 from polymer_kb.ingestion.table_grid import (
+    _leading_marker,
     bind_page_footnotes,
     empty_table_grid,
     parse_table_html,
@@ -30,6 +31,7 @@ _TABLE_TYPES = frozenset({"table"})
 _FORMULA_TYPES = frozenset({"equation", "interline_equation", "formula"})
 _FOOTNOTE_TYPES = frozenset({"footnote", "table_footnote", "page_footnote"})
 _SKIP_TYPES = frozenset({"image", "header", "footer", "page_number", "aside_text", "discarded"})
+_FOOTNOTE_TEXT_MAX = 300
 
 
 @dataclass(slots=True)
@@ -81,14 +83,36 @@ def build_parsed_blocks(
     drafts = _drafts_from_payload(doc_id, parser_run_id, payload)
     _assign_section_paths(drafts)
     tables = [draft for draft in drafts if draft.block_type == "table"]
-    footnotes = [draft for draft in drafts if draft.block_type == "footnote"]
-    bind_page_footnotes(tables, footnotes)
+    bind_page_footnotes(tables, _note_candidates(drafts))
     merged = merge_continuation_tables(
         drafts,
         enable_headerless_table_merge=enable_headerless_table_merge,
     )
     _finalize(doc_id, merged)
     return merged
+
+
+def _note_candidates(drafts: list[ParsedBlockDraft]) -> list[ParsedBlockDraft]:
+    """Footnotes plus short text blocks that open with a footnote marker.
+
+    The text block itself keeps its type and id. Binding only links a note
+    when that marker actually occurs in the table.
+    """
+
+    notes: list[ParsedBlockDraft] = []
+    for draft in drafts:
+        if draft.block_type == "footnote":
+            notes.append(draft)
+            continue
+        if draft.block_type != "text":
+            continue
+        text = (draft.content_text or "").strip()
+        if not text or len(text) >= _FOOTNOTE_TEXT_MAX:
+            continue
+        if _leading_marker(text) is None:
+            continue
+        notes.append(draft)
+    return notes
 
 
 def _drafts_from_payload(

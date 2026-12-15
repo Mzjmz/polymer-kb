@@ -10,7 +10,7 @@ BM25 output fields are omitted on upsert; Milvus fills them from the functions.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -36,6 +36,13 @@ CHANNEL_DENSE = "dense"
 CHANNEL_BM25 = "bm25"
 CHANNEL_EXACT = "exact"
 _COLLECTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,254}$")
+_NOT_READY_MARKERS = (
+    "not loaded",
+    "collection not found",
+    "can't find collection",
+    "cannot find collection",
+    "not exist",
+)
 _TEXT_FIELDS = (
     "chunk_id",
     "chunk_kind",
@@ -137,6 +144,7 @@ class MilvusIndexStore:
         self.collection_name = collection_name
         self.dense_dim = dense_dim
         self._timeout = timeout
+        self._ready = False
         self._client: MilvusClient | None = MilvusClient(uri=uri, timeout=timeout)
 
     @property
@@ -145,9 +153,14 @@ class MilvusIndexStore:
             raise RuntimeError("Milvus client is closed")
         return self._client
 
-    def ensure_ready(self) -> None:
-        """Create the collection when it is missing, then load it."""
+    def ensure_ready(self, *, force: bool = False) -> None:
+        """Create the collection when it is missing, then load it.
 
+        A successful load is cached. ``force`` reloads after a not-ready error.
+        """
+
+        if self._ready and not force:
+            return
         client = self.client
         if not client.has_collection(self.collection_name):
             client.create_collection(
@@ -158,26 +171,46 @@ class MilvusIndexStore:
                 timeout=self._timeout,
             )
         client.load_collection(self.collection_name, timeout=self._timeout)
+        self._ready = True
+
+    def _run_with_ready_retry(self, fn: Callable[[], Any]) -> Any:
+        """Run ``fn`` after ``ensure_ready``, reloading once if the collection is stale."""
+
+        self.ensure_ready()
+        try:
+            return fn()
+        except Exception as exc:
+            if not _is_collection_not_ready(exc):
+                raise
+            self._ready = False
+            self.ensure_ready(force=True)
+            return fn()
 
     def upsert_chunks(self, chunks: Sequence[ChunkDocument]) -> None:
         if not chunks:
             return
-        self.ensure_ready()
-        rows = [_milvus_row(chunk, self.dense_dim) for chunk in chunks]
-        client = self.client
-        for start in range(0, len(rows), 128):
-            client.upsert(
-                self.collection_name,
-                rows[start : start + 128],
-                timeout=self._timeout,
-            )
+
+        def _run() -> None:
+            rows = [_milvus_row(chunk, self.dense_dim) for chunk in chunks]
+            client = self.client
+            for start in range(0, len(rows), 128):
+                client.upsert(
+                    self.collection_name,
+                    rows[start : start + 128],
+                    timeout=self._timeout,
+                )
+
+        self._run_with_ready_retry(_run)
 
     def delete_chunks(self, chunk_ids: Sequence[str]) -> None:
         ids = _id_list(chunk_ids)
         if not ids:
             return
-        self.ensure_ready()
-        self.client.delete(self.collection_name, ids=ids, timeout=self._timeout)
+
+        def _run() -> None:
+            self.client.delete(self.collection_name, ids=ids, timeout=self._timeout)
+
+        self._run_with_ready_retry(_run)
 
     def flush(self) -> None:
         """Seal segments on demand. Reads use Strong consistency without this."""
@@ -189,22 +222,27 @@ class MilvusIndexStore:
         ids = _id_list(chunk_ids)
         if not ids:
             return []
-        self.ensure_ready()
-        found: dict[str, Mapping[str, Any]] = {}
-        fields = [*_TEXT_FIELDS, "dense_vector"]
-        client = self.client
-        for start in range(0, len(ids), 100):
-            batch = ids[start : start + 100]
-            rows = client.query(
-                collection_name=self.collection_name,
-                ids=batch,
-                output_fields=fields,
-                consistency_level="Strong",
-                timeout=self._timeout,
-            )
-            for row in rows:
-                found[str(row["chunk_id"])] = row
-        return [chunk_from_mapping(found[chunk_id]) for chunk_id in ids if chunk_id in found]
+
+        def _run() -> list[ChunkDocument]:
+            found: dict[str, Mapping[str, Any]] = {}
+            fields = [*_TEXT_FIELDS, "dense_vector"]
+            client = self.client
+            for start in range(0, len(ids), 100):
+                batch = ids[start : start + 100]
+                rows = client.query(
+                    collection_name=self.collection_name,
+                    ids=batch,
+                    output_fields=fields,
+                    consistency_level="Strong",
+                    timeout=self._timeout,
+                )
+                for row in rows:
+                    found[str(row["chunk_id"])] = row
+            return [
+                chunk_from_mapping(found[chunk_id]) for chunk_id in ids if chunk_id in found
+            ]
+
+        return self._run_with_ready_retry(_run)
 
     def list_chunk_ids(
         self,
@@ -212,26 +250,28 @@ class MilvusIndexStore:
         *,
         chunk_kind: str | None = None,
     ) -> list[str]:
-        self.ensure_ready()
-        expr = _list_expr(retrieval_filter, chunk_kind)
-        iterator = self.client.query_iterator(
-            collection_name=self.collection_name,
-            batch_size=1000,
-            filter=expr,
-            output_fields=["chunk_id"],
-            consistency_level="Strong",
-            timeout=self._timeout,
-        )
-        found: list[str] = []
-        try:
-            while True:
-                page = iterator.next()
-                if not page:
-                    break
-                found.extend(str(row["chunk_id"]) for row in page)
-        finally:
-            iterator.close()
-        return sorted(set(found))
+        def _run() -> list[str]:
+            expr = _list_expr(retrieval_filter, chunk_kind)
+            iterator = self.client.query_iterator(
+                collection_name=self.collection_name,
+                batch_size=1000,
+                filter=expr,
+                output_fields=["chunk_id"],
+                consistency_level="Strong",
+                timeout=self._timeout,
+            )
+            found: list[str] = []
+            try:
+                while True:
+                    page = iterator.next()
+                    if not page:
+                        break
+                    found.extend(str(row["chunk_id"]) for row in page)
+            finally:
+                iterator.close()
+            return sorted(set(found))
+
+        return self._run_with_ready_retry(_run)
 
     def hybrid_search(
         self,
@@ -253,7 +293,35 @@ class MilvusIndexStore:
         if isinstance(rrf_k, bool) or not isinstance(rrf_k, int) or rrf_k < 1:
             raise ValueError("rrf_k must be a positive int")
         _check_filter(retrieval_filter)
-        self.ensure_ready()
+
+        def _run() -> list[SearchHit]:
+            return self._hybrid_search_loaded(
+                query_text,
+                query_vector=query_vector,
+                retrieval_filter=retrieval_filter,
+                top_k=top_k,
+                use_dense=use_dense,
+                use_bm25=use_bm25,
+                use_exact=use_exact,
+                rrf_k=rrf_k,
+                alias_registry=alias_registry,
+            )
+
+        return self._run_with_ready_retry(_run)
+
+    def _hybrid_search_loaded(
+        self,
+        query_text: str,
+        *,
+        query_vector: Sequence[float] | None,
+        retrieval_filter: RetrievalFilter | None,
+        top_k: int,
+        use_dense: bool,
+        use_bm25: bool,
+        use_exact: bool,
+        rrf_k: int,
+        alias_registry: Mapping[str, Any] | None,
+    ) -> list[SearchHit]:
         filt = retrieval_filter or RetrievalFilter()
         expr = filt.to_milvus_expr()
         vector = _query_vector(query_vector, self.dense_dim) if use_dense else None
@@ -330,10 +398,16 @@ class MilvusIndexStore:
         return _hits_from_results(raw, channels)
 
     def close(self) -> None:
+        self._ready = False
         client = self._client
         self._client = None
         if client is not None:
             client.close()
+
+
+def _is_collection_not_ready(exc: BaseException) -> bool:
+    text = str(exc).casefold()
+    return any(marker in text for marker in _NOT_READY_MARKERS)
 
 
 def _collection_schema() -> Any:

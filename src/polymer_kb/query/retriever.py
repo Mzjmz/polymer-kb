@@ -9,8 +9,11 @@ empty intersection never calls the index, the embedder, or the reranker.
 
 from __future__ import annotations
 
+import re
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from polymer_kb.db.connection import connect
@@ -151,6 +154,7 @@ class RetrievalConfig:
     min_relevance_score: float = 0.25
     fetch_mode_a_supplementary_context: bool = True
     experiment_id: str | None = None
+    filter_literature_noise: bool = True
 
     @classmethod
     def for_experiment(cls, experiment_id: ExperimentId) -> RetrievalConfig:
@@ -177,6 +181,7 @@ class RetrievalConfig:
             min_relevance_score=0.25,
             fetch_mode_a_supplementary_context=True,
             experiment_id=experiment_id,
+            filter_literature_noise=experiment_id != "E0",
         )
 
 
@@ -220,6 +225,80 @@ class LiteratureSearchResult:
     items: list[EvidenceItem]
     abstained: bool
     abstention_reason: str | None
+
+
+_REF_HEADER_RE = re.compile(r"\breferences\b|参考文献|■\s*references", re.IGNORECASE)
+_REF_HEADING_BODY_RE = re.compile(
+    r"^(?:■\s*)?(?:references|参考文献)(?:\s*[（(]\d+[)）])?\s*$",
+    re.IGNORECASE,
+)
+_BIB_ENTRY_RE = re.compile(r"^\s*(?:\[\d+\]|\(\d+\))\s+[A-Z][A-Za-z\-]+[,.\s]")
+_BIB_HINT_RE = re.compile(r"et al\.|DOI|\[J\]\.|\[D\]\.", re.IGNORECASE)
+_FRONT_MATTER_RE = re.compile(
+    r"^(?:DOI|文章编号|中图分类号|文献标[识志]码|收稿日期|修回日期|基金项目|"
+    r"作者简介|通讯作者|通信作者|网络首发|引用格式|关键词|Key\s*words?)\s*[:：]",
+    re.IGNORECASE,
+)
+_SHORT_LABELS = frozenset(
+    {"综述", "研究论文", "研究报告", "专论与综述", "abstract", "摘要"}
+)
+_AFFIL_START_RE = re.compile(
+    r"^(?:\(?\s*1\s*[.、]\s*|通讯作者|Author|Corresponding|\*?E-?mail)",
+    re.IGNORECASE,
+)
+_AFFIL_INST_RE = re.compile(
+    r"大学|学院|研究所|实验室|有限公司|University|Department|Institute|College|Laboratory",
+    re.IGNORECASE,
+)
+_MECH_KEEP_RE = re.compile(
+    r"机理|机制|阻燃|增强|增韧|残炭|mechanism|synergistic|composite|modulus|strength",
+    re.IGNORECASE,
+)
+_AUTHOR_MARK_RE = re.compile(r"\$\^\{[0-9]+\*?\}?\$")
+
+
+def is_literature_noise_hit(hit: SearchHit) -> bool:
+    """True for non-substantive literature chunks that should not enter Top-k.
+
+    Property cards and tables are never noise. Reference headings, journal
+    front matter, short author lines, and bare section headings are.
+    """
+
+    if hit.chunk_kind == "property_card" or hit.block_type == "table":
+        return False
+    header = hit.header_context or ""
+    body = hit.body_text or ""
+    stripped = body.strip()
+    if _REF_HEADER_RE.search(header):
+        return True
+    if _REF_HEADING_BODY_RE.fullmatch(stripped):
+        return True
+    if _BIB_ENTRY_RE.match(body) and _BIB_HINT_RE.search(body):
+        return True
+    if _FRONT_MATTER_RE.match(stripped):
+        return True
+    if len(stripped) <= 12 and stripped.casefold() in _SHORT_LABELS:
+        return True
+    if (
+        len(stripped) < 220
+        and _AFFIL_START_RE.match(stripped)
+        and _AFFIL_INST_RE.search(stripped)
+        and not _MECH_KEEP_RE.search(stripped)
+    ):
+        return True
+    if (
+        len(stripped) < 120
+        and _AUTHOR_MARK_RE.search(stripped)
+        and ("," in stripped or "，" in stripped)
+        and "。" not in stripped
+        and ". " not in stripped
+    ):
+        return True
+    if "_heading_" in (hit.block_id or ""):
+        return True
+    header_stripped = header.strip()
+    final = header_stripped.split(">")[-1].strip() if header_stripped else ""
+    return stripped == final and len(stripped) < 160
 
 
 def _item_dict(item: EvidenceItem) -> dict[str, Any]:
@@ -269,6 +348,25 @@ class HybridRetriever:
     conn: Any = None
     config: RetrievalConfig | None = None
     llm_parser: LLMParser | None = None
+    alias_cache_ttl_s: float = 30.0
+    _alias_lock: threading.Lock = field(
+        default_factory=threading.Lock,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _alias_cache: tuple[float, dict[str, list[str]]] | None = field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
+    def clear_alias_cache(self) -> None:
+        """Drop the database-url alias registry so the next lookup reloads it."""
+
+        with self._alias_lock:
+            self._alias_cache = None
 
     def query(
         self,
@@ -391,7 +489,29 @@ class HybridRetriever:
             doc_type=doc_type,
             canonical_grade=canonical_grade,
         )
-        hits = self._search(query_text, retrieval_filter, cfg, aliases)
+        query_vector = self._embed_query(query_text) if cfg.use_dense else None
+        hits = self._search(
+            query_text,
+            retrieval_filter,
+            cfg,
+            aliases,
+            query_vector=query_vector,
+        )
+        if not hits:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="no_evidence",
+            )
+        if cfg.filter_literature_noise:
+            hits = self._filter_literature_noise(
+                query_text,
+                retrieval_filter,
+                cfg,
+                aliases,
+                hits,
+                query_vector=query_vector,
+            )
         if not hits:
             return LiteratureSearchResult(
                 items=[],
@@ -434,10 +554,70 @@ class HybridRetriever:
             return alias_registry
         if self.conn is not None:
             return load_approved_alias_registry(self.conn)
-        if self.database_url:
-            with connect(self.database_url) as conn:
-                return load_approved_alias_registry(conn)
-        return None
+        if not self.database_url:
+            return None
+        if self.alias_cache_ttl_s <= 0:
+            return self._load_aliases_from_database()
+        now = time.monotonic()
+        with self._alias_lock:
+            cached = self._alias_cache
+            if cached is not None and now < cached[0]:
+                return cached[1]
+        loaded = self._load_aliases_from_database()
+        expires_at = time.monotonic() + self.alias_cache_ttl_s
+        with self._alias_lock:
+            cached = self._alias_cache
+            now = time.monotonic()
+            if cached is not None and now < cached[0]:
+                return cached[1]
+            self._alias_cache = (expires_at, loaded)
+            return loaded
+
+    def _load_aliases_from_database(self) -> dict[str, list[str]]:
+        with connect(self.database_url) as conn:
+            return load_approved_alias_registry(conn)
+
+    def _filter_literature_noise(
+        self,
+        query_text: str,
+        retrieval_filter: RetrievalFilter,
+        cfg: RetrievalConfig,
+        alias_registry: Mapping[str, Any] | None,
+        hits: list[SearchHit],
+        query_vector: Sequence[float] | None = None,
+    ) -> list[SearchHit]:
+        """Drop literature noise, over-fetching only when the first page is full.
+
+        The first ``hybrid_search`` always uses ``recall_k``. A second call
+        with ``max(recall_k, 40)`` runs only when that page is saturated and
+        too few substantive hits remain. An empty clean list falls back to
+        the unfiltered page so a tiny synthetic fixture does not abstain.
+        """
+
+        page = hits
+        clean = [hit for hit in page if not is_literature_noise_hit(hit)]
+        fetch_k = max(cfg.recall_k, 40)
+        if len(page) >= cfg.recall_k and len(clean) < cfg.recall_k and fetch_k > cfg.recall_k:
+            wider = self._search(
+                query_text,
+                retrieval_filter,
+                cfg,
+                alias_registry,
+                top_k=fetch_k,
+                query_vector=query_vector,
+            )
+            if wider:
+                page = wider
+                clean = [hit for hit in page if not is_literature_noise_hit(hit)]
+        if clean:
+            return clean[: cfg.recall_k]
+        return page[: cfg.recall_k]
+
+    def _embed_query(self, query_text: str) -> Sequence[float]:
+        vectors = self.embed_fn([query_text])
+        if isinstance(vectors, str) or not vectors:
+            raise RuntimeError("embed_fn returned no vector")
+        return vectors[0]
 
     def _search(
         self,
@@ -445,19 +625,18 @@ class HybridRetriever:
         retrieval_filter: RetrievalFilter,
         cfg: RetrievalConfig,
         alias_registry: Mapping[str, Any] | None,
+        top_k: int | None = None,
+        query_vector: Sequence[float] | None = None,
     ) -> list[SearchHit]:
         vector = None
         if cfg.use_dense:
-            vectors = self.embed_fn([query_text])
-            if isinstance(vectors, str) or not vectors:
-                raise RuntimeError("embed_fn returned no vector")
-            vector = vectors[0]
+            vector = query_vector if query_vector is not None else self._embed_query(query_text)
         return list(
             self.index_store.hybrid_search(
                 query_text,
                 query_vector=vector,
                 retrieval_filter=retrieval_filter,
-                top_k=cfg.recall_k,
+                top_k=cfg.recall_k if top_k is None else top_k,
                 use_dense=cfg.use_dense,
                 use_bm25=cfg.use_bm25,
                 use_exact=cfg.use_exact,
@@ -643,4 +822,5 @@ __all__ = [
     "QueryResponse",
     "RetrievalConfig",
     "classify_evidence_role",
+    "is_literature_noise_hit",
 ]

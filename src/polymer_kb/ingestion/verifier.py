@@ -58,6 +58,29 @@ _SAFE_REASONS = frozenset(
         "table_caption_condition_deferred",
     }
 )
+_ROW_METADATA_COL_LABELS = frozenset(
+    {
+        "condition",
+        "conditions",
+        "test condition",
+        "test conditions",
+        "test method",
+        "test methods",
+        "test standard",
+        "standard",
+        "standards",
+        "method",
+        "methods",
+        "unit",
+        "units",
+        "条件",
+        "测试条件",
+        "测试方法",
+        "测试标准",
+        "标准",
+        "单位",
+    }
+)
 _ROLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("min", re.compile(r"(?i)(?<![A-Za-z])(?:min(?:imum)?|最小值)(?![A-Za-z])")),
     ("max", re.compile(r"(?i)(?<![A-Za-z])(?:max(?:imum)?|最大值)(?![A-Za-z])")),
@@ -703,7 +726,14 @@ def _check_conditions(
         if table
         else []
     )
-    sources = _whitelist_sources(cell, grid, exclusive, table)
+    sources = _whitelist_sources(
+        cell,
+        grid,
+        exclusive,
+        table,
+        candidate.source_row_idx,
+        candidate.source_col_idx,
+    )
     others = _other_footnotes(grid, exclusive) if table else []
     caption = block.caption or ""
     provenance: dict[str, str] = {}
@@ -745,11 +775,40 @@ def _condition_fields(
     return fields
 
 
+def _row_metadata_cells(
+    grid: dict[str, Any],
+    row: int | None,
+    col: int | None,
+) -> list[dict[str, Any]]:
+    """Same-row condition, method, standard, and unit cells. Grade columns stay out."""
+
+    cells = grid.get("cells") or []
+    if row is None or col is None or row < 0 or row >= len(cells):
+        return []
+    row_cells = cells[row]
+    if col < 0 or col >= len(row_cells):
+        return []
+    found: list[dict[str, Any]] = []
+    for index, sibling in enumerate(row_cells):
+        if index == col or not isinstance(sibling, dict):
+            continue
+        labels = {
+            header.strip().casefold()
+            for header in _texts(sibling.get("col_headers"))
+            if header.strip()
+        }
+        if labels & _ROW_METADATA_COL_LABELS:
+            found.append(sibling)
+    return found
+
+
 def _whitelist_sources(
     cell: dict[str, Any],
     grid: dict[str, Any],
     exclusive: list[str],
     table: bool,
+    row: int | None = None,
+    col: int | None = None,
 ) -> list[tuple[str, str]]:
     sources: list[tuple[str, str]] = []
     text = str(cell.get("text") or "")
@@ -763,6 +822,10 @@ def _whitelist_sources(
         sources.append(("col_header", "\n".join(col_headers)))
     if table:
         sources.extend(_footnote_sources(grid, exclusive))
+        for sibling in _row_metadata_cells(grid, row, col):
+            sibling_text = str(sibling.get("text") or "").strip()
+            if sibling_text:
+                sources.append(("row_metadata", sibling_text))
     elif text:
         sources.append(("body", text))
     return sources
@@ -792,6 +855,8 @@ def _exclusive_markers(
             continue
         if str(sibling.get("text") or "") in row_headers:
             found.extend(_texts(sibling.get("footnote_markers")))
+    for sibling in _row_metadata_cells(grid, row, col):
+        found.extend(_texts(sibling.get("footnote_markers")))
     return _dedupe(found)
 
 
