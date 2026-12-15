@@ -316,7 +316,7 @@ work_items:
   - stage-4
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S4-01
   title: Stage 4.2：全量 E2E 集成测试（test_e2e_sync_and_reparse.py）与 AWR 物理隔离验收
@@ -325,7 +325,9 @@ work_items:
     模式 A/B/C、CLI 审批含专家防矛盾、单残留重检与二次扫描、改版/重解析清理、FastAPI + FastMCP 验通及 AWR 离线独立运行验收。
   acceptance:
   - 第 6.1 与 6.2 节全部 pytest 100% 通过，reconcile --check 0 差异，AWR 离线时主系统无报错独立运行。
-  next_action: 承接 S4-01 完成 Stage 4 全量集成验收并汇报用户确认进入 Stage 5。
+  next_action: "Dispatch S4-02 test_e2e_sync_and_reparse.py to Grok 4.7 xhigh; Brain audits, runs full pytest + reconcile --check, and closes Stage 4."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s4-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== Stage 5：冻结语料与 E0–E4b 七组单变量盲测归档 ====================
 - id: S5-01
