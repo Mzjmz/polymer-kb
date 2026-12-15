@@ -1758,3 +1758,113 @@ def test_s104_rows_are_removed(seeded_gate_rows: str) -> None:
         ).fetchone()
     assert count is not None
     assert int(count[0]) > 0
+
+
+def test_three_mode_router_e0_e4a_toggle_and_g_rows_block_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PRD §6.1: Mode A/B/C, E0–E4a ablation, structured_parse_failed, block_ids."""
+
+    from polymer_kb.query import HybridRetriever, RetrievalConfig, route_query
+    from polymer_kb.sync.filter_builder import RetrievalFilter
+
+    mechanism = "为什么玻纤会提高拉伸模量、降低冲击强度？"
+    decision = route_query(mechanism)
+    assert decision.mode == "B"
+    assert decision.triggered_mode_a is False
+
+    for text in (
+        "拉伸强度 >= 150 MPa 的 PA66",
+        "UL94 V-0 0.8 mm 的材料",
+        "HDT 220℃",
+        "Zytel 70G33L 的拉伸模量是多少？",
+        "筛选满足阻燃要求的牌号",
+    ):
+        opened = route_query(text)
+        assert opened.mode == "A"
+        assert opened.triggered_mode_a is True
+
+    compound = "筛选拉伸强度 >= 150 MPa 的 PA66 牌号，并解释为什么玻纤增强能提高拉伸强度？"
+    mixed = route_query(compound)
+    assert mixed.mode == "C"
+    assert mixed.has_mechanism_intent is True
+
+    closed = route_query("拉伸强度 >= 150 MPa 的 PA66", enable_mode_a_routing=False)
+    assert closed.mode == "B"
+    assert closed.triggered_mode_a is False
+    assert closed.routing_enabled is False
+    assert closed.has_mechanism_intent is False
+
+    e0 = RetrievalConfig.for_experiment("E0")
+    e1 = RetrievalConfig.for_experiment("E1")
+    assert e0.experiment_id == "E0"
+    assert e1.experiment_id == "E1"
+    assert e0.use_dense is True
+    assert e0.use_bm25 is False
+    assert e0.use_exact is False
+    assert e0.use_rerank is False
+    assert e0.include_property_cards is False
+    assert e0.enable_mode_a_routing is False
+    assert e0.rrf_k == 60
+    assert e0.top_k == 5
+    assert e0.recall_k == 20
+    assert e0.min_relevance_score == pytest.approx(0.25)
+    for experiment_id in ("E0", "E1", "E2a", "E2b", "E3", "E4a"):
+        config = RetrievalConfig.for_experiment(experiment_id)  # type: ignore[arg-type]
+        assert config.enable_mode_a_routing is False
+    e4b = RetrievalConfig.for_experiment("E4b")
+    assert e4b.enable_mode_a_routing is True
+    assert e4b.include_property_cards is True
+    assert e4b.use_rerank is True
+
+    calls: list[dict[str, Any]] = []
+
+    class _Store:
+        def hybrid_search(self, query_text: str, **kwargs: Any) -> list[Any]:
+            calls.append({"query_text": query_text, **kwargs})
+            return []
+
+    def embed(texts: list[str]) -> list[list[float]]:
+        return [[0.0] * 1024 for _ in texts]
+
+    gated = GatedQueryResult.model_construct(
+        abstained=False,
+        abstention_reason=None,
+        allow_cross_doc_join=False,
+        cross_document_synthesis_warning=False,
+        multi_source_values=False,
+        multi_condition_bucket_warning=False,
+        rows=[],
+        allowed_block_ids=["s104-block-and-hdt"],
+        buckets=[],
+    )
+    monkeypatch.setattr("polymer_kb.query.retriever.execute_pg_gate", lambda *_a, **_k: gated)
+    retriever = HybridRetriever(_Store(), embed, rerank_fn=None, database_url=None, conn=None)
+
+    failed = retriever.query("筛选满足 >= 150 MPa 的未知玄学指标牌号", alias_registry={})
+    assert failed.abstained is True
+    assert failed.abstention_reason == "structured_parse_failed"
+    assert failed.route.mode == "A"
+    assert calls == []
+
+    for experiment_id in ("E0", "E1", "E2a", "E2b", "E3", "E4a"):
+        config = RetrievalConfig.for_experiment(experiment_id)  # type: ignore[arg-type]
+        routed = retriever.query(
+            "筛选满足 >= 150 MPa 的未知玄学指标牌号",
+            config=config,
+            alias_registry={},
+        )
+        assert routed.route.mode == "B"
+        assert routed.abstention_reason != "structured_parse_failed"
+        assert routed.gated_structured_facts is None
+
+    calls.clear()
+    scoped = retriever.query("Zytel 70G33L 的拉伸模量是多少？", alias_registry={})
+    assert scoped.route.mode == "A"
+    assert scoped.abstained is False
+    assert scoped.gated_structured_facts is not None
+    assert scoped.gated_structured_facts.allowed_block_ids == ["s104-block-and-hdt"]
+    assert calls
+    filt = calls[0]["retrieval_filter"]
+    assert isinstance(filt, RetrievalFilter)
+    assert filt.chunk_ids == ("s104-block-and-hdt",)

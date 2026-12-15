@@ -1,0 +1,602 @@
+"""Mode A / B / C retrieval with evidence-role isolation (PRD §4.4, §5.2).
+
+Mode A answers only from the PostgreSQL gate. Supplementary chunks must be
+inside ``G_rows.allowed_block_ids``. Mode B labels every hit and keeps raw
+table numbers out of the verified-fact role. Mode C stores the gate result
+and the literature hits in separate fields. A failed structured parse or an
+empty intersection never calls the index, the embedder, or the reranker.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from typing import Any, Literal
+
+from polymer_kb.db.connection import connect
+from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
+from polymer_kb.query.pg_gate import execute_pg_gate
+from polymer_kb.query.reranker import RerankFn, rerank_hits
+from polymer_kb.query.router import (
+    RouteDecision,
+    StructuredParseError,
+    parse_structured_query,
+    route_query,
+)
+from polymer_kb.sync.filter_builder import RetrievalFilter
+from polymer_kb.sync.milvus_store import SearchHit, VectorIndexBackend
+from polymer_kb.sync.worker import load_approved_alias_registry
+
+EvidenceRole = Literal["verified_property_card", "literature_text", "raw_table_context"]
+ExperimentId = Literal["E0", "E1", "E2a", "E2b", "E3", "E4a", "E4b"]
+TrustLevel = Literal["model_extracted", "expert_verified"]
+Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
+LLMParser = Callable[[str], MultiPropertyFilterQuery | None]
+
+_EXPERIMENT_FLAGS: dict[str, dict[str, bool]] = {
+    "E0": {
+        "use_dense": True,
+        "use_bm25": False,
+        "use_exact": False,
+        "use_rerank": False,
+        "include_property_cards": False,
+        "enable_mode_a_routing": False,
+    },
+    "E1": {
+        "use_dense": True,
+        "use_bm25": False,
+        "use_exact": False,
+        "use_rerank": False,
+        "include_property_cards": False,
+        "enable_mode_a_routing": False,
+    },
+    "E2a": {
+        "use_dense": True,
+        "use_bm25": True,
+        "use_exact": False,
+        "use_rerank": False,
+        "include_property_cards": False,
+        "enable_mode_a_routing": False,
+    },
+    "E2b": {
+        "use_dense": True,
+        "use_bm25": True,
+        "use_exact": True,
+        "use_rerank": False,
+        "include_property_cards": False,
+        "enable_mode_a_routing": False,
+    },
+    "E3": {
+        "use_dense": True,
+        "use_bm25": True,
+        "use_exact": True,
+        "use_rerank": True,
+        "include_property_cards": False,
+        "enable_mode_a_routing": False,
+    },
+    "E4a": {
+        "use_dense": True,
+        "use_bm25": True,
+        "use_exact": True,
+        "use_rerank": True,
+        "include_property_cards": True,
+        "enable_mode_a_routing": False,
+    },
+    "E4b": {
+        "use_dense": True,
+        "use_bm25": True,
+        "use_exact": True,
+        "use_rerank": True,
+        "include_property_cards": True,
+        "enable_mode_a_routing": True,
+    },
+}
+_RERANK_REQUIRED = "rerank_fn is required when use_rerank is true"
+
+
+def classify_evidence_role(hit: SearchHit) -> EvidenceRole:
+    """Map a hit onto the Mode B evidence role.
+
+    ``property_card`` is a verified card. A ``table`` block is raw context
+    whose numbers must not be promoted. Other parsed blocks are literature.
+    """
+
+    if hit.chunk_kind == "property_card":
+        return "verified_property_card"
+    if hit.block_type == "table":
+        return "raw_table_context"
+    return "literature_text"
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceItem:
+    """One retrieved chunk with its evidence role kept explicit."""
+
+    chunk_id: str
+    chunk_kind: str
+    block_type: str
+    evidence_role: EvidenceRole
+    can_promote_numbers_as_verified_fact: bool
+    doc_id: str
+    block_id: str
+    doc_type: str
+    polymer_family: str
+    canonical_grade: str
+    page_no: int
+    bbox_json: str
+    trust_level: str
+    scope_tag: str
+    header_context: str
+    body_text: str
+    footnote_text: str
+    searchable_text: str
+    retrieval_score: float
+    rerank_score: float | None
+    channels: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalConfig:
+    """Retrieval flags. Defaults match production ``E4b`` except ``experiment_id``."""
+
+    use_dense: bool = True
+    use_bm25: bool = True
+    use_exact: bool = True
+    use_rerank: bool = True
+    include_property_cards: bool = True
+    enable_mode_a_routing: bool = True
+    top_k: int = 5
+    recall_k: int = 20
+    rrf_k: int = 60
+    min_relevance_score: float = 0.25
+    fetch_mode_a_supplementary_context: bool = True
+    experiment_id: str | None = None
+
+    @classmethod
+    def for_experiment(cls, experiment_id: ExperimentId) -> RetrievalConfig:
+        """Return the PRD §5.2 row for ``experiment_id``.
+
+        ``E0`` and ``E1`` share these flags. Only ``experiment_id`` differs.
+        ``E0``–``E4a`` keep Mode A routing off. ``E4b`` is the production row.
+        """
+
+        try:
+            flags = _EXPERIMENT_FLAGS[experiment_id]
+        except KeyError as exc:
+            raise ValueError(f"unknown experiment_id: {experiment_id!r}") from exc
+        return cls(
+            use_dense=flags["use_dense"],
+            use_bm25=flags["use_bm25"],
+            use_exact=flags["use_exact"],
+            use_rerank=flags["use_rerank"],
+            include_property_cards=flags["include_property_cards"],
+            enable_mode_a_routing=flags["enable_mode_a_routing"],
+            top_k=5,
+            recall_k=20,
+            rrf_k=60,
+            min_relevance_score=0.25,
+            fetch_mode_a_supplementary_context=True,
+            experiment_id=experiment_id,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class QueryResponse:
+    """One routed answer. Structured facts and literature stay in separate fields."""
+
+    query: str
+    route: RouteDecision
+    abstained: bool
+    abstention_reason: str | None
+    gated_structured_facts: GatedQueryResult | None
+    supplementary_context: list[EvidenceItem]
+    mechanism_context: list[EvidenceItem]
+    experiment_id: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-ready copy. Tuples become lists. Gate rows use ``model_dump``."""
+
+        route = asdict(self.route)
+        route["trigger_reasons"] = list(self.route.trigger_reasons)
+        gated = None
+        if self.gated_structured_facts is not None:
+            gated = self.gated_structured_facts.model_dump()
+        return {
+            "query": self.query,
+            "route": route,
+            "abstained": self.abstained,
+            "abstention_reason": self.abstention_reason,
+            "gated_structured_facts": gated,
+            "supplementary_context": [_item_dict(item) for item in self.supplementary_context],
+            "mechanism_context": [_item_dict(item) for item in self.mechanism_context],
+            "experiment_id": self.experiment_id,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LiteratureSearchResult:
+    """Mode B literature hits, or an abstention that did not call the reranker."""
+
+    items: list[EvidenceItem]
+    abstained: bool
+    abstention_reason: str | None
+
+
+def _item_dict(item: EvidenceItem) -> dict[str, Any]:
+    data = asdict(item)
+    data["channels"] = list(item.channels)
+    return data
+
+
+def _evidence(hit: SearchHit, *, rerank_score: float | None = None) -> EvidenceItem:
+    role = classify_evidence_role(hit)
+    return EvidenceItem(
+        chunk_id=hit.chunk_id,
+        chunk_kind=hit.chunk_kind,
+        block_type=hit.block_type,
+        evidence_role=role,
+        can_promote_numbers_as_verified_fact=role == "verified_property_card",
+        doc_id=hit.doc_id,
+        block_id=hit.block_id,
+        doc_type=hit.doc_type,
+        polymer_family=hit.polymer_family,
+        canonical_grade=hit.canonical_grade,
+        page_no=hit.page_no,
+        bbox_json=hit.bbox_json,
+        trust_level=hit.trust_level,
+        scope_tag=hit.scope_tag,
+        header_context=hit.header_context,
+        body_text=hit.body_text,
+        footnote_text=hit.footnote_text,
+        searchable_text=hit.searchable_text,
+        retrieval_score=hit.score,
+        rerank_score=rerank_score,
+        channels=tuple(hit.channels),
+    )
+
+
+@dataclass
+class HybridRetriever:
+    """Route a question and run the gate, literature search, or both.
+
+    ``search_literature`` is the Mode B helper Stage 4 can call directly.
+    """
+
+    index_store: VectorIndexBackend
+    embed_fn: Embedder
+    rerank_fn: RerankFn | None = None
+    database_url: str | None = None
+    conn: Any = None
+    config: RetrievalConfig | None = None
+    llm_parser: LLMParser | None = None
+
+    def query(
+        self,
+        query_text: str,
+        *,
+        structured_query: MultiPropertyFilterQuery | None = None,
+        caller_scope_filter: str = "public",
+        allow_cross_doc_join: bool = False,
+        min_trust_level: TrustLevel | None = None,
+        config: RetrievalConfig | None = None,
+        alias_registry: Mapping[str, Any] | None = None,
+    ) -> QueryResponse:
+        """Answer ``query_text`` under ``config`` or this retriever's config.
+
+        A caller-supplied ``structured_query`` forces Mode A, or Mode C when
+        the text also asks for a mechanism, but only while routing is enabled.
+        Ablation configs ignore that object and stay on Mode B.
+        """
+
+        if not isinstance(query_text, str):
+            raise TypeError("query_text must be a string")
+        cfg = config if config is not None else (self.config or RetrievalConfig())
+        aliases = self._resolve_aliases(alias_registry)
+        decision = route_query(
+            query_text,
+            enable_mode_a_routing=cfg.enable_mode_a_routing,
+            alias_registry=aliases,
+        )
+        if structured_query is not None and cfg.enable_mode_a_routing:
+            reasons = decision.trigger_reasons or ("explicit_structured_query",)
+            mode = "C" if decision.has_mechanism_intent else "A"
+            decision = RouteDecision(
+                mode=mode,
+                triggered_mode_a=True,
+                trigger_reasons=tuple(reasons),
+                has_mechanism_intent=decision.has_mechanism_intent,
+                routing_enabled=True,
+            )
+        if decision.mode == "B":
+            return self._mode_b(
+                query_text,
+                decision=decision,
+                caller_scope_filter=caller_scope_filter,
+                config=cfg,
+                alias_registry=aliases,
+            )
+        gated = self._run_gate(
+            query_text,
+            decision=decision,
+            structured_query=structured_query,
+            caller_scope_filter=caller_scope_filter,
+            allow_cross_doc_join=allow_cross_doc_join,
+            min_trust_level=min_trust_level,
+            config=cfg,
+            alias_registry=aliases,
+        )
+        if gated.abstained or decision.mode == "A":
+            return gated
+        literature = self.search_literature(
+            query_text,
+            caller_scope_filter=caller_scope_filter,
+            config=cfg,
+            alias_registry=aliases,
+        )
+        mechanism = [] if literature.abstained else literature.items
+        return _response(
+            query=query_text,
+            route=decision,
+            config=cfg,
+            gated=gated.gated_structured_facts,
+            supplementary=gated.supplementary_context,
+            mechanism=mechanism,
+        )
+
+    def search_literature(
+        self,
+        query_text: str,
+        *,
+        caller_scope_filter: str = "public",
+        config: RetrievalConfig | None = None,
+        alias_registry: Mapping[str, Any] | None = None,
+    ) -> LiteratureSearchResult:
+        """Hybrid literature search for Mode B and for ``search_literature_evidence``.
+
+        This method does not route. ``E1``–``E3`` pass only ``parsed_chunk``.
+        ``E4a`` and ``E4b`` also pass ``property_card``.
+        """
+
+        cfg = config if config is not None else (self.config or RetrievalConfig())
+        aliases = self._resolve_aliases(alias_registry)
+        kinds = ("parsed_chunk", "property_card") if cfg.include_property_cards else ("parsed_chunk",)
+        retrieval_filter = RetrievalFilter(
+            is_searchable=True,
+            caller_scope_filter=caller_scope_filter,
+            chunk_kinds=kinds,
+        )
+        hits = self._search(query_text, retrieval_filter, cfg, aliases)
+        if not hits:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="no_evidence",
+            )
+        if not cfg.use_rerank:
+            return LiteratureSearchResult(
+                items=[_evidence(hit) for hit in hits[: cfg.top_k]],
+                abstained=False,
+                abstention_reason=None,
+            )
+        if self.rerank_fn is None:
+            raise RuntimeError(_RERANK_REQUIRED)
+        ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=cfg.top_k)
+        if not ranked:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="no_evidence",
+            )
+        best = ranked[0][1]
+        if best < cfg.min_relevance_score:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="low_relevance",
+            )
+        return LiteratureSearchResult(
+            items=[_evidence(hit, rerank_score=score) for hit, score in ranked],
+            abstained=False,
+            abstention_reason=None,
+        )
+
+    def _resolve_aliases(
+        self,
+        alias_registry: Mapping[str, Any] | None,
+    ) -> Mapping[str, Any] | None:
+        if alias_registry is not None:
+            return alias_registry
+        if self.conn is not None:
+            return load_approved_alias_registry(self.conn)
+        if self.database_url:
+            with connect(self.database_url) as conn:
+                return load_approved_alias_registry(conn)
+        return None
+
+    def _search(
+        self,
+        query_text: str,
+        retrieval_filter: RetrievalFilter,
+        cfg: RetrievalConfig,
+        alias_registry: Mapping[str, Any] | None,
+    ) -> list[SearchHit]:
+        vector = None
+        if cfg.use_dense:
+            vectors = self.embed_fn([query_text])
+            if isinstance(vectors, str) or not vectors:
+                raise RuntimeError("embed_fn returned no vector")
+            vector = vectors[0]
+        return list(
+            self.index_store.hybrid_search(
+                query_text,
+                query_vector=vector,
+                retrieval_filter=retrieval_filter,
+                top_k=cfg.recall_k,
+                use_dense=cfg.use_dense,
+                use_bm25=cfg.use_bm25,
+                use_exact=cfg.use_exact,
+                rrf_k=cfg.rrf_k,
+                alias_registry=alias_registry,
+            )
+        )
+
+    def _mode_b(
+        self,
+        query_text: str,
+        *,
+        decision: RouteDecision,
+        caller_scope_filter: str,
+        config: RetrievalConfig,
+        alias_registry: Mapping[str, Any] | None,
+    ) -> QueryResponse:
+        literature = self.search_literature(
+            query_text,
+            caller_scope_filter=caller_scope_filter,
+            config=config,
+            alias_registry=alias_registry,
+        )
+        if literature.abstained:
+            return _response(
+                query=query_text,
+                route=decision,
+                config=config,
+                abstained=True,
+                reason=literature.abstention_reason,
+            )
+        return _response(
+            query=query_text,
+            route=decision,
+            config=config,
+            mechanism=literature.items,
+        )
+
+    def _run_gate(
+        self,
+        query_text: str,
+        *,
+        decision: RouteDecision,
+        structured_query: MultiPropertyFilterQuery | None,
+        caller_scope_filter: str,
+        allow_cross_doc_join: bool,
+        min_trust_level: TrustLevel | None,
+        config: RetrievalConfig,
+        alias_registry: Mapping[str, Any] | None,
+    ) -> QueryResponse:
+        try:
+            if structured_query is None:
+                parsed = parse_structured_query(
+                    query_text,
+                    caller_scope_filter=caller_scope_filter,
+                    allow_cross_doc_join=allow_cross_doc_join,
+                    min_trust_level=min_trust_level,
+                    alias_registry=alias_registry,
+                    llm_parser=self.llm_parser,
+                )
+            else:
+                parsed = structured_query.model_copy(
+                    update={
+                        "caller_scope_filter": caller_scope_filter,
+                        "allow_cross_doc_join": allow_cross_doc_join,
+                        "min_trust_level": min_trust_level,
+                    }
+                )
+        except StructuredParseError:
+            return _response(
+                query=query_text,
+                route=decision,
+                config=config,
+                abstained=True,
+                reason="structured_parse_failed",
+            )
+        gated = execute_pg_gate(parsed, conn=self.conn, database_url=self.database_url)
+        if gated.abstained:
+            return _response(
+                query=query_text,
+                route=decision,
+                config=config,
+                abstained=True,
+                reason="empty_intersection",
+                gated=gated,
+            )
+        supplementary = self._supplementary(
+            query_text,
+            gated,
+            caller_scope_filter=caller_scope_filter,
+            config=config,
+            alias_registry=alias_registry,
+        )
+        return _response(
+            query=query_text,
+            route=decision,
+            config=config,
+            gated=gated,
+            supplementary=supplementary,
+        )
+
+    def _supplementary(
+        self,
+        query_text: str,
+        gated: GatedQueryResult,
+        *,
+        caller_scope_filter: str,
+        config: RetrievalConfig,
+        alias_registry: Mapping[str, Any] | None,
+    ) -> list[EvidenceItem]:
+        if not config.fetch_mode_a_supplementary_context or not gated.allowed_block_ids:
+            return []
+        allowed = tuple(gated.allowed_block_ids)
+        allowed_set = set(allowed)
+        retrieval_filter = RetrievalFilter(
+            is_searchable=True,
+            caller_scope_filter=caller_scope_filter,
+            chunk_ids=allowed,
+        )
+        hits = [
+            hit
+            for hit in self._search(query_text, retrieval_filter, config, alias_registry)
+            if hit.chunk_id in allowed_set or hit.block_id in allowed_set
+        ]
+        if not hits:
+            return []
+        if not config.use_rerank:
+            return [_evidence(hit) for hit in hits[: config.top_k]]
+        if self.rerank_fn is None:
+            raise RuntimeError(_RERANK_REQUIRED)
+        ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=config.top_k)
+        return [_evidence(hit, rerank_score=score) for hit, score in ranked]
+
+
+def _response(
+    *,
+    query: str,
+    route: RouteDecision,
+    config: RetrievalConfig,
+    abstained: bool = False,
+    reason: str | None = None,
+    gated: GatedQueryResult | None = None,
+    supplementary: list[EvidenceItem] | None = None,
+    mechanism: list[EvidenceItem] | None = None,
+) -> QueryResponse:
+    return QueryResponse(
+        query=query,
+        route=route,
+        abstained=abstained,
+        abstention_reason=reason,
+        gated_structured_facts=gated,
+        supplementary_context=list(supplementary or []),
+        mechanism_context=list(mechanism or []),
+        experiment_id=config.experiment_id,
+    )
+
+
+__all__ = [
+    "Embedder",
+    "EvidenceItem",
+    "EvidenceRole",
+    "ExperimentId",
+    "HybridRetriever",
+    "LiteratureSearchResult",
+    "QueryResponse",
+    "RetrievalConfig",
+    "classify_evidence_role",
+]

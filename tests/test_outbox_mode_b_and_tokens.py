@@ -1441,3 +1441,78 @@ def test_cli_help_exit_codes_and_lazy_exports(capsys: pytest.CaptureFixture[str]
         ) == 1
     finally:
         monkeypatch.undo()
+
+
+def test_mode_b_raw_table_context_and_header_footnote_survive_rerank() -> None:
+    """PRD §6.1: Mode B raw_table_context and header/footnote-protected truncation."""
+
+    from polymer_kb.query import HybridRetriever, format_rerank_document
+    from polymer_kb.sync.milvus_store import SearchHit
+
+    header = "H" * 300
+    footnote = "F" * 350
+    body = "B" * 6000
+    hit = SearchHit(
+        chunk_id="s302-rerank-table",
+        score=0.4,
+        chunk_kind="parsed_chunk",
+        block_type="table",
+        doc_id="s302-doc-rerank",
+        block_id="s302-rerank-table",
+        doc_type="PAPER",
+        polymer_family="PA66",
+        canonical_grade="",
+        page_no=1,
+        bbox_json="[]",
+        trust_level="raw_fact",
+        is_searchable=True,
+        scope_tag="public",
+        header_context=header,
+        body_text=body,
+        footnote_text=footnote,
+        searchable_text=header + body + footnote,
+        exact_tokens="",
+        channels=("dense",),
+    )
+    rendered = format_rerank_document(hit)
+    assert f"[Header]\n{header}" in rendered
+    assert f"[Footnote]\n{footnote}" in rendered
+    assert "B" * 2300 in rendered
+    assert "B" * 2301 not in rendered
+    assert rendered.index("[Header]") < rendered.index("[Body]") < rendered.index("[Footnote]")
+
+    seen: list[str] = []
+
+    def rerank(
+        _query: str,
+        documents: Sequence[str],
+        _top_n: int | None,
+    ) -> list[tuple[int, float]]:
+        seen.extend(documents)
+        return [(0, 0.91)]
+
+    class _Store:
+        def hybrid_search(self, query_text: str, **kwargs: Any) -> list[SearchHit]:
+            return [hit]
+
+    def embed(texts: Sequence[str]) -> list[list[float]]:
+        return [[0.0] * 1023 + [1.0] for _ in texts]
+
+    response = HybridRetriever(
+        _Store(),
+        embed,
+        rerank_fn=rerank,
+        database_url=None,
+        conn=None,
+    ).query("为什么玻纤会提高拉伸模量、降低冲击强度？", alias_registry={})
+    assert response.route.mode == "B"
+    assert response.route.triggered_mode_a is False
+    assert len(response.mechanism_context) == 1
+    item = response.mechanism_context[0]
+    assert item.evidence_role == "raw_table_context"
+    assert item.can_promote_numbers_as_verified_fact is False
+    assert item.chunk_id == "s302-rerank-table"
+    assert f"[Header]\n{header}" in seen[0]
+    assert f"[Footnote]\n{footnote}" in seen[0]
+    assert "B" * 2300 in seen[0]
+    assert "B" * 2301 not in seen[0]

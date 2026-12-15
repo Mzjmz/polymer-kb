@@ -1,0 +1,1191 @@
+"""Precise 3-mode query router and deterministic structured parser (PRD §4.4).
+
+Mode A fires only for a comparator/range, a number with a unit or a UL94
+rating, or an explicit grade screen / concrete grade lookup. A property name
+by itself stays on Mode B. ``E0``–``E4a`` pass ``enable_mode_a_routing=False``
+and return Mode B before any trigger is recorded, so an unparseable numeric
+question is not refused as ``structured_parse_failed``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import ValidationError
+
+from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.properties import (
+    UnsupportedUnitError,
+    canonicalize_ul94_rating,
+    normalize_property_value,
+)
+from polymer_kb.domain.standards import normalize_test_standard
+from polymer_kb.query.models import MultiPropertyFilterQuery, PropertyPredicate
+
+RouteMode = Literal["A", "B", "C"]
+TrustLevel = Literal["model_extracted", "expert_verified"]
+LLMParser = Callable[[str], MultiPropertyFilterQuery | None]
+
+_PARSE_FAILED = "structured_parse_failed"
+
+_TRIGGER_COMPARATOR = re.compile(
+    r">=|<=|≥|≤|>|<|"
+    r"不低于|不少于|不超过|高于|大于|低于|小于|至少|至多|范围|区间|"
+    r"\bbetween\b|\bat\s+least\b|\bat\s+most\b|\bgreater\s+than\b|\bless\s+than\b|"
+    r"\babove\b|\bbelow\b|\bexceed\w*\b|\bwithin\b",
+    re.IGNORECASE,
+)
+_UNIT_SRC = (
+    r"GPa|MPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|J/m|ppm/K|"
+    r"g/cm³|g/cm3|Ω·cm|Ohm\*cm|°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
+)
+_QTY_RE = re.compile(
+    rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*({_UNIT_SRC})(?![A-Za-z0-9%²^])",
+    re.IGNORECASE,
+)
+_KELVIN_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*K(?![A-Za-z])")
+_BETWEEN_RE = re.compile(
+    rf"\bbetween\s+(\d+(?:\.\d+)?)\s+and\s+(\d+(?:\.\d+)?)\s*({_UNIT_SRC})",
+    re.IGNORECASE,
+)
+_RANGE_RE = re.compile(
+    rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:~|～|至|到)\s*(\d+(?:\.\d+)?)\s*({_UNIT_SRC})",
+    re.IGNORECASE,
+)
+_UL_RE = re.compile(r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", re.IGNORECASE)
+_FLAME_RE = re.compile(
+    r"(?<![A-Za-z0-9])(V-[012]|5V[AB]|HB)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_MECH_CN = (
+    "为什么",
+    "为何",
+    "如何影响",
+    "影响规律",
+    "作用机理",
+    "增韧机理",
+    "阻燃机理",
+    "变化规律",
+    "机理",
+    "机制",
+    "原因",
+    "原理",
+    "趋势",
+)
+_MECH_EN = re.compile(
+    r"\bwhy\b|\bmechanism\b|\bexplain\w*\b|\bhow\s+does\b|"
+    r"\breason\b|\bcause\b|\beffect\s+of\b|\brole\s+of\b",
+    re.IGNORECASE,
+)
+_SCREEN_CN = re.compile(r"(?:筛选|推荐|找出|列出)[\s\S]{0,80}?(?:牌号|材料)")
+_SCREEN_EN = re.compile(
+    r"\b(?:filter|recommend|find|screen)\b[\s\S]{0,80}?\bgrades?\b",
+    re.IGNORECASE,
+)
+_LOOKUP_RE = re.compile(r"是多少|多少|数值|物性|参数|\bwhat\s+is\b|\bvalue\s+of\b", re.IGNORECASE)
+_CLAUSE_SPLIT = re.compile(
+    r"，并解释|,并解释|并解释|，并|,并|并且|且|；|;|\band\b",
+    re.IGNORECASE,
+)
+_BRAND_RE = re.compile(
+    r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,30})[ \t]+"
+    r"((?=[A-Za-z0-9./+\-]{4,})[A-Za-z0-9./+\-]*\d[A-Za-z0-9./+\-]*)(?![A-Za-z0-9])"
+)
+_BRAND_DENY = frozenset(
+    {
+        "iso",
+        "astm",
+        "iec",
+        "ul",
+        "din",
+        "en",
+        "jis",
+        "gb",
+        "type",
+        "the",
+        "of",
+        "and",
+        "tensile",
+        "strength",
+        "modulus",
+        "hdt",
+        "between",
+        "flexural",
+        "bending",
+        "notched",
+        "impact",
+        "heat",
+        "glass",
+        "melting",
+        "density",
+        "water",
+        "volume",
+        "dielectric",
+        "flame",
+        "what",
+        "value",
+        "with",
+        "from",
+        "for",
+        "than",
+        "less",
+        "greater",
+        "above",
+        "below",
+        "least",
+        "most",
+        "within",
+        "about",
+        "grade",
+        "grades",
+        "material",
+        "materials",
+        "filter",
+        "recommend",
+        "find",
+        "screen",
+        "dry",
+        "dam",
+        "cond",
+        "conditioned",
+        "iso527",
+    }
+)
+_NOT_GRADE_TOKENS = frozenset(
+    {
+        "PA66",
+        "PA6",
+        "PA46",
+        "PA12",
+        "PA11",
+        "PA610",
+        "PBT",
+        "PET",
+        "PC",
+        "ABS",
+        "POM",
+        "PP",
+        "PE",
+        "HDPE",
+        "LDPE",
+        "PPO",
+        "PPS",
+        "LCP",
+        "TPU",
+        "PVC",
+        "PMMA",
+        "EPOXY",
+        "GF15",
+        "GF25",
+        "GF30",
+        "GF33",
+        "GF35",
+        "GF50",
+        "V-0",
+        "V-1",
+        "V-2",
+        "V0",
+        "V1",
+        "V2",
+        "HB",
+        "5VA",
+        "5VB",
+        "ISO",
+        "ASTM",
+        "IEC",
+        "UL",
+        "DIN",
+        "JIS",
+        "GB",
+        "UL94",
+    }
+)
+_DRY_RE = re.compile(
+    r"干态|干性|dry\s+as\s+molded|(?<![A-Za-z0-9])DAM(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])dry(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_WET_RE = re.compile(
+    r"湿态|(?<![A-Za-z0-9])conditioned(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])cond\.?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"环氧树脂|环氧|(?<![A-Za-z0-9])EPOXY(?![A-Za-z0-9])", re.IGNORECASE), "EPOXY"),
+    (re.compile(r"尼龙\s*66|聚酰胺\s*66|(?<![A-Za-z0-9])PA\s*66(?![A-Za-z0-9])", re.IGNORECASE), "PA66"),
+    (re.compile(r"聚碳酸酯|(?<![A-Za-z0-9])PC(?![A-Za-z0-9])", re.IGNORECASE), "PC"),
+)
+_STANDARD_RES = (
+    re.compile(
+        r"ISO[\s-]*\d+(?:-\d+)*(?:/(?=\d+(?![A-Za-z]))\d+)*"
+        r"(?:/[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)?"
+        r"(?:\s*\(\s*[A-Za-z0-9]+\s*\))?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"ASTM\s*D\s*\d+(?:\s+Type\s+[A-Za-z0-9]+)?", re.IGNORECASE),
+    re.compile(r"UL\s*-?\s*94", re.IGNORECASE),
+    re.compile(r"IEC\s*\d+(?:-\d+)*", re.IGNORECASE),
+)
+_FREQ_SCALE = {"hz": 1.0, "khz": 1e3, "mhz": 1e6, "ghz": 1e9}
+
+
+def _boundary(inner: str) -> str:
+    return rf"(?<![A-Za-z0-9])(?:{inner})(?![A-Za-z0-9])"
+
+
+_PROPERTY_SPECS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), name, kind)
+    for pattern, name, kind in (
+        (r"悬臂梁缺口冲击强度", "impact", "impact"),
+        (r"简支梁缺口冲击强度", "impact", "impact"),
+        (r"缺口冲击强度", "impact", "impact"),
+        (r"冲击强度", "impact", "impact"),
+        (_boundary(r"notched\s+izod\s+impact(?:\s+strength)?"), "impact", "impact"),
+        (_boundary(r"notched\s+charpy\s+impact(?:\s+strength)?"), "impact", "impact"),
+        (_boundary(r"notched\s+impact(?:\s+strength)?"), "impact", "impact"),
+        (_boundary(r"izod\s+impact(?:\s+strength)?"), "impact", "impact"),
+        (_boundary(r"charpy\s+impact(?:\s+strength)?"), "impact", "impact"),
+        (_boundary(r"impact\s+strength"), "impact", "impact"),
+        (r"拉伸弹性模量", "tensile_modulus", "stress"),
+        (r"拉伸模量", "tensile_modulus", "stress"),
+        (_boundary(r"tensile\s+elastic\s+modulus"), "tensile_modulus", "stress"),
+        (_boundary(r"tensile\s+modulus"), "tensile_modulus", "stress"),
+        (_boundary(r"young'?s\s+modulus"), "tensile_modulus", "stress"),
+        (r"弯曲弹性模量", "flexural_modulus", "stress"),
+        (r"弯曲模量", "flexural_modulus", "stress"),
+        (_boundary(r"flexural\s+modulus"), "flexural_modulus", "stress"),
+        (_boundary(r"bending\s+modulus"), "flexural_modulus", "stress"),
+        (r"拉伸强度", "tensile_strength", "stress"),
+        (r"拉伸应力", "tensile_strength", "stress"),
+        (_boundary(r"tensile\s+strength"), "tensile_strength", "stress"),
+        (r"弯曲强度", "flexural_strength", "stress"),
+        (_boundary(r"flexural\s+strength"), "flexural_strength", "stress"),
+        (_boundary(r"bending\s+strength"), "flexural_strength", "stress"),
+        (r"断裂伸长率", "elongation_at_break", "percent"),
+        (r"伸长率", "elongation_at_break", "percent"),
+        (_boundary(r"elongation\s+at\s+break"), "elongation_at_break", "percent"),
+        (_boundary(r"elongation"), "elongation_at_break", "percent"),
+        (r"热变形温度", "hdt", "temp"),
+        (_boundary(r"heat\s+deflection\s+temperature"), "hdt", "temp"),
+        (_boundary(r"heat\s+distortion\s+temperature"), "hdt", "temp"),
+        (_boundary(r"hdt"), "hdt", "temp"),
+        (r"玻璃化转变温度", "glass_transition_temp", "temp"),
+        (r"玻璃化温度", "glass_transition_temp", "temp"),
+        (_boundary(r"glass\s+transition(?:\s+temperature)?"), "glass_transition_temp", "temp"),
+        (_boundary(r"tg"), "glass_transition_temp", "temp"),
+        (r"熔融温度", "melting_temp", "temp"),
+        (r"熔点", "melting_temp", "temp"),
+        (_boundary(r"melting\s+(?:temperature|point)"), "melting_temp", "temp"),
+        (_boundary(r"tm"), "melting_temp", "temp"),
+        (r"密度", "density", "density"),
+        (r"比重", "density", "density"),
+        (_boundary(r"specific\s+gravity"), "density", "density"),
+        (_boundary(r"density"), "density", "density"),
+        (r"吸水率", "water_absorption_24h", "percent"),
+        (_boundary(r"water\s+absorption"), "water_absorption_24h", "percent"),
+        (r"成型收缩率", "mold_shrinkage", "percent"),
+        (r"模具收缩率", "mold_shrinkage", "percent"),
+        (r"收缩率", "mold_shrinkage", "percent"),
+        (_boundary(r"mold\s+shrinkage"), "mold_shrinkage", "percent"),
+        (_boundary(r"mould\s+shrinkage"), "mold_shrinkage", "percent"),
+        (r"体积电阻率", "volume_resistivity", "resistivity"),
+        (_boundary(r"volume\s+resistivity"), "volume_resistivity", "resistivity"),
+        (r"介电常数", "dielectric_constant", "dielectric"),
+        (_boundary(r"dielectric\s+constant"), "dielectric_constant", "dielectric"),
+        (r"线膨胀系数", "cte", "cte"),
+        (r"热膨胀系数", "cte", "cte"),
+        (
+            _boundary(r"coefficient\s+of\s+(?:linear\s+)?thermal\s+expansion"),
+            "cte",
+            "cte",
+        ),
+        (_boundary(r"clte"), "cte", "cte"),
+        (_boundary(r"cte"), "cte", "cte"),
+        (r"阻燃等级", "ul94_rating", "enum"),
+        (r"阻燃要求", "ul94_rating", "enum"),
+        (_boundary(r"flame\s+rating"), "ul94_rating", "enum"),
+        (r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", "ul94_rating", "enum"),
+    )
+)
+_COMP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r">="), "gte"),
+    (re.compile(r"<="), "lte"),
+    (re.compile(r"≥"), "gte"),
+    (re.compile(r"≤"), "lte"),
+    (re.compile(r"(?<![<>=])>(?!=)"), "gt"),
+    (re.compile(r"(?<![<>=])<(?!=)"), "lt"),
+    (re.compile(r"大于等于"), "gte"),
+    (re.compile(r"小于等于"), "lte"),
+    (re.compile(r"不低于"), "gte"),
+    (re.compile(r"不少于"), "gte"),
+    (re.compile(r"不超过"), "lte"),
+    (re.compile(r"高于"), "gt"),
+    (re.compile(r"大于"), "gt"),
+    (re.compile(r"低于"), "lt"),
+    (re.compile(r"小于"), "lt"),
+    (re.compile(r"至少"), "gte"),
+    (re.compile(r"至多"), "lte"),
+    (re.compile(r"\bgreater\s+than\s+or\s+equal\s+to\b", re.IGNORECASE), "gte"),
+    (re.compile(r"\bless\s+than\s+or\s+equal\s+to\b", re.IGNORECASE), "lte"),
+    (re.compile(r"\bgreater\s+than\b", re.IGNORECASE), "gt"),
+    (re.compile(r"\bless\s+than\b", re.IGNORECASE), "lt"),
+    (re.compile(r"\bat\s+least\b", re.IGNORECASE), "gte"),
+    (re.compile(r"\bat\s+most\b", re.IGNORECASE), "lte"),
+    (re.compile(r"\babove\b", re.IGNORECASE), "gt"),
+    (re.compile(r"\bbelow\b", re.IGNORECASE), "lt"),
+    (re.compile(r"\bexceed(?:s|ed|ing)?\b", re.IGNORECASE), "gt"),
+)
+_KIND_QTYS = {
+    "stress": frozenset({"stress"}),
+    "temp": frozenset({"temp"}),
+    "percent": frozenset({"percent"}),
+    "impact": frozenset({"impact_kj", "impact_j"}),
+    "density": frozenset({"density"}),
+    "resistivity": frozenset({"resistivity"}),
+    "cte": frozenset({"cte"}),
+    "enum": frozenset(),
+    "dielectric": frozenset(),
+}
+
+
+class StructuredParseError(ValueError):
+    """A Mode A/C question did not become a legal structured query."""
+
+    def __init__(self, message: str = _PARSE_FAILED) -> None:
+        super().__init__(message)
+
+
+class _Incomplete(Exception):
+    """Deterministic parse hit an ambiguous or dangling constraint."""
+
+
+@dataclass(frozen=True, slots=True)
+class RouteDecision:
+    """One 3-mode routing decision.
+
+    ``trigger_reasons`` stays empty when routing is disabled, including for
+    questions that would have been Mode A. ``has_mechanism_intent`` is still
+    filled so ablation logs can see the wording.
+    """
+
+    mode: RouteMode
+    triggered_mode_a: bool
+    trigger_reasons: tuple[str, ...]
+    has_mechanism_intent: bool
+    routing_enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Span:
+    start: int
+    end: int
+
+
+@dataclass
+class _Prop:
+    start: int
+    end: int
+    name: str
+    kind: str
+    comparator: str | None = None
+    value_si: float | None = None
+    value_si_min: float | None = None
+    value_si_max: float | None = None
+    enum_value: str | None = None
+    valued: bool = False
+    load_mpa: float | None = None
+    temp_c: float | None = None
+    thickness_mm: float | None = None
+    frequency_hz: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Qty:
+    start: int
+    end: int
+    number_start: int
+    number_text: str
+    unit: str
+    kind: str
+    op: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Between:
+    start: int
+    end: int
+    left_text: str
+    right_text: str
+    unit: str
+    kind: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Standard:
+    start: int
+    end: int
+    raw: str
+    family: str | None
+    specimen_code: str | None
+
+
+def route_query(
+    query_text: str,
+    *,
+    enable_mode_a_routing: bool = True,
+    alias_registry: Mapping[str, Any] | None = None,
+) -> RouteDecision:
+    """Choose Mode A, B, or C. Bare property names never open Mode A.
+
+    ``enable_mode_a_routing=False`` is the ``E0``–``E4a`` switch: the result
+    is Mode B with ``triggered_mode_a`` false and no trigger reasons.
+    """
+
+    if not isinstance(query_text, str):
+        raise TypeError("query_text must be a string")
+    mechanism = _has_mechanism(query_text)
+    if not enable_mode_a_routing:
+        return RouteDecision(
+            mode="B",
+            triggered_mode_a=False,
+            trigger_reasons=(),
+            has_mechanism_intent=mechanism,
+            routing_enabled=False,
+        )
+    reasons: list[str] = []
+    if _TRIGGER_COMPARATOR.search(query_text):
+        reasons.append("comparator_or_range")
+    if _has_value_or_enum(query_text):
+        reasons.append("value_with_unit_or_enum")
+    if _has_grade_filter(query_text, alias_registry):
+        reasons.append("grade_filter_or_lookup")
+    triggered = bool(reasons)
+    if not triggered:
+        mode: RouteMode = "B"
+    elif mechanism:
+        mode = "C"
+    else:
+        mode = "A"
+    return RouteDecision(
+        mode=mode,
+        triggered_mode_a=triggered,
+        trigger_reasons=tuple(reasons),
+        has_mechanism_intent=mechanism,
+        routing_enabled=True,
+    )
+
+
+def parse_structured_query(
+    query_text: str,
+    *,
+    caller_scope_filter: str = "public",
+    allow_cross_doc_join: bool = False,
+    min_trust_level: TrustLevel | None = None,
+    alias_registry: Mapping[str, Any] | None = None,
+    llm_parser: LLMParser | None = None,
+) -> MultiPropertyFilterQuery:
+    """Parse a Chinese or English polymer constraint into a gate query.
+
+    A deterministic miss, or an ambiguous constraint, calls ``llm_parser``
+    when one was supplied. ``None`` or an invalid object raises
+    ``StructuredParseError('structured_parse_failed')``.
+    """
+
+    if not isinstance(query_text, str):
+        raise TypeError("query_text must be a string")
+    try:
+        parsed = _parse_deterministic(
+            query_text,
+            caller_scope_filter=caller_scope_filter,
+            allow_cross_doc_join=allow_cross_doc_join,
+            min_trust_level=min_trust_level,
+            alias_registry=alias_registry,
+        )
+    except (_Incomplete, ValidationError, UnsupportedUnitError):
+        parsed = None
+    if parsed is not None:
+        return _overlay(
+            parsed,
+            caller_scope_filter=caller_scope_filter,
+            allow_cross_doc_join=allow_cross_doc_join,
+            min_trust_level=min_trust_level,
+        )
+    if llm_parser is not None:
+        try:
+            alternative = llm_parser(query_text)
+        except StructuredParseError:
+            raise
+        except Exception as exc:
+            raise StructuredParseError(_PARSE_FAILED) from exc
+        if isinstance(alternative, MultiPropertyFilterQuery) and alternative.predicates:
+            return _overlay(
+                alternative,
+                caller_scope_filter=caller_scope_filter,
+                allow_cross_doc_join=allow_cross_doc_join,
+                min_trust_level=min_trust_level,
+            )
+    raise StructuredParseError(_PARSE_FAILED)
+
+
+def _overlay(
+    query: MultiPropertyFilterQuery,
+    *,
+    caller_scope_filter: str,
+    allow_cross_doc_join: bool,
+    min_trust_level: TrustLevel | None,
+) -> MultiPropertyFilterQuery:
+    try:
+        return query.model_copy(
+            update={
+                "caller_scope_filter": caller_scope_filter,
+                "allow_cross_doc_join": allow_cross_doc_join,
+                "min_trust_level": min_trust_level,
+            }
+        )
+    except ValidationError as exc:
+        raise StructuredParseError(_PARSE_FAILED) from exc
+
+
+def _prepare(text: str) -> str:
+    return text.replace("®", " ").replace("™", " ").replace("©", " ")
+
+
+def _has_mechanism(text: str) -> bool:
+    if any(term in text for term in _MECH_CN):
+        return True
+    return _MECH_EN.search(text) is not None
+
+
+def _has_value_or_enum(text: str) -> bool:
+    if _UL_RE.search(text) or _FLAME_RE.search(text):
+        return True
+    if _QTY_RE.search(text):
+        return True
+    return _KELVIN_RE.search(text) is not None
+
+
+def _has_grade_filter(text: str, alias_registry: Mapping[str, Any] | None) -> bool:
+    prepared = _prepare(text)
+    screening = _SCREEN_CN.search(prepared) is not None or _SCREEN_EN.search(prepared) is not None
+    if screening:
+        return True
+    if _find_grade(prepared, alias_registry) is None:
+        return False
+    if _LOOKUP_RE.search(prepared):
+        return True
+    return bool(_find_properties(prepared))
+
+
+def _covered(start: int, end: int, spans: list[_Span]) -> bool:
+    return any(not (end <= span.start or start >= span.end) for span in spans)
+
+
+def _greedy_spans(matches: list[tuple[int, int, Any]]) -> list[tuple[int, int, Any]]:
+    ordered = sorted(matches, key=lambda item: (-(item[1] - item[0]), item[0]))
+    taken: list[_Span] = []
+    chosen: list[tuple[int, int, Any]] = []
+    for start, end, payload in ordered:
+        if _covered(start, end, taken):
+            continue
+        taken.append(_Span(start, end))
+        chosen.append((start, end, payload))
+    chosen.sort(key=lambda item: item[0])
+    return chosen
+
+
+def _find_properties(text: str) -> list[_Prop]:
+    matches: list[tuple[int, int, Any]] = []
+    for pattern, name, kind in _PROPERTY_SPECS:
+        for found in pattern.finditer(text):
+            matches.append((found.start(), found.end(), (name, kind)))
+    return [
+        _Prop(start=start, end=end, name=name, kind=kind)
+        for start, end, (name, kind) in _greedy_spans(matches)
+    ]
+
+
+def _unit_key(unit: str) -> str:
+    text = (
+        unit.strip()
+        .replace("℃", "degc")
+        .replace("°C", "degc")
+        .replace("°c", "degc")
+        .replace("°F", "degf")
+        .replace("°f", "degf")
+        .replace("℉", "degf")
+        .replace("Ω", "ohm")
+        .replace("ω", "ohm")
+        .replace("·", "*")
+        .replace("²", "^2")
+        .replace("³", "^3")
+    )
+    return text.lower()
+
+
+def _kind_of_unit(unit: str) -> str:
+    key = _unit_key(unit)
+    if key in {"gpa", "mpa", "psi"}:
+        return "stress"
+    if key in {"degc", "degf", "k"}:
+        return "temp"
+    if key == "%":
+        return "percent"
+    if key in {"kj/m^2", "kj/m2", "j/m^2", "j/m2"}:
+        return "impact_kj"
+    if key == "j/m":
+        return "impact_j"
+    if key == "ppm/k":
+        return "cte"
+    if key in {"g/cm^3", "g/cm3"}:
+        return "density"
+    if key in {"ohm*cm", "ohmcm"}:
+        return "resistivity"
+    if key in _FREQ_SCALE:
+        return "freq"
+    if key == "mm":
+        return "length"
+    return "other"
+
+
+def _comparator_before(text: str, number_start: int) -> str | None:
+    best: tuple[tuple[int, int], str] | None = None
+    for pattern, op in _COMP_PATTERNS:
+        for found in pattern.finditer(text):
+            if found.end() > number_start:
+                continue
+            if number_start - found.end() > 4:
+                continue
+            if number_start - found.start() > 40:
+                continue
+            key = (found.end() - found.start(), found.end())
+            if best is None or key > best[0]:
+                best = (key, op)
+    if best is None:
+        return None
+    return best[1]
+
+
+def _find_betweens(text: str) -> list[_Between]:
+    matches: list[tuple[int, int, Any]] = []
+    for pattern in (_BETWEEN_RE, _RANGE_RE):
+        for found in pattern.finditer(text):
+            unit = found.group(3)
+            matches.append(
+                (
+                    found.start(),
+                    found.end(),
+                    _Between(
+                        start=found.start(),
+                        end=found.end(),
+                        left_text=found.group(1),
+                        right_text=found.group(2),
+                        unit=unit,
+                        kind=_kind_of_unit(unit),
+                    ),
+                )
+            )
+    return [payload for _start, _end, payload in _greedy_spans(matches)]
+
+
+def _find_quantities(text: str, blocked: list[_Span]) -> list[_Qty]:
+    found_qty: list[_Qty] = []
+    occupied = list(blocked)
+    for found in _QTY_RE.finditer(text):
+        if _covered(found.start(), found.end(), occupied):
+            continue
+        unit = found.group(2)
+        found_qty.append(
+            _Qty(
+                start=found.start(),
+                end=found.end(),
+                number_start=found.start(1),
+                number_text=found.group(1),
+                unit=unit,
+                kind=_kind_of_unit(unit),
+                op=_comparator_before(text, found.start(1)),
+            )
+        )
+        occupied.append(_Span(found.start(), found.end()))
+    for found in _KELVIN_RE.finditer(text):
+        if _covered(found.start(), found.end(), occupied):
+            continue
+        found_qty.append(
+            _Qty(
+                start=found.start(),
+                end=found.end(),
+                number_start=found.start(1),
+                number_text=found.group(1),
+                unit="K",
+                kind="temp",
+                op=_comparator_before(text, found.start(1)),
+            )
+        )
+        occupied.append(_Span(found.start(), found.end()))
+    found_qty.sort(key=lambda item: item.start)
+    return found_qty
+
+
+def _find_standards(text: str) -> list[_Standard]:
+    matches: list[tuple[int, int, Any]] = []
+    for pattern in _STANDARD_RES:
+        for found in pattern.finditer(text):
+            raw = " ".join(found.group(0).split())
+            normalized = normalize_test_standard(raw)
+            matches.append(
+                (
+                    found.start(),
+                    found.end(),
+                    _Standard(
+                        start=found.start(),
+                        end=found.end(),
+                        raw=normalized.raw or raw,
+                        family=normalized.family,
+                        specimen_code=normalized.specimen_code,
+                    ),
+                )
+            )
+    return [payload for _start, _end, payload in _greedy_spans(matches)]
+
+
+def _find_families(text: str) -> list[str]:
+    matches: list[tuple[int, int, Any]] = []
+    for pattern, family in _FAMILY_SPECS:
+        for found in pattern.finditer(text):
+            matches.append((found.start(), found.end(), family))
+    return [family for _start, _end, family in _greedy_spans(matches)]
+
+
+def _find_ratings(text: str) -> list[str]:
+    ratings: list[str] = []
+    for found in _FLAME_RE.finditer(text):
+        canonical = canonicalize_ul94_rating(found.group(1))
+        if canonical is not None and canonical not in ratings:
+            ratings.append(canonical)
+    return ratings
+
+
+def _safe_tokens(text: str, alias_registry: Mapping[str, Any] | None) -> list[str]:
+    try:
+        return extract_exact_tokens(text, alias_registry)
+    except (TypeError, ValueError):
+        try:
+            return extract_exact_tokens(text, None)
+        except (TypeError, ValueError):
+            return []
+
+
+def _bounded_phrase(text: str, alias: str) -> bool:
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9]){re.escape(alias.strip())}(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+    return pattern.search(text) is not None
+
+
+def _alias_grade(text: str, alias_registry: Mapping[str, Any] | None) -> str | None:
+    if not alias_registry:
+        return None
+    haystack = re.sub(r"\s+", " ", text).strip()
+    found: list[str] = []
+    try:
+        items = list(alias_registry.items())
+    except (TypeError, ValueError):
+        return None
+    for alias, canonicals in items:
+        if not isinstance(alias, str) or not alias.strip():
+            continue
+        if not _bounded_phrase(haystack, alias):
+            continue
+        values = [canonicals] if isinstance(canonicals, str) else canonicals
+        try:
+            for canonical in values:
+                if isinstance(canonical, str) and canonical.strip():
+                    surface = " ".join(canonical.replace("®", " ").replace("™", " ").split())
+                    if surface not in found:
+                        found.append(surface)
+        except TypeError:
+            return None
+    if not found:
+        return None
+    return found[0]
+
+
+def _grade_token(text: str, alias_registry: Mapping[str, Any] | None) -> str | None:
+    standards = [_Span(item.start, item.end) for item in _find_standards(text)]
+    for token in _safe_tokens(text, alias_registry):
+        if len(token) < 4:
+            continue
+        if not any(char.isalpha() for char in token) or not any(char.isdigit() for char in token):
+            continue
+        if token.upper() in _NOT_GRADE_TOKENS:
+            continue
+        occurrences = list(re.finditer(re.escape(token), text, re.IGNORECASE))
+        if occurrences and all(
+            _covered(found.start(), found.end(), standards) for found in occurrences
+        ):
+            continue
+        return token
+    return None
+
+
+def _find_grade(text: str, alias_registry: Mapping[str, Any] | None) -> str | None:
+    for found in _BRAND_RE.finditer(text):
+        brand, code = found.group(1), found.group(2)
+        if brand.casefold() in _BRAND_DENY:
+            continue
+        if len(code) < 4 or not any(char.isdigit() for char in code):
+            continue
+        return " ".join(f"{brand} {code}".split())
+    alias = _alias_grade(text, alias_registry)
+    if alias is not None:
+        return alias
+    return _grade_token(text, alias_registry)
+
+
+def _condition_state(text: str) -> str | None:
+    dry = _DRY_RE.search(text) is not None
+    wet = _WET_RE.search(text) is not None
+    if dry and wet:
+        raise _Incomplete
+    if dry:
+        return "dry"
+    if wet:
+        return "conditioned"
+    return None
+
+
+def _split_clauses(text: str, protected: list[_Span]) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
+    separators = [
+        found
+        for found in _CLAUSE_SPLIT.finditer(text)
+        if not _covered(found.start(), found.end(), protected)
+    ]
+    cursor = 0
+    for found in separators:
+        ranges.append((cursor, found.start()))
+        cursor = found.end()
+    ranges.append((cursor, len(text)))
+    return [(start, end) for start, end in ranges if text[start:end].strip()]
+
+
+def _si_value(property_name: str, number_text: str, unit: str, *, allow_bounds: bool) -> float:
+    try:
+        result = normalize_property_value(property_name, number_text, unit)
+    except UnsupportedUnitError as exc:
+        raise _Incomplete from exc
+    if result.si_lower is None:
+        raise _Incomplete
+    if result.ok:
+        return float(result.si_lower)
+    if allow_bounds and result.failure_code == "out_of_physical_bounds":
+        return float(result.si_lower)
+    raise _Incomplete
+
+
+def _compatible(prop: _Prop, kind: str) -> bool:
+    return kind in _KIND_QTYS.get(prop.kind, frozenset())
+
+
+def _nearest(prop: _Prop, quantities: list[_Qty]) -> _Qty:
+    return min(quantities, key=lambda item: abs(item.start - prop.end))
+
+
+def _assign_between(props: list[_Prop], span: _Between) -> _Prop:
+    candidates: list[tuple[int, _Prop]] = []
+    for prop in props:
+        if not _compatible(prop, span.kind):
+            continue
+        if prop.end <= span.start:
+            distance = span.start - prop.end
+        elif prop.start >= span.end:
+            distance = prop.start - span.end
+        else:
+            distance = 0
+        if distance <= 60:
+            candidates.append((distance, prop))
+    if not candidates:
+        raise _Incomplete
+    best = min(distance for distance, _prop in candidates)
+    nearest = [prop for distance, prop in candidates if distance == best]
+    if len({prop.name for prop in nearest}) > 1:
+        raise _Incomplete
+    return nearest[0]
+
+
+def _resolve_name(prop: _Prop, kind: str | None) -> str:
+    if prop.name != "impact":
+        return prop.name
+    if kind == "impact_j":
+        return "notched_impact_j_m"
+    return "notched_impact_kj_m2"
+
+
+def _assign_numeric(props: list[_Prop], quantities: list[_Qty]) -> list[_Qty]:
+    leftovers: list[_Qty] = []
+    used: set[int] = set()
+    by_kind: dict[str, list[_Prop]] = {}
+    for prop in props:
+        by_kind.setdefault(prop.kind, []).append(prop)
+    seen_kinds = set(by_kind)
+    for qty in quantities:
+        if qty.kind in {"length", "freq"}:
+            continue
+        owner = next((kind for kind, names in _KIND_QTYS.items() if qty.kind in names), None)
+        if owner is not None:
+            seen_kinds.add(owner)
+    for kind in seen_kinds:
+        kind_props = [prop for prop in props if prop.kind == kind]
+        kind_qtys = [qty for qty in quantities if qty.kind in _KIND_QTYS.get(kind, frozenset())]
+        ops = [qty for qty in kind_qtys if qty.op is not None]
+        if not kind_props:
+            if ops:
+                raise _Incomplete
+            leftovers.extend(kind_qtys)
+            continue
+        if len(ops) > len(kind_props):
+            raise _Incomplete
+        if len(kind_props) > 1 and len(kind_qtys) == 1:
+            raise _Incomplete
+        if len(kind_props) > 1 and len(kind_qtys) not in {0, len(kind_props)}:
+            raise _Incomplete
+        if len(kind_qtys) == 0:
+            continue
+        pairs: list[tuple[_Prop, _Qty]] = []
+        if len(kind_props) == 1:
+            prop = kind_props[0]
+            if len(ops) == 1:
+                chosen = ops[0]
+            elif len(ops) == 0:
+                chosen = _nearest(prop, kind_qtys)
+            else:
+                raise _Incomplete
+            pairs.append((prop, chosen))
+        else:
+            pool = list(kind_qtys)
+            for prop in kind_props:
+                chosen = _nearest(prop, pool)
+                pool.remove(chosen)
+                pairs.append((prop, chosen))
+        for prop, qty in pairs:
+            used.add(id(qty))
+            prop.comparator = qty.op or "eq"
+            prop.value_si = _si_value(
+                _resolve_name(prop, qty.kind),
+                qty.number_text,
+                qty.unit,
+                allow_bounds=False,
+            )
+            prop.valued = True
+            prop.name = _resolve_name(prop, qty.kind)
+        for qty in kind_qtys:
+            if id(qty) in used:
+                continue
+            if qty.op is not None:
+                raise _Incomplete
+            leftovers.append(qty)
+    for qty in quantities:
+        if qty.kind in {"length", "freq"}:
+            leftovers.append(qty)
+    return leftovers
+
+
+def _one_number(values: list[float]) -> float | None:
+    if not values:
+        return None
+    first = values[0]
+    if any(abs(value - first) > 1e-6 for value in values[1:]):
+        raise _Incomplete
+    return first
+
+
+def _apply_leftovers(props: list[_Prop], leftovers: list[_Qty]) -> None:
+    loads: list[float] = []
+    temps: list[float] = []
+    thick: list[float] = []
+    freqs: list[float] = []
+    for qty in leftovers:
+        if qty.kind == "stress":
+            loads.append(
+                _si_value("tensile_strength", qty.number_text, qty.unit, allow_bounds=True)
+            )
+        elif qty.kind == "temp":
+            temps.append(
+                _si_value(
+                    "glass_transition_temp",
+                    qty.number_text,
+                    qty.unit,
+                    allow_bounds=True,
+                )
+            )
+        elif qty.kind == "length":
+            thick.append(float(qty.number_text))
+        elif qty.kind == "freq":
+            scale = _FREQ_SCALE[_unit_key(qty.unit)]
+            freqs.append(float(qty.number_text) * scale)
+        elif qty.op is not None:
+            raise _Incomplete
+        else:
+            raise _Incomplete
+    load = _one_number(loads)
+    temp = _one_number(temps)
+    thickness = _one_number(thick)
+    frequency = _one_number(freqs)
+    for prop in props:
+        prop.load_mpa = load
+        prop.temp_c = temp
+        prop.thickness_mm = thickness
+        prop.frequency_hz = frequency
+
+
+def _bare_number(text: str, consumed: list[_Span]) -> bool:
+    for pattern, _op in _COMP_PATTERNS:
+        for found in pattern.finditer(text):
+            tail = text[found.end() : found.end() + 8]
+            number = re.match(r"\s*(\d+(?:\.\d+)?)", tail)
+            if number is None:
+                continue
+            start = found.end() + number.start(1)
+            end = found.end() + number.end(1)
+            if start - found.end() > 4:
+                continue
+            if _covered(start, end, consumed):
+                continue
+            return True
+    return False
+
+
+def _nearest_standard(prop: _Prop, standards: list[_Standard]) -> _Standard | None:
+    if not standards:
+        return None
+    if len(standards) == 1:
+        return standards[0]
+    return min(standards, key=lambda item: abs(item.start - prop.start))
+
+
+def _screening(text: str) -> bool:
+    return _SCREEN_CN.search(text) is not None or _SCREEN_EN.search(text) is not None
+
+
+def _parse_deterministic(
+    query_text: str,
+    *,
+    caller_scope_filter: str,
+    allow_cross_doc_join: bool,
+    min_trust_level: TrustLevel | None,
+    alias_registry: Mapping[str, Any] | None,
+) -> MultiPropertyFilterQuery:
+    text = _prepare(query_text)
+    betweens = _find_betweens(text)
+    blocked = [_Span(item.start, item.end) for item in betweens]
+    quantities = _find_quantities(text, blocked)
+    consumed = blocked + [_Span(item.start, item.end) for item in quantities]
+    if _bare_number(text, consumed):
+        raise _Incomplete
+    properties = _find_properties(text)
+    families = _find_families(text)
+    if len(set(families)) > 1:
+        raise _Incomplete
+    family = families[0] if families else None
+    state = _condition_state(text)
+    grade = _find_grade(text, alias_registry)
+    ratings = _find_ratings(text)
+    if len(ratings) > 1:
+        raise _Incomplete
+    rating = ratings[0] if ratings else None
+    standards = _find_standards(text)
+    protected = blocked
+    clauses = _split_clauses(text, protected)
+    for start, end in clauses:
+        local_props = [prop for prop in properties if start <= prop.start < end]
+        local_qtys = [qty for qty in quantities if start <= qty.start < end]
+        local_between = [span for span in betweens if start <= span.start < end]
+        taken: set[int] = set()
+        for span in local_between:
+            prop = _assign_between(local_props, span)
+            if id(prop) in taken:
+                raise _Incomplete
+            taken.add(id(prop))
+            name = _resolve_name(prop, span.kind)
+            left = _si_value(name, span.left_text, span.unit, allow_bounds=False)
+            right = _si_value(name, span.right_text, span.unit, allow_bounds=False)
+            if left > right:
+                left, right = right, left
+            prop.name = name
+            prop.comparator = "between"
+            prop.value_si_min = left
+            prop.value_si_max = right
+            prop.valued = True
+        open_props = [prop for prop in local_props if id(prop) not in taken]
+        leftovers = _assign_numeric(open_props, local_qtys)
+        if rating is not None:
+            for prop in local_props:
+                if prop.name == "ul94_rating":
+                    prop.enum_value = rating
+                    prop.valued = True
+        _apply_leftovers(local_props, leftovers)
+    if rating is not None:
+        for prop in properties:
+            if prop.name == "ul94_rating":
+                prop.enum_value = rating
+                prop.valued = True
+    valued = [prop for prop in properties if prop.valued]
+    lookup = _LOOKUP_RE.search(text) is not None
+    if valued:
+        selected = valued
+    elif properties and (lookup or grade or _screening(text)):
+        selected = properties
+    else:
+        raise _Incomplete
+    predicates: list[PropertyPredicate] = []
+    for prop in selected:
+        standard = _nearest_standard(prop, standards)
+        kwargs: dict[str, Any] = {"property_name_std": _resolve_name(prop, None)}
+        if prop.comparator == "between":
+            kwargs["comparator"] = "between"
+            kwargs["value_si_min"] = prop.value_si_min
+            kwargs["value_si_max"] = prop.value_si_max
+        elif prop.value_si is not None:
+            kwargs["comparator"] = prop.comparator or "eq"
+            kwargs["value_si"] = prop.value_si
+        if prop.enum_value is not None:
+            kwargs["enum_value_std"] = prop.enum_value
+        if state is not None:
+            kwargs["condition_state"] = state
+        if prop.load_mpa is not None:
+            kwargs["condition_load_mpa"] = prop.load_mpa
+        if prop.temp_c is not None:
+            kwargs["condition_temp_c"] = prop.temp_c
+        if prop.thickness_mm is not None:
+            kwargs["condition_thickness_mm"] = prop.thickness_mm
+        if prop.frequency_hz is not None:
+            kwargs["condition_frequency_hz"] = prop.frequency_hz
+        if standard is not None and standard.family is not None:
+            kwargs["test_standard_family"] = standard.family
+            kwargs["test_standard_raw"] = standard.raw
+            if standard.specimen_code is not None:
+                kwargs["specimen_code"] = standard.specimen_code
+        predicates.append(PropertyPredicate(**kwargs))
+    if not predicates:
+        raise _Incomplete
+    return MultiPropertyFilterQuery(
+        grade=grade,
+        polymer_family=family,
+        predicates=predicates,
+        allow_cross_doc_join=allow_cross_doc_join,
+        caller_scope_filter=caller_scope_filter,
+        min_trust_level=min_trust_level,
+    )
+
+
+__all__ = [
+    "LLMParser",
+    "RouteDecision",
+    "RouteMode",
+    "StructuredParseError",
+    "parse_structured_query",
+    "route_query",
+]
