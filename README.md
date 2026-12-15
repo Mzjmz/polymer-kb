@@ -2,25 +2,84 @@
 
 面向高分子材料物性表（TDS）与中英文科学文献的本地可验证知识库引擎。基于 **PostgreSQL 16（L1–L4 事实真源）+ Milvus 2.5.4（L5 三路混合索引）+ MinerU v4（多模态版面解析）+ 阿里云百炼 DashScope（确定性缓存）+ FastAPI / FastMCP** 构建，核心目标是在工程选材与机理检索中实现：**跨属性精确筛选、硬门控 0 误放、单元格级原文溯源、以及无答案安全拒答**。
 
-> 本文档为完整技术手册：不仅涵盖安装与接口使用，还逐表逐字段给出了 **PostgreSQL 10 张核心业务表（全部 138 字段）+ 1 逻辑视图**、**Milvus 21 个字段** 与 **核心 API 返回字段** 的完整含义和真实样例数据，并深度拆解了**切块策略（结构感知 + 逻辑父子双轨）**、**向量存储与 Outbox 同步**、**三路召回 + RRF + Top-K + Rerank 的完整数值推演示例**。
+> 本文档为完整技术手册：既面向**完全零基础的新手**（自带 30 秒看懂导读、黑话白话词典、可复制的实战样例与排坑指南），也面向**后端/算法工程师**（逐表逐字段给出 PostgreSQL 10 张业务表全部 138 字段 + 1 逻辑视图、Milvus 21 个字段与核心 API 契约，并深度拆解切块策略、Outbox 同步与三路召回/RRF/Rerank 数值推演）。
 
 ---
 
 ## 目录
 
+0. [给零基础读者：30 秒看懂本项目 + 术语白话词典 + 外部模型清单](#0-给零基础读者30-秒看懂本项目--术语白话词典--外部模型清单)
 1. [项目解决的核心痛点](#1-项目解决的核心痛点)
 2. [整体架构与端到端数据流](#2-整体架构与端到端数据流)
 3. [材料分类、实体定义与 17 项物性标准体系](#3-材料分类实体定义与-17-项物性标准体系)
 4. [双库分工：哪些存关系库，哪些存向量库](#4-双库分工哪些存关系库哪些存向量库)
-5. [PostgreSQL 16 全表字典与真实样例数据（10 表 + 1 视图）](#5-postgresql-16-全表字典与真实样例数据10-表--1-视图)
+5. [PostgreSQL 16 全表关系图、字段字典与真实样例数据（10 表 + 1 视图）](#5-postgresql-16-全表关系图字段字典与真实样例数据10-表--1-视图)
 6. [Milvus 2.5.4 Schema、索引参数与双轨真实样例](#6-milvus-254-schema索引参数与双轨真实样例)
 7. [切块策略深度拆解：递归？父子？还是结构感知？](#7-切块策略深度拆解递归父子还是结构感知)
 8. [从 PDF 到向量库：解析、校验、冲突闭环与 Outbox 同步全流程](#8-从-pdf-到向量库解析校验冲突闭环与-outbox-同步全流程)
 9. [检索、召回、RRF 融合、Top-K 与 Rerank 全流程（含完整举例推演）](#9-检索召回rrf-融合top-k-与-rerank-全流程含完整举例推演)
 10. [仓库目录结构](#10-仓库目录结构)
-11. [安装部署与完整使用手册（CLI / FastAPI / FastMCP）](#11-安装部署与完整使用手册cli--fastapi--fastmcp)
+11. [安装部署、.env 配置与完整使用手册（CLI / FastAPI / FastMCP）](#11-安装部署env-配置与完整使用手册cli--fastapi--fastmcp)
 12. [单次正式盲测结果（E0–E4b 七组单变量消融）](#12-单次正式盲测结果e0e4b-七组单变量消融)
 13. [测试验收、合规红线与 AWR 物理隔离](#13-测试验收合规红线与-awr-物理隔离)
+14. [新手常见踩坑与排错指南（FAQ）](#14-新手常见踩坑与排错指南faq)
+
+---
+
+## 0. 给零基础读者：30 秒看懂本项目 + 术语白话词典 + 外部模型清单
+
+### 0.1 30 秒大白话：这个项目到底是干嘛的？
+
+想象你是一名高分子材料工程师，手头有几十份厂家发来的 **PDF 物性表（TDS）** 和 **中英文学术论文**。你想问电脑三类问题：
+1. **精准查数/选材（Mode A）**：“帮我找干态拉伸强度 ≥ 190 MPa 且拉伸模量 ≥ 10000 MPa 的 PA66 牌号，顺便告诉我数据在第几页哪个表格的哪一行？”
+2. **查科研机理（Mode B）**：“在环氧树脂里加 CTAB 和 SDBS 表面活性剂，为什么能改变阻燃剂 ADP 的颗粒形貌？”
+3. **又选材又问机理（Mode C）**：“筛选出符合某力学指标的牌号，同时解释相关增韧/阻燃机理。”
+
+如果直接把 PDF 扔给普通聊天机器人或常规 RAG，AI 经常**算错数、张冠李戴（把干态当湿态、把对照牌号当目标牌号）、或者库里明明没有却硬编答案**。
+
+**`polymer-kb` 就是一个专治上述毛病的“零幻觉知识库底座”**：
+- **入库时**：用多模态解析器把 PDF 里的正文、表格、公式、脚注原样拆好，再把表格里的物性数值统一换算成标准单位，经过 4 关确定性代码校验（不对或存疑的拦下来让人工审），把**精确数字存进关系数据库（PostgreSQL）**，把**原文段落和干净属性卡存进向量搜索引擎（Milvus）**。
+- **查询时**：先判断你在问数字筛选还是科研机理——**查数字/筛牌号走精确 SQL 硬过滤（绝不让 AI 瞎猜）**，**查机理走三路混合检索 + 精排**，库里没有就直接拒答。
+- **重要提示（新手最常误解）**：`polymer-kb` 的在线 HTTP/MCP 接口返回的是**结构化 JSON 证据包**（精确数值 + 测试条件 + 页码/行列坐标 + 原文片段），**在线查询阶段故意不调用聊天大模型帮你“自由发挥写一段人话”**，以免引入二次幻觉。你可以直接读 JSON、接自己的前端页面，或通过 **MCP** 把它挂给 Cursor / Claude / DeepSeek 等 AI 助手，让助手基于这份零幻觉证据包来回答你。
+
+### 0.2 零基础黑话白话词典（看到不懂的词随时回来查）
+
+| 领域 | 术语 / 缩写 | 一句话大白话解释 |
+| :--- | :--- | :--- |
+| **高分子材料** | **TDS** | Technical Data Sheet（技术数据表/物性表），塑料/树脂厂家给每个型号发的“体检报告”，里面主要是各种性能参数表格 |
+| **高分子材料** | **PA66 / PC / EPOXY** | 三种最常见的工程高分子材料：尼龙 66（聚酰胺 66）、聚碳酸酯、环氧树脂；`MULTI` 表示共混材料或其他体系 |
+| **高分子材料** | **牌号（Grade）** | 材料的具体商品型号，比如 `Zytel 70G33L`（类似手机里的“iPhone 16 Pro”，差一个字母就是不同型号） |
+| **高分子材料** | **干态（Dry / DAM）vs 调湿态（Conditioned）** | 尼龙（PA66）会吸水，刚注塑完干燥状态测出来的强度高（干态），在 23 °C、50% 湿度吸湿平衡后强度会下降但韧性变好（调湿态），**绝对不能混为一谈** |
+| **高分子材料** | **HDT / UL94 / SI 单位** | HDT = 热变形温度（扛热能力，通常标 1.8 MPa 或 0.45 MPa 载荷）；UL94 = 阻燃防火等级（`V-0` 最难燃、`HB` 最低，必须标试样厚度）；SI = 国际标准单位（如统一转成 `MPa`、`degC`） |
+| **AI 与检索** | **RAG** | 检索增强生成：先从自己的资料库里“搜出相关片段”，再把片段交给用户或大模型，减少胡说八道 |
+| **AI 与检索** | **Embedding（稠密向量）** | 用神经网络把一段文字压缩成一串数字（本项目是 **1024 个小数**）；意思越接近的两段话，这两串数字在空间里的夹角越近 |
+| **AI 与检索** | **HNSW / COSINE** | Milvus 里用来极速查找“哪 20 串 1024 维数字离提问最接近”的图索引算法与余弦相似度距离 |
+| **AI 与检索** | **BM25（稀疏向量）** | 传统搜索引擎（类似百度/Elasticsearch）的关键词打分算法：看提问里的词在文档里出现得多不多、稀不稀有 |
+| **AI 与检索** | **RRF（倒数排名融合）** | 把“语义搜、中文关键词搜、精确型号搜”三条路的排行榜合成为一张总榜的打分公式（只看名次不看原始分数） |
+| **AI 与检索** | **Top-K / `recall_k` / Rerank** | `recall_k=20` 是“海选先挑 20 篇候选”；`Rerank`（精排/Cross-Encoder）是请更聪明的裁判把问题和这 20 篇逐字细读重新打分；`top_k=5` 是“复赛只留前 5 名” |
+| **AI 与检索** | **拒答（Abstention）** | 库里确实没这个资料，或者数字还没审核通过时，系统主动返回 `abstained: true` 说“查不到/不能放”，而不是硬凑一个错答案 |
+| **架构与工程** | **L1–L5 五层架构** | 本项目把数据从原始到可检分成 5 层：L1 原始文档清单 → L2 版面解析块 → L3 结构化数值表 → L4 牌号/队列/评测辅助表 → L5 向量检索索引 |
+| **架构与工程** | **硬门控（Hard Gate）** | 用死板的 SQL 数学条件（如 `>= 190`）直接把不达标的材料踢出局，不给向量模糊相似度任何“蒙混过关”的机会 |
+| **架构与工程** | **逻辑视图（VIEW）** | 数据库里的“实时过滤窗口”：查询它就像查一张永远只包含“已审核、无冲突、最新版”干净数据的表，底层数据一改，窗口秒级同步 |
+| **架构与工程** | **Outbox（发件箱）** | 一张记账表：先在 PG 里把业务改完顺手记一笔“待同步到 Milvus”，再由后台工人（Worker）按顺序把改动刷进 Milvus，防止两个库数据不一致 |
+| **架构与工程** | **安全转复核（Safe Deferral）** | 遇到机器拿不准但高风险的情况（如没表头的怪表、`±` 误差值），主动停下来转给人工审核，不冒险自动放行 |
+| **架构与工程** | **FastAPI / FastMCP** | FastAPI 是给网页/程序调用的 HTTP 接口（带 `/docs` 可视化调试界面）；FastMCP 是专门给 AI 编程工具（Cursor/Claude 等）自动调用的工具协议 |
+| **架构与工程** | **消融实验（E0–E4b）** | 像做科学对照实验一样，每次只多开一个模块（如加 BM25、加 Rerank、加属性卡、加硬门控），用数据证明每个模块到底带来了多少真实提升 |
+
+### 0.3 全链路外部 API 与模型调用清单（什么时候联网？什么时候花钱？）
+
+新手最关心：“我配的两个 Key 到底用在哪里？查一次接口会不会悄悄烧大模型费用？”下表一目了然：
+
+| 使用阶段 | 调用的外部服务 / 模型 | 用途 | 本地缓存机制（二次命中免费秒回） |
+| :--- | :--- | :--- | :--- |
+| **1. 导入新 PDF（离线入库）** | **MinerU v4 API**（`MINERU_API_KEY`） | 把 PDF 解析成文字、二维表格、公式、页码与坐标 | ✅ 按 PDF SHA-256 永久缓存至 `data/parsed_cache/`，同一文件永不重复解析 |
+| **1. 导入新 PDF（表格抽取）** | **阿里云百炼 `qwen-plus`**（`temperature=0`） | 从合法表格中抽取候选物性（随后由本地 Python 确定性代码校验） | ✅ 按块哈希 + 模型/提示词版本缓存至 `data/llm_cache/` |
+| **2. 同步向量库（Worker）** | **阿里云百炼 `text-embedding-v3`**（1024 维） | 把入库的原文块与属性卡转成 1024 维向量（每批最多 10 条） | ✅ 永久缓存至 `data/llm_cache/embedding/` |
+| **3. 在线查询（Mode A 精确查数）** | **仅查本地 PostgreSQL**（可选回捞原文走 Milvus） | 跨属性筛选、牌号查表；若不需向量补全，**0 次外部模型调用** | 全本地毫秒级 |
+| **3. 在线查询（Mode B / C 语义与机理）** | **百炼 `text-embedding-v3`** + **`gte-rerank-v2`** | 把提问转向量 + 对粗排 20 块做深度精排；**在线 API 不调用聊天大模型** | ✅ 相同提问命中 `data/llm_cache/` 零费用秒回 |
+| **4. 离线盲测评测（可选 `eval/`）** | `qwen-plus` + `deepseek-v4.1-flash` + `glm-5` | 仅跑 `eval/blind_eval.py` 盲测时用于生成评测答案与跨家族异构裁判打分 | ✅ 全部缓存至 `data/llm_cache/` |
+
+> **费用提醒**：阿里云百炼的免费试用额度通常只覆盖部分新模型，**`text-embedding-v3` 与 `gte-rerank-v2` 属于按量计费模型**（单次测试仅几厘钱，但账户一旦欠费会返回 `Arrearage` 错误）。请确保百炼账户状态正常即可。
 
 ---
 
@@ -160,6 +219,16 @@ flowchart TB
   3. 双方均非 `NULL` → 在容差内等价（温度 `±2 °C`、湿度 `±5%`、载荷 `±0.05 MPa`、厚度 `±0.05 mm`、频率 `±5%` 相对容差；标准按 `test_standard_family` + `specimen_code` 比对，如 `ISO 527-2/1A` 与 `1B` 不误冲突）。
   4. **查询 `NULL` 语义**：用户显式指定条件（如 `23 °C`）时，**不命中**该列为 `NULL` 的行；用户不指定条件时，若命中 ≥ 2 个不等价桶，触发 `multi_condition_bucket_warning=true` 分桶列出。
 
+> **给新手的 3 个大白话例子（一秒看懂上面那些规则）**：
+> 1. **什么叫 `strict_guaranteed`（严格保证）vs `overlap_candidate`（可能重叠）？**
+>    假设某材料物性表写着拉伸强度是一个范围 `[180, 210] MPa`，而你筛选“`>= 190 MPa`”：
+>    - 默认 **`strict_guaranteed`（严格保证）**：因为它的下限 `180 < 190`，不能保证买到的每一批货都 ≥ 190，所以**安全踢除**；
+>    - 显式开启 **`overlap_candidate`（重叠候选）**：因为 `190~210` 这段有重叠、有可能达标，会把它作为候选放行，并打标 `match_certainty = "possible_overlap"` 提醒工程师复核。
+> 2. **为什么看到 `275 ± 10 MPa` 不能自动当成 `[265, 285]`？**
+>    在论文和实验报告里，`± 10` 往往是“实验平均值 ± 标准差”，并不代表所有样本都落在 `[265, 285]` 之内。把它误当保证区间会导致工程选材事故，所以系统宁可拦进 `review_queue` 让人工确认。
+> 3. **什么叫“分桶（Bucket）”与“多桶警告”？**
+>    同一牌号 `Zytel 70G33L` 在干态下测拉伸强度是 `195 MPa`，在湿态下测是 `135 MPa`。系统会按“测试条件”把它们放进**两个独立的桶**（干态桶 vs 湿态桶）：既不会把 `195` 和 `135` 判成“数据冲突”，也在你没指明干湿态查询时触发 `multi_condition_bucket_warning = true`，把两个桶清清楚楚分开展示。
+
 ---
 
 ## 4. 双库分工：哪些存关系库，哪些存向量库
@@ -177,9 +246,92 @@ flowchart TB
 
 ---
 
-## 5. PostgreSQL 16 全表字典与真实样例数据（10 表 + 1 视图）
+## 5. PostgreSQL 16 全表关系图、字段字典与真实样例数据（10 表 + 1 视图）
 
 以下所有字段定义 100% 对照 [`sql/001_init_schema.sql`](sql/001_init_schema.sql)，所有样例数据均直接采样自本机实时运行的 `polymer_kb` 数据库。
+
+### 5.0 一张图看懂 10 张表 + 1 个视图之间的关联（ER 关系图）
+
+新手看 10 张表容易晕，先记住一句话主线：**1 份 PDF 文档（`raw_documents`）→ 拆出很多版面块（`parsed_blocks`）→ 从表格块抽取出很多条物性事实（`material_properties`），每条事实绑定到一个标准牌号（`material_grades`）→ 审核通过的干净行经实时视图（`v_searchable_properties`）对外放行，未通过的进复核队列（`review_queue`），变动记录写入发件箱（`milvus_sync_outbox`）驱动向量库同步。**
+
+```mermaid
+erDiagram
+    raw_documents ||--o{ parsed_blocks : "1份PDF拆出多个块 (doc_id)"
+    raw_documents ||--o{ material_properties : "来源文档 (doc_id)"
+    parsed_blocks ||--o{ material_properties : "来源表块/单元格溯源 (block_id)"
+    material_grades ||--o{ material_properties : "所属标准牌号 (grade_id)"
+    material_grades ||--o{ entity_aliases : "审批通过的别名 (grade_id)"
+    material_grades ||--o{ entity_relations : "起点/终点牌号关系"
+    raw_documents ||--o{ milvus_sync_outbox : "触发向量库同步事件 (doc_id)"
+    material_grades |o--o{ milvus_sync_outbox : "属性卡所属牌号 (grade_id)"
+    raw_documents ||--o{ review_queue : "所属文档复核工单 (doc_id)"
+    parsed_blocks |o--o{ review_queue : "块级降级/原表定位 (block_id)"
+    material_properties |o--o{ review_queue : "行级拦截/冲突工单 (prop_id)"
+    eval_runs ||--o{ eval_traces : "1次评测对应多道题轨迹 (run_id)"
+
+    raw_documents {
+        varchar doc_id PK
+        char sha256 UK
+        varchar parse_status
+        boolean is_latest_revision
+    }
+    parsed_blocks {
+        varchar block_id PK
+        varchar doc_id FK
+        varchar block_type
+        jsonb table_grid_json
+    }
+    material_grades {
+        varchar grade_id PK
+        varchar canonical_grade UK
+        varchar polymer_family
+        text exact_tokens
+    }
+    material_properties {
+        varchar prop_id PK
+        varchar doc_id FK
+        varchar block_id FK
+        varchar grade_id FK
+        varchar property_name_std
+        varchar review_status
+    }
+    entity_aliases {
+        bigserial alias_id PK
+        varchar grade_id FK
+        boolean approved
+    }
+    entity_relations {
+        bigserial relation_id PK
+        varchar source_grade_id FK
+        varchar target_grade_id FK
+        varchar relation_type
+    }
+    milvus_sync_outbox {
+        bigserial seq_id PK
+        varchar chunk_id
+        varchar chunk_kind
+        varchar op_type
+        varchar status
+    }
+    review_queue {
+        bigserial review_id PK
+        varchar prop_id FK
+        varchar block_id FK
+        varchar reason_code
+        boolean is_safe_deferral
+    }
+    eval_runs {
+        varchar run_id PK
+        varchar experiment_id
+    }
+    eval_traces {
+        bigserial trace_id PK
+        varchar run_id FK
+        varchar item_id
+    }
+```
+
+*(注：`v_searchable_properties` 是建立在 `material_properties JOIN raw_documents JOIN material_grades` 之上的实时逻辑视图，不占物理存储。)*
 
 ---
 
@@ -807,6 +959,15 @@ WHERE mp.review_status IN ('auto_approved', 'approved')
 
 线上集合名为 `polymer_knowledge_chunks`（定义见 `src/polymer_kb/sync/milvus_store.py`），启用 `consistency_level="Strong"`（无需每次 upsert 阻塞 `flush` 即实现写后立即可读）。
 
+> **给新手 10 秒看懂「双轨 + 三路」的设计直觉**：
+> - **为什么 Milvus 里要存「双轨」数据？**
+>   - **Track 1（`parsed_chunk` 原文块）** 就像**把教材/论文一页一页完整拍下来**：适合回答“为什么阻燃效果变好”这种机理问题，也适合作为原始表格核对依据；
+>   - **Track 2（`property_card` 属性卡）** 就像**把某个牌号跨页分散且已审核通过的所有体检指标，抄到一张干干净净的个人简历卡片上**：里面绝不含未审核的 `±` 脏数、绝不混入对照牌号，搜牌号查表时又准又快！
+> - **为什么检索要走「三路并行」？**
+>   - **通道 1 `dense`（1024 维语义向量）**：懂“意思”——你问“耐热性”，它能找到“热变形温度 HDT”；
+>   - **通道 2 `sparse_bm25`（中文分词关键词）**：懂“字面词频”——你搜“二乙基次磷酸铝”，能精准命中含该专业词的段落；
+>   - **通道 3 `sparse_exact`（空格精确代号）**：死磕完整型号与标准号——`70G33` 和 `70G33L`、`ISO 527-2/1A` 和 `1B` 差一个字符就绝不乱匹配！
+
 ### 6.1 全部 21 个字段与索引配置（完整字段含义字典）
 
 | # | 字段名 | Milvus 类型 | 最大字节/维度 | 索引 / 分词器配置 | 详细含义与取值说明 |
@@ -1007,6 +1168,12 @@ Milvus 自动按公式 $\text{RRF}(d) = \sum_{c} \frac{1}{60 + \text{rank}_c(d)}
 - **块 D**：$\frac{1}{60+3} + \frac{1}{60+6} + 0 = 0.01587 + 0.01515 + 0 = \mathbf{0.03102}$（**RRF 第 4**）
 
 > **为什么 A 排在 D 前面？** 因为 A 在三路（语义、中文关键词、精确代号 `ADP/CTAB/SDBS`）全部高排名命中，拿到三份 RRF 贡献；D 只是泛泛讲环氧阻燃，精确词元通道直接落空，融合分被迅速拉开。融合后截取前 **`recall_k = 20`** 条送往精排。
+>
+> **新手必看两个常见疑问**：
+> 1. **为什么 `retrieval_score = 0.04918` 这么小？是不是检索失败了？**
+>    **不是！** RRF 分数不是百分制。当平滑常数 `k = 60`（信息检索界最经典的经验值，用于防止某一路排第 1 的偶然高分把其他两路一票否决）时，一条数据在全部 3 条通道同时拿第 1 名的**理论最高满分**就是 $\frac{1}{61} + \frac{1}{61} + \frac{1}{61} = \frac{3}{61} \approx \mathbf{0.04918}$！你在接口里看到 `0.049` 左右，代表它已经接近满分天花板了。
+> 2. **`recall_k = 20` 和 `top_k = 5` 是什么关系？**
+>    先“宽进海选”——Milvus 三路粗排各挑 20 条、融合后留 **20 条候选（`recall_k = 20`）**，避免漏掉好答案；再“严出复赛”——把这 20 条送进更慢但更聪明的百炼 `gte-rerank-v2` 精排模型逐字阅读打分，最后只返回得分最高的 **`top_k = 5`** 条给调用方。
 
 #### 第 4 步：表头/脚注保护截断 + 百炼 `gte-rerank-v2` 精排取最终 `top_k = 5`
 粗排阶段只是“各自独立算分再拼名次”，**精排（Cross-Encoder）才会把“用户问题”和“每一块全文”拼在一起做深度交叉注意力打分**：
@@ -1136,21 +1303,47 @@ polymer-kb/
 
 ---
 
-## 11. 安装部署与完整使用手册（CLI / FastAPI / FastMCP）
+## 11. 安装部署、.env 配置与完整使用手册（CLI / FastAPI / FastMCP）
 
-### 11.1 环境准备与初始化（Windows PowerShell）
+### 11.1 前置软件、硬件要求与 `.env` 全部参数说明
+
+- **前置软件**：
+  - **Python 3.12+**
+  - **Docker Desktop**（含 `docker compose`，用于一键拉起 PostgreSQL 16 + Milvus 2.5.4 + MinIO + etcd）
+  - **两个外部 API Key**：[MinerU 官网](https://mineru.net) 申请 `MINERU_API_KEY`；[阿里云百炼控制台](https://bailian.console.aliyun.com) 申请 `DASHSCOPE_API_KEY`
+- **硬件配置建议**：
+  - **完整模式（推荐）**：内存 **≥ 16 GB**（运行 PG 16 + Milvus 2.5.4 全套容器）；
+  - **低配降级模式**：内存 **8 GB** 也可流畅运行——仅启动 `docker compose up -d postgres`，在 `.env` 里把 `RETRIEVAL_BACKEND` 改为 `pg_local_fallback` 即可免 Milvus 启动。
+
+#### `.env` 环境变量全表（对照 `.env.example`）
+
+| 参数名 | 是否必填 | 默认值 | 含义与填写说明 |
+| :--- | :---: | :--- | :--- |
+| `MINERU_API_KEY` | **必填**（入新 PDF 时） | 空 | MinerU v4 多模态版面解析 API Key（若只查已入库/已缓存数据可留空） |
+| `MINERU_API_BASE_URL` | 默认即可 | `https://mineru.net/api/v4` | MinerU v4 接口地址 |
+| `DASHSCOPE_API_KEY` | **必填** | 空 | 阿里云百炼 API Key（用于抽取、1024 维向量化与 Rerank 精排） |
+| `DASHSCOPE_BASE_URL` | 默认即可 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 百炼 OpenAI 兼容接口地址 |
+| `PG_HOST` / `PG_PORT` | 默认即可 | `127.0.0.1` / `5432` | PostgreSQL 16 主机与端口 |
+| `PG_DATABASE` / `PG_USER` / `PG_PASSWORD` | 默认即可 | `polymer_kb` / `polymer` / `polymer_local_dev` | 本地容器数据库名、账号与密码 |
+| `MILVUS_PORT` / `MILVUS_URI` | 端口冲突时改 | `19530` / `http://127.0.0.1:19530` | Milvus 宿主机映射端口；若本机 `19530` 已被占，需**同时**改这两个值（如 `19531` 与 `http://127.0.0.1:19531`） |
+| `MILVUS_METRICS_PORT` | 端口冲突时改 | `9091` | Milvus 监控指标端口（冲突可改 `19091`） |
+| `MILVUS_COLLECTION_NAME` | 默认即可 | `polymer_knowledge_chunks` | 线上 Milvus 集合名 |
+| `RETRIEVAL_BACKEND` | 默认即可 | `milvus` | 检索引擎切换：`milvus`（生产完整三路）或 `pg_local_fallback`（低配免 Milvus 回退） |
+| `ENABLE_HEADERLESS_TABLE_MERGE` | 保持 `false` | `false` | 无表头跨页续表激进合并开关；保持关闭以坚持保守安全降级原则 |
+| `PROJECT_ROOT` / `DATA_DIR` / `PARSED_CACHE_DIR` / `LLM_CACHE_DIR` / `EVAL_DIR` | 按本机路径改 | `D:\codeSpace\BigModel\polymer-kb\...` | 项目根目录及各类本地持久化缓存目录 |
+
+#### 4 步初始化命令（Windows PowerShell）
 
 ```powershell
 cd D:\codeSpace\BigModel\polymer-kb
 
-# 1. 配置环境变量（填入 MINERU_API_KEY、DASHSCOPE_API_KEY 及端口）
+# 1. 复制模板并编辑 .env（填入 MINERU_API_KEY 和 DASHSCOPE_API_KEY）
 Copy-Item .env.example .env
-# 注：若宿主机 19530 端口已被占用，可在 .env 设置 MILVUS_PORT=19531 与 MILVUS_URI=http://127.0.0.1:19531
 
-# 2. 启动 Docker 基础设施（PG 16 + Milvus 2.5.4 + MinIO + etcd，数据卷均在 ./volumes/）
+# 2. 启动 Docker 基础设施（PG 16 + Milvus 2.5.4 + MinIO + etcd，数据卷均挂载在 ./volumes/）
 docker compose up -d
 
-# 3. 创建 Python 3.12 虚拟环境并安装依赖
+# 3. 创建 Python 3.12 虚拟环境并安装全部依赖
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -e ".[dev]"
 
@@ -1158,29 +1351,34 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m polymer_kb.db.migrate
 ```
 
-*(低配降级：若机器内存不足 16 GB，仅运行 `docker compose up -d postgres`，在 `.env` 配置 `RETRIEVAL_BACKEND=pg_local_fallback` 即可无缝切换至 PG 本地回退索引。)*
-
-### 11.2 文档入库、复核与同步对账 CLI
+### 11.2 文档入库、复核与同步对账 CLI（全部实测可复制）
 
 ```powershell
 # 1. 入库单份 PDF（走 MinerU 缓存、抽取校验、冲突检测与单事务 Outbox 入队）
-.\.venv\Scripts\python.exe -m polymer_kb.ingestion.pipeline `
-  --pdf "path\to\sample.pdf" `
-  --doc-type TDS --polymer-family PA66 --manufacturer "Celanese" --grade "Zytel 70G33L"
+.\.venv\Scripts\python.exe -m polymer_kb.ingestion.pipeline ingest `
+  "path\to\sample.pdf" `
+  --doc-type TDS `
+  --polymer-family PA66 `
+  --manufacturer "Celanese" `
+  --primary-grade "Zytel 70G33L" `
+  --json
 
-# 2. 消费 Outbox 同步至 Milvus 2.5.4
+# 2. 消费 Outbox 同步至 Milvus 2.5.4（入完新 PDF 后必须跑这一步，向量库才能查到！）
 .\.venv\Scripts\python.exe -m polymer_kb.sync.worker --drain --json
 
-# 3. 双轨对账检查（期望 total_diff = 0）与自动修复
+# 3. 双轨对账检查（期望 total_diff = 0）与一键修复
 .\.venv\Scripts\python.exe -m polymer_kb.sync.reconcile --check --json
 .\.venv\Scripts\python.exe -m polymer_kb.sync.reconcile --repair --json
 
-# 4. 人工复核队列 CLI
+# 4. 人工复核队列 CLI（处理被拦在 review_queue 里的 ± 行、冲突行、无表头表）
 .\.venv\Scripts\python.exe -m polymer_kb.ingestion.review_cli list --status open --json
 .\.venv\Scripts\python.exe -m polymer_kb.ingestion.review_cli approve <prop_id> --reviewer-note "verified against TDS p.1"
+.\.venv\Scripts\python.exe -m polymer_kb.ingestion.review_cli edit-approve <prop_id> --raw-value-str "275" --raw-unit "MPa" --reviewer-note "confirmed typical value"
 .\.venv\Scripts\python.exe -m polymer_kb.ingestion.review_cli approve <new_prop_id> --reviewer-note "new revision" --supersede-existing <old_prop_id>
 .\.venv\Scripts\python.exe -m polymer_kb.ingestion.review_cli reject <prop_id> --reviewer-note "ocr outlier"
 ```
+
+> **提示**：执行完 `review_cli approve / edit-approve / reject` 后，再执行一次 `worker --drain --json`，最新的 `property_card` 就会立刻同步到 Milvus。
 
 ### 11.3 启动与使用 FastAPI REST 服务
 
@@ -1200,9 +1398,83 @@ python -m venv .venv
 | `GET /api/v1/evidence/{block_id}` | 原文块与单元格溯源（可选 `prop_id`） | 完整原文、HTML、LaTeX、`table_grid_json`、`linked_footnote_text`；放行行返 `property_fact`，未放行行仅返 `property_audit` |
 | `GET /api/v1/documents/{doc_id}/revisions` | 历史版次审计 | 同 `revision_group_key` 下全部同域版次、活跃块数与各审核状态计数 |
 
-#### 11.3.1 核心 API 返回字段含义字典（读懂 Swagger 响应）
+#### 11.3.1 手把手实战：5 个可直接复制进 Swagger 测试的真实样例
 
-调用 `POST /api/v1/query`、`POST /api/v1/query/properties` 或 `POST /api/v1/search/literature` 时，响应体中的关键字段含义如下：
+打开 `http://127.0.0.1:8000/docs` → 展开 **`POST /api/v1/query`** → 点右上角 **`Try it out`** → 清空输入框，粘贴下面任意一段 JSON → 点蓝色 **`Execute`** → **向下滚动看 `Server response` 下的 `Response body`**（不要看最下面写满 `"string"` 的静态文档模板 `Example Value`！）：
+
+1. **样例 1 — Mode A 跨属性硬筛选（查数选材，直接走 PostgreSQL SQL）**：
+```json
+{
+  "query": "筛选干态拉伸强度不低于 190 MPa 且拉伸模量不低于 10000 MPa 的 PA66 牌号",
+  "top_k": 5
+}
+```
+> **怎么判断返回对了？** 看 `route.mode == "A"`、`abstained == false`、`gated_structured_facts.rows` 里只放行了 **`Zytel 70G33L`（195 / 10500）** 与 **`Ultramid A3EG6`（190 / 10200）**，而拉伸仅 185 MPa 的 `Ultramid A3WG6` 和 180 MPa 的 `Zytel 70G30HSL` 已被彻底踢除！
+
+2. **样例 2 — Mode B 中文科学机理检索（走 Milvus 三路 + 百炼精排）**：
+```json
+{
+  "query": "二乙基次磷酸铝在环氧树脂中的阻燃增韧机理是什么？",
+  "top_k": 5
+}
+```
+> **怎么判断返回对了？** 看 `route.mode == "B"`、`abstained == false`、`mechanism_context` 前几条精准命中《二乙基次磷酸铝形貌调控及其在阻燃增韧环氧树脂中的应用》的正文机理段落，且 `rerank_score` 高于 `0.25`。
+
+3. **样例 3 — Mode C 复合查询（既筛数又查机理，双轨隔离返回）**：
+```json
+{
+  "query": "Zytel 70G33L 干态拉伸强度是多少？同时解释尼龙66阻燃或增韧相关机理",
+  "top_k": 5
+}
+```
+> **怎么判断返回对了？** 看 `route.mode == "C"`：`gated_structured_facts` 里有精确的 `195 MPa` 干态数据（带页码行列坐标），同时 `mechanism_context` 里独立返回了论文机理段落，互不污染。
+
+4. **样例 4 — 库外问题安全拒答（验证零幻觉）**：
+```json
+{
+  "query": "PTFE 涂层的低摩擦系数与氟碳链结构有什么关系？",
+  "top_k": 5
+}
+```
+> **怎么判断返回对了？** 语料库里没有 PTFE 文档，精排 Top-1 低于阈值 `0.25`，系统返回 **`"abstained": true, "abstention_reason": "low_relevance"`**，并且 `mechanism_context` 为空 `[]`，绝不瞎编。
+
+5. **样例 5 — 调 `POST /api/v1/query/properties` 精确 JSON 契约直查（不经自然语言解析，适合程序/Agent 对接）**：
+```json
+{
+  "polymer_family": "PA66",
+  "allow_cross_doc_join": false,
+  "caller_scope_filter": "public",
+  "predicates": [
+    {
+      "property_name_std": "tensile_strength",
+      "comparator": "gte",
+      "value_si": 190.0,
+      "condition_state": "dry",
+      "value_role": "typical_or_nominal",
+      "range_match_policy": "strict_guaranteed"
+    },
+    {
+      "property_name_std": "hdt",
+      "comparator": "gt",
+      "value_si": 240.0,
+      "condition_load_mpa": 1.8
+    }
+  ]
+}
+```
+
+#### 11.3.2 核心 API 请求与返回字段含义字典（读懂 Swagger 请求与响应）
+
+**A. 请求参数关键字段（`POST /api/v1/query` 与 `POST /api/v1/query/properties`）**：
+- `query`：自然语言提问（中英文皆可）。
+- `top_k`：最终返回的证据条数（默认 `5`，范围 `1~50`）。
+- `caller_scope_filter`：可见域隔离过滤值（默认 `"public"`）。
+- `allow_cross_doc_join`：是否允许跨多份文档拼凑同一牌号的不同物性（默认 `false`，强制同文档交集；设为 `true` 时若跨文档拼凑会自动打 `cross_document_synthesis_warning=true`）。
+- `min_trust_level`：最低可信等级门槛（`null` 不过滤，可设 `"model_extracted"` 或 `"expert_verified"` 仅查人工专家审批过的事实）。
+- `experiment_id`：消融配置切换（留空默认走线上完整 `E4b`；也可传 `"E1"` / `"E2a"` / `"E2b"` / `"E3"` / `"E4a"` / `"E4b"` 对比各通道效果）。
+- `predicates[]`（`PropertyPredicate` 谓词数组，用于 `/api/v1/query/properties`）：`property_name_std`（17 项标准物性名）、`comparator`（`"eq"`/`"gt"`/`"gte"`/`"lt"`/`"lte"`/`"between"`）、`value_si`（单边界 SI 数值）或 `value_si_min` + `value_si_max`（`between` 双边界）、`enum_value_std`（UL94 等级如 `"V-0"`）、`range_match_policy`（`"strict_guaranteed"` 或 `"overlap_candidate"`）、`allow_approximate`（是否允许约数 `~v`，默认 `false`）、`value_role`（默认 `"typical_or_nominal"`）、以及可选的测试条件和容差字段（`condition_state`、`condition_temp_c`、`condition_load_mpa`、`condition_thickness_mm` 等）。
+
+**B. 返回字段关键含义**：
 
 1. **顶层路由响应 `RoutedQueryResponse`（`POST /api/v1/query`）**：
    - `route`（`RouteDecisionPayload`）：`mode`（实际走的 `"A"` / `"B"` / `"C"`）、`triggered_mode_a`（是否命中结构化触发信号）、`trigger_reasons`（触发原因列表，如 `["comparator", "unit_value", "selection_intent"]`）、`has_mechanism_intent`（是否含机理问答意图）、`routing_enabled`（强路由总开关是否开启）。
@@ -1253,6 +1525,14 @@ FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，
 
 ## 12. 单次正式盲测结果（E0–E4b 七组单变量消融）
 
+> **给新手 20 秒看懂这张评测表（每个指标代表什么？）**：
+> - **单变量消融（`E0 → E4b`）**：就像给汽车逐个装零件测圈速——从最简基线 `E0`（普通 PDF 固定切块 + 单纯向量搜索）出发，每次只多开一个模块，看哪一步带来了真实提升。
+> - **`Doc Recall@5` / `Block Recall@5`**：前 5 条结果里有没有找齐正确答案所在的“文档”和“精确原文块”（`1.0000` = 100% 全部找齐）。
+> - **`MRR@5` / `NDCG@5`**：不仅看找没找到，还看正确答案排得够不够靠前（排第 1 名得分最高，排第 5 名得分低；`1.0000` = 每次都稳居第一！）。
+> - **为什么 `E3`（加了 Rerank）的 `Doc@5` 比 `E2b` 低，但 `Block@5` 和 `MRR` 反而涨了？**：在没有硬门控和属性卡之前，纯 Rerank 模型会把同一份长表格所在文档的多块集中推上前列，提升了精确块排位（`MRR +0.195`），但挤掉了其他候选文档；随后加上 `property_card`（`E4a`）和三模式路由 + SQL 硬门控（`E4b`）后，`Doc@5` 直接跃升至满分 **`1.0000`**、`Block@5` 跃升至 **`0.9643`**，同时把 `E0–E4a` 普遍存在的 **7~13 题硬门控误放** 直接打成 **`0`**！
+> - **什么是 `Review-Gated Coverage = 28/30`？**：30 道有答案测试题中，有 2 道故意针对尚未人工审核的 `±` 阻塞行（`BLOCKED_BY_REVIEW`），系统正确拦截拒答了（2/2）；其余 28 道可答题目用于计算检索召回率。
+> - **什么是「异构裁判」？**：生成答案用 `qwen-plus`，打分裁判不用同家族模型，而是换完全不同厂商的 `deepseek-v4.1-flash`（外加 `glm-5` 交叉复核），防止“自己给自己打满分”。
+
 完整只读归档报告见 [`data/eval/eval_report_v1_official.md`](data/eval/eval_report_v1_official.md)（批次 `s502o-20261215T131415Z`，40 题盲测集 × 7 组 = 280 条轨迹全部落库 PG，冻结后 **0 次** MinerU 重调）。
 
 - **溯源哈希**：
@@ -1296,3 +1576,17 @@ FastMCP 通过 stdio 暴露精确 **4 个工具**（共享 `PolymerKBService`，
 - **版权与密钥红线**：`.gitignore` 严格屏蔽 `.env`、`volumes/`、`data/raw_pdfs/`、`data/parsed_cache/`、`data/llm_cache/`、`data/eval/eval_traces/` 及所有 `*.pdf`，严禁商业/期刊 PDF、原文缓存或 API Key 进仓库。
 - **AWR 物理隔离**：`src/polymer_kb/` 与 `eval/` 经 AST 静态扫描与屏蔽导入子进程测试验证 **0 处 `awr` 导入**，即使 AWR 离线或被移除，主系统依然独立稳定运行。
 - **盲测防覆写守卫**：`eval/blind_eval.py --official` 检测到只读 `data/eval/eval_report_v1_official.md` 已存在时会拒绝覆写；后续基于本轮盲测结果的改进验证请使用 `--exploratory` 输出至 `data/eval/eval_report_exploratory_post_peek.md` 或启用新评测集 `v2`。
+
+---
+
+## 14. 新手常见踩坑与排错指南（FAQ）
+
+| 常见现象 / 报错 | 真正原因 | 一键解决办法 |
+| :--- | :--- | :--- |
+| **1. `docker compose up -d` 报 `19530` 端口已被占用** | 本机其他服务或旧 Milvus 容器占用了 `19530` / `9091` 端口 | 在 `.env` 中修改 `MILVUS_PORT=19531`、`MILVUS_URI=http://127.0.0.1:19531`、`MILVUS_METRICS_PORT=19091`，再重新 `docker compose up -d` |
+| **2. 在 Swagger `/docs` 点了 `Execute`，看到一堆 `"string"` 和 `0`？** | 你看成了下面静态文档区的 **`Example Value`**，那不是接口真实返回 | 点完蓝色 `Execute` 后，看紧挨着上面的 **`Server response → Code 200 → Response body`**，那里才是真实数据 |
+| **3. 查中文机理题返回 `DashScope HTTP 400: Arrearage`** | 阿里云百炼账户有小额欠费，或当前免费额度列表未覆盖 `text-embedding-v3` / `gte-rerank-v2` | 在阿里云费用中心结清小额欠费（几毛到几块钱即可）后立即恢复 200 OK；已命中 `data/llm_cache/` 的历史提问不会再扣费 |
+| **4. 刚用 `pipeline ingest` 导入了新 PDF，但查机理搜不到？** | 入库管道只把同步事件写进了 PG 的 `milvus_sync_outbox`，还没刷进 Milvus | 运行 `.\.venv\Scripts\python.exe -m polymer_kb.sync.worker --drain --json`，再跑 `reconcile --check --json` 确认 `total_diff = 0` |
+| **5. PDF 明明有某个数字（如弯曲强度 `275 ± 10 MPa`），为什么查不到还拒答？** | 该行因为含 `±`、缺条件、单位非法或无表头，被确定性校验器安全拦进了 `review_queue`（处于 `pending_review`），视图 `v_searchable_properties` 禁止放行未审行 | 运行 `review_cli list --status open --json` 查看拦截原因码；确认无误后用 `review_cli approve` 或 `edit-approve` 人工批准，再跑 `worker --drain --json` 立即生效 |
+| **6. 电脑只有 8 GB 内存，起 Milvus 容器卡死或 OOM？** | Milvus + etcd + MinIO 组合对内存有一定要求 | 只启动 PG：`docker compose up -d postgres`，在 `.env` 设置 `RETRIEVAL_BACKEND=pg_local_fallback`，无需 Milvus 即可完整运行入库与查询 |
+| **7. 为什么查询接口返回的是一堆 JSON 而不是一段通顺的中文回答？** | `polymer-kb` 定位是**零幻觉知识库与证据底座**，在线接口刻意不调用聊天大模型自由发挥 | 拿到的 JSON 可直接渲染到业务前端表格，或按 §11.4 配置成 **MCP 工具**挂进 Cursor / Claude / AI Agent，由 AI 助手基于零幻觉证据为你组织自然语言回答 |
