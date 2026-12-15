@@ -276,7 +276,7 @@ work_items:
   - stage-3
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - S3-02
   title: Stage 3.3：精准三模式路由（E0–E4a 可关闭）、行级取证、模式 B 角色隔离与保护截断 Reranker
@@ -285,7 +285,9 @@ work_items:
     G_rows.block_ids 作用域取证、模式 B raw_table_context 角色隔离、RRFRanker(k=60) 与表头/脚注保护截断 Reranker。
   acceptance:
   - 精准三模式路由、防绕过、Reranker 保护截断与 E0–E4a 路由开关测试 100% 通过。
-  next_action: 承接 S3-02 完成 Stage 3 全量回归并汇报用户确认进入 Stage 4。
+  next_action: "Grok 4.7 xhigh implements query/{router.py,reranker.py,retriever.py} and comprehensive tests; Brain audits, tests live against synced real papers + fixtures, and completes Stage 3."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s3-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== Stage 4：FastAPI、FastMCP 与全量集成测试 ====================
 - id: S4-01
