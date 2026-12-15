@@ -1,1 +1,1 @@
-"""Offline evaluation package. Runners land in a later stage."""
+"""Offline evaluation: frozen-corpus checks and the E0–E4b blind harness."""

@@ -65,6 +65,9 @@ CANON_MISS = "s104 Cell Miss"
 CANON_BUCKET = "s104 Bucket Grade"
 CANON_TRUST = "s104 Trust Grade"
 CANON_PC = "s104 PC Grade"
+CANON_70L = "s104-Zytel 70G33L"
+SCOPE_PUBLIC = "s104-public"
+SCOPE_INTERNAL = "s104-internal"
 CONDITION_KEYS = {
     "test_standard_raw",
     "test_standard_family",
@@ -136,6 +139,14 @@ def _sha(text: str) -> str:
 
 
 def _run(query: MultiPropertyFilterQuery, conn: Any = None) -> GatedQueryResult:
+    """Execute the gate on the s104 fixture scope."""
+
+    scope = {"public": SCOPE_PUBLIC, "internal": SCOPE_INTERNAL}.get(
+        query.caller_scope_filter,
+        query.caller_scope_filter,
+    )
+    if scope != query.caller_scope_filter:
+        query = query.model_copy(update={"caller_scope_filter": scope})
     return execute_pg_gate(
         query,
         conn=conn,
@@ -465,14 +476,19 @@ def _insert_interval(
 
 def _seed(conn: Any) -> None:
     _insert_doc(
-        conn, DOC_MAIN, revision="2024-03", family="PA66", scope="public", manufacturer="DuPont"
+        conn,
+        DOC_MAIN,
+        revision="2024-03",
+        family="PA66",
+        scope=SCOPE_PUBLIC,
+        manufacturer="DuPont",
     )
     _insert_doc(
         conn,
         DOC_CROSS_B,
         revision="2024-11",
         family="PA66",
-        scope="public",
+        scope=SCOPE_PUBLIC,
         manufacturer="DuPont",
     )
     _insert_doc(
@@ -480,11 +496,16 @@ def _seed(conn: Any) -> None:
         DOC_INTERNAL,
         revision="2024-01",
         family="PA66",
-        scope="internal",
+        scope=SCOPE_INTERNAL,
         manufacturer="DuPont",
     )
     _insert_doc(
-        conn, DOC_PC, revision="2023-05", family="PC", scope="public", manufacturer="Covestro"
+        conn,
+        DOC_PC,
+        revision="2023-05",
+        family="PC",
+        scope=SCOPE_PUBLIC,
+        manufacturer="Covestro",
     )
     grades = (
         (GRADE_IV, CANON_IV, "PA66", "DuPont"),
@@ -498,7 +519,7 @@ def _seed(conn: Any) -> None:
         (GRADE_BUCKET, CANON_BUCKET, "PA66", "DuPont"),
         (GRADE_TRUST, CANON_TRUST, "PA66", "DuPont"),
         (GRADE_70, "70G33", "PA66", "DuPont"),
-        (GRADE_70L, "Zytel 70G33L", "PA66", "DuPont"),
+        (GRADE_70L, CANON_70L, "PA66", "DuPont"),
         (GRADE_PC, CANON_PC, "PC", "Covestro"),
     )
     for grade_id, canonical, family, manufacturer in grades:
@@ -1581,7 +1602,7 @@ def _ids_of(bucket: Any) -> set[str]:
 def test_scope_trust_grade_alias_and_injection() -> None:
     public = _run(_hdt("gte", grade=CANON_TRUST, value=200))
     assert _ids(public) == {"s104-p-trust-model", "s104-p-trust-expert"}
-    assert {row.scope_tag for row in public.rows} == {"public"}
+    assert {row.scope_tag for row in public.rows} == {SCOPE_PUBLIC}
     assert "s104-p-trust-raw" not in _ids(public)
     assert "s104-p-trust-internal" not in _ids(public)
     assert "s104-p-trust-pending" not in _ids(public)
@@ -1621,7 +1642,7 @@ def test_scope_trust_grade_alias_and_injection() -> None:
         )
     )
     assert _ids(internal) == {"s104-p-trust-internal"}
-    assert internal.rows[0].scope_tag == "internal"
+    assert internal.rows[0].scope_tag == SCOPE_INTERNAL
 
     def grades(grade: str) -> set[str]:
         return _ids(_run(_hdt("gte", grade=grade, value=100)))
@@ -1629,10 +1650,12 @@ def test_scope_trust_grade_alias_and_injection() -> None:
     assert grades("70G33") == {"s104-p-70g33"}
     assert grades("70g33") == {"s104-p-70g33"}
     assert "s104-p-70g33l" not in grades("70G33")
-    assert grades("Zytel 70G33L") == {"s104-p-70g33l"}
-    assert grades("zytel 70g33l") == {"s104-p-70g33l"}
+    assert grades("s104-Zytel 70G33L") == {"s104-p-70g33l"}
+    assert grades("s104-zytel 70g33l") == {"s104-p-70g33l"}
+    assert grades("Zytel 70G33L") == set()
     assert grades("70G33L") == set()
     assert grades("Zytel 70G33") == set()
+    assert grades("s104-Zytel 70G33") == set()
     assert grades("S104 EXACT ALIAS") == {"s104-p-70g33l"}
     assert grades("s104 exact alias") == {"s104-p-70g33l"}
     assert grades("S104 HIDDEN ALIAS") == set()
@@ -1708,16 +1731,18 @@ def test_trademark_grade_matches_canonical_by_exact_norm() -> None:
     def grades(grade: str) -> set[str]:
         return _ids(_run(_hdt("gte", grade=grade, value=100)))
 
-    assert grades("Zytel® 70G33L") == {"s104-p-70g33l"}
-    assert grades("Zytel™ 70G33L") == {"s104-p-70g33l"}
-    assert grades("zytel® 70g33l") == {"s104-p-70g33l"}
-    assert "s104-p-70g33" not in grades("Zytel® 70G33L")
+    assert grades("s104-Zytel® 70G33L") == {"s104-p-70g33l"}
+    assert grades("s104-Zytel™ 70G33L") == {"s104-p-70g33l"}
+    assert grades("s104-zytel® 70g33l") == {"s104-p-70g33l"}
+    assert "s104-p-70g33" not in grades("s104-Zytel® 70G33L")
+    assert grades("Zytel® 70G33L") == set()
+    assert grades("s104-Zytel 70G33") == set()
     assert grades("Zytel 70G33") == set()
     assert grades("70G33") == {"s104-p-70g33"}
 
     built = build_multi_property_query(
         MultiPropertyFilterQuery(
-            grade="Zytel® 70G33L",
+            grade="s104-Zytel® 70G33L",
             predicates=[
                 PropertyPredicate(property_name_std="hdt", comparator="gte", value_si=100)
             ],
@@ -1727,8 +1752,8 @@ def test_trademark_grade_matches_canonical_by_exact_norm() -> None:
     assert "lower(v.canonical_grade) = lower(%(grade)s)" in lowered
     assert "lower(v.canonical_grade) = lower(%(grade_norm)s)" in lowered
     assert " like " not in lowered
-    assert built.params["grade"] == "Zytel® 70G33L"
-    assert built.params["grade_norm"] == "Zytel 70G33L"
+    assert built.params["grade"] == "s104-Zytel® 70G33L"
+    assert built.params["grade_norm"] == "s104-Zytel 70G33L"
 
 
 def test_execute_pg_gate_accepts_an_open_connection() -> None:
@@ -1737,7 +1762,7 @@ def test_execute_pg_gate_accepts_an_open_connection() -> None:
     with connect(url) as conn:
         result = _run(query, conn=conn)
     assert _ids(result) == {"s104-p-iv-exact-185"}
-    assert result.rows[0].scope_tag == "public"
+    assert result.rows[0].scope_tag == SCOPE_PUBLIC
 
 
 def test_s104_rows_are_removed(seeded_gate_rows: str) -> None:

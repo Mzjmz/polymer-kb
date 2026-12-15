@@ -35,12 +35,13 @@ from polymer_kb.query.pg_gate import execute_pg_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "s204-%"
-PRIMARY = "Zytel 70G33L"
-COMPARE_HSL = "Zytel S204-70G30HSL"
-COMPARE_NC = "Zytel S204-ZYTEL 70G33L NC010"
-EPOXY = "Epoxy FR204"
-PC_GRADE = "Makrolon 2405"
-OWNED_CANONICALS = (PRIMARY, COMPARE_HSL, COMPARE_NC, EPOXY, PC_GRADE)
+SCOPE = "s204-public"
+PRIMARY = "s204-Zytel 70G33L"
+# Comparison headers that carry their own model token are stored uppercased.
+COMPARE_HSL = "S204-ZYTEL 70G30HSL"
+COMPARE_NC = "S204-ZYTEL 70G33L NC010"
+EPOXY = "s204-Epoxy FR204"
+PC_GRADE = "s204-Makrolon 2405"
 D1 = "s204-d1"
 D2 = "s204-d2"
 D3 = "s204-d3"
@@ -67,14 +68,14 @@ _RULES: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {
         "raw_unit": None,
         "condition_thickness_mm": 0.8,
     },
-    ("190", ("70G33L",)): {"property_name_std": "tensile_strength", "raw_unit": "MPa"},
-    ("160", ("s204-70G30HSL",)): {"property_name_std": "tensile_strength", "raw_unit": "MPa"},
+    ("190", ("s204-Zytel 70G33L",)): {"property_name_std": "tensile_strength", "raw_unit": "MPa"},
+    ("160", ("s204-Zytel 70G30HSL",)): {"property_name_std": "tensile_strength", "raw_unit": "MPa"},
     ("175", ("s204-Zytel 70G33L NC010",)): {
         "property_name_std": "tensile_strength",
         "raw_unit": "MPa",
     },
-    ("9500", ("70G33L",)): {"property_name_std": "flexural_modulus", "raw_unit": "MPa"},
-    ("8200", ("s204-70G30HSL",)): {"property_name_std": "flexural_modulus", "raw_unit": "MPa"},
+    ("9500", ("s204-Zytel 70G33L",)): {"property_name_std": "flexural_modulus", "raw_unit": "MPa"},
+    ("8200", ("s204-Zytel 70G30HSL",)): {"property_name_std": "flexural_modulus", "raw_unit": "MPa"},
     ("9100", ("s204-Zytel 70G33L NC010",)): {
         "property_name_std": "flexural_modulus",
         "raw_unit": "MPa",
@@ -826,12 +827,14 @@ def _meta(
         doc_type=doc_type,  # type: ignore[arg-type]
         polymer_family=family,  # type: ignore[arg-type]
         manufacturer=manufacturer,
+        scope_tag=SCOPE,
         primary_canonical_grade=grade,
         file_name=f"{doc_id}.pdf",
     )
 
 
 def _gate(conn: Any, grade: str, predicates: list[PropertyPredicate], **extra: Any) -> Any:
+    extra.setdefault("caller_scope_filter", SCOPE)
     return execute_pg_gate(
         MultiPropertyFilterQuery(grade=grade, predicates=predicates, **extra),
         conn=conn,
@@ -876,7 +879,13 @@ def _doc1_payload() -> list[dict[str, Any]]:
 
 def _doc2_payload() -> list[dict[str, Any]]:
     html = _html(
-        ["Property", "70G33L", "s204-70G30HSL", "s204-Zytel 70G33L NC010", "Unit"],
+        [
+            "Property",
+            "s204-Zytel 70G33L",
+            "s204-Zytel 70G30HSL",
+            "s204-Zytel 70G33L NC010",
+            "Unit",
+        ],
         [
             ["Tensile Strength", "190", "160", "175", "MPa"],
             ["Flexural Modulus", "9500", "8200", "9100", "MPa"],
@@ -1080,15 +1089,12 @@ def _purge(conn: Any) -> None:
     conn.execute(
         """
         DELETE FROM material_grades g
-        WHERE (
-            g.canonical_grade = ANY(%(names)s)
-            OR g.canonical_grade ILIKE %(marker)s
-        )
-        AND NOT EXISTS (
+        WHERE g.canonical_grade ILIKE %(marker)s
+          AND NOT EXISTS (
             SELECT 1 FROM material_properties p WHERE p.grade_id = g.grade_id
-        )
+          )
         """,
-        {"names": list(OWNED_CANONICALS), "marker": "%s204-%"},
+        {"marker": "%s204-%"},
     )
     conn.execute(
         """
@@ -1115,13 +1121,6 @@ def _residue(conn: Any) -> dict[str, int]:
         "grades": """
             SELECT count(*) FROM material_grades
             WHERE canonical_grade ILIKE %(marker)s
-               OR (
-                    canonical_grade = ANY(%(names)s)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM material_properties p
-                        WHERE p.grade_id = material_grades.grade_id
-                    )
-               )
         """,
         "aliases": """
             SELECT count(*) FROM entity_aliases
@@ -1129,7 +1128,7 @@ def _residue(conn: Any) -> dict[str, int]:
                OR alias_normalized ILIKE %(marker)s
         """,
     }
-    params = {"prefix": PREFIX, "marker": "%s204-%", "names": list(OWNED_CANONICALS)}
+    params = {"prefix": PREFIX, "marker": "%s204-%"}
     leftover: dict[str, int] = {}
     for name, sql in checks.items():
         count = int(conn.execute(sql, params).fetchone()[0])
