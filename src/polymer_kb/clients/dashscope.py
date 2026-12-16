@@ -64,6 +64,8 @@ _RETRY_AFTER_CAP_S = 10.0
 _TRANSIENT_HTTPX = (
     httpx.TimeoutException,
     httpx.ConnectError,
+    httpx.ReadError,
+    httpx.WriteError,
     httpx.RemoteProtocolError,
 )
 
@@ -580,6 +582,7 @@ class DashScopeClient:
         max_retries: int = 3,
         retry_backoff_s: float = 0.5,
         sleep_fn: Callable[[float], None] | None = None,
+        trust_env: bool = True,
     ) -> None:
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be an integer >= 0")
@@ -604,9 +607,14 @@ class DashScopeClient:
         self._max_retries = max_retries
         self._retry_backoff_s = float(retry_backoff_s)
         self._sleep_fn = time.sleep if sleep_fn is None else sleep_fn
+        self._trust_env = trust_env
         self._owns_client = http_client is None
         if http_client is None:
-            self._client = httpx.Client(transport=transport, timeout=timeout)
+            self._client = httpx.Client(
+                transport=transport,
+                timeout=timeout,
+                trust_env=trust_env,
+            )
         else:
             self._client = http_client
         self._closed = False
@@ -642,6 +650,7 @@ class DashScopeClient:
         temperature: float = 0.0,
         response_format: Mapping[str, Any] | None = None,
         extra_body: Mapping[str, Any] | None = None,
+        max_tokens: int | None = None,
     ) -> ExtractionResponse:
         """Extract JSON at temperature 0, replaying ``cache_dir`` on a hit.
 
@@ -670,10 +679,10 @@ class DashScopeClient:
             )
             return _extraction_from_record(cached, from_cache=True)
         self._ensure_live("extraction")
-        payload = self._post_json(
-            self._url("chat/completions"),
-            _chat_body(model_id, messages, response_format, extra),
-        )
+        body = _chat_body(model_id, messages, response_format, extra)
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        payload = self._post_json(self._url("chat/completions"), body)
         content, parsed = _chat_message(payload)
         stored = self._store(
             _EXTRACTION_NS,
@@ -893,14 +902,18 @@ class DashScopeClient:
         while True:
             try:
                 response = self._client.post(url, content=payload_bytes, headers=headers)
-            except _TRANSIENT_HTTPX:
+            except _TRANSIENT_HTTPX as exc:
                 if attempt >= self._max_retries:
-                    raise DashScopeError("DashScope request failed") from None
+                    raise DashScopeError(
+                        f"DashScope request failed ({type(exc).__name__})"
+                    ) from None
                 self._sleep_before_retry(attempt, None)
                 attempt += 1
                 continue
-            except httpx.HTTPError:
-                raise DashScopeError("DashScope request failed") from None
+            except httpx.HTTPError as exc:
+                raise DashScopeError(
+                    f"DashScope request failed ({type(exc).__name__})"
+                ) from None
             if 200 <= response.status_code < 300:
                 try:
                     payload = response.json()

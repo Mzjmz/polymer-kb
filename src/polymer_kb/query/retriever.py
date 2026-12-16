@@ -255,6 +255,29 @@ _MECH_KEEP_RE = re.compile(
     re.IGNORECASE,
 )
 _AUTHOR_MARK_RE = re.compile(r"\$\^\{[0-9]+\*?\}?\$")
+_EN_BOILER_RE = re.compile(
+    r"^(?:Author\s+Contributions?|Funding|Conflicts?\s+of\s+Interest|"
+    r"Competing\s+Interests?|Data\s+Availability(?:\s+Statement)?|"
+    r"Institutional\s+Review\s+Board(?:\s+Statement)?|"
+    r"Informed\s+Consent(?:\s+Statement)?|Acknowledgm?ents?|Acknowledgements?|"
+    r"Supplementary\s+Materials?|Supporting\s+Information|Publisher'?s\s+Note|"
+    r"Disclaimer|Abbreviations|Nomenclature|Graphical\s+Abstract|"
+    r"Table\s+of\s+Contents|Copyright\s*©|Check\s+for\s+updates\s+Received:)",
+    re.IGNORECASE,
+)
+_RECEIVED_ACCEPTED_RE = re.compile(
+    r"^\s*Received:\s*\d+.*Accepted:",
+    re.IGNORECASE | re.DOTALL,
+)
+_ORCID_META_RE = re.compile(
+    r"ORCID|https://orcid\.org/|©\s*\d{4}\s+by\s+the\s+authors|"
+    r"Creative\s+Commons\s+Attribution",
+    re.IGNORECASE,
+)
+_STANDALONE_CAPTION_RE = re.compile(
+    r"^\s*(?:Figure|Fig\.?|Scheme)\s+\d+(?:\s*[:.\-—]|$)",
+    re.IGNORECASE,
+)
 
 
 def is_literature_noise_hit(hit: SearchHit) -> bool:
@@ -296,9 +319,29 @@ def is_literature_noise_hit(hit: SearchHit) -> bool:
         return True
     if "_heading_" in (hit.block_id or ""):
         return True
+    if _english_paper_boilerplate(hit, header=header, body=stripped):
+        return True
     header_stripped = header.strip()
     final = header_stripped.split(">")[-1].strip() if header_stripped else ""
     return stripped == final and len(stripped) < 160
+
+
+def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> bool:
+    """Journal boilerplate and standalone captions on non-table paper chunks."""
+
+    if hit.chunk_kind != "parsed_chunk" or hit.doc_type != "PAPER":
+        return False
+    if hit.block_type == "table":
+        return False
+    section = str(getattr(hit, "section_path", None) or header or "")
+    tail = section.split(">")[-1].strip() if section else ""
+    if tail and (_EN_BOILER_RE.match(tail) or _RECEIVED_ACCEPTED_RE.match(tail)):
+        return True
+    if body and (_EN_BOILER_RE.match(body) or _RECEIVED_ACCEPTED_RE.match(body)):
+        return True
+    if len(body) <= 450 and _ORCID_META_RE.search(body):
+        return True
+    return _STANDALONE_CAPTION_RE.match(body) is not None
 
 
 def _item_dict(item: EvidenceItem) -> dict[str, Any]:
@@ -714,13 +757,18 @@ class HybridRetriever:
                         "min_trust_level": min_trust_level,
                     }
                 )
-        except StructuredParseError:
+        except StructuredParseError as exc:
+            reason = (
+                "unsupported_polymer_family"
+                if str(exc) == "unsupported_polymer_family"
+                else "structured_parse_failed"
+            )
             return _response(
                 query=query_text,
                 route=decision,
                 config=config,
                 abstained=True,
-                reason="structured_parse_failed",
+                reason=reason,
             )
         gated = execute_pg_gate(parsed, conn=self.conn, database_url=self.database_url)
         if gated.abstained:

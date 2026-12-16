@@ -80,8 +80,10 @@ _STANDARD_LABEL_RE = re.compile(
 )
 _SHORT_SAMPLE_RE = re.compile(
     r"^(?:(?i:neat|pure|blank|virgin|unfilled|control)\s+)?"
-    r"[A-Z]{1,12}(?:[-.][A-Z]{1,12})*$"
+    r"[A-Z]{2,12}(?:[-.][A-Z]{2,12})*$"
 )
+_PURE_NUMBER_RE = re.compile(r"^\d+(?:[.,]\d+)?$")
+_ONE_LETTER_RE = re.compile(r"^[A-Za-z]$")
 _STANDARD_BODIES = frozenset({"iso", "astm", "iec", "ul", "din", "en", "jis", "gb"})
 _ACADEMIC_HEADER_KEYS = frozenset(
     {
@@ -135,6 +137,53 @@ _ACADEMIC_HEADER_KEYS = frozenset(
         "单位",
         "标准",
         "名称",
+        "experimental",
+        "numerical",
+        "theoretical",
+        "calculated",
+        "measured",
+        "predicted",
+        "simulated",
+        "literature",
+        "reference",
+        "ref",
+        "reported",
+        "average",
+        "mean",
+        "median",
+        "range",
+        "result",
+        "results",
+        "data",
+        "condition",
+        "conditions",
+        "temperature",
+        "humidity",
+        "frequency",
+        "thickness",
+        "load",
+        "time",
+        "speed",
+        "rate",
+        "note",
+        "notes",
+        "remark",
+        "remarks",
+        "source",
+        "control",
+        "blank",
+        "unmodified",
+        "values",
+        "numerical value",
+        "experimental value",
+        "experimental/numerical value",
+        "数值",
+        "测试值",
+        "实验值",
+        "计算值",
+        "平均值",
+        "对照组",
+        "空白",
     }
 )
 _UNIT_BODIES = frozenset(
@@ -160,7 +209,81 @@ _UNIT_BODIES = frozenset(
         "c",
         "phr",
         "wt%",
+        "wt.%",
         "ohm",
+        "kg/m3",
+        "kg/m³",
+        "g/cm3",
+        "g/cm³",
+        "kj/m2",
+        "kj/m²",
+        "j/m",
+        "j/m2",
+        "j/m²",
+        "ppm/k",
+        "ppm/°c",
+        "ppm/degc",
+        "ppm/c",
+        "w/mk",
+        "w/m·k",
+        "w/(m·k)",
+        "kn/m",
+        "n/mm",
+        "n/mm2",
+        "g/10min",
+        "g/mol",
+        "kg/mol",
+        "k/min",
+        "°c/min",
+        "degc/min",
+        "c/min",
+        "mm/min",
+        "m/s",
+        "pa·s",
+        "mpa·s",
+        "kv/mm",
+        "ohm·cm",
+        "ohm*cm",
+        "ω·cm",
+        "s/cm",
+        "s/m",
+        "%rh",
+        "vol.%",
+        "vol%",
+        "mol%",
+        "mg/g",
+        "ml/g",
+        "mv",
+        "mah/g",
+    }
+)
+_UNIT_STEMS = frozenset(
+    {
+        "kg",
+        "g",
+        "mg",
+        "ml",
+        "kj",
+        "j",
+        "n",
+        "kn",
+        "pa",
+        "mpa",
+        "w",
+        "m",
+        "mm",
+        "cm",
+        "s",
+        "min",
+        "k",
+        "mol",
+        "ohm",
+        "kv",
+        "mv",
+        "mah",
+        "ppm",
+        "c",
+        "degc",
     }
 )
 
@@ -431,7 +554,7 @@ def resolve_or_create_grade_id(
     if not cleaned or _is_generic_header(cleaned):
         return _bind_generic(raw_grade, doc_context, store)
 
-    if doc_context.allow_sample_codes and _is_non_grade_header(cleaned):
+    if _is_non_grade_header(cleaned):
         return _unresolved(raw_grade, "missing_grade_identifier")
     if doc_context.allow_sample_codes and _is_composite_formulation(cleaned):
         return _register_academic_sample(raw_grade, cleaned, doc_context, store)
@@ -623,6 +746,9 @@ def _register_academic_sample(
 
 
 def _is_non_grade_header(cleaned: str) -> bool:
+    compact = cleaned.strip()
+    if _PURE_NUMBER_RE.fullmatch(compact) or _ONE_LETTER_RE.fullmatch(compact):
+        return True
     if _is_academic_header(cleaned) or _is_label_only_phrase(cleaned):
         return True
     if _is_standard_label(cleaned) or _is_label_unit_text(cleaned):
@@ -688,21 +814,47 @@ def _is_label_unit_text(text: str) -> bool:
     return any(char.isalpha() for char in left) and _looks_like_unit_segment(right)
 
 
+def _unit_body(segment: str) -> str:
+    folded = segment.casefold()
+    return (
+        folded.replace(" ", "")
+        .replace("℃", "degc")
+        .replace("°c", "degc")
+        .replace("³", "3")
+        .replace("²", "2")
+        .replace("⋅", "·")
+    )
+
+
+def _slash_unit_stems(body: str) -> bool:
+    normalized = body.replace("·", "").replace("(", "").replace(")", "").replace("*", "")
+    if "/" not in normalized:
+        return False
+    numerator, denominator = normalized.split("/", 1)
+    numerator = re.sub(r"\d+$", "", numerator)
+    denominator = re.sub(r"\d+$", "", denominator)
+    if not numerator or not denominator:
+        return False
+    return numerator in _UNIT_STEMS and denominator in _UNIT_STEMS
+
+
 def _looks_like_unit_segment(segment: str) -> bool:
     raw = " ".join(segment.split()).strip().strip("$").strip()
     if not raw:
         return False
     folded = raw.casefold()
-    if "\\" in raw or "·" in raw or "⋅" in raw or "⁻" in raw or "²" in raw:
+    body = _unit_body(raw)
+    if body in _UNIT_BODIES or body.replace("wt.%", "wt%") in _UNIT_BODIES:
+        return True
+    if _slash_unit_stems(body):
+        return True
+    if "\\" in raw or "·" in raw or "⋅" in raw or "⁻" in raw or "²" in raw or "³" in raw:
         if any(token in folded for token in ("kj", "mpa", "gpa", "ohm", "deg", "°", "%")):
             return True
         if "\\cdot" in folded or "·" in raw or "⋅" in raw:
-            return any(token in folded for token in ("kj", "j", "m", "g"))
+            return any(token in folded for token in ("kj", "j", "m", "g", "pa", "w"))
         return False
-    body = folded.replace(" ", "").replace("℃", "degc").replace("°c", "degc")
-    if body in _UNIT_BODIES:
-        return True
-    return body.replace("wt.%", "wt%") in _UNIT_BODIES
+    return False
 
 
 def _from_record(

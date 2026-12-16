@@ -64,6 +64,15 @@ _MIDDLE_PATHS = (
     "pdf_info.para_blocks.type",
     "pdf_info.para_blocks.bbox",
 )
+_RETRYABLE_HTTP = frozenset({429, 500, 502, 503, 504})
+_RETRY_AFTER_CAP_S = 10.0
+_TRANSIENT_HTTPX = (
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.RemoteProtocolError,
+)
 
 
 class MinerUError(RuntimeError):
@@ -543,6 +552,9 @@ class MinerUClient:
         timeout: float = 120.0,
         max_polls: int = 90,
         poll_interval_s: float = 3.0,
+        max_retries: int = 3,
+        retry_backoff_s: float = 1.0,
+        trust_env: bool = True,
     ) -> None:
         if http_client is not None and transport is not None:
             raise MinerUConfigError("pass only one of http_client or transport")
@@ -552,6 +564,14 @@ class MinerUClient:
             raise MinerUConfigError("max_polls must be at least 1")
         if poll_interval_s < 0:
             raise MinerUConfigError("poll_interval_s cannot be negative")
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+            raise MinerUConfigError("max_retries must be an integer >= 0")
+        if (
+            isinstance(retry_backoff_s, bool)
+            or not isinstance(retry_backoff_s, (int, float))
+            or retry_backoff_s < 0
+        ):
+            raise MinerUConfigError("retry_backoff_s must be a number >= 0")
         self._cache_dir = Path(parsed_cache_dir)
         self._api_key = (api_key or "").strip()
         self._base_url = str(base_url).rstrip("/")
@@ -562,9 +582,16 @@ class MinerUClient:
         self._sleep = sleep_fn or time.sleep
         self._max_polls = max_polls
         self._poll_interval_s = poll_interval_s
+        self._max_retries = max_retries
+        self._retry_backoff_s = float(retry_backoff_s)
+        self._trust_env = trust_env
         self._owns_client = http_client is None
         if http_client is None:
-            self._client = httpx.Client(transport=transport, timeout=timeout)
+            self._client = httpx.Client(
+                transport=transport,
+                timeout=timeout,
+                trust_env=trust_env,
+            )
         else:
             self._client = http_client
         self._closed = False
@@ -731,11 +758,14 @@ class MinerUClient:
     def _upload_pdf(self, upload_url: str, pdf_bytes: bytes) -> None:
         """PUT the PDF bytes with no Content-Type and no Authorization."""
 
-        request = self._client.build_request("PUT", upload_url, content=pdf_bytes)
-        for banned in ("content-type", "authorization"):
-            if banned in request.headers:
-                del request.headers[banned]
-        response = self._client.send(request, follow_redirects=False)
+        def build() -> httpx.Request:
+            request = self._client.build_request("PUT", upload_url, content=pdf_bytes)
+            for banned in ("content-type", "authorization"):
+                if banned in request.headers:
+                    del request.headers[banned]
+            return request
+
+        response = self._send_with_retry(build, follow_redirects=False)
         if response.status_code >= 400:
             raise MinerUHTTPError(
                 response.status_code,
@@ -771,10 +801,13 @@ class MinerUClient:
     def _download_zip(self, zip_url: str) -> bytes:
         """GET the result zip. CDN redirects are followed; Authorization is not sent."""
 
-        request = self._client.build_request("GET", zip_url)
-        if "authorization" in request.headers:
-            del request.headers["authorization"]
-        response = self._client.send(request, follow_redirects=True)
+        def build() -> httpx.Request:
+            request = self._client.build_request("GET", zip_url)
+            if "authorization" in request.headers:
+                del request.headers["authorization"]
+            return request
+
+        response = self._send_with_retry(build, follow_redirects=True)
         if response.status_code >= 400:
             raise MinerUHTTPError(
                 response.status_code,
@@ -788,8 +821,52 @@ class MinerUClient:
     def _api(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         headers = dict(kwargs.pop("headers", {}) or {})
         headers["Authorization"] = f"Bearer {self._api_key}"
-        request = self._client.build_request(method, url, headers=headers, **kwargs)
-        return self._client.send(request, follow_redirects=False)
+        payload = kwargs
+
+        def build() -> httpx.Request:
+            return self._client.build_request(method, url, headers=dict(headers), **payload)
+
+        return self._send_with_retry(build, follow_redirects=False)
+
+    def _send_with_retry(
+        self,
+        build_request: Callable[[], httpx.Request],
+        *,
+        follow_redirects: bool,
+    ) -> httpx.Response:
+        """Retry 429/5xx and transient transport errors. Other 4xx are final."""
+
+        if self._offline_only:
+            raise MinerUConfigError(
+                "offline_only is set and this PDF has no frozen MinerU cache"
+            )
+        attempt = 0
+        while True:
+            request = build_request()
+            try:
+                response = self._client.send(request, follow_redirects=follow_redirects)
+            except _TRANSIENT_HTTPX:
+                if attempt >= self._max_retries:
+                    raise
+                self._sleep(self._retry_backoff_s * (2 ** attempt))
+                attempt += 1
+                continue
+            if response.status_code in _RETRYABLE_HTTP and attempt < self._max_retries:
+                self._sleep(self._retry_delay(attempt, response))
+                attempt += 1
+                continue
+            return response
+
+    def _retry_delay(self, attempt: int, response: httpx.Response) -> float:
+        raw = response.headers.get("Retry-After")
+        if raw is not None:
+            try:
+                parsed = float(str(raw).strip())
+            except ValueError:
+                parsed = -1.0
+            if parsed >= 0:
+                return min(parsed, _RETRY_AFTER_CAP_S)
+        return self._retry_backoff_s * (2 ** attempt)
 
     def _json_object(self, response: httpx.Response) -> dict[str, Any]:
         if response.status_code >= 400:

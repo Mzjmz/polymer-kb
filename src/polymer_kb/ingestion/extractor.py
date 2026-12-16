@@ -7,7 +7,9 @@ temperature 0 through :class:`DashScopeClient`, whose cache key is
 
 from __future__ import annotations
 
+import hashlib
 import json
+from dataclasses import replace
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -221,6 +223,7 @@ def extract_block_properties(
     model_id: str = "qwen-plus",
     prompt_version: str = "ext-v1",
     schema_version: str = "mp-v1",
+    max_table_rows_per_call: int = 10,
 ) -> BlockExtractionResult:
     """Extract property candidates for ``block``.
 
@@ -235,16 +238,96 @@ def extract_block_properties(
             prompt_version=prompt_version,
             schema_version=schema_version,
         )
-    messages = _messages(block, doc_context, schema_version)
-    response = dashscope_client.extract_structured(
+    plan = _row_chunk_plan(block, max_table_rows_per_call)
+    if plan is None:
+        return _extract_call(
+            block,
+            doc_context,
+            dashscope_client,
+            content_hash=block.content_hash,
+            model_id=model_id,
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+            max_tokens=None,
+            row_chunks=None,
+        )
+    header_rows, data_rows = plan
+    batches = _row_batches(data_rows, max_table_rows_per_call)
+    merged: list[ExtractedPropertyCandidate] = []
+    metas: list[dict[str, Any]] = []
+    cache_flags: list[bool] = []
+    cache_key: str | None = None
+    for batch_idx, orig_data_rows in enumerate(batches):
+        order = [*header_rows, *orig_data_rows]
+        chunk_block = _chunk_block(block, order, len(header_rows))
+        chunk_hash = hashlib.sha256(
+            f"{block.content_hash}:rows:{orig_data_rows[0]}:{orig_data_rows[-1]}".encode()
+        ).hexdigest()
+        result = _extract_call(
+            chunk_block,
+            doc_context,
+            dashscope_client,
+            content_hash=chunk_hash,
+            model_id=model_id,
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+            max_tokens=4096,
+            row_chunks=None,
+        )
+        merged.extend(_remap_source_rows(result.candidates, order))
+        metas.append(result.extraction_meta_json)
+        cache_flags.append(result.from_cache)
+        if batch_idx == 0:
+            cache_key = result.cache_key
+    meta = {
+        "from_cache": all(cache_flags) if cache_flags else False,
+        "cache_key": cache_key,
+        "model_id": model_id,
+        "prompt_version": prompt_version,
+        "schema_version": schema_version,
+        "temperature": 0,
+        "row_chunks": len(batches),
+    }
+    errors = [item.get("parse_error") for item in metas if item.get("parse_error")]
+    if errors:
+        meta["parse_error"] = errors[0]
+    return BlockExtractionResult(
+        block_id=block.block_id,
         content_hash=block.content_hash,
-        messages=messages,
-        model_id=model_id,
-        prompt_version=prompt_version,
-        schema_version=schema_version,
-        temperature=0.0,
-        response_format={"type": "json_object"},
+        candidates=merged,
+        safe_deferral=False,
+        deferral_reason=None,
+        from_cache=bool(meta["from_cache"]),
+        cache_key=cache_key,
+        extraction_meta_json=meta,
     )
+
+
+def _extract_call(
+    block: ParsedBlockDraft,
+    doc_context: DocumentGradeContext,
+    dashscope_client: DashScopeClient,
+    *,
+    content_hash: str,
+    model_id: str,
+    prompt_version: str,
+    schema_version: str,
+    max_tokens: int | None,
+    row_chunks: int | None,
+) -> BlockExtractionResult:
+    messages = _messages(block, doc_context, schema_version)
+    kwargs: dict[str, Any] = {
+        "content_hash": content_hash,
+        "messages": messages,
+        "model_id": model_id,
+        "prompt_version": prompt_version,
+        "schema_version": schema_version,
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+    }
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
+    response = dashscope_client.extract_structured(**kwargs)
     candidates, parse_error = _parse_candidates(response.parsed_json, response.content)
     meta: dict[str, Any] = {
         "from_cache": response.from_cache,
@@ -254,11 +337,13 @@ def extract_block_properties(
         "schema_version": schema_version,
         "temperature": 0,
     }
+    if row_chunks is not None:
+        meta["row_chunks"] = row_chunks
     if parse_error is not None:
         meta["parse_error"] = parse_error
     return BlockExtractionResult(
         block_id=block.block_id,
-        content_hash=block.content_hash,
+        content_hash=content_hash if row_chunks is None else block.content_hash,
         candidates=candidates,
         safe_deferral=False,
         deferral_reason=None,
@@ -266,6 +351,97 @@ def extract_block_properties(
         cache_key=response.cache_key,
         extraction_meta_json=meta,
     )
+
+
+def _row_chunk_plan(
+    block: ParsedBlockDraft,
+    max_table_rows_per_call: int,
+) -> tuple[list[int], list[int]] | None:
+    if str(block.block_type).lower() != "table" or max_table_rows_per_call < 1:
+        return None
+    grid = block.table_grid_json or {}
+    cells = grid.get("cells")
+    if not isinstance(cells, list) or not cells:
+        return None
+    header_rows = _header_row_indices(grid, len(cells))
+    covered = set(header_rows)
+    data_rows = [index for index in range(len(cells)) if index not in covered]
+    if len(data_rows) <= max_table_rows_per_call:
+        return None
+    return header_rows, data_rows
+
+
+def _header_row_indices(grid: dict[str, Any], n_rows: int) -> list[int]:
+    raw = grid.get("header_row_indices")
+    if isinstance(raw, list) and raw:
+        indices: list[int] = []
+        for item in raw:
+            if isinstance(item, bool) or not isinstance(item, int):
+                continue
+            if 0 <= item < n_rows and item not in indices:
+                indices.append(item)
+        if indices:
+            return indices
+    count = grid.get("header_row_count")
+    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        return list(range(min(count, n_rows)))
+    if n_rows:
+        return [0]
+    return []
+
+
+def _row_batches(data_rows: list[int], size: int) -> list[list[int]]:
+    return [data_rows[start : start + size] for start in range(0, len(data_rows), size)]
+
+
+def _chunk_block(
+    block: ParsedBlockDraft,
+    order: list[int],
+    header_count: int,
+) -> ParsedBlockDraft:
+    grid = dict(block.table_grid_json or {})
+    cells = list(grid.get("cells") or [])
+    chosen = [cells[index] for index in order]
+    grid["cells"] = chosen
+    grid["num_rows"] = len(chosen)
+    grid["header_row_count"] = header_count
+    grid["header_row_indices"] = list(range(header_count))
+    grid["has_valid_header"] = header_count > 0
+    grid["num_cols"] = max((len(row) for row in chosen if isinstance(row, list)), default=0)
+    return replace(
+        block,
+        content_text=_rows_text(chosen),
+        table_grid_json=grid,
+    )
+
+
+def _rows_text(rows: list[Any]) -> str:
+    lines: list[str] = []
+    for row in rows:
+        if not isinstance(row, list):
+            lines.append(str(row))
+            continue
+        parts: list[str] = []
+        for cell in row:
+            if isinstance(cell, dict):
+                parts.append(str(cell.get("text") or ""))
+            else:
+                parts.append(str(cell))
+        lines.append(" | ".join(parts))
+    return "\n".join(lines)
+
+
+def _remap_source_rows(
+    candidates: list[ExtractedPropertyCandidate],
+    order: list[int],
+) -> list[ExtractedPropertyCandidate]:
+    remapped: list[ExtractedPropertyCandidate] = []
+    for candidate in candidates:
+        idx = candidate.source_row_idx
+        if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < len(order):
+            candidate = candidate.model_copy(update={"source_row_idx": order[idx]})
+        remapped.append(candidate)
+    return remapped
 
 
 def _headerless_table(block: ParsedBlockDraft) -> bool:

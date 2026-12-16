@@ -60,14 +60,30 @@ _RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 _UL_RE = re.compile(r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", re.IGNORECASE)
+# V-0 / 5VA stay case-insensitive. HB is strictly uppercase and must not sit
+# next to "-", "@", "/", or an alphanumeric, so "Hb-Si@MAH" is not UL94 HB.
 _FLAME_RE = re.compile(
-    r"(?<![A-Za-z0-9])(V-[012]|5V[AB]|HB)(?![A-Za-z0-9])",
-    re.IGNORECASE,
+    r"(?<![A-Za-z0-9])((?i:V-[012]|5V[AB]))(?![A-Za-z0-9])"
+    r"|"
+    r"(?<![A-Za-z0-9\-@/])(HB)(?![A-Za-z0-9\-@/])"
 )
 _MECH_CN = (
     "为什么",
     "为何",
     "如何影响",
+    "如何改善",
+    "如何提高",
+    "如何降低",
+    "如何调控",
+    "如何形成",
+    "如何进行",
+    "如何改变",
+    "如何实现",
+    "如何决定",
+    "如何提升",
+    "如何增强",
+    "怎样影响",
+    "如何作用",
     "影响规律",
     "作用机理",
     "增韧机理",
@@ -80,7 +96,8 @@ _MECH_CN = (
     "趋势",
 )
 _MECH_EN = re.compile(
-    r"\bwhy\b|\bmechanism\b|\bexplain\w*\b|\bhow\s+does\b|"
+    r"\bwhy\b|\bmechanism\b|\bexplain\w*\b|"
+    r"\bhow\s+(?:do|does|can|did|is|are)\b|"
     r"\breason\b|\bcause\b|\beffect\s+of\b|\brole\s+of\b",
     re.IGNORECASE,
 )
@@ -247,6 +264,21 @@ _FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"环氧树脂|环氧|(?<![A-Za-z0-9])EPOXY(?![A-Za-z0-9])", re.IGNORECASE), "EPOXY"),
     (re.compile(r"尼龙\s*66|聚酰胺\s*66|(?<![A-Za-z0-9])PA\s*66(?![A-Za-z0-9])", re.IGNORECASE), "PA66"),
     (re.compile(r"聚碳酸酯|(?<![A-Za-z0-9])PC(?![A-Za-z0-9])", re.IGNORECASE), "PC"),
+)
+# Resins outside the closed Mode A set. PA6(?!6) must not eat PA66.
+_UNSUPPORTED_FAMILY_RE = re.compile(
+    r"热塑性聚氨酯|聚对苯二甲酸乙二醇酯|聚醚醚酮|聚乳酸|聚氨酯|"
+    r"聚乙烯|聚丙烯|聚苯乙烯|聚酰亚胺|硅橡胶|聚氯乙烯|聚甲醛|聚砜|"
+    r"尼龙\s*6(?!6)|聚酰胺\s*6(?!6)|"
+    r"(?<![A-Za-z0-9])(?:"
+    r"polysulfone|polyethersulfone|polyurethane|polystyrene|polyethylene|"
+    r"polypropylene|polyimide|polyamide\s*6(?!6)|nylon\s*6(?!6)|"
+    r"UHMWPE|LLDPE|HDPE|LDPE|PLLA|PDLA|PBAT|PHBV|PEEK|PMMA|PTFE|PVDF|"
+    r"rPET|PDMS|PLA|PBS|PEI|PSU|PES|TPU|PBT|PET|PVC|ABS|PPS|PPO|LCP|"
+    r"PA610|PA46|PA12|PA11|PA6(?!6)|PU|"
+    r"PE(?!EK|S|I|T)|PP(?!O|S)|PS(?!U)|PI|POM|silicone"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
 )
 _STANDARD_RES = (
     re.compile(
@@ -487,11 +519,18 @@ def route_query(
             routing_enabled=False,
         )
     reasons: list[str] = []
-    if _TRIGGER_COMPARATOR.search(query_text):
+    has_comparator = _TRIGGER_COMPARATOR.search(query_text) is not None
+    has_grade = _has_grade_filter(query_text, alias_registry)
+    has_ul_enum = _UL_RE.search(query_text) is not None or _FLAME_RE.search(query_text) is not None
+    has_qty = _QTY_RE.search(query_text) is not None or _KELVIN_RE.search(query_text) is not None
+    if has_comparator:
         reasons.append("comparator_or_range")
-    if _has_value_or_enum(query_text):
+    # Incidental process temperatures and percents on a pure mechanism
+    # question stay on Mode B. Comparators, UL94 ratings, and grade lookups
+    # still open Mode A / Mode C.
+    if has_ul_enum or (has_qty and (not mechanism or has_comparator or has_grade)):
         reasons.append("value_with_unit_or_enum")
-    if _has_grade_filter(query_text, alias_registry):
+    if has_grade:
         reasons.append("grade_filter_or_lookup")
     triggered = bool(reasons)
     if not triggered:
@@ -527,6 +566,13 @@ def parse_structured_query(
 
     if not isinstance(query_text, str):
         raise TypeError("query_text must be a string")
+    prepared = _prepare(query_text)
+    if (
+        _has_unsupported_family(prepared)
+        and not _find_grades(prepared, alias_registry)
+        and not _find_families(prepared)
+    ):
+        raise StructuredParseError("unsupported_polymer_family")
     try:
         parsed = _parse_deterministic(
             query_text,
@@ -789,10 +835,41 @@ def _find_families(text: str) -> list[str]:
     return [family for _start, _end, family in _greedy_spans(matches)]
 
 
+def _has_unsupported_family(text: str) -> bool:
+    """True when ``text`` names a resin outside {PA66, PC, EPOXY}.
+
+    Spans already claimed by a supported family, a grade mention, or a test
+    standard are ignored, so PA66 is not read as PA6 and a grade token is
+    not read as a family.
+    """
+
+    prepared = _prepare(text)
+    protected: list[_Span] = []
+    for start, end, _surface in (
+        *_brand_middle_spans(prepared),
+        *_brand_spans(prepared),
+        *_brand_num3_spans(prepared),
+        *_grade_token_spans(prepared, None),
+    ):
+        protected.append(_Span(start, end))
+    for standard in _find_standards(prepared):
+        protected.append(_Span(standard.start, standard.end))
+    for pattern, _family in _FAMILY_SPECS:
+        for found in pattern.finditer(prepared):
+            protected.append(_Span(found.start(), found.end()))
+    for found in _UNSUPPORTED_FAMILY_RE.finditer(prepared):
+        if not _covered(found.start(), found.end(), protected):
+            return True
+    return False
+
+
 def _find_ratings(text: str) -> list[str]:
     ratings: list[str] = []
     for found in _FLAME_RE.finditer(text):
-        canonical = canonicalize_ul94_rating(found.group(1))
+        token = found.group(1) or found.group(2)
+        if token is None:
+            continue
+        canonical = canonicalize_ul94_rating(token)
         if canonical is not None and canonical not in ratings:
             ratings.append(canonical)
     return ratings
@@ -1346,6 +1423,8 @@ def _query_parser_system_prompt() -> str:
             "If the query asks for a property that is not in this 17-item vocabulary",
             "(for example LOI, limiting oxygen index, MFR, char yield, or flexural strain),",
             "or the question cannot be mapped unambiguously, return {\"unparseable\": true}.",
+            "If the query filters by a polymer family outside {PA66, PC, EPOXY}",
+            "and does not name a specific grade, return {\"unparseable\": true}.",
             "Never invent numbers, units, or grades that are not written in the query.",
             "Return JSON only.",
         ]

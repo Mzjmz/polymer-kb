@@ -22,7 +22,13 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.clients.dashscope import (
+    CacheMissInOfflineModeError,
+    DashScopeClient,
+    DashScopeConfigError,
+    DashScopeError,
+    NonZeroTemperatureError,
+)
 from polymer_kb.clients.mineru import MinerUClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
@@ -35,7 +41,7 @@ from polymer_kb.ingestion.conflicts import (
     reconcile_conflict_groups_and_partition,
     supersede_document_revision,
 )
-from polymer_kb.ingestion.extractor import extract_block_properties
+from polymer_kb.ingestion.extractor import BlockExtractionResult, extract_block_properties
 from polymer_kb.ingestion.grade_resolver import (
     DocumentGradeContext,
     GradeStore,
@@ -259,18 +265,51 @@ def ingest_mineru_payload(
 
     if extract_text_blocks not in _TEXT_MODES:
         raise ValueError(f"unsupported extract_text_blocks: {extract_text_blocks!r}")
+    sha, doc_id, group, revision = _identity(metadata, mineru_payload)
+    fingerprint = _optional_text(metadata.parser_fingerprint, limit=64)
+    run_id = (parser_run_id or "").strip() or uuid.uuid4().hex
+    if len(run_id) > 64:
+        raise ValueError("parser_run_id exceeds 64 characters")
+    merge_headerless = (
+        get_settings().enable_headerless_table_merge
+        if enable_headerless_table_merge is None
+        else enable_headerless_table_merge
+    )
+    # Block building and LLM extraction stay outside the write savepoint so a
+    # slow table call does not hold PostgreSQL locks.
+    blocks = build_parsed_blocks(
+        doc_id,
+        run_id,
+        mineru_payload,
+        enable_headerless_table_merge=merge_headerless,
+    )
+    store = load_grade_store_from_db(conn)
+    primary_id = _register_primary(store, metadata)
+    drafts, extracted, candidates = _extract_documents_blocks(
+        blocks,
+        store,
+        metadata,
+        primary_id,
+        dashscope_client,
+        extract_text_blocks=extract_text_blocks,
+        model_id=model_id,
+        prompt_version=prompt_version,
+        schema_version=schema_version,
+    )
     with _atomic(conn):
         return _ingest_mineru_payload(
             conn,
-            mineru_payload,
             metadata,
-            dashscope_client=dashscope_client,
-            parser_run_id=parser_run_id,
-            enable_headerless_table_merge=enable_headerless_table_merge,
-            extract_text_blocks=extract_text_blocks,
-            model_id=model_id,
-            prompt_version=prompt_version,
-            schema_version=schema_version,
+            sha=sha,
+            doc_id=doc_id,
+            group=group,
+            revision=revision,
+            fingerprint=fingerprint,
+            blocks=blocks,
+            store=store,
+            drafts=drafts,
+            extracted=extracted,
+            candidates=candidates,
         )
 
 
@@ -359,27 +398,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _ingest_mineru_payload(
     conn: Connection[Any],
-    mineru_payload: Any,
     metadata: DocumentMetadata,
     *,
-    dashscope_client: DashScopeClient,
-    parser_run_id: str | None,
-    enable_headerless_table_merge: bool | None,
-    extract_text_blocks: TextExtractMode,
-    model_id: str,
-    prompt_version: str,
-    schema_version: str,
+    sha: str,
+    doc_id: str,
+    group: str,
+    revision: str,
+    fingerprint: str | None,
+    blocks: list[ParsedBlockDraft],
+    store: GradeStore,
+    drafts: list[VerifiedPropertyDraft],
+    extracted: int,
+    candidates: int,
 ) -> IngestionResult:
-    sha, doc_id, group, revision = _identity(metadata, mineru_payload)
-    fingerprint = _optional_text(metadata.parser_fingerprint, limit=64)
-    run_id = (parser_run_id or "").strip() or uuid.uuid4().hex
-    if len(run_id) > 64:
-        raise ValueError("parser_run_id exceeds 64 characters")
-    merge_headerless = (
-        get_settings().enable_headerless_table_merge
-        if enable_headerless_table_merge is None
-        else enable_headerless_table_merge
-    )
     _upsert_document(
         conn,
         doc_id=doc_id,
@@ -394,12 +425,6 @@ def _ingest_mineru_payload(
         source_url=metadata.source_url,
         file_name=metadata.file_name,
         parse_status="pending",
-    )
-    blocks = build_parsed_blocks(
-        doc_id,
-        run_id,
-        mineru_payload,
-        enable_headerless_table_merge=merge_headerless,
     )
     _retire_missing_blocks(conn, doc_id, [block.block_id for block in blocks])
     for block in blocks:
@@ -425,19 +450,6 @@ def _ingest_mineru_payload(
             payload={"block_id": block.block_id, "reason_code": reason},
         )
 
-    store = load_grade_store_from_db(conn)
-    primary_id = _register_primary(store, metadata)
-    drafts, extracted, candidates = _extract_documents_blocks(
-        blocks,
-        store,
-        metadata,
-        primary_id,
-        dashscope_client,
-        extract_text_blocks=extract_text_blocks,
-        model_id=model_id,
-        prompt_version=prompt_version,
-        schema_version=schema_version,
-    )
     _set_status(conn, doc_id, "extracted")
     created = sync_grade_store_to_db(conn, store)
     persistable = [draft for draft in drafts if draft.grade_id]
@@ -503,14 +515,41 @@ def _extract_documents_blocks(
             continue
         extracted += 1
         context = _grade_context(block, metadata, primary_id)
-        extraction = extract_block_properties(
-            block,
-            context,
-            dashscope_client,
-            model_id=model_id,
-            prompt_version=prompt_version,
-            schema_version=schema_version,
-        )
+        try:
+            extraction = extract_block_properties(
+                block,
+                context,
+                dashscope_client,
+                model_id=model_id,
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+            )
+        except (CacheMissInOfflineModeError, DashScopeConfigError, NonZeroTemperatureError):
+            raise
+        except DashScopeError as exc:
+            extraction = BlockExtractionResult(
+                block_id=block.block_id,
+                content_hash=block.content_hash,
+                candidates=[],
+                safe_deferral=True,
+                deferral_reason="extraction_failed_deferred",
+                from_cache=False,
+                cache_key=None,
+                extraction_meta_json={"error": type(exc).__name__},
+            )
+        if extraction.deferral_reason == "extraction_failed_deferred":
+            verified = verify_block_extraction(extraction, block, context, store)
+            drafts.extend(
+                item.model_copy(
+                    update={
+                        "reason_codes": ["extraction_failed_deferred"],
+                        "is_safe_deferral": True,
+                        "review_status": "pending_review",
+                    }
+                )
+                for item in verified
+            )
+            continue
         candidates += len(extraction.candidates)
         drafts.extend(
             verify_block_extraction(extraction, block, context, store)
