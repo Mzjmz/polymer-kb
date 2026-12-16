@@ -260,23 +260,66 @@ _WET_RE = re.compile(
     r"(?<![A-Za-z0-9])cond\.?(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
+
+
+def _family_re(inner: str) -> re.Pattern[str]:
+    return re.compile(inner, re.IGNORECASE)
+
+
+def _bounded_family(inner: str) -> str:
+    return rf"(?<![A-Za-z0-9])(?:{inner})(?![A-Za-z0-9])"
+
+
 _FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"环氧树脂|环氧|(?<![A-Za-z0-9])EPOXY(?![A-Za-z0-9])", re.IGNORECASE), "EPOXY"),
-    (re.compile(r"尼龙\s*66|聚酰胺\s*66|(?<![A-Za-z0-9])PA\s*66(?![A-Za-z0-9])", re.IGNORECASE), "PA66"),
-    (re.compile(r"聚碳酸酯|(?<![A-Za-z0-9])PC(?![A-Za-z0-9])", re.IGNORECASE), "PC"),
+    (
+        _family_re(
+            rf"尼龙\s*66|聚酰胺\s*66|nylon\s*66|polyamide\s*66|{_bounded_family(r'PA\s*66')}"
+        ),
+        "PA66",
+    ),
+    (
+        _family_re(
+            rf"尼龙\s*6(?!6)|聚酰胺\s*6(?!6)|nylon\s*6(?!6)|polyamide\s*6(?!6)|"
+            rf"{_bounded_family(r'PA\s*6(?!6)')}"
+        ),
+        "PA6",
+    ),
+    (_family_re(rf"聚碳酸酯|polycarbonate|{_bounded_family(r'PC')}"), "PC"),
+    (_family_re(rf"环氧树脂|环氧|epoxy|{_bounded_family(r'EPOXY')}"), "EPOXY"),
+    (_family_re(rf"聚乳酸|{_bounded_family(r'PLLA|PDLA|PLA')}"), "PLA"),
+    (_family_re(rf"聚醚醚酮|{_bounded_family(r'PEEK')}"), "PEEK"),
+    (_family_re(rf"热塑性聚氨酯|{_bounded_family(r'TPU')}"), "TPU"),
+    (_family_re(rf"聚氨酯|polyurethane|{_bounded_family(r'PU')}"), "PU"),
+    (
+        _family_re(
+            rf"聚砜|polysulfone|polyethersulfone|{_bounded_family(r'PSU|PES')}"
+        ),
+        "PSU",
+    ),
+    (_family_re(_bounded_family(r"PBAT")), "PBAT"),
+    (_family_re(rf"聚对苯二甲酸乙二醇酯|{_bounded_family(r'rPET|PET')}"), "PET"),
+    (
+        _family_re(
+            rf"聚乙烯|polyethylene|{_bounded_family(r'LLDPE|UHMWPE|HDPE|LDPE|PE(?!EK|S|T)')}"
+        ),
+        "PE",
+    ),
+    (_family_re(rf"聚丙烯|polypropylene|{_bounded_family(r'PP(?!O|S)')}"), "PP"),
+    (_family_re(rf"聚酰亚胺|polyimide|{_bounded_family(r'PI')}"), "PI"),
+    (
+        _family_re(rf"硅橡胶|{_bounded_family(r'polysiloxane|silicone|PDMS')}"),
+        "PDMS",
+    ),
+    (_family_re(rf"聚偏氟乙烯|{_bounded_family(r'PVDF')}"), "PVDF"),
 )
-# Resins outside the closed Mode A set. PA6(?!6) must not eat PA66.
+# Resins outside the 17-family schema. PS(?!U) must not eat PSU.
 _UNSUPPORTED_FAMILY_RE = re.compile(
-    r"热塑性聚氨酯|聚对苯二甲酸乙二醇酯|聚醚醚酮|聚乳酸|聚氨酯|"
-    r"聚乙烯|聚丙烯|聚苯乙烯|聚酰亚胺|硅橡胶|聚氯乙烯|聚甲醛|聚砜|"
-    r"尼龙\s*6(?!6)|聚酰胺\s*6(?!6)|"
+    r"聚氯乙烯|聚苯乙烯|聚甲醛|芳纶|天然橡胶|"
     r"(?<![A-Za-z0-9])(?:"
-    r"polysulfone|polyethersulfone|polyurethane|polystyrene|polyethylene|"
-    r"polypropylene|polyimide|polyamide\s*6(?!6)|nylon\s*6(?!6)|"
-    r"UHMWPE|LLDPE|HDPE|LDPE|PLLA|PDLA|PBAT|PHBV|PEEK|PMMA|PTFE|PVDF|"
-    r"rPET|PDMS|PLA|PBS|PEI|PSU|PES|TPU|PBT|PET|PVC|ABS|PPS|PPO|LCP|"
-    r"PA610|PA46|PA12|PA11|PA6(?!6)|PU|"
-    r"PE(?!EK|S|I|T)|PP(?!O|S)|PS(?!U)|PI|POM|silicone"
+    r"polystyrene|natural\s+rubber|kevlar|aramid|"
+    r"PA610|PA46|PA12|PA11|"
+    r"PHBV|PMMA|PTFE|PVC|ABS|PPS|PPO|LCP|PBT|PEI|PBS|POM|"
+    r"PS(?!U)"
     r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
@@ -336,7 +379,11 @@ _PROPERTY_SPECS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
         (_boundary(r"hdt"), "hdt", "temp"),
         (r"玻璃化转变温度", "glass_transition_temp", "temp"),
         (r"玻璃化温度", "glass_transition_temp", "temp"),
-        (_boundary(r"glass\s+transition(?:\s+temperature)?"), "glass_transition_temp", "temp"),
+        (
+            _boundary(r"glass[-\s]+transition(?:[-\s]+temperature)?"),
+            "glass_transition_temp",
+            "temp",
+        ),
         (_boundary(r"tg"), "glass_transition_temp", "temp"),
         (r"熔融温度", "melting_temp", "temp"),
         (r"熔点", "melting_temp", "temp"),
@@ -836,7 +883,7 @@ def _find_families(text: str) -> list[str]:
 
 
 def _has_unsupported_family(text: str) -> bool:
-    """True when ``text`` names a resin outside {PA66, PC, EPOXY}.
+    """True when ``text`` names a resin outside the 17-family schema.
 
     Spans already claimed by a supported family, a grade mention, or a test
     standard are ignored, so PA66 is not read as PA6 and a grade token is
@@ -1423,7 +1470,10 @@ def _query_parser_system_prompt() -> str:
             "If the query asks for a property that is not in this 17-item vocabulary",
             "(for example LOI, limiting oxygen index, MFR, char yield, or flexural strain),",
             "or the question cannot be mapped unambiguously, return {\"unparseable\": true}.",
-            "If the query filters by a polymer family outside {PA66, PC, EPOXY}",
+            (
+                "If the query filters by a polymer family outside "
+                "{PA66, PC, EPOXY, PA6, PLA, PEEK, TPU, PU, PSU, PBAT, PET, PE, PP, PI, PDMS, PVDF}"
+            ),
             "and does not name a specific grade, return {\"unparseable\": true}.",
             "Never invent numbers, units, or grades that are not written in the query.",
             "Return JSON only.",

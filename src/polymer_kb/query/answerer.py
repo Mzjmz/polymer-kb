@@ -56,8 +56,32 @@ _SYSTEM_PROMPT = (
     "Never promote numbers from a raw_table_context passage as verified structured facts. "
     "Use only the passages provided."
 )
+_VERIFIER_SYSTEM_PROMPT = (
+    "You audit a Draft Answer sentence by sentence against Passages only. "
+    "The Question sets the output language. "
+    "Verify every causal direction (increase versus decrease, screw speed versus "
+    "feed rate, positive versus negative correlation) against the exact passage "
+    "wording. Fix or delete any inverted or unstated causal link. "
+    "Verify every comparative ranking, superlative, or degree qualifier "
+    "(primarily, most, second, smallest, no shrinkage, significantly, superior) "
+    "is explicitly written in the passage. Remove or tone down any unstated "
+    "ranking or qualifier. "
+    "Attribute every mechanism or property ONLY to the exact material, parameter, "
+    "or regime stated in the passage. Never extend a mechanism from one material "
+    "to another. Never turn a standalone property value such as Td5% into an "
+    "unstated interfacial mechanism. "
+    "Remove any sentence, bullet, or clause that is not directly supported by "
+    "Passages, and remove any uncited summary or concluding sentence. "
+    "Preserve every valid inline 3-part citation tag [doc_id|block_id|p.N] "
+    "exactly as printed on Passages. Never invent a new tag. "
+    "Output ONLY the verified or corrected answer text. No audit commentary and "
+    "no markdown wrapper. "
+    "If no factual claim remains supported, output exactly this text and nothing "
+    f"else: {ABSTAIN_TEXT}."
+)
 
 SynthesizeFn = Callable[[str, Sequence[Mapping[str, Any]]], str]
+VerifyAnswerFn = Callable[[str, Sequence[Mapping[str, Any]], str], str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,20 +194,52 @@ def dashscope_answer_synthesizer(
     return synthesize
 
 
+def dashscope_answer_verifier(
+    client: DashScopeClient,
+    *,
+    model_id: str = "qwen-plus",
+    prompt_version: str = "answer-verify-v1",
+) -> VerifyAnswerFn:
+    """Build a temperature-0 verifier cached by the draft, passages, and query."""
+
+    def verify(query: str, passages: Sequence[Mapping[str, Any]], draft: str) -> str:
+        content_hash = _verifier_content_hash(query, passages, draft)
+        messages = (
+            {"role": "system", "content": _VERIFIER_SYSTEM_PROMPT},
+            {"role": "user", "content": _verifier_user_prompt(query, passages, draft)},
+        )
+        response = client.extract_structured(
+            content_hash,
+            messages,
+            model_id,
+            prompt_version,
+            prompt_version,
+            temperature=0.0,
+        )
+        return response.content
+
+    return verify
+
+
 def synthesize_grounded_answer(
     response: QueryResponse,
     *,
     synthesize_fn: SynthesizeFn | None = None,
+    verify_fn: VerifyAnswerFn | None = None,
 ) -> GroundedAnswer:
-    """Synthesize Mode A, B, or C. A failed gate never calls ``synthesize_fn``."""
+    """Synthesize Mode A, B, or C. A failed gate never calls ``synthesize_fn``.
+
+    ``verify_fn`` defaults to ``None``. Mode A never calls it. Mode B and Mode C
+    call it only after a non-abstained literature draft.
+    """
 
     mode = response.route.mode
     if mode == "A":
         return _mode_a(response)
     if mode == "B":
-        return _mode_b(response, synthesize_fn)
+        return _mode_b(response, synthesize_fn, verify_fn)
     if mode == "C":
-        return _mode_c(response, synthesize_fn)
+        return _mode_c(response, synthesize_fn, verify_fn)
     raise ValueError(f"unsupported route mode: {mode!r}")
 
 
@@ -206,10 +262,14 @@ def _mode_a(response: QueryResponse) -> GroundedAnswer:
     )
 
 
-def _mode_b(response: QueryResponse, synthesize_fn: SynthesizeFn | None) -> GroundedAnswer:
+def _mode_b(
+    response: QueryResponse,
+    synthesize_fn: SynthesizeFn | None,
+    verify_fn: VerifyAnswerFn | None = None,
+) -> GroundedAnswer:
     if response.abstained or not response.mechanism_context:
         return _abstained(response, reason=_abstain_reason(response))
-    mechanism = _synthesize_mechanism(response, synthesize_fn)
+    mechanism = _synthesize_mechanism(response, synthesize_fn, verify_fn)
     if mechanism.abstained:
         return _abstained(response, reason=mechanism.reason, citations=mechanism.citations)
     return GroundedAnswer(
@@ -226,7 +286,11 @@ def _mode_b(response: QueryResponse, synthesize_fn: SynthesizeFn | None) -> Grou
     )
 
 
-def _mode_c(response: QueryResponse, synthesize_fn: SynthesizeFn | None) -> GroundedAnswer:
+def _mode_c(
+    response: QueryResponse,
+    synthesize_fn: SynthesizeFn | None,
+    verify_fn: VerifyAnswerFn | None = None,
+) -> GroundedAnswer:
     gated = response.gated_structured_facts
     if response.abstained or gated is None or gated.abstained:
         return _abstained(response, reason=_abstain_reason(response))
@@ -234,7 +298,7 @@ def _mode_c(response: QueryResponse, synthesize_fn: SynthesizeFn | None) -> Grou
     mechanism_text: str | None = None
     mechanism_missing = True
     if response.mechanism_context and synthesize_fn is not None:
-        mechanism = _synthesize_mechanism(response, synthesize_fn)
+        mechanism = _synthesize_mechanism(response, synthesize_fn, verify_fn)
         if not mechanism.abstained:
             mechanism_text = mechanism.text
             citations = [*citations, *mechanism.citations]
@@ -259,6 +323,7 @@ def _mode_c(response: QueryResponse, synthesize_fn: SynthesizeFn | None) -> Grou
 def _synthesize_mechanism(
     response: QueryResponse,
     synthesize_fn: SynthesizeFn | None,
+    verify_fn: VerifyAnswerFn | None = None,
 ) -> _MechanismSynthesis:
     if synthesize_fn is None:
         raise RuntimeError("synthesize_fn is required for Mode B/C grounded answers")
@@ -273,20 +338,66 @@ def _synthesize_mechanism(
             text=None,
             citations=[],
         )
-    citations = _verify_citations(raw_answer, response.mechanism_context)
-    if citations and not any(item.verified for item in citations):
+    stage1_citations = _verify_citations(raw_answer, response.mechanism_context)
+    if stage1_citations and not any(item.verified for item in stage1_citations):
         return _MechanismSynthesis(
             abstained=True,
             reason="unverified_citations",
             text=None,
-            citations=citations,
+            citations=stage1_citations,
         )
+    if verify_fn is None:
+        return _MechanismSynthesis(
+            abstained=False,
+            reason=None,
+            text=raw_answer,
+            citations=stage1_citations,
+        )
+    repaired = _repair_answer(verify_fn, response.query, passages, raw_answer)
+    if repaired is None:
+        return _MechanismSynthesis(
+            abstained=False,
+            reason=None,
+            text=raw_answer,
+            citations=stage1_citations,
+        )
+    if ABSTAIN_TEXT in repaired or not repaired.strip():
+        return _MechanismSynthesis(
+            abstained=True,
+            reason="insufficient_evidence",
+            text=None,
+            citations=[],
+        )
+    verified_citations = _verify_citations(repaired, response.mechanism_context)
+    repaired_keeps_support = any(item.verified for item in verified_citations)
+    # A verifier that strips every previously valid tag must not replace Stage 1.
+    if repaired_keeps_support or not stage1_citations:
+        text, citations = repaired, verified_citations
+    else:
+        text, citations = raw_answer, stage1_citations
     return _MechanismSynthesis(
         abstained=False,
         reason=None,
-        text=raw_answer,
+        text=text,
         citations=citations,
     )
+
+
+def _repair_answer(
+    verify_fn: VerifyAnswerFn,
+    query: str,
+    passages: Sequence[Mapping[str, Any]],
+    raw_answer: str,
+) -> str | None:
+    """Return repaired text, or ``None`` when the verifier itself fails."""
+
+    try:
+        repaired = verify_fn(query, passages, raw_answer)
+    except Exception:  # noqa: BLE001 - a verifier glitch must not fail the answer
+        return None
+    if not isinstance(repaired, str):
+        repaired = str(repaired)
+    return repaired
 
 
 def _verify_citations(raw_answer: str, items: Sequence[EvidenceItem]) -> list[AnswerCitation]:
@@ -458,6 +569,34 @@ def _user_prompt(query: str, passages: Sequence[Mapping[str, Any]]) -> str:
     return f"Question:\n{query}\n\nPassages:\n{context}"
 
 
+def _verifier_user_prompt(
+    query: str,
+    passages: Sequence[Mapping[str, Any]],
+    draft: str,
+) -> str:
+    return f"{_user_prompt(query, passages)}\n\nDraft Answer:\n{draft}"
+
+
+def _verifier_content_hash(
+    query: str,
+    passages: Sequence[Mapping[str, Any]],
+    draft: str,
+) -> str:
+    payload = json.dumps(
+        {
+            "draft": draft,
+            "passages": [dict(item) for item in passages],
+            "query": query,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+        allow_nan=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _render_passage(passage: Mapping[str, Any]) -> str:
     """Print the 3-part citation tag, or JSON when the coordinate is incomplete."""
 
@@ -521,7 +660,9 @@ __all__ = [
     "AnswerCitation",
     "GroundedAnswer",
     "SynthesizeFn",
+    "VerifyAnswerFn",
     "dashscope_answer_synthesizer",
+    "dashscope_answer_verifier",
     "render_gated_facts_answer",
     "synthesize_grounded_answer",
 ]

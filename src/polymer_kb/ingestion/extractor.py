@@ -9,12 +9,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.clients.dashscope import (
+    CacheMissInOfflineModeError,
+    DashScopeClient,
+    DashScopeConfigError,
+    DashScopeError,
+    NonZeroTemperatureError,
+)
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 from polymer_kb.ingestion.block_builder import ParsedBlockDraft
 from polymer_kb.ingestion.grade_resolver import DocumentGradeContext
@@ -224,11 +231,14 @@ def extract_block_properties(
     prompt_version: str = "ext-v1",
     schema_version: str = "mp-v1",
     max_table_rows_per_call: int = 10,
+    max_cells_per_call: int = 30,
 ) -> BlockExtractionResult:
     """Extract property candidates for ``block``.
 
     A table with ``safe_deferral`` or without ``has_valid_header`` returns
     immediately with ``headerless_table_unmerged`` and does not call DashScope.
+    Tables with five or more columns shrink each batch toward ``max_cells_per_call``.
+    A transient chunk failure is kept when at least one other chunk of the same table succeeds.
     """
 
     if _headerless_table(block):
@@ -238,7 +248,7 @@ def extract_block_properties(
             prompt_version=prompt_version,
             schema_version=schema_version,
         )
-    plan = _row_chunk_plan(block, max_table_rows_per_call)
+    plan = _row_chunk_plan(block, max_table_rows_per_call, max_cells_per_call)
     if plan is None:
         return _extract_call(
             block,
@@ -251,34 +261,55 @@ def extract_block_properties(
             max_tokens=None,
             row_chunks=None,
         )
-    header_rows, data_rows = plan
-    batches = _row_batches(data_rows, max_table_rows_per_call)
+    header_rows, data_rows, effective_rows = plan
+    batches = _row_batches(data_rows, effective_rows)
     merged: list[ExtractedPropertyCandidate] = []
     metas: list[dict[str, Any]] = []
     cache_flags: list[bool] = []
     cache_key: str | None = None
+    failed_chunks: list[dict[str, Any]] = []
+    last_error: DashScopeError | None = None
+    succeeded = 0
     for batch_idx, orig_data_rows in enumerate(batches):
         order = [*header_rows, *orig_data_rows]
         chunk_block = _chunk_block(block, order, len(header_rows))
         chunk_hash = hashlib.sha256(
             f"{block.content_hash}:rows:{orig_data_rows[0]}:{orig_data_rows[-1]}".encode()
         ).hexdigest()
-        result = _extract_call(
-            chunk_block,
-            doc_context,
-            dashscope_client,
-            content_hash=chunk_hash,
-            model_id=model_id,
-            prompt_version=prompt_version,
-            schema_version=schema_version,
-            max_tokens=4096,
-            row_chunks=None,
-        )
+        try:
+            result = _extract_call(
+                chunk_block,
+                doc_context,
+                dashscope_client,
+                content_hash=chunk_hash,
+                model_id=model_id,
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+                max_tokens=4096,
+                row_chunks=None,
+            )
+        except (CacheMissInOfflineModeError, DashScopeConfigError, NonZeroTemperatureError):
+            raise
+        except DashScopeError as exc:
+            failed_chunks.append(
+                {
+                    "batch_idx": batch_idx,
+                    "rows": [orig_data_rows[0], orig_data_rows[-1]],
+                    "error": type(exc).__name__,
+                }
+            )
+            last_error = exc
+            continue
+        succeeded += 1
         merged.extend(_remap_source_rows(result.candidates, order))
         metas.append(result.extraction_meta_json)
         cache_flags.append(result.from_cache)
-        if batch_idx == 0:
+        if cache_key is None:
             cache_key = result.cache_key
+    if succeeded == 0:
+        if last_error is None:
+            raise DashScopeError("all table row chunks failed")
+        raise last_error
     meta = {
         "from_cache": all(cache_flags) if cache_flags else False,
         "cache_key": cache_key,
@@ -286,8 +317,11 @@ def extract_block_properties(
         "prompt_version": prompt_version,
         "schema_version": schema_version,
         "temperature": 0,
+        "effective_rows_per_call": effective_rows,
         "row_chunks": len(batches),
     }
+    if failed_chunks:
+        meta["failed_chunks"] = failed_chunks
     errors = [item.get("parse_error") for item in metas if item.get("parse_error")]
     if errors:
         meta["parse_error"] = errors[0]
@@ -353,10 +387,25 @@ def _extract_call(
     )
 
 
+def _effective_rows_per_call(
+    cells: Sequence[Any],
+    max_table_rows_per_call: int,
+    max_cells_per_call: int,
+) -> int:
+    """Row batch size. Narrow tables stay at the historical row cap."""
+
+    num_cols = max((len(row) for row in cells if isinstance(row, list)), default=1)
+    num_cols = max(num_cols, 1)
+    if num_cols <= 4 or max_cells_per_call < 1:
+        return max_table_rows_per_call
+    return min(max_table_rows_per_call, max(2, max_cells_per_call // num_cols))
+
+
 def _row_chunk_plan(
     block: ParsedBlockDraft,
     max_table_rows_per_call: int,
-) -> tuple[list[int], list[int]] | None:
+    max_cells_per_call: int,
+) -> tuple[list[int], list[int], int] | None:
     if str(block.block_type).lower() != "table" or max_table_rows_per_call < 1:
         return None
     grid = block.table_grid_json or {}
@@ -366,9 +415,10 @@ def _row_chunk_plan(
     header_rows = _header_row_indices(grid, len(cells))
     covered = set(header_rows)
     data_rows = [index for index in range(len(cells)) if index not in covered]
-    if len(data_rows) <= max_table_rows_per_call:
+    effective_rows = _effective_rows_per_call(cells, max_table_rows_per_call, max_cells_per_call)
+    if effective_rows < 1 or len(data_rows) <= effective_rows:
         return None
-    return header_rows, data_rows
+    return header_rows, data_rows, effective_rows
 
 
 def _header_row_indices(grid: dict[str, Any], n_rows: int) -> list[int]:

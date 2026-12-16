@@ -17,10 +17,11 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
 
 _MARKS = ("®", "™", "©")
-_POLYMER_FAMILIES = frozenset({"PA66", "PC", "EPOXY", "MULTI"})
+_POLYMER_FAMILIES = POLYMER_FAMILIES
 _GENERIC_HEADERS = frozenset(
     {
         "value",
@@ -81,6 +82,13 @@ _STANDARD_LABEL_RE = re.compile(
 _SHORT_SAMPLE_RE = re.compile(
     r"^(?:(?i:neat|pure|blank|virgin|unfilled|control)\s+)?"
     r"[A-Z]{2,12}(?:[-.][A-Z]{2,12})*$"
+)
+# Paper-local labels. Commercial trademarks and unique formulations do not match.
+_GENERIC_SERIES_RE = re.compile(r"^[A-Za-z]{1,2}-?\d{1,2}$")
+_GENERIC_RESIN_RE = re.compile(
+    r"(?i)^(?:(?:neat|pure|virgin|unfilled)\s+)?"
+    r"(?:PA66|PEEK|PBAT|PVDF|PDMS|PLA|TPU|PSU|PET|ABS|PVC|PA6|"
+    r"PC|PE|PP|PS|PU|PI|PA|EP|CA|GG|MD)$"
 )
 _PURE_NUMBER_RE = re.compile(r"^\d+(?:[.,]\d+)?$")
 _ONE_LETTER_RE = re.compile(r"^[A-Za-z]$")
@@ -304,6 +312,9 @@ class DocumentGradeContext:
     ``primary_grade_id`` for a column that has no grade token of its own.
     ``allow_sample_codes`` is for academic papers. Commercial TDS leaves it
     false so a short label such as ``EP`` stays unresolved.
+    ``scope_generic_samples_by_doc`` prefixes ambiguous paper labels with
+    ``doc_id`` so ``S1`` or ``PEEK`` from two papers do not share a grade.
+    It defaults to false, which keeps direct unit tests on the unscoped name.
     """
 
     primary_grade_id: str | None = None
@@ -313,6 +324,7 @@ class DocumentGradeContext:
     manufacturer: str | None = None
     doc_id: str | None = None
     allow_sample_codes: bool = False
+    scope_generic_samples_by_doc: bool = False
 
     def __post_init__(self) -> None:
         if self.polymer_family not in _POLYMER_FAMILIES:
@@ -543,6 +555,10 @@ def resolve_or_create_grade_id(
     A short letter code such as ``EP`` or ``Neat EP`` does too. Property
     headers, units, and standards stay unresolved. The flag defaults to false,
     so commercial TDS behavior is unchanged.
+
+    When ``scope_generic_samples_by_doc`` is also set, a generic specimen
+    (``S1``, ``EP``, ``PEEK``, ``Neat EP``) is stored as ``"{label} [{doc_id}]"``.
+    Unique formulations and trademarked grades stay unscoped.
     """
 
     cleaned = clean_grade_surface(raw_grade)
@@ -558,6 +574,8 @@ def resolve_or_create_grade_id(
         return _unresolved(raw_grade, "missing_grade_identifier")
     if doc_context.allow_sample_codes and _is_composite_formulation(cleaned):
         return _register_academic_sample(raw_grade, cleaned, doc_context, store)
+    if _should_scope_generic_sample(cleaned, doc_context):
+        return _register_scoped_paper_sample(raw_grade, cleaned, doc_context, store)
 
     peeled, color = _peel_color(cleaned)
     models = _model_tokens(peeled)
@@ -786,6 +804,59 @@ def _is_composite_formulation(cleaned: str) -> bool:
         return False
     folded = cleaned.casefold()
     return any(marker in folded for marker in ("+", "/", "wt.%", "wt%", "phr"))
+
+
+def _is_generic_paper_sample(cleaned: str) -> bool:
+    """True for lab series codes and bare resin abbreviations.
+
+    ``S1``, ``E2``, ``K-1``, ``EP``, and ``Neat PEEK`` match. ``EP/10TEOPP``,
+    ``PPTA-40``, ``Zytel 70G33L``, and ``HDPE 52518`` do not.
+    """
+
+    if _GENERIC_SERIES_RE.fullmatch(cleaned):
+        return True
+    return _GENERIC_RESIN_RE.fullmatch(cleaned) is not None
+
+
+def _should_scope_generic_sample(cleaned: str, doc_context: DocumentGradeContext) -> bool:
+    return bool(
+        doc_context.allow_sample_codes
+        and doc_context.scope_generic_samples_by_doc
+        and doc_context.doc_id
+        and _is_generic_paper_sample(cleaned)
+    )
+
+
+def _scoped_exact_tokens(scoped: str, cleaned: str, doc_id: str) -> str:
+    tokens = extract_exact_tokens(scoped)
+    folded = {token.casefold() for token in tokens}
+    for extra in (cleaned, doc_id):
+        if extra.casefold() not in folded:
+            tokens.append(extra)
+            folded.add(extra.casefold())
+    return " ".join(tokens)
+
+
+def _register_scoped_paper_sample(
+    raw_grade: str | None,
+    cleaned: str,
+    doc_context: DocumentGradeContext,
+    store: GradeStore,
+) -> GradeResolution:
+    doc_id = doc_context.doc_id or ""
+    scoped = " ".join(f"{cleaned} [{doc_id}]".split())
+    existing = store.find_by_canonical(scoped)
+    if existing is not None:
+        return _from_record(raw_grade, existing, "independent_grade", created=False)
+    record = store.register_grade(
+        grade_id=make_grade_id(scoped),
+        canonical_grade=scoped,
+        polymer_family=doc_context.polymer_family,
+        manufacturer=doc_context.manufacturer,
+        base_grade_code=cleaned,
+        exact_tokens=_scoped_exact_tokens(scoped, cleaned, doc_id),
+    )
+    return _from_record(raw_grade, record, "independent_grade", created=True)
 
 
 def _is_short_sample_code(cleaned: str) -> bool:

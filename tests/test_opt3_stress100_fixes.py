@@ -46,10 +46,16 @@ _MODE_A_TRAPS = (
 )
 _HB_QUERY = "扩链剂 Hb-Si@MAH 如何影响聚乳酸薄膜的力学、阻隔和抑菌性能？"
 _UNSUPPORTED = (
-    "PLA tensile strength >= 60 MPa",
-    "PA6 干态拉伸强度大于 80 MPa",
-    "polysulfone glass-transition temperature >= 180 °C",
-    "PBAT elongation at break >= 300%",
+    "PVC tensile strength >= 50 MPa",
+    "ABS tensile modulus >= 2 GPa",
+    "PA12 melting point >= 170 °C",
+    "polystyrene Tg >= 90 °C",
+)
+_SUPPORTED_FAMILIES = (
+    ("PLA tensile strength >= 60 MPa", "PLA", "tensile_strength"),
+    ("PA6 干态拉伸强度大于 80 MPa", "PA6", "tensile_strength"),
+    ("polysulfone glass-transition temperature >= 180 °C", "PSU", "glass_transition_temp"),
+    ("PBAT elongation at break >= 300%", "PBAT", "elongation_at_break"),
 )
 
 
@@ -104,6 +110,13 @@ def test_unsupported_family_fails_closed_and_supported_queries_parse() -> None:
     assert pa66.polymer_family == "PA66"
     assert pa66.predicates
     assert pa66.predicates[0].property_name_std == "tensile_strength"
+
+    for text, family, property_name in _SUPPORTED_FAMILIES:
+        parsed = parse_structured_query(text)
+        assert parsed.polymer_family == family
+        assert parsed.polymer_family is not None
+        assert parsed.predicates
+        assert parsed.predicates[0].property_name_std == property_name
 
     zytel = parse_structured_query("Zytel 70G33L tensile strength")
     assert zytel.grade is not None

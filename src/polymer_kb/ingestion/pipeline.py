@@ -32,6 +32,7 @@ from polymer_kb.clients.dashscope import (
 from polymer_kb.clients.mineru import MinerUClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
+from polymer_kb.domain.families import POLYMER_FAMILIES, PolymerFamily
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.ingestion.block_builder import ParsedBlockDraft, build_parsed_blocks
 from polymer_kb.ingestion.conflicts import (
@@ -51,11 +52,10 @@ from polymer_kb.ingestion.grade_resolver import (
 from polymer_kb.ingestion.verifier import VerifiedPropertyDraft, verify_block_extraction
 
 DocType = Literal["TDS", "PAPER", "PATENT"]
-PolymerFamily = Literal["PA66", "PC", "EPOXY", "MULTI"]
 TextExtractMode = Literal["auto", "all", "none"]
 
 _DOC_TYPES = frozenset({"TDS", "PAPER", "PATENT"})
-_FAMILIES = frozenset({"PA66", "PC", "EPOXY", "MULTI"})
+_FAMILIES = POLYMER_FAMILIES
 _TEXT_MODES = frozenset({"auto", "all", "none"})
 _GENERIC_HEADER_KEYS = frozenset(
     {
@@ -570,6 +570,7 @@ def _grade_context(
         manufacturer=_optional_text(metadata.manufacturer, limit=100),
         doc_id=block.doc_id,
         allow_sample_codes=metadata.doc_type == "PAPER",
+        scope_generic_samples_by_doc=metadata.doc_type == "PAPER",
     )
 
 

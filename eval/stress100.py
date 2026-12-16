@@ -45,6 +45,7 @@ from polymer_kb.clients.mineru import MinerUClient, MinerUHTTPError, MinerUTimeo
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.db.migrate import apply_migrations
+from polymer_kb.domain.families import infer_polymer_family
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.ingestion.block_builder import build_parsed_blocks
 from polymer_kb.ingestion.extractor import extract_block_properties
@@ -68,9 +69,6 @@ FORBIDDEN_COLLECTIONS = frozenset(
 )
 _DB_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _MAINTENANCE_DBS = frozenset({"postgres", "template0", "template1"})
-_PA66_RE = re.compile(r"PA66|尼龙66|聚酰胺66", re.IGNORECASE)
-_PC_RE = re.compile(r"聚碳酸酯|polycarbonate|\bPC\b", re.IGNORECASE)
-_EPOXY_RE = re.compile(r"环氧|epoxy", re.IGNORECASE)
 _GENERIC_GRADES = frozenset(
     {"ep", "pc", "pla", "pa6", "tpu", "control", "blank", "pure", "neat"}
 )
@@ -127,6 +125,8 @@ _UNSEEN_QUERIES: tuple[str, ...] = (
     "PA6 干态拉伸强度大于 80 MPa 的牌号有哪些？",
     "PBAT elongation at break >= 300%",
     "polysulfone glass-transition temperature >= 180 °C",
+    "PVC tensile strength >= 50 MPa",
+    "ABS notched impact >= 20 kJ/m2",
 )
 _QUALITY_PAPERS: tuple[dict[str, str], ...] = (
     {
@@ -292,23 +292,6 @@ def ensure_stress_database(db_name: str = "polymer_kb_stress100") -> str:
                 pass
     apply_migrations(url)
     return url
-
-
-def infer_polymer_family(title: str, file_name: str = "") -> str:
-    """Classify one title into PA66, PC, EPOXY, or MULTI.
-
-    Keyword priority is PA66, then PC, then EPOXY. ``PC`` matches a whole
-    token only, so a string such as ``PCSPEC`` stays MULTI.
-    """
-
-    text = f"{title}\n{file_name}"
-    if _PA66_RE.search(text):
-        return "PA66"
-    if _PC_RE.search(text):
-        return "PC"
-    if _EPOXY_RE.search(text):
-        return "EPOXY"
-    return "MULTI"
 
 
 def load_paper_manifest(paper_root: Path) -> list[dict[str, Any]]:

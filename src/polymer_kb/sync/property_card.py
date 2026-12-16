@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.ingestion.conflicts import property_card_chunk_id
 
@@ -58,7 +59,7 @@ _IDENTITY_FIELDS = (
 _CHUNK_KINDS = frozenset({"parsed_chunk", "property_card"})
 _BLOCK_TYPES = frozenset({"text", "table", "formula", "card"})
 _DOC_TYPES = frozenset({"TDS", "PAPER", "PATENT"})
-_FAMILIES = frozenset({"PA66", "PC", "EPOXY", "MULTI"})
+_FAMILIES = POLYMER_FAMILIES
 _TRUST_LEVELS = frozenset({"model_extracted", "expert_verified", "raw_fact"})
 _CARD_ROLES = frozenset({"typical", "nominal"})
 _CARD_STATUSES = frozenset({"auto_approved", "approved"})

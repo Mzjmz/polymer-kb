@@ -49,7 +49,7 @@ def test_infer_polymer_family_classifies_chinese_and_english_titles() -> None:
     assert infer_polymer_family("Effect of PC on impact strength", "") == "PC"
     assert infer_polymer_family("环氧树脂增韧", "epoxy.pdf") == "EPOXY"
     assert infer_polymer_family("epoxy flame retardancy", "") == "EPOXY"
-    assert infer_polymer_family("聚乳酸水热全量解聚", "006_pla.pdf") == "MULTI"
+    assert infer_polymer_family("聚乳酸水热全量解聚", "006_pla.pdf") == "PLA"
     assert infer_polymer_family("PCSPEC filler study", "pcspec.pdf") == "MULTI"
     assert infer_polymer_family("环氧树脂与聚碳酸酯共混", "") == "PC"
 

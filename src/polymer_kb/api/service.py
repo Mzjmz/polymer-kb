@@ -43,7 +43,9 @@ from polymer_kb.ingestion.grade_resolver import alias_key
 from polymer_kb.query.answerer import (
     GroundedAnswer,
     SynthesizeFn,
+    VerifyAnswerFn,
     dashscope_answer_synthesizer,
+    dashscope_answer_verifier,
     synthesize_grounded_answer,
 )
 from polymer_kb.query.models import (
@@ -120,13 +122,19 @@ class PolymerKBService:
         retriever: HybridRetriever | None = None,
         retriever_factory: Callable[[], HybridRetriever] | None = None,
         synthesize_fn: SynthesizeFn | None = None,
+        answer_verifier: VerifyAnswerFn | None = None,
+        enable_answer_verification: bool = True,
     ) -> None:
         self._database_url = database_url
         self._conn = conn
         self._retriever = retriever
         self._retriever_factory = retriever_factory
         self._synthesize_fn = synthesize_fn
+        self._answer_verifier = answer_verifier
+        self._enable_answer_verification = enable_answer_verification
         self._built_synthesize_fn: SynthesizeFn | None = None
+        self._built_answer_verifier: VerifyAnswerFn | None = None
+        self._answer_client: DashScopeClient | None = None
         self._owned_clients: list[DashScopeClient] = []
         self._owned_retriever: HybridRetriever | None = None
         self._closed = False
@@ -157,6 +165,8 @@ class PolymerKBService:
             return
         self._closed = True
         self._built_synthesize_fn = None
+        self._built_answer_verifier = None
+        self._answer_client = None
         retriever = self._owned_retriever
         self._owned_retriever = None
         try:
@@ -325,6 +335,7 @@ class PolymerKBService:
         grounded = synthesize_grounded_answer(
             response,
             synthesize_fn=self._answer_synthesize_fn(),
+            verify_fn=self._resolve_answer_verifier(),
         )
         return _answer_response(grounded)
 
@@ -609,20 +620,51 @@ class PolymerKBService:
         return lazy
 
     def _build_answer_synthesizer(self) -> SynthesizeFn:
-        client = None
+        return dashscope_answer_synthesizer(self._get_answer_client())
+
+    def _resolve_answer_verifier(self) -> VerifyAnswerFn | None:
+        """Pick the claim verifier without surprising offline synthesizer stubs.
+
+        An injected ``answer_verifier`` always wins. Verification stays off when
+        the flag is false, and when a test injected ``synthesize_fn`` without a
+        verifier, so that stub never opens a live DashScope client. The default
+        service path builds ``dashscope_answer_verifier`` on first use.
+        """
+
+        if self._answer_verifier is not None:
+            return self._answer_verifier
+        if not self._enable_answer_verification:
+            return None
+        if self._synthesize_fn is not None:
+            return None
+
+        def lazy(query: str, passages: Sequence[Mapping[str, Any]], draft: str) -> str:
+            built = self._built_answer_verifier
+            if built is None:
+                built = dashscope_answer_verifier(self._get_answer_client())
+                self._built_answer_verifier = built
+            return built(query, passages, draft)
+
+        return lazy
+
+    def _get_answer_client(self) -> DashScopeClient:
+        cached = self._answer_client
+        if cached is not None:
+            return cached
         if self._retriever is not None:
             found = getattr(self._retriever, "_owned_dashscope_client", None)
             if isinstance(found, DashScopeClient):
-                client = found
-        if client is None:
-            settings = get_settings()
-            client = DashScopeClient(
-                settings.llm_cache_dir,
-                api_key=settings.dashscope_api_key,
-                base_url=settings.dashscope_base_url,
-            )
-            self._owned_clients.append(client)
-        return dashscope_answer_synthesizer(client)
+                self._answer_client = found
+                return found
+        settings = get_settings()
+        client = DashScopeClient(
+            settings.llm_cache_dir,
+            api_key=settings.dashscope_api_key,
+            base_url=settings.dashscope_base_url,
+        )
+        self._owned_clients.append(client)
+        self._answer_client = client
+        return client
 
     def _readiness_checked(self) -> ReadinessResponse:
         backend = _retrieval_backend()
