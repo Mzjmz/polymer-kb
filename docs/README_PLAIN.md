@@ -46,15 +46,16 @@
 **`polymer-kb` 就是一个专治上述毛病的“零幻觉知识库底座”**：
 - **入库时**：用多模态解析器把 PDF 里的正文、表格、公式、脚注原样拆好，再把表格里的物性数值统一换算成标准单位，经过 4 关确定性代码校验（不对或存疑的拦下来让人工审），把**精确数字存进关系数据库（PostgreSQL）**，把**原文段落和干净属性卡存进向量搜索引擎（Milvus）**。
 - **查询时**：先判断你在问数字筛选还是科研机理——**查数字/筛牌号走精确 SQL 硬过滤（绝不让 AI 瞎猜）**，**查机理走三路混合检索 + 精排**，库里没有就直接拒答。
-- **重要提示（新手最常误解）**：两种需求现在都能满足。想拿**纯结构化 JSON 证据**（精确数值、测试条件、页码/行列坐标、原文片段，这是零幻觉底座）时，调 **`POST /api/v1/query`**，或用 4 个 MCP 工具。想直接看一段带 **`[doc_id|block_id|p.N]`** 坐标、并且逐条验真过的自然语言时，调 **`POST /api/v1/answer`**。Mode A 的回答由代码按门控结果渲染，**不花聊天模型的钱**；Mode B/C 由 `qwen-plus` 严格根据已经检索到的证据来写，假引用会被自动丢掉。
+- **重要提示（新手最常误解）**：两种需求现在都能满足。想拿**纯结构化 JSON 证据**（精确数值、测试条件、页码/行列坐标、原文片段，这是零幻觉底座）时，调 **`POST /api/v1/query`**，或用 4 个 MCP 工具。想直接看一段带 **`[doc_id|block_id|p.N]`** 坐标、并且逐句找过茬的自然语言时，调 **`POST /api/v1/answer`**。Mode A 的回答由代码按门控结果渲染，**不花聊天模型的钱**；Mode B/C 先用 `qwen-plus` 按证据写草稿（每句事实和因果都要挂坐标），再由另一个 `qwen-plus` 审稿人逐句核对：说反了、私自加了“最显著”，或把甲材料的机理套到乙材料上，这句就删掉或改写。
 
 ### 0.2 零基础黑话白话词典（看到不懂的词随时回来查）
 
 | 领域 | 术语 / 缩写 | 一句话大白话解释 |
 | :--- | :--- | :--- |
 | **高分子材料** | **TDS** | Technical Data Sheet（技术数据表/物性表），塑料/树脂厂家给每个型号发的“体检报告”，里面主要是各种性能参数表格 |
-| **高分子材料** | **PA66 / PC / EPOXY** | 三种最常见的工程高分子材料：尼龙 66（聚酰胺 66）、聚碳酸酯、环氧树脂；`MULTI` 表示共混材料或其他体系 |
+| **高分子材料** | **17 种高分子家族** | 库里现在认 **17** 种常用家族，不再只有尼龙 66、聚碳酸酯、环氧这 3 种。代码是 `PA66`、`PA6`、`PC`、`EPOXY`、`PLA`、`PEEK`、`TPU`、`PU`、`PSU`、`PBAT`、`PET`、`PE`、`PP`、`PI`、`PDMS`、`PVDF`，外加兜底筐 `MULTI`。中文名和“谁不能吞掉谁”见 §3.1 |
 | **高分子材料** | **牌号（Grade）** | 材料的具体商品型号，比如 `Zytel 70G33L`（类似手机里的“iPhone 16 Pro”，差一个字母就是不同型号） |
+| **高分子材料** | **泛称样品按文档隔离** | 论文里大家爱把样品写成 `S1`、`E2`、`Neat EP`（纯环氧）、`PEEK`。两篇论文的 `S1` 不是同一种塑料。`PAPER` 入库时系统自动写成 `S1 [doc_xxxx]`，各管各的；`EP/10TEOPP` 这种独特配方名和 `Zytel 70G33L` 这种商品牌号保持原名。纯数字、单字母、`Experimental` / `Control` / `对照组` / `空白`，以及 `wt.%`、`W/(m·K)` 这类表头和单位，不会被当成牌号 |
 | **高分子材料** | **干态（Dry / DAM）vs 调湿态（Conditioned）** | 尼龙（PA66）会吸水，刚注塑完干燥状态测出来的强度高（干态），在 23 °C、50% 湿度吸湿平衡后强度会下降但韧性变好（调湿态），**绝对不能混为一谈** |
 | **高分子材料** | **HDT / UL94 / SI 单位** | HDT = 热变形温度（扛热能力，通常标 1.8 MPa 或 0.45 MPa 载荷）；UL94 = 阻燃防火等级（`V-0` 最难燃、`HB` 最低，必须标试样厚度）；SI = 国际标准单位（如统一转成 `MPa`、`degC`） |
 | **AI 与检索** | **RAG** | 检索增强生成：先从自己的资料库里“搜出相关片段”，再把片段交给用户或大模型，减少胡说八道 |
@@ -63,7 +64,8 @@
 | **AI 与检索** | **BM25（稀疏向量）** | 传统搜索引擎（类似百度/Elasticsearch）的关键词打分算法：看提问里的词在文档里出现得多不多、稀不稀有 |
 | **AI 与检索** | **RRF（倒数排名融合）** | 把“语义搜、中文关键词搜、精确型号搜”三条路的排行榜合成为一张总榜的打分公式（只看名次不看原始分数） |
 | **AI 与检索** | **Top-K / `recall_k` / Rerank** | `recall_k=20` 是“海选先挑 20 篇候选”；`Rerank`（精排/Cross-Encoder）是请更聪明的裁判把问题和这 20 篇逐字细读重新打分；`top_k=5` 是“复赛只留前 5 名” |
-| **AI 与检索** | **拒答（Abstention）** | 库里确实没这个资料，或者数字还没审核通过时，系统主动返回 `abstained: true` 说“查不到/不能放”，而不是硬凑一个错答案 |
+| **AI 与检索** | **拒答（Abstention）** | 库里确实没这个资料，数字还没审核通过，或者你在筛一种库里没收录的塑料（如 PVC）时，系统主动返回 `abstained: true` 说“查不到/不能放”，而不是硬凑一个近似答案 |
+| **AI 与检索** | **两阶段事实核查** | Mode B/C 写人话时分两步，都用 `qwen-plus` 且温度为 0，并各自永久缓存在本地。第 1 步（`answer-v3`）打草稿，每句事实和因果都要挂 `[doc_id|block_id|p.N]`。第 2 步（`answer-verify-v1`，函数 `dashscope_answer_verifier`）像严厉审稿人逐句找茬：把“升高”说成“降低”、私自加“最显著/主要”、或把机理套到别的材料上，没依据的句子删掉或改写。删光了就拒答 `insufficient_evidence`；审稿人自己出错，就退回第 1 步已经对过坐标的初稿。Mode A 查数字不走这两步 |
 | **架构与工程** | **L1–L5 五层架构** | 本项目把数据从原始到可检分成 5 层：L1 原始文档清单 → L2 版面解析块 → L3 结构化数值表 → L4 牌号/队列/评测辅助表 → L5 向量检索索引 |
 | **架构与工程** | **硬门控（Hard Gate）** | 用死板的 SQL 数学条件（如 `>= 190`）直接把不达标的材料踢出局，不给向量模糊相似度任何“蒙混过关”的机会 |
 | **架构与工程** | **逻辑视图（VIEW）** | 数据库里的“实时过滤窗口”：查询它就像查一张永远只包含“已审核、无冲突、最新版”干净数据的表，底层数据一改，窗口秒级同步 |
@@ -78,16 +80,17 @@
 
 | 使用阶段 | 调用的外部服务 / 模型 | 用途 | 本地缓存机制（二次命中免费秒回） |
 | :--- | :--- | :--- | :--- |
-| **1. 导入新 PDF（离线入库）** | **MinerU v4 API**（`MINERU_API_KEY`） | 把 PDF 解析成文字、二维表格、公式、页码与坐标 | ✅ 按 PDF SHA-256 永久缓存至 `data/parsed_cache/`，同一文件永不重复解析 |
-| **1. 导入新 PDF（表格抽取）** | **阿里云百炼 `qwen-plus`**（`temperature=0`） | 从合法表格中抽取候选物性（随后由本地 Python 确定性代码校验） | ✅ 按块哈希 + 模型/提示词版本缓存至 `data/llm_cache/` |
+| **1. 导入新 PDF（离线入库）** | **MinerU v4 API**（`MINERU_API_KEY`） | 把 PDF 解析成文字、二维表格、公式、页码与坐标。遇到 `429` / `5xx` 或网络抖动会指数退避自动重试；对方若给了 `Retry-After`，最多等 10 秒 | ✅ 按 PDF SHA-256 永久缓存至 `data/parsed_cache/`，同一文件永不重复解析 |
+| **1. 导入新 PDF（表格抽取）** | **阿里云百炼 `qwen-plus`**（`temperature=0`） | 从合法表格中抽取候选物性（随后由本地 Python 确定性代码校验）。列数 ≥ 5 的宽表按单元格预算 `max_cells_per_call=30` 拆批；某一批超时，已经成功的批次照常留下。异常文本里的 API Key 和 `Bearer` 会被换成 `[REDACTED]` | ✅ 按块哈希 + 模型/提示词版本缓存至 `data/llm_cache/` |
 | **2. 同步向量库（Worker）** | **阿里云百炼 `text-embedding-v3`**（1024 维） | 把入库的原文块与属性卡转成 1024 维向量（每批最多 10 条） | ✅ 永久缓存至 `data/llm_cache/embedding/` |
 | **3. 在线查询（Mode A 精确查数）** | **仅查本地 PostgreSQL**（可选回捞原文走 Milvus） | 跨属性筛选、牌号查表；若不需向量补全，**0 次外部模型调用** | 全本地毫秒级 |
 | **3. 在线查询（Mode A 解析兜底）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="router-v1"`） | 只有确定性解析失败时，`llm_parser` 才尝试产出带 `predicates` 的严格结构体。仍不合法则 `structured_parse_failed`，不改走 Mode B | ✅ 同一问句命中 `data/llm_cache/` 零费用 |
 | **3. 在线查询（Mode B / C 检索）** | **百炼 `text-embedding-v3`** + **`gte-rerank-v2`** | 把提问转成向量，并对粗排候选做精排。`POST /api/v1/query` 到此返回 JSON，不合成人话 | ✅ 相同提问命中 `data/llm_cache/` 零费用秒回 |
-| **3. 在线回答 `POST /api/v1/answer`（Mode B / C）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="answer-v2"`） | 只根据已检索证据写自然语言，并验真 `[doc_id|block_id|p.N]`。Mode A 回答不调用聊天模型 | ✅ 相同问句与证据命中缓存则零费用，不再发 HTTP |
+| **3. 在线回答 `POST /api/v1/answer`（Mode B / C 第 1 步：合成）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="answer-v3"`） | 只根据已检索证据写草稿。每句事实和因果都必须挂 `[doc_id|block_id|p.N]`。Mode A 不调用这一步 | ✅ 相同问句与证据命中 `data/llm_cache/` 则零费用，不再发 HTTP |
+| **3. 在线回答 `POST /api/v1/answer`（Mode B / C 第 2 步：声明核查）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="answer-verify-v1"`，`dashscope_answer_verifier`） | 默认再请一个独立审稿人逐句找茬：方向有没有说反、有没有私自加“最显著/主要”、有没有把机理套到别的材料上。没依据的句子删掉或改写；删光了就拒答 `insufficient_evidence`。核查器出错则退回第 1 步已验过引用的初稿。Mode A 不调用 | ✅ 按问句、证据和草稿单独永久缓存；命中则不再发 HTTP |
 | **4. 离线盲测评测（可选 `eval/`）** | `qwen-plus` + `deepseek-v4.1-flash` + `glm-5` | 仅跑 `eval/blind_eval.py` 盲测时用于生成评测答案与跨家族异构裁判打分 | ✅ 全部缓存至 `data/llm_cache/` |
 
-> **费用提醒**：阿里云百炼的免费试用额度通常只覆盖部分新模型，**`text-embedding-v3`、`gte-rerank-v2` 与 `qwen-plus` 都属于按量计费模型**（单次测试通常只是几厘到几分钱，但账户一旦欠费会返回 `Arrearage` 错误）。`llm_parser` 与 `POST /api/v1/answer` 的 Mode B/C 只在本地缓存未命中时才发 HTTP。Mode A 的筛选和 `/api/v1/answer` 的 Mode A 渲染不调用聊天模型。请确保百炼账户状态正常即可。
+> **费用提醒**：阿里云百炼的免费试用额度通常只覆盖部分新模型，**`text-embedding-v3`、`gte-rerank-v2` 与 `qwen-plus` 都属于按量计费模型**（单次测试通常只是几厘到几分钱，但账户一旦欠费会返回 `Arrearage` 错误）。`llm_parser` 与 `POST /api/v1/answer` 的 Mode B/C **两步**（合成 `answer-v3`、声明核查 `answer-verify-v1`）都只在各自的本地缓存未命中时才发 HTTP，所以同一问句第二次问通常不再扣这两次的钱。Mode A 的筛选和 `/api/v1/answer` 的 Mode A 渲染不调用聊天模型。百炼报错时，异常文本里的 API Key 和 `Bearer` 令牌会被换成 `[REDACTED]`，不会把 Key 打进日志。请确保百炼账户状态正常即可。
 
 ---
 
@@ -172,10 +175,36 @@ flowchart TB
 
 | 分类维度 | 数据库字段 | 允许枚举值 | 工程定义与用途 |
 | :--- | :--- | :--- | :--- |
-| **文档类型** | `doc_type` | `TDS`、`PAPER`、`PATENT` | 区分工程物性表、学术论文、专利。`PAPER` 模式自动开启 `allow_sample_codes=True` 以保留论文实验配方编号（如 `PA6 + 30 wt.% rAF`、`ADP-NRs/EP`），而 `TDS` 模式执行严格商品牌号校验 |
-| **高分子大类** | `polymer_family` | `PA66`、`PC`、`EPOXY`、`MULTI` | 聚焦三大核心工程高分子（聚酰胺 66、聚碳酸酯、环氧树脂）；共混体系、PA6 或跨家族综述归入 `MULTI` |
+| **文档类型** | `doc_type` | `TDS`、`PAPER`、`PATENT` | 区分工程物性表、学术论文、专利。`PAPER` 模式自动开启 `allow_sample_codes=True`，并给泛称样品加上文档后缀（见 §3.2）；独特配方编号（如 `PA6 + 30 wt.% rAF`、`EP/10TEOPP`）保持原名。`TDS` 模式执行严格商品牌号校验，短标签 `EP` 不会被当成论文样品 |
+| **高分子大类** | `polymer_family` | 下面这 **17** 个代码 | 常用高分子家族。`CHECK` 由 [`../sql/002_expand_polymer_families.sql`](../sql/002_expand_polymer_families.sql) 写进 `raw_documents` 和 `material_grades`。分类规则精确优先：`PA66` 不会被 `PA6` 吞掉，`TPU` 不会被 `PU` 吞掉，`PEEK` / `PET` 不会被 `PE` 吞掉，`PSU` 不会被未收录的 `PS`（聚苯乙烯）误伤 |
 | **可见域隔离** | `scope_tag` | 默认 `public`（可扩展 `internal`、`lab` 等） | 调用方显式传入 `caller_scope_filter`，全部 SQL 查询、Milvus 过滤、证据溯源、版次审计均按等值隔离，严防内部文档串流 |
 | **数据可信等级** | `trust_level` | `expert_verified` > `model_extracted` > `raw_fact` | 原文块恒为 `raw_fact`；模型抽取消歧并通过确定性校验为 `model_extracted`；人工专家审核批准为 `expert_verified` |
+
+17 个代码和通俗名字。入库时的自动分类写在 `src/polymer_kb/domain/families.py` 的 `infer_polymer_family`：按顺序试规则，**第一条命中的胜出**，所以更具体的写法永远排在更宽的写法前面。查询路由 `router.py` 用同一组边界，避免把 `PA66` 看成 `PA6`、把 `PSU` 看成未收录的聚苯乙烯：
+
+| 代码 | 小白怎么称呼 | 自动分类时谁优先 |
+| :--- | :--- | :--- |
+| `PA66` | 尼龙 66（聚酰胺 66） | 写了“66”就归这里，不会降级成尼龙 6 |
+| `PA6` | 尼龙 6（聚酰胺 6） | 只匹配后面不是 6 的 `PA6` |
+| `PC` | 聚碳酸酯 | 必须是独立单词；`PCSPEC` 这种粘在一起的词不算 PC |
+| `EPOXY` | 环氧树脂 | 标题里同时出现 PC 和环氧时，先归 `PC` |
+| `PLA` | 聚乳酸 | `PLA` / `PLLA` / `PDLA` 都归这里 |
+| `PEEK` | 聚醚醚酮 | 比 `PE` 更具体，不会被收成聚乙烯 |
+| `TPU` | 热塑性聚氨酯 | 比 `PU` 更具体 |
+| `PU` | 聚氨酯 | 只有没写成 `TPU` 时才归这里 |
+| `PSU` | 聚砜；聚醚砜 `PES` 也归这里 | 未收录的聚苯乙烯 `PS` 不能把 `PSU` 吃掉 |
+| `PBAT` | 可降解共聚酯（聚己二酸/对苯二甲酸丁二醇酯） | 按独立缩写匹配 |
+| `PET` | 涤纶 / 饮料瓶片（聚对苯二甲酸乙二醇酯），含 `rPET` | 不会被 `PE` 吞掉 |
+| `PE` | 聚乙烯，含 `HDPE`、`LDPE`、`LLDPE`、`UHMWPE` | `PEEK`、`PET`、`PES` 都要先让给上面更具体的族 |
+| `PP` | 聚丙烯 | `PPO`、`PPS` 不是聚丙烯 |
+| `PI` | 聚酰亚胺 | 按独立缩写匹配 |
+| `PDMS` | 硅橡胶（聚二甲基硅氧烷） | `silicone` / `polysiloxane` 也归这里 |
+| `PVDF` | 聚偏氟乙烯 | 按独立缩写匹配 |
+| `MULTI` | 共混、跨家族，或标题里认不出具体树脂的“其他”筐 | 入库兜底。认不出不等于拿别的塑料硬凑一个答案 |
+
+> **给新手的一句例子**：文件名写着“尼龙 66 / PA66 增韧”，系统归 `PA66`，不会因为里面也有字母 `PA6` 就收成尼龙 6。文件名只写“聚乙烯”或 `HDPE`，才归 `PE`。标题完全对不上这 16 种具体树脂（比如一篇没点名树脂的工艺综述），入库时放进 `MULTI`，文档本身不会被扔掉。
+>
+> **查询时的另一条红线**：如果你是在做**硬筛选**（带比较符、单位，或“筛选某塑料的牌号”），点名的却是这 17 族以外的塑料，例如 `PVC`、`ABS`、`PTFE`、`PMMA`、`POM`、`PPS`、芳纶，路由会直接拒答 **`unsupported_polymer_family`**。这一步 **0 次向量检索、0 次模型调用**，绝不拿 PE 或别的族硬凑一个近似答案。细则见 §9.1 和 §14。
 
 ### 3.2 材料牌号怎么定义与防吞并收敛？
 
@@ -189,6 +218,12 @@ flowchart TB
   2. **绝不吞并对照牌号**：同张 TDS 表的对照列写了 `70G30HSL` → 必须建独立 `grade_id`（`Zytel 70G30HSL`），绝不并入 `70G33L`；
   3. **绝不私自折叠颜色变体**：未在 `entity_aliases` 审批登记的 `Zytel 70G33L NC010` 保持独立 `grade_id`，仅在 `entity_relations` 写入 `color_variant` 关系；
   4. **绝不前缀截断匹配**：`70G33` 不会匹配 `70G33L`（`resolve_material_entity` 强制全词元集合等值比对）。
+- **论文泛称样品按文档隔离**（只在 `doc_type = PAPER` 时，由 `pipeline.py` 把 `allow_sample_codes` 和 `scope_generic_samples_by_doc` 同时打开；见 `grade_resolver.py`）：
+  - **为什么要加后缀？** 学术论文很爱把样品叫 `S1`、`E2`、`Neat EP`（也就是“纯环氧”）、或者光写一个树脂名 `PEEK`。如果甲论文的 `S1` 和乙论文的 `S1` 共用一个 `grade_id`，系统会把两篇的拉伸强度当成“同一个材料在打架”：要么误报冲突，要么把不该放在一起的数合成一个答案。
+  - **现在怎么存？** 这类泛称收成 **`"{原名} [{doc_id}]"`**，例如 `S1 [doc_xxxx]`、`Neat EP [doc_xxxx]`。同一篇论文里的 `S1` 仍是同一个牌号；换一篇论文就是另一个牌号。
+  - **什么保持原名？** 有独特配方记号的样品不改名。中间有 `+`、`/`、`wt.%`、`wt%` 或 `phr` 的，例如 `EP/10TEOPP`、`PA6 + 30 wt.% rAF`，各自保留原字符串。商品牌号也不改名，例如 `Zytel 70G33L`。
+  - **什么根本不当牌号？** 纯数字、单个字母、`Experimental`、`Control`、`对照组`、`空白`，以及 `wt.%`、`W/(m·K)` 这种表头和单位，结果是“这列没有牌号”，不会建一个叫 `W/(m·K)` 的材料。
+  - **TDS 不走这套后缀。** 厂家物性表里单独出现的短标签 `EP` 仍然算“没认出牌号”，既不会自动变成商品牌号，也不会被挂上 `[doc_id]`。
 
 ### 3.3 17 项核心高分子物性标准词表（`PROPERTY_VOCABULARY`）
 
@@ -256,7 +291,7 @@ flowchart TB
 
 ## 5. PostgreSQL 16 全表关系图、字段字典与真实样例数据（10 表 + 1 视图）
 
-以下所有字段定义 100% 对照 [`../sql/001_init_schema.sql`](../sql/001_init_schema.sql)，所有样例数据均直接采样自本机实时运行的 `polymer_kb` 数据库。
+以下字段的类型、空值和约束以 [`../sql/001_init_schema.sql`](../sql/001_init_schema.sql) 为底稿。唯一加宽的枚举是 `polymer_family`：[`../sql/002_expand_polymer_families.sql`](../sql/002_expand_polymer_families.sql) 把 `raw_documents` 和 `material_grades` 上的 `CHECK` 从最初 4 族扩成 17 族。所有样例数据均直接采样自本机实时运行的 `polymer_kb` 数据库。
 
 ### 5.0 一张图看懂 10 张表 + 1 个视图之间的关联（ER 关系图）
 
@@ -356,7 +391,7 @@ erDiagram
 | `doc_revision` | `VARCHAR(32) NOT NULL` | 文档版本号标签（如 `"v1"`、`"v2"`、`"2026-02"`），配合版次族键区分新旧版本 |
 | `is_latest_revision` | `BOOLEAN NOT NULL DEFAULT TRUE` | 是否为该版次族当前最新有效版；设为 `FALSE` 后该文档的物性行与检索块会被下架 |
 | `doc_type` | `VARCHAR(20) NOT NULL` (`CHECK`) | 文档类型，仅允许 `'TDS'`（材料物性表）、`'PAPER'`（学术论文）、`'PATENT'`（专利） |
-| `polymer_family` | `VARCHAR(32) NOT NULL` (`CHECK`) | 高分子大类，仅允许 `'PA66'`、`'PC'`、`'EPOXY'`、`'MULTI'`（共混/跨家族/其他体系） |
+| `polymer_family` | `VARCHAR(32) NOT NULL` (`CHECK`) | 高分子大类，仅允许 17 个代码：`'PA66'`、`'PC'`、`'EPOXY'`、`'MULTI'`、`'PA6'`、`'PLA'`、`'PEEK'`、`'TPU'`、`'PU'`、`'PSU'`、`'PBAT'`、`'PET'`、`'PE'`、`'PP'`、`'PI'`、`'PDMS'`、`'PVDF'`。约束名 `chk_rd_polymer_family`，由 [`../sql/002_expand_polymer_families.sql`](../sql/002_expand_polymer_families.sql) 安装（`001` 最初只放了前 4 个）。中文对照见 §3.1 |
 | `manufacturer` | `VARCHAR(100) NULL` | 生产商/品牌名（如 `"Celanese-Bench"`、`"BASF-Bench"`）；学术论文无生产商时为 `NULL` |
 | `scope_tag` | `VARCHAR(32) NOT NULL DEFAULT 'public'` | 可见域隔离标签（默认 `'public'`，可扩展 `'internal'`、`'lab'` 等），所有查询与审计强制等值过滤 |
 | `parser_fingerprint` | `VARCHAR(64) NULL` | 解析器与版本指纹（如 `"vlm:bef2c7d9"`），记录本次解析使用的 MinerU 后端与模型版本，用于判断是否需要重解析 |
@@ -487,7 +522,7 @@ erDiagram
 | :--- | :--- | :--- |
 | `grade_id` | `VARCHAR(64) PRIMARY KEY` | 牌号全局唯一 ID，按 `grade_{sha256(canonical_grade)[:12]}` 确定性生成 |
 | `canonical_grade` | `VARCHAR(128) NOT NULL UNIQUE` | 全局唯一规范标准牌号名（如 `"Zytel 70G33L"`、`"Zytel 70G30HSL"`、`"Makrolon 2405"`） |
-| `polymer_family` | `VARCHAR(32) NOT NULL` (`CHECK`) | 所属高分子大类，仅允许 `'PA66'`、`'PC'`、`'EPOXY'`、`'MULTI'` |
+| `polymer_family` | `VARCHAR(32) NOT NULL` (`CHECK`) | 所属高分子大类，仅允许与 `raw_documents` 相同的 17 个代码（`'PA66'`、`'PC'`、`'EPOXY'`、`'MULTI'`、`'PA6'`、`'PLA'`、`'PEEK'`、`'TPU'`、`'PU'`、`'PSU'`、`'PBAT'`、`'PET'`、`'PE'`、`'PP'`、`'PI'`、`'PDMS'`、`'PVDF'`）。约束名 `chk_mg_polymer_family`，同样由 [`../sql/002_expand_polymer_families.sql`](../sql/002_expand_polymer_families.sql) 安装 |
 | `manufacturer` | `VARCHAR(100) NULL` | 牌号所属厂商（如 `"Celanese-Bench"`、`"Covestro-Bench"`）；论文实验体系可为 `NULL` |
 | `base_grade_code` | `VARCHAR(64) NULL` | 拆离品牌前缀与颜色后缀后的基础牌号码（如 `"70G30HSL"`、`"2405"`）；若与主牌号未拆分可为 `NULL` |
 | `color_variant_code` | `VARCHAR(64) NULL` | 颜色或外观变体后缀码（如 `"NC010"`、`"BK010"`）；无颜色后缀的通用牌号为 `NULL` |
@@ -661,7 +696,7 @@ erDiagram
 | `is_latest_revision` | `BOOLEAN NOT NULL DEFAULT TRUE` | 所属文档是否为最新有效版次；文档升级 `v2` 时旧版物性行原子置为 `FALSE`（`superseded`）并退出线上检索 |
 | `verifier_report_json` | `JSONB NULL` | 四关确定性校验器输出的完整审计报告，包含 `passed`（布尔总结论）、`reason_codes`（失败原因码列表）、`checks`（`1A`/`1B`/`2`/`3` 四关逐项通过情况与详情） |
 | `llm_self_note` | `TEXT NULL` | 抽取 LLM 自行输出的备注或不确定性提示（仅供参考，不作为自动放行依据） |
-| `extraction_meta_json` | `JSONB NULL` | 抽取调用元信息 JSON，记录 `model_id`（如 `"qwen-plus"`）、`temperature`（`0`）、`prompt_version`（`"ext-v1"`）、`schema_version`（`"mp-v1"`）、`cache_key`、`from_cache` |
+| `extraction_meta_json` | `JSONB NULL` | 抽取调用元信息 JSON。常规字段有 `model_id`（如 `"qwen-plus"`）、`temperature`（`0`）、`prompt_version`（`"ext-v1"`）、`schema_version`（`"mp-v1"`）、`cache_key`、`from_cache`。宽表被拆批时再加 `effective_rows_per_call`（这一批实际喂了几行数据）、`row_chunks`（一共拆成几批）；其中有的批失败、其余批成功时再加 `failed_chunks`（每项含 `batch_idx`、行号闭区间 `rows`、`error` 异常类名）。整表都失败、转人工时，这里通常只留下 `{"error": "DashScopeError"}` 这类错误名，不会假装抽到了数字 |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 物性行首次写入时间戳 |
 | `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | 物性行最近更新时间戳（状态变更、冲突检测或人工审核时更新） |
 
@@ -826,7 +861,7 @@ WHERE mp.review_status IN ('auto_approved', 'approved')
 
 ### 5.9 L4：`review_queue`（人工复核与安全转复核队列，共 11 字段）
 
-- **是干什么的**：承接所有未通过确定性自动放行的块级/行级事项（如无表头表格、`±` 容差行、不支持的单位、缺必要条件、同桶 >10% 冲突组、与已有专家行矛盾）。约束 `chk_rq_has_target` 要求至少指向一个 `prop_id` 或 `block_id`。通过 `is_safe_deferral` 将“主动安全降级”与“抽取错误”在评测与运维中清晰解耦。
+- **是干什么的**：承接所有未通过确定性自动放行的块级/行级事项（如无表头表格、`±` 容差行、不支持的单位、缺必要条件、同桶 >10% 冲突组、与已有专家行矛盾，以及整张表抽取失败后的安全搁置）。约束 `chk_rq_has_target` 要求至少指向一个 `prop_id` 或 `block_id`。通过 `is_safe_deferral` 将“主动安全降级”与“抽取错误”在评测与运维中清晰解耦。
 - **全字段含义字典**：
 
 | 字段名 | SQL 类型 / 约束 / 默认值 | 详细含义与取值说明 |
@@ -836,7 +871,7 @@ WHERE mp.review_status IN ('auto_approved', 'approved')
 | `block_id` | `VARCHAR(110) NULL FK` | 指向来源块 `parsed_blocks.block_id`，便于审核员一步定位原表（与 `prop_id` 至少一个非空） |
 | `doc_id` | `VARCHAR(64) NOT NULL FK` | 所属文档 ID（关联 `raw_documents.doc_id`，级联删除） |
 | `reason_code` | `VARCHAR(64) NOT NULL` | 标准化拦截/降级原因码（常见取值见下表） |
-| `is_safe_deferral` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否属于系统主动安全降级（`TRUE` 如无表头未合并表、表题条件待人工确认等，不计为模型抽取失败） |
+| `is_safe_deferral` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否属于系统主动安全降级（`TRUE` 如无表头未合并表、表题条件待人工确认、整表抽取失败后的 `extraction_failed_deferred`）。这类工单先搁给人工，不把整篇 PDF 判死，评测里也不把它算成“模型抽错还自动放行” |
 | `status` | `VARCHAR(20) NOT NULL DEFAULT 'open'` (`CHECK`) | 工单状态：`'open'`（待人工处理）、`'resolved'`（已通过 `review_cli approve/reject` 闭环）、`'dismissed'`（忽略关闭） |
 | `reviewer_note` | `TEXT NULL` | 人工审核员填写的审核依据备注（通过 CLI `--reviewer-note` 传入） |
 | `payload_json` | `JSONB NOT NULL DEFAULT '{}'` | 复核上下文扩展载荷（如冲突的 `expert_prop_ids`、涉及 `prop_id`/`block_id`、原因码明细） |
@@ -845,6 +880,7 @@ WHERE mp.review_status IN ('auto_approved', 'approved')
 
 > **常见 `reason_code` 含义速查**：
 > - `headerless_table_unmerged`（`is_safe_deferral=true`）：无合法表头且未满足续表合并条件，整表跳过 LLM 抽取直接安全降级；
+> - `extraction_failed_deferred`（`is_safe_deferral=true`）：这一块交给大模型时整批失败（例如超时或 5xx）。流水线只给这一块开复核工单，同一篇 PDF 里别的表照常抽取、照常入库。宽表如果只是其中一批失败、其余批成功，**不会**用这个原因码：成功行照常留下，失败批次写在该行的 `extraction_meta_json.failed_chunks` 里；
 > - `table_caption_condition_deferred`（`is_safe_deferral=true`）：条件只出现在表题而非行/列/脚注，保守转人工确认；
 > - `plus_minus_unsupported`：数值含 `±`（如 `275 ± 10`），严禁当保证区间自动放行；
 > - `unsupported_unit` / `out_of_physical_bounds` / `unsupported_enum`：单位不在白名单（如 `kJ/m²` 与 `J/m` 混用）、超物理边界或非合法 UL94 枚举；
@@ -994,7 +1030,7 @@ WHERE mp.review_status IN ('auto_approved', 'approved')
 | 12 | `doc_id` | `VARCHAR` | 64 B | 标量过滤字段 | 来源文档 ID（对应 PG `raw_documents.doc_id`） |
 | 13 | `block_id` | `VARCHAR` | 110 B | 标量过滤字段 | 来源原文块 ID（对应 PG `parsed_blocks.block_id`）；Track 2 属性卡跨多块聚合时置空串 `""` |
 | 14 | `doc_type` | `VARCHAR` | 20 B | 标量过滤字段 | 来源文档类型：`'TDS'` / `'PAPER'` / `'PATENT'` |
-| 15 | `polymer_family` | `VARCHAR` | 32 B | 标量过滤字段 | 高分子大类：`'PA66'` / `'PC'` / `'EPOXY'` / `'MULTI'` |
+| 15 | `polymer_family` | `VARCHAR` | 32 B | 标量过滤字段 | 高分子大类，与 PostgreSQL `CHECK` 同一套 17 个代码：`'PA66'` / `'PC'` / `'EPOXY'` / `'MULTI'` / `'PA6'` / `'PLA'` / `'PEEK'` / `'TPU'` / `'PU'` / `'PSU'` / `'PBAT'` / `'PET'` / `'PE'` / `'PP'` / `'PI'` / `'PDMS'` / `'PVDF'`（见 §3.1 与 [`../sql/002_expand_polymer_families.sql`](../sql/002_expand_polymer_families.sql)） |
 | 16 | `canonical_grade` | `VARCHAR` | 128 B | 标量过滤字段 | 标准牌号名；Track 2 属性卡恒填单一牌号（如 `"Zytel 70G33L"`），Track 1 多牌号对比原表或论文段落置空串 `""` |
 | 17 | `page_no` | `INT32` | 4 B | 标量存储 | 来源 PDF 物理页码（≥ 1） |
 | 18 | `bbox_json` | `VARCHAR` | 2048 B | 标量存储 | 来源块的页面边界框 JSON 字符串（如 `"[{\"coords\":[73.0,145.0,959.0,304.0],\"page\":1}]"`），供定位回看 |
@@ -1093,9 +1129,13 @@ WHERE mp.review_status IN ('auto_approved', 'approved')
 
 ### 8.1 完整写入流水线（一步步发生了什么）
 
-1. **Step 1 — MinerU v4 缓存解析**：算 `pdf_sha256` → 命中 `data/parsed_cache/{sha256}/` 直接读本地缓存；未命中则调用 MinerU v4 API 并校验 JSON Schema 契约，落盘缓存。
+1. **Step 1 — MinerU v4 缓存解析**：算 `pdf_sha256` → 命中 `data/parsed_cache/{sha256}/` 直接读本地缓存；未命中则调用 MinerU v4 API 并校验 JSON Schema 契约，落盘缓存。对方回 `429` / `500` / `502` / `503` / `504`，或者网络超时、连接中断时，客户端按指数退避自动再试（默认最多 3 次，退避基数 1 秒）。响应头里如果有数字形式的 `Retry-After`，就按它等，但**最多等 10 秒**，避免一张 PDF 把流水线卡住几分钟。Key 写错这类其他 `4xx` 不重试。
 2. **Step 2 — 建表网格、绑脚注、安全合续表**：展开二维 `table_grid_json`，判定 `has_valid_header`（首行是数据行必判 `False`）；按页内垂直位置绑定脚注；仅当有显式续表词（`continued`/`续表`）且无章节隔断且列数一致时才合并跨页表；无表头未合并表整表记 `safe_deferral`（不送 LLM）。
-3. **Step 3 — 牌号收敛 & LLM 候选抽取**：对合法表格块调用 `qwen-plus (temperature=0)`（结果按 `[content_hash, model_id, prompt_version, schema_version]` 哈希落盘 `data/llm_cache/`）。
+3. **Step 3 — 牌号收敛 & LLM 候选抽取**：对合法表格块调用 `qwen-plus (temperature=0)`（结果按 `[content_hash, model_id, prompt_version, schema_version]` 哈希落盘 `data/llm_cache/`）。论文（`PAPER`）里的泛称样品在这一步收成 `S1 [doc_xxxx]`，独特配方名和商品牌号保持原名，详见 §3.2。
+   - **超宽表自动拆批**（`extractor.py`，默认 `max_table_rows_per_call=10`、`max_cells_per_call=30`）：列数 ≤ 4 的窄表仍按每批最多 10 行，数据行不超过 10 就一次抽完。列数 ≥ 5 时，每批格子数往 30 靠，数据行数 = `min(10, max(2, 30 ÷ 列数))`，除法向下取整，再少也不低于 2 行（7 列就是每批 4 行，14 列就是每批 2 行），表头每一批都带上。打个比方：一张 10 列、30 行数据的论文大表，以前一次塞进 300 个格子，模型很容易答到一半被截断；现在每批只喂 3 行（`30 ÷ 10 = 3`），拆成 10 批。
+   - **一批失败不连坐**：其中一批超时，其余成功批次抽到的候选照常进入四关校验，并在 `extraction_meta_json` 记下 `row_chunks`（总批数）和 `failed_chunks`（失败批的序号、行号范围、异常类名）。
+   - **整表都失败也不弄崩这篇 PDF**：每一批都是 `DashScopeError`（超时、5xx 等）时，只把这一块送进 `review_queue`，`reason_code="extraction_failed_deferred"` 且 `is_safe_deferral=true`。同一篇里别的表继续抽取。没配 Key、或离线模式缓存里根本没有这次调用，仍会停下来报错，避免假装抽成功。
+   - **报错不泄密**：百炼客户端对同样的 `429` / `5xx` 和网络抖动也会退避重试（默认最多 3 次；`Retry-After` 用在 `429` 和 `503` 上，同样最多等 10 秒）。抛出的异常文本会把 API Key、URL 里编码过的 Key 和 `Bearer ...` 换成 `[REDACTED]`。
 4. **Step 4 — 四关确定性校验（`verifier.py`）**：
    - 关 1A：核验单元格 `(source_row_idx, source_col_idx)` 与 `evidence_quote` 原文真实匹配；
    - 关 1B：核验列头角色（`typical`/`nominal`/`min`/`max`/`unspecified`）与专属脚注条件（禁串抄无关脚注，表题条件标 `safe_deferral`）；
@@ -1131,15 +1171,26 @@ flowchart LR
     Flag -- "True (E4b 线上)" --> Trigger{"含结构化触发信号?<br/>1. 比较符/区间 (>=, >, between)<br/>2. 带单位数值或 UL94 等级<br/>3. 牌号查表/筛牌号意图<br/>(注: 单物性名不触发)"}
     Trigger -- "否" --> B
     Trigger -- "是" --> Parse["确定性解析为 MultiPropertyFilterQuery"]
-    Parse -- "失败" --> Refusal["直接拒答 structured_parse_failed<br/>(0 次向量检索, 禁回落 Mode B)"]
+    Parse -- "点名了 17 族以外的树脂<br/>且没有已收录家族或牌号" --> Unsup["直接拒答 unsupported_polymer_family<br/>(0 次向量检索, 0 次模型调用)"]
+    Parse -- "解析不出合法谓词" --> LLM["再问一次 qwen-plus llm_parser<br/>(router-v1, temp=0, 有缓存)"]
+    LLM -- "仍不合法" --> Refusal["直接拒答 structured_parse_failed<br/>(0 次向量检索, 禁回落 Mode B)"]
     Parse -- "成功" --> PG["PostgreSQL 硬门控 execute_pg_gate"]
+    LLM -- "得到合法谓词" --> PG
     PG -- "交集为空" --> Empty["直接拒答 empty_intersection<br/>(0 次向量检索)"]
     PG -- "有命中行" --> Mech{"同时含机理意图?"}
     Mech -- "否" --> A["Mode A: gated_structured_facts<br/>+ 仅限 allowed_block_ids 原文补全"]
     Mech -- "是" --> C["Mode C: gated_structured_facts<br/>+ 独立轨道 mechanism_context"]
 ```
 
-确定性解析没有得到合法谓词时，默认检索器会再交给 `qwen-plus` 的 `llm_parser`（`temperature=0`，`prompt_version="router-v1"`；命中本地缓存则不再发 HTTP）。结果仍不是带 `predicates` 的 `MultiPropertyFilterQuery` 时，才 `structured_parse_failed`，模式保持 A，不回落 Mode B，也不做向量检索。Mode B 在进入 Top-k 之前用 `is_literature_noise_hit` 丢掉参考文献条目、期刊前置信息（DOI、收稿日期、基金项目、作者简介、关键词等）、过短作者行和裸标题；属性卡与表格块不算噪声。
+硬筛选如果点名了 17 族以外的树脂（`PVC`、`ABS`、`PTFE`、`PMMA`、`POM`、`PPS`、芳纶、聚苯乙烯 `PS` 等），并且这句话里没有同时点到已收录家族或具体商品牌号，`parse_structured_query` 会在调用 `llm_parser` **之前**抛出 `unsupported_polymer_family`。检索器接到这个原因就直接拒答：**0 次向量检索、0 次模型调用**，不会拿 PE 或别的族硬凑近似答案。`PSU`（聚砜）不会被这条规则误伤，因为 `PS` 后面紧跟 `U` 时不当成聚苯乙烯。
+
+其余确定性解析没有得到合法谓词时，默认检索器会再交给 `qwen-plus` 的 `llm_parser`（`temperature=0`，`prompt_version="router-v1"`；命中本地缓存则不再发 HTTP）。结果仍不是带 `predicates` 的 `MultiPropertyFilterQuery` 时，才 `structured_parse_failed`，模式保持 A，不回落 Mode B，也不做向量检索。
+
+**两个防误判的小例子**：
+- 只有**单独出现、而且是严格大写**的 `HB` 才算阻燃等级 `UL94 HB`。化学名 `Hb-Si@MAH` 里的 `Hb` 贴着连字符和 `@`，不会被当成防火等级，也就不会误触发查表模式。`V-0`、`5VA` 仍不区分大小写。
+- 机理提问词补全了中文的“如何改善 / 如何提高 / 如何调控 / 如何作用”，以及英文 `how` 后面跟着 `do` / `does` / `can` / `did` / `is` / `are`。像“如何提高 190 °C 下的韧性”这种句子会被认出机理意图：句中只是顺口出现温度或百分数、没有比较符、没有 UL94、也没有在查具体牌号时，留在 Mode B，不会误进查表。一旦同时又有比较符、阻燃等级或牌号筛选，就走 Mode C，数字和机理各走各的轨道。
+
+Mode B 在进入 Top-k 之前用 `is_literature_noise_hit` 丢掉参考文献条目、中文期刊前置信息（DOI、收稿日期、基金项目、作者简介、关键词等）、过短作者行和裸标题。英文论文还会丢掉这些样板：以 `Received ... Accepted ...` 开头的收稿/录用日期；正文里的 `ORCID`、`orcid.org`、`© 年份 by the authors`、`Creative Commons Attribution`；`Author Contributions`、`Conflicts of Interest`、`Acknowledgements`、`Copyright ©` 这类样板标题；以及正文以 `Fig. 1`、`Figure 1` 或 `Scheme 1` 开头的孤立题注。以 `Corresponding` 开头、又写着大学或研究所、且没有机理内容的短通讯作者行，同样不进 Top-k。属性卡与表格块永远不算噪声，表里的数字不会被当成题注删掉。
 
 ---
 
@@ -1262,22 +1313,24 @@ polymer-kb/
 ├── docs/README_PLAIN.md                   # 本文档（零基础大白话完整版）
 ├── docs/USAGE_GUIDE.md                    # FastAPI 与 FastMCP 超详细实战使用手册
 ├── sql/001_init_schema.sql                # 幂等 L1–L4 建表、CHECK 约束、逻辑 VIEW 与索引
+├── sql/002_expand_polymer_families.sql    # 把 raw_documents / material_grades 的高分子大类 CHECK 从 4 族扩成 17 族
 ├── src/polymer_kb/                        # 主系统源码（物理隔离：0 awr 导入）
 │   ├── config.py                          # Pydantic Settings 配置
 │   ├── domain/                            # 纯领域规则（零外部 IO）
 │   │   ├── identity.py                    # 稳定 block_id、MinerU Schema 断言、同源 extract_exact_tokens
 │   │   ├── intervals.py                   # 区间解析、±/半开拒收、统一 ε 与 intervals_intersect
 │   │   ├── conditions.py                  # NULL 三分支等价与容差比对
+│   │   ├── families.py                    # 17 族代码；PA66 优先于 PA6 等精确分类
 │   │   ├── properties.py                  # 17 项核心物性词表、单位白名单与物理边界
 │   │   └── standards.py                   # ISO/ASTM/UL/GB 标准族与试样码归一
-│   ├── db/{connection.py,migrate.py}      # psycopg3 连接管理与幂等建表迁移 CLI
-│   ├── clients/{dashscope.py,mineru.py}   # 百炼（temp=0 本地缓存）与 MinerU v4 缓存客户端
+│   ├── db/{connection.py,migrate.py}      # psycopg3 连接管理与幂等建表迁移 CLI（按文件名顺序执行 sql/*.sql）
+│   ├── clients/{dashscope.py,mineru.py}   # 百炼（temp=0 本地缓存、异常脱敏、429/5xx 退避）与 MinerU v4（缓存 + 429/5xx 退避，Retry-After 上限 10 秒）
 │   ├── ingestion/                         # Stage 2 解析、校验、冲突闭环与入库管道
 │   │   ├── table_grid.py                  # 二维表格网格、严格 has_valid_header、页内脚注绑定
 │   │   ├── table_merge.py                 # 安全跨页续表合并与无表头 safe_deferral
 │   │   ├── block_builder.py               # MinerU payload → L2 结构感知语义块
-│   │   ├── grade_resolver.py              # 牌号防吞并收敛
-│   │   ├── extractor.py                   # qwen-plus 候选抽取
+│   │   ├── grade_resolver.py              # 牌号防吞并；论文泛称样品加 [doc_id]
+│   │   ├── extractor.py                   # qwen-plus 候选抽取；宽表按 max_cells_per_call=30 自适应分片
 │   │   ├── verifier.py                    # 四关确定性校验器
 │   │   ├── conflicts.py                   # 冲突检测、专家双防线、单残留全量重检、二次扫描、改版清理
 │   │   ├── review_cli.py                  # 人工复核队列 CLI
@@ -1293,10 +1346,10 @@ polymer-kb/
 │   │   ├── models.py                      # PRD §4.5 1:1 强类型契约
 │   │   ├── sql_builder.py                 # 参数化跨属性 AND SQL 构造器
 │   │   ├── pg_gate.py                     # 硬门控执行、分桶、单桶回显、多源/多桶告警
-│   │   ├── router.py                      # 三模式精准路由与确定性结构化解析器
+│   │   ├── router.py                      # 三模式路由；严格大写 HB；名单外树脂硬筛选直接拒答
 │   │   ├── reranker.py                    # 表头/脚注保护截断 + 百炼 Reranker
-│   │   ├── retriever.py                   # HybridRetriever（Mode A/B/C 与 E0–E4b 配置矩阵）
-│   │   └── answerer.py                    # Mode A 确定性渲染；Mode B/C 接地合成与引用验真
+│   │   ├── retriever.py                   # HybridRetriever；英文样板去噪与 unsupported_polymer_family
+│   │   └── answerer.py                    # Mode A 模板渲染；Mode B/C 先写草稿（answer-v3）再声明核查（answer-verify-v1）
 │   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI 9 端点 REST 服务
 │   └── mcp/server.py                      # FastMCP 4 个强类型薄封装工具（stdio 服务）
 ├── eval/                                  # Stage 5 评测框架（物理隔离：0 awr 导入）
@@ -1304,7 +1357,8 @@ polymer-kb/
 │   ├── corpus_freeze.py                   # 12 PDF 冻结、E0 PyPDF 构建与 --verify-only 校验
 │   ├── dev_check.py                       # Dev-only 校准（硬编码拒绝读取 test_dataset_v1.jsonl）
 │   ├── metrics.py                         # Layer 1–3 纯确定性指标计算器
-│   └── blind_eval.py                      # E0–E4b 单次正式盲测与只读归档器
+│   ├── blind_eval.py                      # E0–E4b 单次正式盲测与只读归档器
+│   └── stress100.py                       # 百篇论文隔离压测（库 polymer_kb_stress100，集合 polymer_knowledge_chunks_stress100，不碰正式冻结语料）
 ├── data/eval/                             # 受版本控制的锁文件与盲测归档（PDF/缓存/traces 均 gitignore）
 │   ├── corpus_manifest.lock.json          # 12 PDF 冻结语料锁（frozen: true, mineru_locked: true）
 │   ├── dataset_hashes.lock.json           # 语料与 Dev/Test 双集 SHA-256 锁定文件
@@ -1312,7 +1366,7 @@ polymer-kb/
 │   ├── test_dataset_v1.jsonl              # 40 题独立正式盲测集
 │   ├── eval_report_v1_official.md         # 只读归档官方盲测报告（含 40 题逐题附录）
 │   └── eval_report_exploratory_post_peek.md # 探索性复测（不替代官方盲测基线）
-└── tests/                                 # 478 项单元与全量 E2E 集成测试
+└── tests/                                 # 529 项单元与全量 E2E 集成测试
 ```
 
 ---
@@ -1361,7 +1415,7 @@ docker compose up -d
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -e ".[dev]"
 
-# 4. 执行幂等 SQL 迁移（建 10 张业务表 + CHECK 约束 + 普通逻辑 VIEW）
+# 4. 执行幂等 SQL 迁移（按文件名顺序跑 sql/*.sql：001 建 10 张业务表 + CHECK + 普通逻辑 VIEW，002 把高分子大类扩成 17 族）
 .\.venv\Scripts\python.exe -m polymer_kb.db.migrate
 ```
 
@@ -1411,7 +1465,7 @@ python -m venv .venv
 | `GET /api/v1/entities/resolve` | 牌号实体消歧 | `exact_canonical` / `approved_alias` / `exact_token` + `relations` |
 | `POST /api/v1/query/properties` | **1:1 `MultiPropertyFilterQuery`**（8 个顶层字段，含 `grades`）PG 硬门控 | 单元格 `citation`、单桶完整 `conditions`、`multi_source_values`、`multi_condition_bucket_warning`、`cross_document_synthesis_warning` |
 | `POST /api/v1/query` | **三模式路由**（Mode A / B / C + `experiment_id` 开关）。返回结构化 JSON | `route`、`abstained`、`gated_structured_facts`、`supplementary_context`、`mechanism_context` |
-| `POST /api/v1/answer` | 同一路由结果上的接地回答。Mode A 为 0 次聊天模型 | `AnswerResponse`：`answer_text`、`citations[].verified`、`warnings`、内嵌 `query_response` |
+| `POST /api/v1/answer` | 同一路由结果上的接地回答。Mode A 为 0 次聊天模型。Mode B/C 默认两步：`answer-v3` 写草稿，`answer-verify-v1` 逐句核查，都是 `qwen-plus` 且 `temperature=0`，各自本地永久缓存 | `AnswerResponse`：`answer_text`、`citations[].verified`、`warnings`、`abstention_reason`、内嵌 `query_response` |
 | `POST /api/v1/search/literature` | 显式 Mode B 混合文献/卡片检索 | 显式 `evidence_role`、`can_promote_numbers_as_verified_fact`、`rerank_score`、`channels` |
 | `GET /api/v1/evidence/{block_id}` | 原文块与单元格溯源（可选 `prop_id`） | 完整原文、HTML、LaTeX、`table_grid_json`、`linked_footnote_text`；放行行返 `property_fact`，未放行行仅返 `property_audit` |
 | `GET /api/v1/documents/{doc_id}/revisions` | 历史版次审计 | 同 `revision_group_key` 下全部同域版次、活跃块数与各审核状态计数 |
@@ -1454,7 +1508,9 @@ python -m venv .venv
   "top_k": 5
 }
 ```
-> **怎么判断返回对了？** 语料库里没有 PTFE 文档，精排 Top-1 低于阈值 `0.25`，系统返回 **`"abstained": true, "abstention_reason": "low_relevance"`**，并且 `mechanism_context` 为空 `[]`，绝不瞎编。
+> **怎么判断返回对了？** 这是一句**机理问法**，没有比较符，也不是在筛牌号，所以会先去文献里检索。语料库里没有 PTFE 文档，精排 Top-1 低于阈值 `0.25`，系统返回 **`"abstained": true, "abstention_reason": "low_relevance"`**，并且 `mechanism_context` 为空 `[]`，绝不瞎编。
+>
+> 如果改成硬筛选，例如“筛选 PTFE 拉伸强度不低于 20 MPa 的牌号”，路由会在解析阶段直接拒答 **`unsupported_polymer_family`**：**0 次向量检索、0 次模型调用**。PTFE 不在 17 族里，系统不会拿别的塑料凑一个近似答案。PVC、ABS、PMMA、POM、PPS、芳纶同理。见 §14 第 8 条。
 
 5. **样例 5 — 调 `POST /api/v1/query/properties` 精确 JSON 契约直查（不经自然语言解析，适合程序/Agent 对接）**：
 ```json
@@ -1497,7 +1553,7 @@ python -m venv .venv
 
 1. **顶层路由响应 `RoutedQueryResponse`（`POST /api/v1/query`）**：
    - `route`（`RouteDecisionPayload`）：`mode`（实际走的 `"A"` / `"B"` / `"C"`）、`triggered_mode_a`（是否命中结构化触发信号）、`trigger_reasons`（触发原因列表，如 `["comparator_or_range", "value_with_unit_or_enum", "grade_filter_or_lookup"]`）、`has_mechanism_intent`（是否含机理问答意图）、`routing_enabled`（强路由总开关是否开启）。
-   - `abstained` / `abstention_reason`：是否安全拒答及原因（如 `"structured_parse_failed"`、`"empty_intersection"`、`"low_relevance"`、`"no_evidence"`）。
+   - `abstained` / `abstention_reason`：是否安全拒答及原因（如 `"unsupported_polymer_family"`、`"structured_parse_failed"`、`"empty_intersection"`、`"low_relevance"`、`"no_evidence"`）。`unsupported_polymer_family` 表示硬筛选点名了 17 族以外的树脂，解析阶段就停，没有向量检索，也没有聊天模型。
    - `gated_structured_facts`（`GatedQueryResult`）：**权威结构化数值真源**（仅 Mode A / C 填充，见下条）。
    - `supplementary_context`（`list[EvidenceItemPayload]`）：Mode A 命中事实对应 `allowed_block_ids` 白名单内回捞的原表/原文佐证，**仅供核对上下文**。
    - `mechanism_context`（`list[EvidenceItemPayload]`）：Mode B / C 独立机理轨道检索到的文献/属性卡证据列表。
@@ -1521,7 +1577,7 @@ python -m venv .venv
 
 4. **就绪与接地回答（`GET /readyz`、`POST /api/v1/answer`）**：
    - `ReadinessResponse`：`status` 为 `"ready"`（HTTP 200）或 `"degraded"`（HTTP 503）。`postgres_ok` 与 `index_ok` 分别表示 4 项 PG 计数和向量索引探测是否成功。计数字段是 `documents_ready`、`active_blocks`、`searchable_properties`、`outbox_pending`（`milvus_sync_outbox.status = pending` 的条数，完全同步时期望 `0`）。`detail` 会把 Bearer、URL 密码和配置里的密钥脱敏成 `[REDACTED]`。`/healthz` 的 `ok` 只说明进程还在，不能代替这次检查。
-   - `AnswerResponse`：`answer_text` 是可读正文。Mode A 与 `structured_answer_text` 相同，且不调用聊天模型，也不额外花钱。Mode B 把文献合成写入 `answer_text` 与 `mechanism_answer_text`（`qwen-plus`，`temperature=0`，`prompt_version="answer-v2"`），并逐条验真 `[doc_id|block_id|p.N]`。Mode C 用 `[Verified Structured Properties]` 与 `[Literature Mechanism Context]` 分两段；机理缺失不挡住结构化结果，`warnings` 追加 `"no_grounded_literature_mechanism"`。正文含拒答句或为空白时 `abstention_reason` 为 `"insufficient_evidence"` 且 `citations` 清空；有引用但无一验过则为 `"unverified_citations"`。`query_response` 是同一次路由检索的完整结果。
+   - `AnswerResponse`：`answer_text` 是可读正文。Mode A 与 `structured_answer_text` 相同，由代码模板渲染，**0 次聊天模型**，也不调用声明核查器。Mode B/C 的机理解释默认走两步，两步都是 `qwen-plus`、`temperature=0`，并且各自永久缓存在 `data/llm_cache/`：第 1 步合成（`prompt_version="answer-v3"`，`dashscope_answer_synthesizer`）要求每句事实和因果都挂上 `[doc_id|block_id|p.N]`。如果草稿里的坐标一个都对不上已检索证据，整段拒答 `unverified_citations`，不再进入第 2 步；第 2 步声明核查（`prompt_version="answer-verify-v1"`，`dashscope_answer_verifier`）像审稿人逐句核对有没有把“升高”说成“降低”、有没有私自加“最显著/主要”、有没有把机理套到别的材料上，没依据的句子删掉或改写。核查器明确表示删完没有还站得住的事实时，`abstention_reason` 为 `"insufficient_evidence"`。核查器自己抛错，或者把原先已经对上的坐标全部删光，就退回第 1 步已经验过引用的初稿，不会空手而归。Mode B 把通过核查的文献说明写入 `answer_text` 与 `mechanism_answer_text`。Mode C 用 `[Verified Structured Properties]` 与 `[Literature Mechanism Context]` 分两段；机理缺失不挡住结构化结果，`warnings` 追加 `"no_grounded_literature_mechanism"`。`query_response` 是同一次路由检索的完整结果。
    - `MultiPropertyFilterQuery` 增加第 8 个顶层字段 `grades: list[str] | None`。列表去空白、去空串并按原文去重，再与 `grade` 按 casefold 合并。默认 `build_default_retriever` 接入 `llm_parser=dashscope_structured_query_parser`（`qwen-plus`，`temperature=0`）。确定性解析失败才调用它；仍不合法则 `structured_parse_failed`，不回落 Mode B。MCP 的 `query_structured_properties` 仍是 7 个参数，不含 `grades`。
 
 ### 11.4 启动与接入 FastMCP 服务（4 个强类型薄封装工具）
@@ -1597,7 +1653,7 @@ Wave 1/2 优化后，该次复测的 `E4b` 结构化事实精确率提升至 **`
 # 静态检查
 .\.venv\Scripts\ruff.exe check src tests eval
 
-# 全量 478 项自动化测试（含 PRD §6.1 全部单元测试、§6.2 全链路 E2E 及 Stage 5 冻结校验）
+# 全量 529 项自动化测试（含 PRD §6.1 全部单元测试、§6.2 全链路 E2E、Wave 3/4 家族与核查用例，以及 Stage 5 冻结校验）
 .\.venv\Scripts\pytest.exe -q
 
 # 校验冻结语料与线上索引 0 差异（0 MinerU 调用）
@@ -1608,6 +1664,7 @@ Wave 1/2 优化后，该次复测的 `E4b` 结构化事实精确率提升至 **`
 - **版权与密钥红线**：`.gitignore` 严格屏蔽 `.env`、`volumes/`、`data/raw_pdfs/`、`data/parsed_cache/`、`data/llm_cache/`、`data/eval/eval_traces/` 及所有 `*.pdf`，严禁商业/期刊 PDF、原文缓存或 API Key 进仓库。
 - **AWR 物理隔离**：`src/polymer_kb/` 与 `eval/` 经 AST 静态扫描与屏蔽导入子进程测试验证 **0 处 `awr` 导入**，即使 AWR 离线或被移除，主系统依然独立稳定运行。
 - **盲测防覆写守卫**：`eval/blind_eval.py --official` 检测到只读 `data/eval/eval_report_v1_official.md` 已存在时会拒绝覆写；后续基于本轮盲测结果的改进验证请使用 `--exploratory` 输出至 `data/eval/eval_report_exploratory_post_peek.md` 或启用新评测集 `v2`。
+- **百篇论文隔离压测**：`eval/stress100.py` 专门在独立数据库 `polymer_kb_stress100` 和独立向量集合 `polymer_knowledge_chunks_stress100` 里跑批量压测（入口 `python -m eval.stress100 --stage parse|ingest|sync|audit|all`，论文目录用 `--paper-root` 指定）。它不写正式库 `polymer_kb`，不写正式集合 `polymer_knowledge_chunks`，也不改 `data/eval/` 里已经冻结的锁文件和盲测报告。遥测只落到 `data/eval/eval_traces/`。全库自动化测试现为 **529** 项。
 
 ---
 
@@ -1621,4 +1678,5 @@ Wave 1/2 优化后，该次复测的 `E4b` 结构化事实精确率提升至 **`
 | **4. 刚用 `pipeline ingest` 导入了新 PDF，但查机理搜不到？** | 入库管道只把同步事件写进了 PG 的 `milvus_sync_outbox`，还没刷进 Milvus | 运行 `.\.venv\Scripts\python.exe -m polymer_kb.sync.worker --drain --json`，再跑 `reconcile --check --json` 确认 `total_diff = 0` |
 | **5. PDF 明明有某个数字（如弯曲强度 `275 ± 10 MPa`），为什么查不到还拒答？** | 该行因为含 `±`、缺条件、单位非法或无表头，被确定性校验器安全拦进了 `review_queue`（处于 `pending_review`），视图 `v_searchable_properties` 禁止放行未审行 | 运行 `review_cli list --status open --json` 查看拦截原因码；确认无误后用 `review_cli approve` 或 `edit-approve` 人工批准，再跑 `worker --drain --json` 立即生效 |
 | **6. 电脑只有 8 GB 内存，起 Milvus 容器卡死或 OOM？** | Milvus + etcd + MinIO 组合对内存有一定要求 | 只启动 PG：`docker compose up -d postgres`，在 `.env` 设置 `RETRIEVAL_BACKEND=pg_local_fallback`，无需 Milvus 即可完整运行入库与查询 |
-| **7. 为什么有时拿到一堆 JSON，有时又能直接看到一段中文？** | 两条路都开着。`POST /api/v1/query` 和 4 个 MCP 工具返回结构化 JSON，这是零幻觉底座，不让聊天模型自由发挥。`POST /api/v1/answer` 在同一份证据上写人话：Mode A 用确定性模板，不花聊天模型的钱；Mode B/C 由 `qwen-plus`（`temperature=0`）只根据检索到的段落来写，并自动核对 `[doc_id|block_id|p.N]`，对不上的引用会被丢掉 | 要表格和精确数字时调 `/api/v1/query`。要带坐标验真的自然语言时调 `/api/v1/answer`。也可以按 §11.4 把 JSON 工具挂进 Cursor / Claude / AI Agent |
+| **7. 为什么有时拿到一堆 JSON，有时又能直接看到一段中文？** | 两条路都开着。`POST /api/v1/query` 和 4 个 MCP 工具返回结构化 JSON，这是零幻觉底座，不让聊天模型自由发挥。`POST /api/v1/answer` 在同一份证据上写人话：Mode A 用确定性模板，不花聊天模型的钱；Mode B/C 先用 `qwen-plus`（`answer-v3`，`temperature=0`）按证据写草稿，每句都要挂 `[doc_id|block_id|p.N]`，再用另一个 `qwen-plus`（`answer-verify-v1`）逐句找茬，说反了或没依据的句子会被删掉或改写 | 要表格和精确数字时调 `/api/v1/query`。要带坐标、并且找过茬的自然语言时调 `/api/v1/answer`。也可以按 §11.4 把 JSON 工具挂进 Cursor / Claude / AI Agent |
+| **8. 为什么问 PVC / ABS / PTFE 做筛选，直接拒答 `unsupported_polymer_family`？** | 库里的高分子大类只有 §3.1 那 17 种。`PVC`（聚氯乙烯）、`ABS`、`PTFE`（特氟龙）、`PMMA`（有机玻璃）、`POM`（赛钢）、`PPS`、芳纶、聚苯乙烯 `PS` 都不在里面。你用比较符、带单位的数字，或“筛选某塑料的牌号”做硬筛选，而且这句话没有同时点到已收录家族或具体商品牌号时，路由器在解析阶段就认出“这是名单外的塑料”，直接拒答。这一步 **0 次向量检索、0 次聊天模型**，不会拿 PE 或别的树脂硬凑一个近似答案。`PSU`（聚砜）不会被误伤 | 换成已收录家族再问，例如 PLA、PEEK、PET、PP。如果只是问机理、句子里没有筛选数字（§11.3 样例 4 的 PTFE 涂层问题），系统仍按 Mode B 去文献里找，找不到再因相关性太低拒答，原因码是 `low_relevance`，不是 `unsupported_polymer_family` |

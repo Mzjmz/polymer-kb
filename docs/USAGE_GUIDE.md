@@ -68,8 +68,8 @@
 | 2 | `GET /readyz` | 实查 PG 的 4 项计数，并探测向量索引 | 否 | 无。就绪状态留给编排系统 |
 | 3 | `GET /api/v1/entities/resolve` | 只读 `material_grades` / `entity_aliases` / `entity_relations` | 否 | `resolve_material_entity` |
 | 4 | `POST /api/v1/query/properties` | 只读 PostgreSQL 硬门控。顶层 8 个字段，含 `grades` | 否 | `query_structured_properties`（7 个参数，不含 `grades`） |
-| 5 | `POST /api/v1/query` | 先路由。Mode A 走门控，Mode B 走 Milvus，Mode C 两边都走。返回结构化 JSON，不合成自然语言 | 要检索时调嵌入和（默认）精排。Mode A 确定性解析失败时，`qwen-plus` `llm_parser`（`temperature=0`）尝试产出严格结构体；仍不合法则 `structured_parse_failed`，**不**回落 Mode B | **故意不提供。** 见下文 |
-| 6 | `POST /api/v1/answer` | 同一次路由之后渲染或合成回答 | Mode A 为 0 次聊天模型。Mode B/C 用 `qwen-plus`（`temperature=0`，`prompt_version="answer-v2"`）按证据写人话，并逐条验真 `[doc_id|block_id|p.N]` | **故意不提供。** 4 个原子工具仍返回 JSON 证据 |
+| 5 | `POST /api/v1/query` | 先路由。Mode A 走门控，Mode B 走 Milvus，Mode C 两边都走。返回结构化 JSON，不合成自然语言 | 要检索时调嵌入和（默认）精排。Mode A 问句只点到 17 族以外的树脂时，在 `llm_parser` 与向量检索之前返回 `unsupported_polymer_family`（0 次百炼）。其余确定性解析失败才交给 `qwen-plus` `llm_parser`（`temperature=0`，`prompt_version="router-v1"`）；仍不合法则 `structured_parse_failed`，**不**回落 Mode B | **故意不提供。** 见下文 |
+| 6 | `POST /api/v1/answer` | 同一次路由之后渲染或合成回答 | Mode A 为 0 次聊天模型（合成与核查都不跑）。Mode B/C 为两段 `qwen-plus`、`temperature=0`，且都按内容哈希走本地缓存：先合成 `answer-v3`，默认再核查 `answer-verify-v1` | **故意不提供。** 4 个原子工具仍返回 JSON 证据 |
 | 7 | `POST /api/v1/search/literature` | 路由关掉，固定 Mode B 混合检索 | 嵌入 + 默认精排 | `search_literature_evidence`（无 `experiment_id`） |
 | 8 | `GET /api/v1/evidence/{block_id}` | 只读 PostgreSQL 原文块 | 否 | `get_evidence_source` |
 | 9 | `GET /api/v1/documents/{doc_id}/revisions` | 只读版次与计数 | 否 | 无。版次审计留给业务系统，不塞进 Agent 工具列表 |
@@ -85,7 +85,7 @@ MCP 因此只暴露 4 个原子工具，类型和 HTTP 的请求体是同一套 
 3. `get_evidence_source`：打开单元格或段落，核对原文。
 4. `search_literature_evidence`：单独拿机理论文，并且每个命中都带着 `evidence_role` 和 `can_promote_numbers_as_verified_fact`。
 
-`POST /api/v1/answer` 也只放在 HTTP 里。它复用同一次路由：Mode A 把已放行数字渲染成确定性文本，不调用聊天模型；Mode B/C 才用 `qwen-plus` 根据检索到的证据写自然语言，并核对坐标。MCP 不增加第五个工具，避免把合成句当成新的审核事实。
+`POST /api/v1/answer` 也只放在 HTTP 里。它复用同一次路由：Mode A 把已放行数字渲染成确定性文本，不调用聊天模型；Mode B/C 先用 `qwen-plus` 的 `answer-v3` 按证据写自然语言，默认再用 `answer-verify-v1` 逐句核查，两段都核对 `[doc_id|block_id|p.N]`。MCP 不增加第五个工具，避免把合成句当成新的审核事实。
 
 两套入口调用的是 `PolymerKBService` 的同名方法，没有第二份 SQL。
 
@@ -357,11 +357,15 @@ curl.exe -s -D - http://127.0.0.1:8000/readyz
 | 位置 | 名字 | 类型 | 必填 | 默认 | 约束 | 含义 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Query | `query` | string | 必填 | 无 | 空字符串会 200 且 `matches: []` | 用户输入的牌号表面 |
-| Query | `polymer_family` | string 或省略 | 可选 | 不筛选 | 与库里的家族做大小写不敏感比较 | 只在这个材料家族里找 |
+| Query | `polymer_family` | string 或省略 | 可选 | 不筛选 | 与库存值大小写不敏感比较。库内只有下面 17 个代码；别的代码得到空列表，不是 422 | 只在这个材料家族里找 |
 | Query | `manufacturer` | string 或省略 | 可选 | 不筛选 | 去掉首尾空白后大小写不敏感 | 只在这个厂商里找 |
 | Query | `limit` | integer | 可选 | `10` | `1` 到 `100`，越界 **422** | 返回前 N 条。排序是匹配种类优先，然后 `canonical_grade`、`grade_id` |
 
 `limit` 的上下界由 FastAPI `Query(ge=1, le=100)` 执行。MCP 同名参数在 schema 里没有这道上下界，服务层只拒绝非正整数。
+
+库内 `polymer_family` 只有 17 个代码：`PA66`、`PC`、`EPOXY`、`MULTI`、`PA6`、`PLA`、`PEEK`、`TPU`、`PU`、`PSU`、`PBAT`、`PET`、`PE`、`PP`、`PI`、`PDMS`、`PVDF`。`MULTI` 收共混、跨家族，以及入库时未能归入具名树脂的文档。这 17 个代码同样用于 §3.4、§3.5、§3.7 和带 `polymer_family` 的 MCP 工具。接口不做枚举校验，比较忽略大小写。
+
+`PAPER` 里的泛称样品编号和裸基体简称（如 `S1`、`E2`、`EP`、`Neat EP`、`PEEK`）以 `{标签} [{doc_id}]` 单独建档，避免跨论文撞号。查某一篇里的这类试样时，把该标准名交给本接口，取回 `canonical_grade` 与 `grade_id`。只传裸标签 `S1` 对不上，因为精确词元还含文档 id 片段。商业牌号（如 `Zytel 70G33L`）和唯一配方（如 `EP/10TEOPP`）不按文档改名，TDS 也不改。
 
 **样例 A：标准名，`exact_canonical`。**
 
@@ -458,7 +462,7 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 | `matches` | 命中列表，强者在前。没有命中就是 `[]`，仍然 HTTP 200 |
 | `matches[].grade_id` | 牌号主键，例如 `grade_e81715b8f1db` |
 | `matches[].canonical_grade` | 标准牌号 |
-| `matches[].polymer_family` | 材料家族，如 `PA66` |
+| `matches[].polymer_family` | 材料家族。17 个代码见本节清单，如 `PA66` |
 | `matches[].manufacturer` | 厂商；库里为空则 `null` |
 | `matches[].base_grade_code` | 基体牌号代码；本机这条为 `null` |
 | `matches[].color_variant_code` | 颜色/后缀变体；未登记则为 `null`。未批准的 `NC010` 不会并进母牌号 |
@@ -492,13 +496,13 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 | `predicates` | `PropertyPredicate[]` | 必填 | 无 | 至少 1 条 | 要同时满足的物性条件 |
 | `grade` | string 或 null | 可选 | `null` | 无枚举 | 限定一个标准牌号。与 `grades` 合并时排在前面 |
 | `grades` | `list[str]` 或 null | 可选 | `null` | 去空白、去空串、列表内按原文字符串去重 | 多牌号并行对比。SQL 再按 casefold 与 `grade` 去重 |
-| `polymer_family` | string 或 null | 可选 | `null` | 无枚举 | 限定材料家族，如 `PA66` |
+| `polymer_family` | string 或 null | 可选 | `null` | 17 个代码，见 §3.3。大小写不敏感；库外代码得到空交集，不是 422 | 限定材料家族 |
 | `manufacturer` | string 或 null | 可选 | `null` | 无枚举 | 限定厂商 |
 | `allow_cross_doc_join` | bool | 可选 | `false` |  | `false`：不同物性必须来自同一份文档。`true`：允许跨文档拼 |
 | `caller_scope_filter` | string | 可选 | `"public"` | 这是过滤值，不是登录鉴权 | 只看这个 `scope_tag` |
 | `min_trust_level` | string 或 null | 可选 | `null` | `model_extracted` 或 `expert_verified` | `null` 不过滤。设了就只留不低于该可信等级的行 |
 
-`grades` 与 `grade` 可以一起用。校验器只处理列表本身：去掉两端空白、丢掉空串、按原文字符串去重（先出现的保留），结果为空则写成 `null`。SQL 另做一次合并：先放 `grade`，再放 `grades`，按 casefold 去重，保留第一次出现的表面写法。匹配仍是 `grade_id`、忽略大小写的 `canonical_grade`，或已审批别名。
+`grades` 与 `grade` 可以一起用。校验器只处理列表本身：去掉两端空白、丢掉空串、按原文字符串去重（先出现的保留），结果为空则写成 `null`。SQL 另做一次合并：先放 `grade`，再放 `grades`，按 casefold 去重，保留第一次出现的表面写法。匹配仍是 `grade_id`、忽略大小写的 `canonical_grade`，或已审批别名。论文泛称试样要写 §3.3 里的 `{标签} [{doc_id}]`，不要写裸的 `S1` 或 `EP`。`Zytel 70G33L` 与 `EP/10TEOPP` 仍用原名。
 
 **多牌号对比（真实 HTTP，只读 PostgreSQL，0 次嵌入）。** 门槛用 `gte 180`，这样 185 MPa 的 `Ultramid A3WG6` 与 195 MPa 的 `Zytel 70G33L` 都会留下。返回顺序不是请求里的书写顺序。完整行的键与本节后面的 `GatedPropertyFact` 相同，下面只留对比需要的列。实测 `abstained` 为 `false`，2 行、2 个桶。
 
@@ -776,13 +780,16 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query/properties -H "Content-Ty
 路由规则（`route_query`）：
 
 - 出现比较符/范围、带单位的数或 UL94 等级、牌号筛选或具体牌号查找，三者任一，就 `triggered_mode_a = true`。
-- 再若句子含机理词（`机理`、`机制`、`为什么`、`why`、`mechanism` 等），模式为 **C**，否则为 **A**。
-- 三者都没有，模式为 **B**。光有物性名字、没有数，也是 B。
+- UL94：`V-0`、`V-1`、`V-2`、`5VA`、`5VB` 忽略大小写。`HB` 必须是严格大写，且前后都不能紧挨 `-`、`@`、`/` 或字母数字。因此独立的 `UL94 HB` 会触发，`Hb-Si@MAH` 不会。
+- 再若句子含机理意图，模式为 **C**，否则为 **A**。中文子串包括 `为什么`、`为何`、`如何影响`、`如何改善`、`如何提高`、`如何降低`、`如何调控`、`如何形成`、`如何进行`、`如何改变`、`如何实现`、`如何决定`、`如何提升`、`如何增强`、`如何作用`、`怎样影响`，以及 `影响规律`、`作用机理`、`增韧机理`、`阻燃机理`、`变化规律`、`机理`、`机制`、`原因`、`原理`、`趋势`。英文匹配 `why`、`mechanism`、`explain`、`how do/does/can/did/is/are`、`reason`、`cause`、`effect of`、`role of`。单独的「如何」或「什么关系」不算。
+- 三者都没有，模式为 **B**。光有物性名字、没有数，也是 B。纯机理句里顺带出现的工艺温度或百分数，只要没有比较符、UL94 或牌号查找，仍留在 B。
 - `enable_mode_a_routing` 被实验组关掉时，一律 B，`trigger_reasons` 为空，但 `has_mechanism_intent` 仍会填。
 
 `trigger_reasons` 的真实代码只有这四类：`comparator_or_range`、`value_with_unit_or_enum`、`grade_filter_or_lookup`、以及调用方自带结构体时补上的 `explicit_structured_query`。没有 `comparator` / `unit_value` / `selection_intent` 这几个旧名字。
 
-Mode A 解析失败或交集为空时，**不会**去嵌入，也不会精排。Mode B 的精排最高分 `< 0.25`（`min_relevance_score`）则 `low_relevance`，并且 `mechanism_context` 为空。
+Mode A / Mode C 进入门控解析时，问句里的树脂会收成 §3.3 的 17 个家族代码（`PA66` 先于 `PA6`，`TPU` 先于 `PU`，`PSU` 不会被 `PS` 吃掉）。`glass-transition-temperature`、`glass transition temperature` 与 `glass-transition` 都对应 `glass_transition_temp`。问句只出现 17 族之外的树脂（如 `PVC`、`ABS`、`PMMA`、`PTFE`、`POM`、`PBT`、`PPS`、`PPO`、`LCP`、`PEI`、`PBS`、`PHBV`、`PA11` / `PA12` / `PA46` / `PA610`、聚苯乙烯 `PS`、聚氯乙烯、聚甲醛、芳纶、天然橡胶），并且没有同时点到 17 族之内的家族或具体牌号时，解析直接以 `unsupported_polymer_family` 结束：不调用 `llm_parser`，不做向量检索，`gated_structured_facts` 为 `null`。路由关闭（`E0`–`E4a`）时句子留在 Mode B，不会走这道拒答。请求自带 `structured_query` 时也不走这道自然语言检查。
+
+Mode A 解析失败、家族拒答或交集为空时，**不会**去嵌入，也不会精排。Mode B、Mode C 的机理通道，以及 `POST /api/v1/search/literature`，在进入 Top-K 与精排之前用 `is_literature_noise_hit` 丢掉论文样板噪声。默认配置和除 `E0` 以外的实验组都开着这道过滤；`E0` 关闭。属性卡（`property_card`）和表格块保留。丢掉的包括中文参考文献、基金项目、作者简介、关键词，以及英文 `Received: … Accepted:` 收稿日期、ORCID、通讯作者与版权声明、孤立的 `Figure` / `Fig.` / `Scheme` 题注。过滤后若这一页里已经没有实质段落，则退回过滤前的那一页。Mode B 的精排最高分 `< 0.25`（`min_relevance_score`）则 `low_relevance`，并且 `mechanism_context` 为空。
 
 **方法与路径。** `POST /api/v1/query`
 
@@ -914,7 +921,7 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 
 `mode` 为 `B`，`has_mechanism_intent` 为 `true`，`gated_structured_facts` 为 `null`。三条都是 `literature_text`，`can_promote_numbers_as_verified_fact` 全是 `false`。第一条 `retrieval_score` 约 **0.03279**，`rerank_score` 约 **0.737**。`channels` 是 `dense` + `bm25`（这条没有走进 exact）。0.03279 是两路都排第 1 的 RRF：`1/61 + 1/61`。三路都第 1 的上限才是约 **0.04918**（`3/61`）。粗排分这么小是正常的，能不能用要看精排分是否 `≥ 0.25`。
 
-更短的问句「二乙基次磷酸铝在环氧树脂中的阻燃增韧机理是什么？」与上面这条冻结测试题不是同一个请求。本文机理样例固定用 `test-mech-004-adp-surfactant`。
+更短的问句「二乙基次磷酸铝在环氧树脂中的阻燃增韧机理是什么？」与上面这条冻结测试题不是同一个请求。本文机理样例固定用 `test-mech-004-adp-surfactant`。进入 Top-K 之前，`is_literature_noise_hit` 已去掉参考文献、基金、作者简介、关键词，以及英文收稿日期、ORCID、版权声明和孤立图表题注；属性卡与表格块保留。
 
 #### 场景 3：Mode C 复合查询
 
@@ -977,6 +984,23 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 核对点：`mode` 为 `C`；`trigger_reasons` 为 `["explicit_structured_query"]`（这句机理问句本身没有比较符，所以不会再带上那三个自然语言原因）。上面只留了 1 条门控 `row` 和 1 条 `mechanism_context`。完整门控仍是 §3.4 的 4 行 4 桶；文献共 3 条，与场景 2 相同，角色都是 `literature_text`。数字和机理分属两个数组。
 
 #### 场景 4：库外拒答，以及解析失败
+
+**17 族之外的树脂（真实 HTTP，0 次向量检索，0 次百炼）。** 比较符、`50 MPa` 和「筛选…牌号」把路由定成 Mode A。`PVC` 不在 §3.3 的 17 族里，解析在 `llm_parser` 之前结束。HTTP 200，`gated_structured_facts` 为 `null`。
+
+```json
+{"query": "筛选干态拉伸强度不低于 50 MPa 的 PVC 牌号", "top_k": 5}
+```
+
+```json
+{
+  "query": "筛选干态拉伸强度不低于 50 MPa 的 PVC 牌号",
+  "route": {"mode": "A", "triggered_mode_a": true, "trigger_reasons": ["comparator_or_range", "value_with_unit_or_enum", "grade_filter_or_lookup"], "has_mechanism_intent": false, "routing_enabled": true},
+  "abstained": true, "abstention_reason": "unsupported_polymer_family", "experiment_id": null,
+  "gated_structured_facts": null, "supplementary_context": [], "mechanism_context": []
+}
+```
+
+同一句交给 `POST /api/v1/answer` 时，检索原因原样抬上去，`answer_text` 仍是 `ABSTAIN: insufficient evidence in provided context`，合成器与核查器都不调用。下面这句 PTFE 没有比较符、牌号或 UL94，所以仍是 Mode B 的 `low_relevance`，不是 `unsupported_polymer_family`。
 
 **库外低相关（真实 HTTP）。** 问句没有比较符、没有牌号、也没有「机理」这两个字，所以 `has_mechanism_intent` 是 `false`，但因为没有 Mode A 触发，路由仍是 B。精排最高分低于 0.25，于是拒答。
 
@@ -1113,7 +1137,7 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 | `route.has_mechanism_intent` | 句子里有没有机理词。PTFE 那句是 `false` |
 | `route.routing_enabled` | 总开关。实验组 `E0`–`E4a` 为 `false` |
 | `abstained` | 整次回答是否拒答 |
-| `abstention_reason` | `null`、`structured_parse_failed`、`empty_intersection`、`low_relevance`、`no_evidence` |
+| `abstention_reason` | `null`、`unsupported_polymer_family`、`structured_parse_failed`、`empty_intersection`、`low_relevance`、`no_evidence` |
 | `experiment_id` | 不传就是 `null` |
 | `gated_structured_facts` | Mode A/C 的门控对象，结构同 3.4。Mode B 或不解析成功时为 `null` |
 | `supplementary_context` | Mode A 白名单内的原文块，只供核对，不是第二套数字 |
@@ -1148,7 +1172,8 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 - 筛选题：`route.mode` 是 `A`，数字只读 `gated_structured_facts`，不要从 `supplementary_context` 里再抄一个数。
 - 机理题：`mode` 是 `B`，`gated_structured_facts` 是 `null`，`mechanism_context[].rerank_score` 都应 `≥ 0.25`，且 `can_promote_numbers_as_verified_fact` 对普通段落为 `false`。
 - 又要数又要机理：`mode` 是 `C`，两个数组都有东西，而且不要交叉引用。
-- 库外：`abstained` 为 `true`，`abstention_reason` 为 `low_relevance`，`mechanism_context` 为 `[]`。
+- 库外低相关：`abstained` 为 `true`，`abstention_reason` 为 `low_relevance`，`mechanism_context` 为 `[]`。没有 Mode A 触发的 PTFE 问句走这条，不走 `unsupported_polymer_family`。
+- 17 族之外的筛选题：原因是 `unsupported_polymer_family`，门控对象是 `null`，HTTP 仍是 200。
 - 解析失败：原因是 `structured_parse_failed`，门控对象是 `null`。
 - 空交集：原因是 `empty_intersection`，门控对象还在，但 `rows` 为空。
 - 消融：`experiment_id` 等于你传的值；`E1` 的 `rerank_score` 必须是 `null`。
@@ -1159,11 +1184,11 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 
 三种模式：
 
-- **Mode A：** `render_gated_facts_answer` 把门控桶渲染成确定性文本。**0 次**聊天模型。`answer_text` 与 `structured_answer_text` 逐字相同，`mechanism_answer_text` 为 `null`。多牌号时首行是 `comparison_grades=A | B`。每条事实末尾带 `[doc_id|block_id|p.N]`。引用的 `evidence_role` 固定为 `gated_structured_fact`，`verified` 固定为 `true`。
-- **Mode B：** 检索未拒答且 `mechanism_context` 非空时，才调用 `qwen-plus`（`temperature=0`，`prompt_version` 与 `schema_version` 都是 `"answer-v2"`）。缓存键覆盖问句与证据通道内容；命中 `data/llm_cache/` 不再发 HTTP。模型只能根据这些通道写答案，行内引用必须是 `[doc_id|block_id|p.N]`。验真要求 `doc_id`、页码一致，并且 `block_id` 相等；属性卡还允许用 `chunk_id` 对上。对上的引用 `verified` 为 `true`，`evidence_role` 抄自命中块（`literature_text`、`verified_property_card` 或 `raw_table_context`）。对不上的是 `evidence_role="unverified"`、`verified=false`。
-- **Mode C：** 结构化与机理分成两段，标题分别是 `[Verified Structured Properties]` 和 `[Literature Mechanism Context]`。机理缺失**不**挡住已经放行的数字；`warnings` 追加 `"no_grounded_literature_mechanism"`，机理段正文用 `No grounded literature mechanism was available.`。门控上的 `cross_document_synthesis_warning`、`multi_condition_bucket_warning`、`multi_source_values` 也会进入 `warnings`。
+- **Mode A：** `render_gated_facts_answer` 把门控桶渲染成确定性文本。**0 次**聊天模型。默认开启的声明核查器也不调用。`answer_text` 与 `structured_answer_text` 逐字相同，`mechanism_answer_text` 为 `null`。多牌号时首行是 `comparison_grades=A | B`。每条事实末尾带 `[doc_id|block_id|p.N]`。引用的 `evidence_role` 固定为 `gated_structured_fact`，`verified` 固定为 `true`。
+- **Mode B：** 检索未拒答且 `mechanism_context` 非空时，才进入两阶段。阶段 1 是 `dashscope_answer_synthesizer`：`qwen-plus`，`temperature=0`，`prompt_version` 与 `schema_version` 都是 `"answer-v3"`。缓存键是问句与证据通道的哈希；命中本地缓存不再发 HTTP。提示词要求每句事实或因果声明都带行内 `[doc_id|block_id|p.N]`，禁止无引用的总结段，禁止把机理外推到通道里没有写明的材料。阶段 2 是 `dashscope_answer_verifier`：同为 `qwen-plus`、`temperature=0`，`prompt_version` 与 `schema_version` 都是 `"answer-verify-v1"`。缓存键按 `(query, passages, draft)` 另算，与阶段 1 分开。默认 `PolymerKBService(enable_answer_verification=True)` 会在首次需要时构建它。它只在阶段 1 得到非拒答初稿之后运行，逐句审计因果方向、比较级和程度副词、材料归属，以及行内三段坐标，并删改没有依据的句子。本地验真仍要求 `doc_id`、页码一致，并且 `block_id` 相等；属性卡还允许用 `chunk_id` 对上。对上的引用 `verified` 为 `true`，`evidence_role` 抄自命中块（`literature_text`、`verified_property_card` 或 `raw_table_context`）。对不上的是 `evidence_role="unverified"`、`verified=false`。
+- **Mode C：** 结构化段仍是确定性渲染，不调用模型。机理段走与 Mode B 相同的两阶段。两段标题分别是 `[Verified Structured Properties]` 和 `[Literature Mechanism Context]`。机理段被拒答或缺失时，不挡住已经放行的数字；`warnings` 追加 `"no_grounded_literature_mechanism"`，机理段正文用 `No grounded literature mechanism was available.`。顶层原因码保持成功，不改成 `insufficient_evidence`。门控上的 `cross_document_synthesis_warning`、`multi_condition_bucket_warning`、`multi_source_values` 也会进入 `warnings`。
 
-拒答句常量是 `ABSTAIN: insufficient evidence in provided context`。检索已经拒答时，`abstention_reason` 沿用检索原因（如 `low_relevance`），`answer_text` 仍是这句，并且**不**调用合成器。合成正文里只要出现这句，或正文为空白，整段人话被丢弃：`abstention_reason` 为 `insufficient_evidence`，`citations` 为 `[]`。写出了坐标但没有一条 `verified: true` 时，原因是 `unverified_citations`，`citations` 保留。Mode A 失败不调用合成器。
+拒答句常量是 `ABSTAIN: insufficient evidence in provided context`。检索已经拒答时（含 `unsupported_polymer_family` 与 `low_relevance`），`abstention_reason` 沿用检索原因，`answer_text` 仍是这句，合成器与核查器都不调用。阶段 1 正文里只要出现这句，或正文为空白，整段人话被丢弃：`abstention_reason` 为 `insufficient_evidence`，`citations` 为 `[]`，并且不再调用核查器。阶段 1 写出了坐标但没有一条 `verified: true` 时，原因是 `unverified_citations`，`citations` 保留，同样不调用核查器。核查器把仍有依据的初稿改成拒答句或空白时，结果也是 `insufficient_evidence`，`citations` 为 `[]`。核查器若删掉全部已验真坐标，或自身抛错，则回退阶段 1 已验真初稿，回答保持可交付，HTTP 不会因此变成 500。显式关掉 `enable_answer_verification`，或只注入了合成函数、没有注入核查器时，停在阶段 1。
 
 **方法与路径。** `POST /api/v1/answer`。Body 是 JSON。
 
@@ -1217,7 +1242,7 @@ raw_value_str=10500 raw_unit=MPa si_lower=10500 si_lower_inclusive=true si_upper
 }
 ```
 
-上面是节选。同一次 `query_response` 本身没有拒答（`abstained` 为 `false`，`experiment_id` 为 `null`），`mechanism_context` 有 3 条，三条都是 `literature_text`，`doc_id` 为 `doc_44f9075302d6`，块 id 为 `doc_44f9075302d6_p1_text_6f2418a6b41e`（第 1 页）、`doc_44f9075302d6_p4_text_c4db22a34e96`（第 4 页）、`doc_44f9075302d6_p3_text_200499aa127b`（第 3 页）。合成正文里含有精确拒答句，所以接口把整段人话和坐标一起丢掉。这次响应的 `citations` 是 `[]`，不能把它读成 `verified: true`。
+上面是节选。同一次 `query_response` 本身没有拒答（`abstained` 为 `false`，`experiment_id` 为 `null`），`mechanism_context` 有 3 条，三条都是 `literature_text`，`doc_id` 为 `doc_44f9075302d6`，块 id 为 `doc_44f9075302d6_p1_text_6f2418a6b41e`（第 1 页）、`doc_44f9075302d6_p4_text_c4db22a34e96`（第 4 页）、`doc_44f9075302d6_p3_text_200499aa127b`（第 3 页）。阶段 1 或核查器 `answer-verify-v1` 只要写出精确拒答句，接口都会把整段人话和坐标一起丢掉。外层字段相同，不能从这次响应里分辨是哪一阶段写的拒答句。这次响应的 `citations` 是 `[]`，不能把它读成 `verified: true`。
 
 验真通过时单条引用的形状（源码规则，不是上面这次的 `citations`）如下。`evidence_role` 来自命中块：
 
@@ -1249,7 +1274,7 @@ raw_value_str=10500 raw_unit=MPa si_lower=10500 si_lower_inclusive=true si_upper
 | `query` | string | 原问句 |
 | `route` | `RouteDecisionPayload` | 与 §3.5 相同的五元组：`mode`、`triggered_mode_a`、`trigger_reasons`、`has_mechanism_intent`、`routing_enabled` |
 | `abstained` | bool | 这次回答是否不可交付 |
-| `abstention_reason` | string 或 null | 检索原因，或 `insufficient_evidence` / `unverified_citations`。成功时为 `null` |
+| `abstention_reason` | string 或 null | 检索侧 5 个原因（见 §3.5），或回答侧额外的 `insufficient_evidence` / `unverified_citations`。成功时为 `null` |
 | `answer_text` | string | 给调用方读的正文。拒答时恒为上面那句 `ABSTAIN:` |
 | `structured_answer_text` | string 或 null | Mode A/C 的确定性结构化段。Mode B 或拒答时为 `null` |
 | `mechanism_answer_text` | string 或 null | Mode B/C 验真通过的机理段。没有接地机理或已拒答时为 `null` |
@@ -1272,9 +1297,9 @@ raw_value_str=10500 raw_unit=MPa si_lower=10500 si_lower_inclusive=true si_upper
 - Mode A 成功：`abstained` 为 `false`，两个正文字段相同，每条 `citations[].verified` 都是 `true`，角色都是 `gated_structured_fact`，`warnings` 为空或只是门控告警名。
 - Mode B 成功：`mechanism_answer_text` 与 `answer_text` 相同，引用都在本次 `mechanism_context` 里，且至少有一条 `verified: true`。`raw_table_context` 即使验真通过，数字仍不能升格成筛选结论。
 - Mode C：正文同时有两个标题。结构化段可以独立成立。`warnings` 含 `no_grounded_literature_mechanism` 时，只交付数字，不要补写机理。
-- `insufficient_evidence`：合成结果含拒答句或为空白。`citations` 必须是 `[]`。不要把被丢弃的半段当答案。
-- `unverified_citations`：有坐标但没有一条验过。回答不可用，`citations` 还在，便于核对哪一条是假的。
-- `low_relevance` 等检索原因：`query_response.abstained` 也是 `true`，合成器没有被调用。
+- `insufficient_evidence`：阶段 1 或核查器的正文含拒答句，或为空白。`citations` 必须是 `[]`。不要把被丢弃的半段当答案。Mode C 若只是机理段被核查器拒掉，顶层仍交付数字，并带 `no_grounded_literature_mechanism`。
+- `unverified_citations`：阶段 1 写出了坐标但没有一条验过。回答不可用，`citations` 还在，便于核对哪一条是假的。核查器不会在已有验真初稿上改出这个原因码；它删光坐标或抛错时回退初稿。
+- `low_relevance`、`unsupported_polymer_family` 等检索原因：`query_response.abstained` 也是 `true`，合成器与核查器都没有被调用。
 
 ### 3.7 `POST /api/v1/search/literature`
 
@@ -1288,7 +1313,7 @@ raw_value_str=10500 raw_unit=MPa si_lower=10500 si_lower_inclusive=true si_upper
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `query` | string | 必填 | 无 |  | 检索句 |
 | `caller_scope_filter` | string | 可选 | `"public"` |  | 可见域 |
-| `polymer_family` | string 或 null | 可选 | `null` |  | `null` 不加家族条件 |
+| `polymer_family` | string 或 null | 可选 | `null` | 17 个代码，见 §3.3 | `null` 不加家族条件 |
 | `doc_type` | string 或 null | 可选 | `null` | `TDS` `PAPER` `PATENT` | 文档类型 |
 | `grade` | string 或 null | 可选 | `null` |  | 映射到 `canonical_grade`。空白字符串当成没传 |
 | `include_property_cards` | bool | 可选 | `true` |  | `false` 时只查 `parsed_chunk` |
@@ -1349,6 +1374,8 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/search/literature -H "Content-T
 | `raw_table_context` | `block_type == table` | `false`。表里的对照牌号和未审核 `±` 都不能当筛选结论 |
 
 安全锁是硬编码的：`can_promote_numbers_as_verified_fact = (evidence_role == "verified_property_card")`。调用方不要自行改判。
+
+Top-K 之前的 `is_literature_noise_hit` 与 §3.5 相同：中文参考文献、基金、作者简介、关键词，以及英文 `Received: … Accepted:`、ORCID、通讯作者、版权声明和孤立图表题注会被丢掉。属性卡与 `block_type` 为 `table` 的块保留。`experiment_id` 为 `E0` 时关闭这道过滤。
 
 **怎么判断是不是我想要的。**
 
@@ -1703,12 +1730,12 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 
 ### 4.1 `resolve_material_entity`
 
-**用途。** 与 `GET /api/v1/entities/resolve` 相同。
+**用途。** 与 `GET /api/v1/entities/resolve` 相同。论文泛称试样的标准名是 `{标签} [{doc_id}]`。先用本工具取出 `canonical_grade` 与 `grade_id`，再交给 §4.2。裸 `S1` 对不上。`Zytel 70G33L` 与 `EP/10TEOPP` 不改名。详见 §3.3。
 
 | 参数 | 类型 | 必填 | 默认 | 含义 |
 | :--- | :--- | :--- | :--- | :--- |
 | `query` | string | 是 | 无 | 牌号表面 |
-| `polymer_family` | string 或 null | 否 | `null` | 家族过滤 |
+| `polymer_family` | string 或 null | 否 | `null` | 17 个代码，见 §3.3 |
 | `manufacturer` | string 或 null | 否 | `null` | 厂商过滤 |
 | `limit` | integer | 否 | `10` | 条数。schema 未写上下界 |
 
@@ -1740,8 +1767,8 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 | 参数 | 类型 | 必填 | 默认 | 含义 |
 | :--- | :--- | :--- | :--- | :--- |
 | `predicates` | `PropertyPredicate[]` | 是 | 无 | 至少 1 条。23 个字段、17 个物性名、6 个比较符、2 个区间策略、6 个角色、6 个 UL94、5 个默认容差全部同 3.4 |
-| `grade` | string 或 null | 否 | `null` | 牌号 |
-| `polymer_family` | string 或 null | 否 | `null` | 家族 |
+| `grade` | string 或 null | 否 | `null` | 牌号。论文泛称试样用 §3.3 的 `{标签} [{doc_id}]` |
+| `polymer_family` | string 或 null | 否 | `null` | 17 个代码，见 §3.3 |
 | `manufacturer` | string 或 null | 否 | `null` | 厂商 |
 | `allow_cross_doc_join` | bool | 否 | `false` | 跨文档 |
 | `caller_scope_filter` | string | 否 | `"public"` | 域 |
@@ -1790,7 +1817,7 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 | :--- | :--- | :--- | :--- | :--- |
 | `query` | string | 是 | 无 | 检索句 |
 | `caller_scope_filter` | string | 否 | `"public"` | 域 |
-| `polymer_family` | string 或 null | 否 | `null` | 家族 |
+| `polymer_family` | string 或 null | 否 | `null` | 17 个代码，见 §3.3 |
 | `doc_type` | `TDS` / `PAPER` / `PATENT` 或 null | 否 | `null` | 文档类型 |
 | `grade` | string 或 null | 否 | `null` | `canonical_grade` 过滤 |
 | `include_property_cards` | bool | 否 | `true` | 是否包含属性卡 |
@@ -1822,7 +1849,7 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 }
 ```
 
-`can_promote_numbers_as_verified_fact` 为 `false` 时，不得把 `body_text` 里的数字说成筛选结论。字段见 §3.7。
+`can_promote_numbers_as_verified_fact` 为 `false` 时，不得把 `body_text` 里的数字说成筛选结论。字段见 §3.7。Top-K 之前的文献去噪与 §3.5、§3.7 相同：中英文论文样板（参考文献、基金、作者简介、关键词、英文收稿日期、ORCID、版权声明、孤立图表题注）不进入结果；属性卡与表格块保留。本工具没有 `experiment_id`，因此这道过滤始终打开。
 
 ### 4.4 `get_evidence_source`
 
@@ -1884,6 +1911,7 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 | `abstained: false` 且 `abstention_reason: null` | 有可交付结果 | 再按模式读对应数组 |
 | `abstention_reason: "empty_intersection"` | 硬门控交集为空 | 如实说没有牌号满足。不要放宽条件再偷偷查一次然后当成功 |
 | `abstention_reason: "structured_parse_failed"` | 句子像筛选题，但没变成合法结构体（含 17 项以外的物性，如 LOI） | 门控对象为 `null`。请用户改写成 17 项词表里的条件，或改走文献工具 |
+| `abstention_reason: "unsupported_polymer_family"` | Mode A/C 问句只点到 17 族以外的树脂（如 PVC 筛选） | HTTP 200。门控对象为 `null`。0 次向量、0 次百炼。请改问 §3.3 的 17 族，或改走没有筛选触发的文献检索 |
 | `abstention_reason: "no_evidence"` | 过滤后一路都没有，或精排返回空列表 | 放宽过滤或承认库里没有这段文献 |
 | `abstention_reason: "low_relevance"` | 精排最高分 `< 0.25` | `mechanism_context` / `results` 必须为空。PTFE 那句就是这个原因 |
 | `multi_source_values: true` | 同一条件桶里有多条不同 `prop_id` | 全部列出，不要平均 |
@@ -1897,14 +1925,15 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 | `supplementary_context` 里 `rerank_score` 低于 `0.25` | 白名单原表回捞，不过 `low_relevance` 门槛 | 可以打开核对。数字仍只认 `gated_structured_facts`。原表的 `can_promote_numbers_as_verified_fact` 是 `false` |
 | `rerank_score: null` 且 `experiment_id: "E1"` | 该组关闭精排，粗排分是稠密相似度（实测约 0.67） | 不要拿 0.67 去和 0.03279 比大小 |
 | `experiment_id: null` | 在线默认，开关等于 `E4b`，但键本身不是 `"E4b"` | 正常 |
-| `abstention_reason: "insufficient_evidence"` | `POST /api/v1/answer`：合成正文含拒答句，或正文为空白 | `citations` 被清空。检索侧 `query_response` 仍可能有机理块 |
-| `abstention_reason: "unverified_citations"` | 写出了 `[doc_id|block_id|p.N]`，但没有一条对上本次证据 | `citations` 保留，且没有 `verified: true`。整段回答不可用 |
+| `abstention_reason: "insufficient_evidence"` | `POST /api/v1/answer`：阶段 1（`answer-v3`）或核查器（`answer-verify-v1`）的正文含拒答句，或正文为空白 | `citations` 被清空。阶段 1 已是拒答时不会再调用核查器。Mode B 的 `query_response` 仍可能有机理块。Mode C 若只是机理段被核查器拒掉，顶层仍交付数字，并带 `no_grounded_literature_mechanism` |
+| 核查器把初稿改成拒答句 | 阶段 2 认为删改之后已经没有通道能支撑的声明 | 顶层变成 `insufficient_evidence`。这不是检索失败，也不是 500。核查器异常，或删光阶段 1 已验真坐标时，回退初稿，回答仍可交付 |
+| `abstention_reason: "unverified_citations"` | 阶段 1 初稿写出了 `[doc_id|block_id|p.N]`，但没有一条对上本次证据。此时不调用核查器 | `citations` 保留，且没有 `verified: true`。整段回答不可用。核查器不会在已有验真初稿上改出这个原因码 |
 | `warnings` 含 `no_grounded_literature_mechanism` | Mode C 有结构化结果，没有接地机理 | 数字可以展示。不要补写机理 |
 | `citations[].verified` | `true` 才表示坐标对上了这次检索 | Mode A 的角色恒为 `gated_structured_fact` |
 | `status: "ready"` 或 `"degraded"` | 只出现在 `GET /readyz` | `"degraded"` 的 HTTP 是 503。`/healthz` 的 `ok` 不能代替它 |
 | `outbox_pending` | 发件箱里 `status=pending` 的条数 | 完全同步时期望 `0`。非 0 只说明还有待同步事件 |
 
-`POST /api/v1/query` 与文献检索的 `abstention_reason` 只有：`empty_intersection`、`structured_parse_failed`、`no_evidence`、`low_relevance`，以及成功时的 `null`。没有 `no_hits`。`POST /api/v1/answer` 在检索已成功时还会使用 `insufficient_evidence` 与 `unverified_citations`。检索已经拒答时，回答接口沿用检索原因，`answer_text` 仍是 `ABSTAIN: insufficient evidence in provided context`。
+检索侧 `abstention_reason` 的合法值只有这 5 个：`empty_intersection`、`structured_parse_failed`、`unsupported_polymer_family`、`no_evidence`、`low_relevance`，以及成功时的 `null`。没有 `no_hits`。`POST /api/v1/query` 五者都会出现；`POST /api/v1/search/literature` 只用 `no_evidence` 与 `low_relevance`。`POST /api/v1/answer` 在检索已成功、但合成或核查不能交付时，额外使用 `insufficient_evidence` 与 `unverified_citations`。检索已经拒答时，回答接口沿用检索原因，`answer_text` 仍是 `ABSTAIN: insufficient evidence in provided context`。
 
 ---
 
@@ -1964,7 +1993,9 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 | 连接 Milvus 失败 | `MILVUS_PORT` 与 `MILVUS_URI` 不一致，或容器没有映射到该端口 | 两边写成同一个端口。默认是 `19530`。宿主机端口被占用时改成同一个其他端口（例如 `19531`），然后重启 uvicorn |
 | 入库后文献检索一直空 | Outbox 还没刷进 Milvus | `python -m polymer_kb.sync.worker --drain --json`，再 `reconcile --check` |
 | 表上有 `275 ± 10` 但筛选没有 | 行在 `pending_review`，视图不放行 | 用证据接口看 `property_audit`，不要改查询去“绕过” |
+| 筛选 PVC、ABS、PTFE 等得到 `unsupported_polymer_family` | 问句触发了 Mode A，树脂不在 §3.3 的 17 族 | HTTP 200，门控为 `null`。不是 422，也不是 404。没有筛选触发的 PTFE 问句仍可能是 `low_relevance` |
+| 机理初稿变成 `insufficient_evidence` | 阶段 2 `answer-verify-v1` 删改后没有支撑声明，或阶段 1 自己写出了拒答句 | HTTP 200。核查器超时或异常时回退阶段 1 已验真初稿，不会把 `POST /api/v1/answer` 打成 500 |
 | PowerShell 中文查询 422 或乱码 | `-Body` 用了系统代码页 | 按本文把字符串转成 UTF-8 字节；或把 JSON 存成 UTF-8 文件交给 `curl.exe --data-binary` |
 | MCP 客户端显示连不上 URL | 这个服务没有 HTTP 传输 | 用第 2.5 节的 `command` / `args` / `cwd`，不要填 `http://127.0.0.1:8000` |
 
-业务拒答不是 500，也不是 404，也不是 503。`low_relevance`、`empty_intersection`、`structured_parse_failed`、`insufficient_evidence`、`unverified_citations` 都是 HTTP 200。503 只用于 `GET /readyz` 降级。
+业务拒答不是 500，也不是 404，也不是 422，也不是 503。`unsupported_polymer_family`、`low_relevance`、`empty_intersection`、`structured_parse_failed`、`insufficient_evidence`、`unverified_citations` 都是 HTTP 200。`unsupported_polymer_family` 不是未知物性名那种 422，也不是找不到文档那种 404。声明核查器抛错时回退阶段 1 初稿，不会把 `POST /api/v1/answer` 打成 500。503 只用于 `GET /readyz` 降级。
