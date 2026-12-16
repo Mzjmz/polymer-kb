@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Query, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from polymer_kb.api.schemas import (
     AnswerRequest,
@@ -26,13 +26,29 @@ from polymer_kb.api.schemas import (
     RoutedQueryResponse,
 )
 from polymer_kb.api.service import PolymerKBService
+from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
 
-def create_app(service: PolymerKBService | None = None) -> FastAPI:
+def _ui_database_name() -> str:
+    """Display label only. ``get_settings`` does not open PostgreSQL or Milvus."""
+
+    from polymer_kb.config import get_settings
+
+    return get_settings().pg_database
+
+
+def create_app(
+    service: PolymerKBService | None = None,
+    *,
+    ui_profile: str | None = None,
+    ui_db_name: str | None = None,
+    ui_collection_name: str | None = None,
+) -> FastAPI:
     """Build the REST app. Pass ``service`` to inject fakes or a live stack.
 
     A service created here is closed on shutdown. An injected service is not.
+    UI labels are display-only and do not open PostgreSQL or Milvus.
     """
 
     owns_service = service is None
@@ -121,6 +137,18 @@ def create_app(service: PolymerKBService | None = None) -> FastAPI:
                 content={"detail": "not_found_or_out_of_scope"},
             )
         return found
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def web_console() -> HTMLResponse:
+        """Browser Q&A console. Labels are display-only and open no database."""
+
+        return HTMLResponse(
+            render_web_ui_html(
+                active_profile=ui_profile or "v1",
+                db_name=ui_db_name or _ui_database_name(),
+                collection_name=ui_collection_name or "polymer_knowledge_chunks",
+            )
+        )
 
     return app
 

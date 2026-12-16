@@ -1,0 +1,1200 @@
+"""Self-contained browser console for Polymer-KB.
+
+The page inlines its CSS and ES6. It does not load remote scripts, styles, or
+fonts, and it only interpolates non-secret display labels.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+
+_TOKENS = re.compile(r"%%(?:TITLE|PROFILE|DB_NAME|COLLECTION)%%")
+
+
+def render_web_ui_html(
+    *,
+    title: str = "Polymer-KB 知识库问答台",
+    active_profile: str = "v1",
+    db_name: str = "polymer_kb",
+    collection_name: str = "polymer_knowledge_chunks",
+) -> str:
+    """Return one offline HTML page. Every interpolated value is escaped."""
+
+    replacements = {
+        "%%TITLE%%": html.escape(title, quote=True),
+        "%%PROFILE%%": html.escape(active_profile, quote=True),
+        "%%DB_NAME%%": html.escape(db_name, quote=True),
+        "%%COLLECTION%%": html.escape(collection_name, quote=True),
+    }
+    return _TOKENS.sub(lambda match: replacements[match.group(0)], _PAGE)
+
+
+_PAGE = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%%TITLE%%</title>
+<style>
+:root {
+  --bg: #f3f6f7;
+  --paper: #ffffff;
+  --ink: #1a2e33;
+  --muted: #5d7278;
+  --line: #d5e2e6;
+  --teal: #0f6e6b;
+  --teal-soft: #e7f4f3;
+  --shadow: 0 8px 24px rgba(22, 48, 54, 0.05);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 0.85rem 1.25rem;
+  background: rgba(255, 255, 255, 0.94);
+  border-bottom: 1px solid var(--line);
+}
+.topbar h1 { margin: 0; font-size: 1.15rem; font-weight: 680; letter-spacing: 0.01em; }
+.badges, .top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.top-actions { margin-left: auto; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--teal-soft);
+  color: #145955;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.78rem;
+  font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
+}
+.status, .docs-link, .primary, .example-chip, .history-item, .cite-pill, .icon-button {
+  font: inherit;
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 999px;
+  padding: 0.2rem 0.7rem 0.2rem 0.45rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+.status .dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: #8aa0a6;
+}
+.status.ready .dot { background: #1f8a4c; }
+.status.degraded .dot { background: #c47b12; }
+.status.checking .dot { background: #6d8ea0; animation: pulse 1.1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+.docs-link { color: var(--teal); font-weight: 650; text-decoration: none; }
+.docs-link:hover { text-decoration: underline; }
+.shell { max-width: 1180px; margin: 0 auto; padding: 1.1rem 1.25rem 2.5rem; }
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 17.5rem;
+  gap: 1rem;
+  align-items: start;
+}
+.stack { display: flex; flex-direction: column; gap: 1rem; }
+.card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 1rem 1.1rem 1.15rem;
+}
+h2, h3 { margin: 0 0 0.65rem; font-size: 1rem; }
+.hint, .muted { color: var(--muted); font-size: 0.85rem; }
+textarea, input, select {
+  font: inherit;
+  color: inherit;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+textarea {
+  width: 100%;
+  min-height: 7.5rem;
+  resize: vertical;
+  padding: 0.8rem 0.9rem;
+  background: #fcfefe;
+}
+textarea:focus, input:focus, select:focus {
+  outline: 2px solid rgba(15, 110, 107, 0.22);
+  border-color: var(--teal);
+}
+.ask-row, .chips, .answer-head, .tag-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.ask-row { justify-content: space-between; margin-top: 0.7rem; }
+.primary {
+  background: var(--teal);
+  color: #fff;
+  border: 0;
+  border-radius: 999px;
+  padding: 0.55rem 1.15rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.primary:disabled, .example-chip:disabled { opacity: 0.6; cursor: progress; }
+.spinner {
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.chips { margin-top: 0.85rem; }
+.example-chip {
+  border: 1px solid var(--line);
+  background: #f7fbfb;
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.82rem;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+}
+.example-chip:hover { border-color: var(--teal); color: var(--teal); }
+details { margin-top: 0.9rem; }
+summary { cursor: pointer; font-weight: 650; color: #245c59; }
+.advanced-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.75rem 1rem;
+  margin-top: 0.8rem;
+}
+.field { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.82rem; color: var(--muted); }
+.field input, .field select { padding: 0.4rem 0.55rem; color: var(--ink); }
+.field.check { flex-direction: row; align-items: center; color: var(--ink); padding-top: 1.2rem; }
+.answer-head { gap: 0.5rem 0.65rem; }
+.mode-pill, .abstain-badge, .tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.12rem 0.6rem;
+  font-size: 0.8rem;
+}
+.mode-pill { font-weight: 750; background: #e8eef0; }
+.mode-A { background: #e5f6ee; color: #0d6a45; }
+.mode-B { background: #e7f0fb; color: #184e8e; }
+.mode-C { background: #f8f1e2; color: #8a5710; }
+.abstain-badge, .tag.warning { background: #f8efe2; color: #8a5710; }
+.tag { background: var(--teal-soft); color: #0f5c59; }
+.meta { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
+.query-echo { margin: 0.7rem 0 0; font-weight: 650; }
+.abstain-card, .error-card {
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  margin-top: 0.9rem;
+}
+.abstain-card { background: #fbf8f3; border: 1px solid #eadfcb; color: #4e4336; }
+.error-card { background: #fbf6f4; border: 1px solid #eddcd6; color: #6d4038; }
+.section-gap { margin-top: 1.1rem; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+th, td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.55rem 0.65rem;
+  vertical-align: top;
+  text-align: left;
+}
+th { font-size: 0.75rem; letter-spacing: 0.01em; color: var(--muted); background: #f6fafb; }
+.cite-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0.15rem 0.35rem 0.15rem 0;
+  padding: 0.12rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid #b7d4d2;
+  background: #f3faf9;
+  color: #0f5c59;
+  font-size: 0.78rem;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+.cite-pill.unverified { border-color: #e2d2b0; background: #fbf7ef; color: #7a5b24; }
+.cite-pill.verified { border-color: #b7d7c4; background: #f1faf4; color: #14643a; }
+.cite-pill:disabled { opacity: 0.55; cursor: default; }
+#mechanism-body p, #abstain-text p { margin: 0.35rem 0; }
+.history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.history-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 0.45rem 0.45rem;
+  border-radius: 8px;
+  cursor: pointer;
+  color: inherit;
+}
+.history-item:hover, .history-item.is-active { background: var(--teal-soft); }
+.evidence-root { position: fixed; inset: 0; z-index: 30; }
+.evidence-backdrop { position: absolute; inset: 0; border: 0; background: rgba(18, 42, 48, 0.28); }
+.drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 100%;
+  width: min(36rem, 100%);
+  background: #fff;
+  box-shadow: -12px 0 32px rgba(18, 42, 48, 0.12);
+  overflow: auto;
+  padding: 1.15rem 1.2rem 2rem;
+}
+.drawer-head { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; }
+.icon-button {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 8px;
+  padding: 0.2rem 0.55rem;
+  cursor: pointer;
+}
+.meta-grid, .audit-list {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  gap: 0.35rem 0.75rem;
+  margin: 0.8rem 0 0;
+}
+.meta-grid dt, .audit-list dt { color: var(--muted); font-size: 0.8rem; }
+.meta-grid dd, .audit-list dd { margin: 0; overflow-wrap: anywhere; }
+pre, .evidence-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
+  font-size: 0.84rem;
+  background: #f6fafb;
+  border-radius: 10px;
+  padding: 0.75rem;
+  margin: 0.4rem 0 0;
+}
+.drawer table td { font-size: 0.82rem; }
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+  .top-actions { margin-left: 0; }
+  .field.check { padding-top: 0; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <h1>%%TITLE%%</h1>
+  <div class="badges">
+    <span class="badge" title="active_profile: %%PROFILE%%">Profile %%PROFILE%%</span>
+    <span class="badge" title="db_name: %%DB_NAME%%">DB %%DB_NAME%%</span>
+    <span class="badge" title="collection_name: %%COLLECTION%%">Collection %%COLLECTION%%</span>
+  </div>
+  <div class="top-actions">
+    <button type="button" id="ready-indicator" class="status checking" title="postgres: checking · milvus: checking · outbox: checking">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="ready-label">checking</span>
+    </button>
+    <a class="docs-link" href="/docs">Swagger</a>
+  </div>
+</header>
+<main class="shell">
+  <div class="layout">
+    <div class="stack">
+      <section class="card" aria-labelledby="ask-heading">
+        <h2 id="ask-heading">提问</h2>
+        <form id="query-form">
+          <textarea id="query-text" name="query" required spellcheck="false" placeholder="输入牌号物性、筛选条件或机理问题"></textarea>
+          <div class="ask-row">
+            <p class="hint">Ctrl+Enter 或 Cmd+Enter 提交。数字只来自门控物性，机理句保留原文引用。</p>
+            <button type="submit" class="primary" id="ask-button">
+              <span class="spinner" id="ask-spinner" hidden></span>
+              <span id="ask-label">提问</span>
+            </button>
+          </div>
+        </form>
+        <div class="chips" aria-label="示例问题">
+          <button type="button" class="example-chip">Zytel 70G33L 的干态拉伸强度是多少？</button>
+          <button type="button" class="example-chip">筛选干态拉伸强度不低于 150 MPa 且热变形温度高于 200 °C 的 PA66 牌号</button>
+          <button type="button" class="example-chip">为什么聚乳酸在水热条件下会发生全量解聚？</button>
+          <button type="button" class="example-chip">筛选干态拉伸强度不低于 150 MPa 的 PA66 牌号，并解释玻纤增强机理</button>
+          <button type="button" class="example-chip">PVC tensile strength >= 50 MPa</button>
+        </div>
+        <details id="advanced">
+          <summary>高级选项</summary>
+          <div class="advanced-grid">
+            <label class="field" for="experiment-id">experiment_id
+              <select id="experiment-id">
+                <option value="E4b" selected>E4b</option>
+                <option value="E0">E0</option>
+                <option value="E1">E1</option>
+                <option value="E2a">E2a</option>
+                <option value="E2b">E2b</option>
+                <option value="E3">E3</option>
+                <option value="E4a">E4a</option>
+              </select>
+            </label>
+            <label class="field" for="caller-scope">caller_scope_filter
+              <input id="caller-scope" type="text" value="public" spellcheck="false">
+            </label>
+            <label class="field" for="top-k">top_k
+              <input id="top-k" type="number" min="1" max="20" step="1" value="5">
+            </label>
+            <label class="field check" for="allow-cross">allow_cross_doc_join
+              <input id="allow-cross" type="checkbox">
+            </label>
+          </div>
+        </details>
+      </section>
+      <section class="card" id="answer-panel" aria-live="polite" aria-busy="false">
+        <h2>回答</h2>
+        <p id="answer-empty" class="muted">提交问题后，模式、物性表、机理和引用会显示在这里。</p>
+        <div id="answer-error" class="error-card" hidden></div>
+        <div id="answer-result" hidden>
+          <div class="answer-head">
+            <span id="mode-pill" class="mode-pill">Mode</span>
+            <span id="elapsed" class="meta"></span>
+            <span id="abstain-badge" class="abstain-badge" hidden></span>
+          </div>
+          <div id="trigger-reasons" class="tag-row" hidden></div>
+          <div id="warnings" class="tag-row" hidden></div>
+          <p id="answer-query" class="query-echo"></p>
+          <div id="abstain-card" class="abstain-card" hidden>
+            <h3>未能给出可交付结论</h3>
+            <p id="abstain-reason"></p>
+            <div id="abstain-text"></div>
+          </div>
+          <div id="facts-section" class="section-gap" hidden>
+            <h3>结构化物性</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">牌号 (canonical_grade)</th>
+                    <th scope="col">物性 (property_name_std)</th>
+                    <th scope="col">原始值与单位</th>
+                    <th scope="col">SI 区间</th>
+                    <th scope="col">状态/标准/条件</th>
+                    <th scope="col">可信度/来源</th>
+                  </tr>
+                </thead>
+                <tbody id="facts-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div id="mechanism-section" class="section-gap" hidden>
+            <h3>文献机理</h3>
+            <div id="mechanism-body"></div>
+          </div>
+          <div id="citation-section" class="section-gap" hidden>
+            <h3>引用</h3>
+            <div id="citation-list"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <aside class="card" aria-labelledby="history-heading">
+      <h2 id="history-heading">会话记录</h2>
+      <p id="history-empty" class="muted">本次打开页面后的提问会留在这里，可再次查看。</p>
+      <ol id="history-list" class="history-list"></ol>
+    </aside>
+  </div>
+</main>
+<div id="evidence-root" class="evidence-root" hidden>
+  <button type="button" class="evidence-backdrop" id="evidence-backdrop" aria-label="关闭证据"></button>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="ev-heading">
+    <div class="drawer-head">
+      <div>
+        <h2 id="ev-heading">证据来源</h2>
+        <p id="ev-status" class="muted" hidden></p>
+      </div>
+      <button type="button" class="icon-button" id="evidence-close">关闭</button>
+    </div>
+    <dl class="meta-grid">
+      <dt>doc_id</dt><dd id="ev-doc-id">—</dd>
+      <dt>file_name</dt><dd id="ev-file-name">—</dd>
+      <dt>block_type</dt><dd id="ev-block-type">—</dd>
+      <dt>page_no</dt><dd id="ev-page-no">—</dd>
+      <dt>section_path</dt><dd id="ev-section-path">—</dd>
+    </dl>
+    <div class="section-gap">
+      <h3>正文</h3>
+      <div id="ev-content"></div>
+    </div>
+    <div id="ev-footnote-section" class="section-gap" hidden>
+      <h3>linked_footnote_text</h3>
+      <div id="ev-footnote"></div>
+    </div>
+    <div id="ev-audit-section" class="section-gap" hidden>
+      <h3>property_audit</h3>
+      <div id="ev-audit"></div>
+    </div>
+  </aside>
+</div>
+<noscript><p class="hint">需要启用 JavaScript 才能提问。</p></noscript>
+<script>
+(function () {
+  "use strict";
+
+  var sessionHistory = [];
+  var selectedHistory = -1;
+  var busy = false;
+  var readyKnown = false;
+  var evidenceSerial = 0;
+
+  function clearNode(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function currentScope() {
+    var value = document.getElementById("caller-scope").value.trim();
+    return value || "public";
+  }
+
+  function setText(id, value) {
+    var node = document.getElementById(id);
+    if (value == null || value === "") node.textContent = "—";
+    else node.textContent = String(value);
+  }
+
+  function submitForm() {
+    var form = document.getElementById("query-form");
+    if (typeof form.requestSubmit === "function") form.requestSubmit();
+    else form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  }
+
+  function setBusy(isBusy) {
+    document.getElementById("query-text").disabled = isBusy;
+    document.getElementById("ask-button").disabled = isBusy;
+    document.getElementById("ask-label").textContent = isBusy ? "查询中" : "提问";
+    document.getElementById("ask-spinner").hidden = !isBusy;
+    var chips = document.querySelectorAll(".example-chip");
+    for (var i = 0; i < chips.length; i += 1) chips[i].disabled = isBusy;
+    document.getElementById("answer-panel").setAttribute("aria-busy", isBusy ? "true" : "false");
+  }
+
+  function refreshReady(showChecking) {
+    var indicator = document.getElementById("ready-indicator");
+    var label = document.getElementById("ready-label");
+    if (showChecking || !readyKnown) {
+      indicator.className = "status checking";
+      label.textContent = "checking";
+    }
+    return fetch("/readyz", { headers: { Accept: "application/json" } })
+      .then(function (response) { return response.json(); })
+      .then(function (data) {
+        readyKnown = true;
+        var ready = data && data.status === "ready";
+        indicator.className = ready ? "status ready" : "status degraded";
+        label.textContent = ready ? "ready" : "degraded";
+        var postgres = data && data.postgres_ok ? "ok" : "down";
+        var milvus = data && data.index_ok ? "ok" : "down";
+        var outbox = data && data.outbox_pending != null ? String(data.outbox_pending) : "unknown";
+        indicator.title = "postgres: " + postgres + " · milvus: " + milvus + " · outbox: " + outbox;
+      })
+      .catch(function () {
+        readyKnown = true;
+        indicator.className = "status degraded";
+        label.textContent = "degraded";
+        indicator.title = "postgres: unknown · milvus: unknown · outbox: unknown";
+      });
+  }
+
+  function fillTags(id, values, className) {
+    var host = document.getElementById(id);
+    clearNode(host);
+    var items = [];
+    if (Array.isArray(values)) {
+      for (var i = 0; i < values.length; i += 1) {
+        if (values[i] != null && String(values[i]).trim()) items.push(String(values[i]));
+      }
+    }
+    host.hidden = items.length === 0;
+    for (var j = 0; j < items.length; j += 1) {
+      var chip = document.createElement("span");
+      chip.className = className;
+      chip.textContent = items[j];
+      host.appendChild(chip);
+    }
+  }
+
+  function citationButton(docId, blockId, pageNo, propId, extraClass) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = extraClass ? "cite-pill " + extraClass : "cite-pill";
+    button.textContent = String(blockId) + " · p." + String(pageNo);
+    button.title = String(docId || "");
+    button.disabled = !blockId;
+    button.addEventListener("click", function () { openEvidence(blockId, propId); });
+    return button;
+  }
+
+  function appendWithCitations(parent, text) {
+    var pattern = /\[([^\[\]|\r\n]+)\|([^\[\]|\r\n]+)\|p\.(\d+)\]/g;
+    var source = String(text == null ? "" : text);
+    var last = 0;
+    var match = pattern.exec(source);
+    while (match) {
+      if (match.index > last) parent.appendChild(document.createTextNode(source.slice(last, match.index)));
+      parent.appendChild(citationButton(match[1], match[2], match[3], null, ""));
+      last = match.index + match[0].length;
+      match = pattern.exec(source);
+    }
+    if (last < source.length) parent.appendChild(document.createTextNode(source.slice(last)));
+  }
+
+  function renderProse(container, text) {
+    clearNode(container);
+    var blocks = String(text == null ? "" : text).split(/\n{2,}/);
+    var written = false;
+    for (var i = 0; i < blocks.length; i += 1) {
+      if (!String(blocks[i]).trim()) continue;
+      var paragraph = document.createElement("p");
+      var lines = String(blocks[i]).split(/\n/);
+      for (var line = 0; line < lines.length; line += 1) {
+        if (line > 0) paragraph.appendChild(document.createElement("br"));
+        appendWithCitations(paragraph, lines[line]);
+      }
+      container.appendChild(paragraph);
+      written = true;
+    }
+    if (!written) {
+      var empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "—";
+      container.appendChild(empty);
+    }
+  }
+
+  function formatRaw(row) {
+    var relationMap = { eq: "", ge: "≥ ", gt: "> ", le: "≤ ", lt: "< ", approx: "≈ ", ne: "≠ " };
+    var prefix = Object.prototype.hasOwnProperty.call(relationMap, row.value_relation)
+      ? relationMap[row.value_relation]
+      : (row.value_relation ? String(row.value_relation) + " " : "");
+    if (row.raw_value_str == null || row.raw_value_str === "") {
+      return row.enum_value_std ? prefix + String(row.enum_value_std) : "—";
+    }
+    return prefix + String(row.raw_value_str) + (row.raw_unit ? " " + row.raw_unit : "");
+  }
+
+  function formatSi(row) {
+    if (row.si_lower == null && row.si_upper == null) {
+      if (row.enum_value_std) return String(row.enum_value_std);
+      return row.si_unit ? String(row.si_unit) : "—";
+    }
+    var unit = row.si_unit ? " " + row.si_unit : "";
+    if (
+      row.si_lower != null &&
+      row.si_upper != null &&
+      row.si_lower === row.si_upper &&
+      row.si_lower_inclusive &&
+      row.si_upper_inclusive
+    ) {
+      return (row.is_approximate ? "≈ " : "") + String(row.si_lower) + unit;
+    }
+    var left = row.si_lower_inclusive ? "[" : "(";
+    var right = row.si_upper_inclusive ? "]" : ")";
+    var lo = row.si_lower == null ? "-inf" : String(row.si_lower);
+    var hi = row.si_upper == null ? "+inf" : String(row.si_upper);
+    return (row.is_approximate ? "≈ " : "") + left + lo + ", " + hi + right + unit;
+  }
+
+  function formatConditions(conditions) {
+    if (!conditions || typeof conditions !== "object") return "—";
+    var stateMap = { dry: "干态", conditioned: "调节态", unspecified: "未注明" };
+    var parts = [];
+    if (conditions.condition_state) {
+      parts.push(stateMap[conditions.condition_state] || String(conditions.condition_state));
+    }
+    if (conditions.test_standard_raw) parts.push(String(conditions.test_standard_raw));
+    else if (conditions.test_standard_family) parts.push(String(conditions.test_standard_family));
+    if (conditions.specimen_code) parts.push("试样 " + conditions.specimen_code);
+    if (conditions.condition_temp_c != null) parts.push(String(conditions.condition_temp_c) + " °C");
+    if (conditions.condition_humidity_pct != null) parts.push(String(conditions.condition_humidity_pct) + "% RH");
+    if (conditions.condition_load_mpa != null) parts.push(String(conditions.condition_load_mpa) + " MPa");
+    if (conditions.condition_thickness_mm != null) parts.push(String(conditions.condition_thickness_mm) + " mm");
+    if (conditions.condition_frequency_hz != null) parts.push(String(conditions.condition_frequency_hz) + " Hz");
+    return parts.length ? parts.join(" · ") : "—";
+  }
+
+  function formatTrust(row) {
+    var parts = [];
+    if (row.trust_level) parts.push(String(row.trust_level));
+    if (row.review_status) parts.push(String(row.review_status));
+    if (row.match_certainty) parts.push(String(row.match_certainty));
+    return parts.join(" · ");
+  }
+
+  function appendFactRow(body, row) {
+    var tr = document.createElement("tr");
+    var values = [
+      row.canonical_grade,
+      row.property_name_std,
+      formatRaw(row),
+      formatSi(row),
+      formatConditions(row.conditions)
+    ];
+    for (var i = 0; i < values.length; i += 1) {
+      var td = document.createElement("td");
+      td.textContent = values[i] == null || values[i] === "" ? "—" : String(values[i]);
+      tr.appendChild(td);
+    }
+    var source = document.createElement("td");
+    var trust = document.createElement("div");
+    trust.textContent = formatTrust(row) || "—";
+    source.appendChild(trust);
+    var citation = row.citation || {};
+    var blockId = citation.block_id || row.block_id || "";
+    var docId = citation.doc_id || row.doc_id || "";
+    var pageNo = citation.evidence_page;
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "cite-pill";
+    button.textContent = blockId ? (pageNo != null ? blockId + " · p." + pageNo : blockId) : "引用";
+    button.title = docId;
+    button.disabled = !blockId;
+    button.addEventListener("click", function () { openEvidence(blockId, row.prop_id || null); });
+    source.appendChild(button);
+    tr.appendChild(source);
+    body.appendChild(tr);
+  }
+
+  function mechanismSource(payload) {
+    var direct = payload.mechanism_answer_text;
+    if (typeof direct === "string" && direct.trim()) return direct;
+    if (payload.abstained) return "";
+    var mode = payload.route && payload.route.mode;
+    if (mode === "B" && typeof payload.answer_text === "string" && payload.answer_text.trim()) {
+      return payload.answer_text;
+    }
+    return "";
+  }
+
+  function dedupeCitations(citations) {
+    var seen = {};
+    var unique = [];
+    var list = Array.isArray(citations) ? citations : [];
+    for (var i = 0; i < list.length; i += 1) {
+      var item = list[i] || {};
+      var key = [
+        item.doc_id || "",
+        item.block_id || "",
+        item.page_no == null ? "" : String(item.page_no),
+        item.verified ? "1" : "0",
+        item.evidence_role || ""
+      ].join("\u0001");
+      if (seen[key]) continue;
+      seen[key] = true;
+      unique.push(item);
+    }
+    return unique;
+  }
+
+  function footerCitationButton(citation) {
+    var verified = !!citation.verified;
+    return citationButton(
+      citation.doc_id,
+      citation.block_id || "",
+      citation.page_no == null ? "?" : citation.page_no,
+      null,
+      verified ? "verified" : "unverified"
+    );
+  }
+
+  function renderSuccess(payload, elapsedMs) {
+    document.getElementById("answer-empty").hidden = true;
+    document.getElementById("answer-error").hidden = true;
+    document.getElementById("answer-result").hidden = false;
+    document.getElementById("answer-query").textContent = payload.query || "";
+    var pill = document.getElementById("mode-pill");
+    var mode = payload.route && payload.route.mode ? String(payload.route.mode) : "";
+    pill.className = "mode-pill";
+    if (mode === "A" || mode === "B" || mode === "C") pill.classList.add("mode-" + mode);
+    pill.textContent = mode ? "Mode " + mode : "Mode";
+    document.getElementById("elapsed").textContent = Math.max(0, Math.round(elapsedMs)) + " ms";
+    var badge = document.getElementById("abstain-badge");
+    if (payload.abstained) {
+      badge.hidden = false;
+      badge.textContent = "abstained" + (payload.abstention_reason ? " · " + payload.abstention_reason : "");
+    } else {
+      badge.hidden = true;
+      badge.textContent = "";
+    }
+    fillTags("trigger-reasons", payload.route && payload.route.trigger_reasons, "tag");
+    fillTags("warnings", payload.warnings, "tag warning");
+    var card = document.getElementById("abstain-card");
+    if (payload.abstained) {
+      card.hidden = false;
+      document.getElementById("abstain-reason").textContent = payload.abstention_reason
+        ? String(payload.abstention_reason)
+        : "—";
+      renderProse(document.getElementById("abstain-text"), payload.answer_text || "");
+    } else {
+      card.hidden = true;
+      clearNode(document.getElementById("abstain-text"));
+    }
+    var facts = payload.query_response
+      && payload.query_response.gated_structured_facts
+      && payload.query_response.gated_structured_facts.rows;
+    var factsBody = document.getElementById("facts-body");
+    clearNode(factsBody);
+    if (Array.isArray(facts) && facts.length) {
+      document.getElementById("facts-section").hidden = false;
+      for (var i = 0; i < facts.length; i += 1) appendFactRow(factsBody, facts[i] || {});
+    } else {
+      document.getElementById("facts-section").hidden = true;
+    }
+    var mechanism = mechanismSource(payload);
+    if (mechanism) {
+      document.getElementById("mechanism-section").hidden = false;
+      renderProse(document.getElementById("mechanism-body"), mechanism);
+    } else {
+      document.getElementById("mechanism-section").hidden = true;
+      clearNode(document.getElementById("mechanism-body"));
+    }
+    var citations = dedupeCitations(payload.citations);
+    var citationList = document.getElementById("citation-list");
+    clearNode(citationList);
+    if (citations.length) {
+      document.getElementById("citation-section").hidden = false;
+      for (var c = 0; c < citations.length; c += 1) {
+        var item = citations[c];
+        var wrap = document.createElement("span");
+        var mark = document.createElement("span");
+        mark.className = "meta";
+        mark.textContent = item.verified ? "已核验 " : "未核验 ";
+        wrap.appendChild(mark);
+        wrap.appendChild(footerCitationButton(item));
+        citationList.appendChild(wrap);
+      }
+    } else {
+      document.getElementById("citation-section").hidden = true;
+    }
+  }
+
+  function showError(message) {
+    document.getElementById("answer-empty").hidden = true;
+    document.getElementById("answer-result").hidden = true;
+    var error = document.getElementById("answer-error");
+    error.hidden = false;
+    error.textContent = message;
+  }
+
+  function describeError(data, status) {
+    if (data && typeof data.detail === "string") return data.detail;
+    if (data && Array.isArray(data.detail)) {
+      var parts = [];
+      for (var i = 0; i < data.detail.length; i += 1) {
+        var item = data.detail[i];
+        if (item && item.msg) parts.push(String(item.msg));
+        else parts.push(typeof item === "string" ? item : JSON.stringify(item));
+      }
+      if (parts.length) return parts.join("；");
+    }
+    if (data && typeof data.reason === "string") return data.reason;
+    return "请求失败（HTTP " + status + "）";
+  }
+
+  function readOptions() {
+    var topK = Number(document.getElementById("top-k").value);
+    if (!Number.isFinite(topK)) topK = 5;
+    topK = Math.min(20, Math.max(1, Math.round(topK)));
+    document.getElementById("top-k").value = String(topK);
+    return {
+      scope: currentScope(),
+      experimentId: document.getElementById("experiment-id").value || "E4b",
+      allowCross: document.getElementById("allow-cross").checked,
+      topK: topK
+    };
+  }
+
+  function renderHistory() {
+    var list = document.getElementById("history-list");
+    clearNode(list);
+    document.getElementById("history-empty").hidden = sessionHistory.length !== 0;
+    for (var index = 0; index < sessionHistory.length; index += 1) {
+      (function (itemIndex) {
+        var item = sessionHistory[itemIndex];
+        var li = document.createElement("li");
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = itemIndex === selectedHistory ? "history-item is-active" : "history-item";
+        var mode = item.payload && item.payload.route && item.payload.route.mode;
+        button.textContent = (mode ? "Mode " + mode + " · " : "") + item.query;
+        button.addEventListener("click", function () { inspectHistory(itemIndex); });
+        li.appendChild(button);
+        list.appendChild(li);
+      })(index);
+    }
+  }
+
+  function inspectHistory(index) {
+    var item = sessionHistory[index];
+    if (!item) return;
+    selectedHistory = index;
+    document.getElementById("query-text").value = item.query;
+    document.getElementById("experiment-id").value = item.experimentId;
+    document.getElementById("caller-scope").value = item.scope;
+    document.getElementById("top-k").value = String(item.topK);
+    document.getElementById("allow-cross").checked = !!item.allowCross;
+    renderHistory();
+    renderSuccess(item.payload, item.elapsedMs);
+  }
+
+  function runQuery() {
+    if (busy) return;
+    var queryText = document.getElementById("query-text").value.trim();
+    if (!queryText) return;
+    var options = readOptions();
+    var body = {
+      query: queryText,
+      experiment_id: options.experimentId,
+      caller_scope_filter: options.scope,
+      allow_cross_doc_join: options.allowCross,
+      top_k: options.topK
+    };
+    busy = true;
+    setBusy(true);
+    var started = (window.performance && performance.now) ? performance.now() : Date.now();
+    fetch("/api/v1/answer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body)
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        var now = (window.performance && performance.now) ? performance.now() : Date.now();
+        if (!result.ok || !result.data || typeof result.data !== "object" || Array.isArray(result.data)) {
+          showError(describeError(result.data, result.status));
+          return;
+        }
+        sessionHistory.unshift({
+          query: queryText,
+          payload: result.data,
+          elapsedMs: now - started,
+          scope: options.scope,
+          experimentId: options.experimentId,
+          topK: options.topK,
+          allowCross: options.allowCross
+        });
+        if (sessionHistory.length > 20) sessionHistory.pop();
+        selectedHistory = 0;
+        renderHistory();
+        renderSuccess(result.data, now - started);
+      })
+      .catch(function () { showError("无法连接问答接口。"); })
+      .then(function () {
+        busy = false;
+        setBusy(false);
+      });
+  }
+
+  function cellText(value) {
+    if (value == null) return "";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+  }
+
+  function normalizeGrid(grid) {
+    if (Array.isArray(grid)) {
+      if (!grid.length) return null;
+      if (Array.isArray(grid[0])) {
+        return grid.map(function (row) { return Array.isArray(row) ? row : [row]; });
+      }
+      if (typeof grid[0] === "object" && grid[0]) {
+        var keys = [];
+        for (var i = 0; i < grid.length; i += 1) {
+          var rowKeys = Object.keys(grid[i] || {});
+          for (var k = 0; k < rowKeys.length; k += 1) {
+            if (keys.indexOf(rowKeys[k]) === -1) keys.push(rowKeys[k]);
+          }
+        }
+        var table = [keys];
+        for (var r = 0; r < grid.length; r += 1) {
+          var line = [];
+          var record = grid[r] || {};
+          for (var c = 0; c < keys.length; c += 1) line.push(record[keys[c]]);
+          table.push(line);
+        }
+        return table;
+      }
+      return [grid];
+    }
+    if (grid && typeof grid === "object") {
+      var rows = Array.isArray(grid.rows) ? grid.rows : (Array.isArray(grid.data) ? grid.data : null);
+      if (!rows) return null;
+      var header = Array.isArray(grid.header) ? [grid.header] : (Array.isArray(grid.columns) ? [grid.columns] : []);
+      var body = [];
+      for (var n = 0; n < rows.length; n += 1) {
+        if (Array.isArray(rows[n])) body.push(rows[n]);
+        else if (rows[n] && typeof rows[n] === "object") {
+          body.push(Object.keys(rows[n]).map(function (key) { return rows[n][key]; }));
+        } else body.push([rows[n]]);
+      }
+      return header.concat(body);
+    }
+    return null;
+  }
+
+  function buildGridTable(rows) {
+    var table = document.createElement("table");
+    var tbody = document.createElement("tbody");
+    for (var i = 0; i < rows.length; i += 1) {
+      var tr = document.createElement("tr");
+      var cells = rows[i] || [];
+      for (var j = 0; j < cells.length; j += 1) {
+        var td = document.createElement("td");
+        td.textContent = cellText(cells[j]);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    return table;
+  }
+
+  function appendGrid(host, grid) {
+    if (Array.isArray(grid) && grid.length === 0) return;
+    var normalized = normalizeGrid(grid);
+    if (normalized && normalized.length) {
+      host.appendChild(buildGridTable(normalized));
+      return;
+    }
+    var pre = document.createElement("pre");
+    pre.textContent = typeof grid === "string" ? grid : JSON.stringify(grid, null, 2);
+    host.appendChild(pre);
+  }
+
+  function tableFromHtml(source) {
+    var table = document.createElement("table");
+    var rows = source.rows || [];
+    for (var i = 0; i < rows.length; i += 1) {
+      var tr = document.createElement("tr");
+      var cells = rows[i].cells || [];
+      for (var j = 0; j < cells.length; j += 1) {
+        var td = document.createElement("td");
+        td.textContent = cells[j].textContent || "";
+        tr.appendChild(td);
+      }
+      table.appendChild(tr);
+    }
+    return table;
+  }
+
+  function previewHtml(html) {
+    var wrap = document.createElement("div");
+    var parsed = null;
+    try { parsed = new DOMParser().parseFromString(String(html), "text/html"); } catch (err) { parsed = null; }
+    if (!parsed || !parsed.body) {
+      var raw = document.createElement("pre");
+      raw.textContent = String(html);
+      wrap.appendChild(raw);
+      return wrap;
+    }
+    var table = parsed.querySelector("table");
+    if (table) {
+      wrap.appendChild(tableFromHtml(table));
+      return wrap;
+    }
+    var pre = document.createElement("pre");
+    pre.textContent = parsed.body.textContent || "";
+    wrap.appendChild(pre);
+    return wrap;
+  }
+
+  function hasAudit(audit) {
+    if (audit == null || audit === "") return false;
+    if (Array.isArray(audit)) return audit.length > 0;
+    if (typeof audit === "object") return Object.keys(audit).length > 0;
+    return true;
+  }
+
+  function renderAudit(audit) {
+    var section = document.getElementById("ev-audit-section");
+    var host = document.getElementById("ev-audit");
+    clearNode(host);
+    if (!hasAudit(audit)) {
+      section.hidden = true;
+      return;
+    }
+    section.hidden = false;
+    if (Array.isArray(audit) || typeof audit !== "object") {
+      var pre = document.createElement("pre");
+      pre.textContent = typeof audit === "string" ? audit : JSON.stringify(audit, null, 2);
+      host.appendChild(pre);
+      return;
+    }
+    var list = document.createElement("dl");
+    list.className = "audit-list";
+    var keys = Object.keys(audit);
+    for (var i = 0; i < keys.length; i += 1) {
+      var term = document.createElement("dt");
+      term.textContent = keys[i];
+      var detail = document.createElement("dd");
+      var value = audit[keys[i]];
+      detail.textContent = typeof value === "string" ? value : JSON.stringify(value);
+      list.appendChild(term);
+      list.appendChild(detail);
+    }
+    host.appendChild(list);
+  }
+
+  function renderEvidence(data, ok) {
+    var payload = data && typeof data === "object" ? data : {};
+    var banner = document.getElementById("ev-status");
+    if (!ok || payload.found === false) {
+      banner.hidden = false;
+      banner.textContent = payload.reason ? String(payload.reason) : "未找到该证据块";
+    } else {
+      banner.hidden = true;
+      banner.textContent = "";
+    }
+    document.getElementById("ev-heading").textContent = payload.block_id
+      ? "证据来源 · " + payload.block_id
+      : "证据来源";
+    setText("ev-doc-id", payload.doc_id);
+    setText("ev-file-name", payload.file_name);
+    setText("ev-block-type", payload.block_type);
+    setText("ev-page-no", payload.page_no);
+    setText("ev-section-path", payload.section_path);
+    var content = document.getElementById("ev-content");
+    clearNode(content);
+    var wrote = false;
+    if (payload.content_text) {
+      var pre = document.createElement("pre");
+      pre.className = "evidence-text";
+      pre.textContent = String(payload.content_text);
+      content.appendChild(pre);
+      wrote = true;
+    }
+    if (payload.table_grid_json != null && payload.table_grid_json !== "") {
+      appendGrid(content, payload.table_grid_json);
+      wrote = true;
+    } else if (!payload.content_text && payload.content_html) {
+      content.appendChild(previewHtml(payload.content_html));
+      wrote = true;
+    }
+    if (!wrote) {
+      var empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "这条证据没有可显示的正文。";
+      content.appendChild(empty);
+    }
+    var footnote = document.getElementById("ev-footnote");
+    clearNode(footnote);
+    if (payload.linked_footnote_text) {
+      document.getElementById("ev-footnote-section").hidden = false;
+      var paragraph = document.createElement("p");
+      paragraph.textContent = String(payload.linked_footnote_text);
+      footnote.appendChild(paragraph);
+    } else {
+      document.getElementById("ev-footnote-section").hidden = true;
+    }
+    renderAudit(payload.property_audit);
+  }
+
+  function openEvidence(blockId, propId) {
+    if (!blockId) return;
+    var serial = evidenceSerial + 1;
+    evidenceSerial = serial;
+    var root = document.getElementById("evidence-root");
+    root.hidden = false;
+    document.getElementById("ev-heading").textContent = "证据来源 · " + String(blockId);
+    var banner = document.getElementById("ev-status");
+    banner.hidden = false;
+    banner.textContent = "正在读取证据…";
+    setText("ev-doc-id", null);
+    setText("ev-file-name", null);
+    setText("ev-block-type", null);
+    setText("ev-page-no", null);
+    setText("ev-section-path", null);
+    clearNode(document.getElementById("ev-content"));
+    document.getElementById("ev-footnote-section").hidden = true;
+    document.getElementById("ev-audit-section").hidden = true;
+    var params = new URLSearchParams();
+    if (propId) params.set("prop_id", String(propId));
+    params.set("caller_scope_filter", currentScope());
+    var url = "/api/v1/evidence/" + encodeURIComponent(String(blockId)) + "?" + params.toString();
+    fetch(url, { headers: { Accept: "application/json" } })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, data: data };
+        });
+      })
+      .then(function (result) {
+        if (serial !== evidenceSerial) return;
+        if (!result.data || typeof result.data !== "object") {
+          renderEvidence({ found: false, reason: "读取证据失败。", block_id: blockId }, false);
+          return;
+        }
+        renderEvidence(result.data, result.ok);
+      })
+      .catch(function () {
+        if (serial !== evidenceSerial) return;
+        renderEvidence({ found: false, reason: "读取证据失败。", block_id: blockId }, false);
+      });
+  }
+
+  function closeDrawer() {
+    document.getElementById("evidence-root").hidden = true;
+  }
+
+  document.getElementById("query-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    runQuery();
+  });
+  document.getElementById("query-text").addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      submitForm();
+    }
+  });
+  var examples = document.querySelectorAll(".example-chip");
+  for (var chip = 0; chip < examples.length; chip += 1) {
+    examples[chip].addEventListener("click", function () {
+      document.getElementById("query-text").value = this.textContent.trim();
+      submitForm();
+    });
+  }
+  document.getElementById("ready-indicator").addEventListener("click", function () { refreshReady(true); });
+  document.getElementById("evidence-close").addEventListener("click", closeDrawer);
+  document.getElementById("evidence-backdrop").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") closeDrawer();
+  });
+  refreshReady(true);
+  window.setInterval(function () { refreshReady(false); }, 20000);
+})();
+</script>
+</body>
+</html>
+"""

@@ -29,6 +29,9 @@ dev = [
     "ruff>=0.6",
 ]
 
+[project.scripts]
+polymer-kb = "polymer_kb.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["polymer_kb*"]
