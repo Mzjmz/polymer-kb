@@ -159,3 +159,9 @@ $env:MKL_NUM_THREADS='1'
 # 4. 启动 Web 问答台手动抽检（阻燃改性宽泛题 + 耗时 + Markdown 渲染 + 论文名胶囊）
 .\.venv\Scripts\polymer-kb.exe serve --profile stress100 --direct --port 8010
 ```
+
+---
+
+## 5. 中长期演进方向索引（Wave 6+）
+
+- **第四类核心数据源——课题全量实验数据接入与实验方案辅助决策（Mode D）**：详见独立规划文档 [PROJECT_EXPERIMENT_DATA_PLAN.md](./PROJECT_EXPERIMENT_DATA_PLAN.md)（解决外部文献“幸存者偏差”问题，沉淀配方/工艺/表征/失败归因谱系，用历史试错记录指导下一轮实验方案）。
