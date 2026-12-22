@@ -109,7 +109,32 @@ body {
 @keyframes pulse { 50% { opacity: 0.35; } }
 .docs-link { color: var(--teal); font-weight: 650; text-decoration: none; }
 .docs-link:hover { text-decoration: underline; }
-.shell { max-width: 1180px; margin: 0 auto; padding: 1.1rem 1.25rem 2.5rem; }
+.tabbar {
+  max-width: 1180px;
+  margin: 0.9rem auto 0;
+  padding: 0 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.tab-btn {
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: #f6fafb;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 0.42rem 1rem;
+  cursor: pointer;
+}
+.tab-btn:hover { border-color: var(--teal); color: var(--teal); }
+.tab-btn.is-active {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #fff;
+}
+.shell { max-width: 1180px; margin: 0 auto; padding: 0.95rem 1.25rem 2.5rem; }
 .layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 17.5rem;
@@ -203,6 +228,61 @@ summary { cursor: pointer; font-weight: 650; color: #245c59; }
 .mode-A { background: #e5f6ee; color: #0d6a45; }
 .mode-B { background: #e7f0fb; color: #184e8e; }
 .mode-C { background: #f8f1e2; color: #8a5710; }
+.mode-D { background: #ede8fa; color: #4c2d8f; }
+.pill-met { background: #e5f6ee; color: #0d6a45; }
+.pill-unmet { background: #f8efe2; color: #8a5710; }
+.pill-blocker { background: #fbeae8; color: #9c2b23; }
+.pill-warning { background: #f8efe2; color: #8a5710; }
+.exp-load-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.exp-load-row input[type="text"] {
+  flex: 1 1 16rem;
+  min-width: 12rem;
+  padding: 0.48rem 0.7rem;
+}
+.exp-summary-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.6rem;
+}
+.exp-summary-head h2 { margin: 0; }
+.redline-list { display: flex; flex-direction: column; gap: 0.55rem; }
+.redline-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.65rem 0.85rem;
+  background: #fbfcfc;
+}
+.redline-card.is-blocker {
+  border-color: #ebc6c2;
+  background: #fdf6f5;
+}
+.redline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.25rem;
+}
+.redline-meta { font-size: 0.82rem; color: var(--muted); margin-top: 0.2rem; }
+.exp-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.86rem;
+  color: var(--ink);
+}
+#expProposalBody p { margin: 0.35rem 0; }
+#expProposalBody ul { margin: 0.45rem 0 0.55rem; padding-left: 1.35rem; }
+#expProposalBody li { margin: 0.25rem 0; }
+#expProposalBody strong { font-weight: 680; color: var(--ink); }
 .abstain-badge, .tag.warning { background: #f8efe2; color: #8a5710; }
 .tag { background: var(--teal-soft); color: #0f5c59; }
 .meta { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
@@ -323,7 +403,12 @@ pre, .evidence-text {
     <a class="docs-link" href="/docs">Swagger</a>
   </div>
 </header>
+<nav class="tabbar" role="tablist" aria-label="工作台视图">
+  <button type="button" role="tab" id="tab-qa" class="tab-btn is-active" aria-selected="true" aria-controls="panel-qa">知识库问答 (Mode A/B/C)</button>
+  <button type="button" role="tab" id="tab-exp" class="tab-btn" aria-selected="false" aria-controls="panel-exp">课题实验复盘 &amp; 方案建议 (Mode D)</button>
+</nav>
 <main class="shell">
+  <div id="panel-qa" role="tabpanel" aria-labelledby="tab-qa">
   <div class="layout">
     <div class="stack">
       <section class="card" aria-labelledby="ask-heading">
@@ -427,6 +512,98 @@ pre, .evidence-text {
       <p id="history-empty" class="muted">本次打开页面后的提问会留在这里，可再次查看。</p>
       <ol id="history-list" class="history-list"></ol>
     </aside>
+  </div>
+  </div>
+  <div id="panel-exp" role="tabpanel" aria-labelledby="tab-exp" hidden>
+    <div class="stack">
+      <section class="card" aria-labelledby="exp-load-heading">
+        <h2 id="exp-load-heading">课题实验复盘 &amp; 方案建议 (Mode D)</h2>
+        <div class="exp-load-row">
+          <input id="expProjectCode" type="text" placeholder="如 pa66_fr_demo" spellcheck="false" aria-label="课题代号">
+          <button type="button" class="primary" id="expLoadBtn">加载课题看板</button>
+        </div>
+        <p id="expStatus" class="hint" hidden></p>
+        <div id="expError" class="error-card" hidden></div>
+      </section>
+      <section class="card" id="expSummaryCard" hidden>
+        <div class="exp-summary-head">
+          <h2 id="expTitle">—</h2>
+          <div class="badges">
+            <span class="badge" id="expFamily">—</span>
+            <span class="badge" id="expRunCount">0 runs</span>
+            <span class="badge" id="expScope">—</span>
+            <span class="badge" id="expProjectStatus">—</span>
+          </div>
+        </div>
+        <div class="section-gap">
+          <h3>目标差距表 (Target Gaps)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">物性</th>
+                  <th scope="col">目标</th>
+                  <th scope="col">最优轮次 / 实测值</th>
+                  <th scope="col">达标</th>
+                  <th scope="col">差距说明</th>
+                </tr>
+              </thead>
+              <tbody id="expGapsBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="section-gap">
+          <h3>迭代敏感度表 (Lineage Deltas)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">迭代路径</th>
+                  <th scope="col">配方变化</th>
+                  <th scope="col">工艺变化</th>
+                  <th scope="col">性能变化</th>
+                  <th scope="col">子轮状态</th>
+                </tr>
+              </thead>
+              <tbody id="expDeltasBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="section-gap">
+          <h3>历史红线与失败归因 (Redlines)</h3>
+          <div id="expRedlinesList" class="redline-list"></div>
+        </div>
+      </section>
+      <section class="card" aria-labelledby="exp-advise-heading">
+        <h2 id="exp-advise-heading">生成下轮实验方案</h2>
+        <form id="expAdviseForm">
+          <textarea id="expQueryInput" spellcheck="false" placeholder="描述下一轮优化目标或工艺约束，例如：在保持 UL94 V-0 的前提下如何把拉伸强度提到 135 MPa 以上？"></textarea>
+          <div class="ask-row">
+            <label class="exp-inline-check" for="expIncludeLit">
+              <input id="expIncludeLit" type="checkbox" checked>
+              结合公共文献机理检索
+            </label>
+            <button type="submit" class="primary" id="expAdviseBtn">
+              <span class="spinner" id="expAdviseSpinner" hidden></span>
+              <span id="expAdviseLabel">生成下轮实验方案</span>
+            </button>
+          </div>
+        </form>
+        <div id="expAdviseError" class="error-card" hidden></div>
+        <div id="expResultCard" class="section-gap" hidden>
+          <div class="answer-head">
+            <span class="mode-pill mode-D">Mode D</span>
+            <span id="expAbstainBadge" class="abstain-badge" hidden></span>
+          </div>
+          <div id="expWarnings" class="tag-row" hidden></div>
+          <div id="expProposalBody" class="section-gap"></div>
+          <div id="expLitSection" class="section-gap" hidden>
+            <h3>外部文献参考</h3>
+            <div id="expLitList"></div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </main>
 <div id="evidence-root" class="evidence-root" hidden>
@@ -579,7 +756,7 @@ pre, .evidence-text {
     return map;
   }
 
-  function citationButton(docId, blockId, pageNo, propId, extraClass, fileNames, directFileName) {
+  function citationButton(docId, blockId, pageNo, propId, extraClass, fileNames, directFileName, scopeOverride) {
     var button = document.createElement("button");
     button.type = "button";
     button.className = extraClass ? "cite-pill " + extraClass : "cite-pill";
@@ -596,41 +773,41 @@ pre, .evidence-text {
       button.title = docKey;
     }
     button.disabled = !blockKey;
-    button.addEventListener("click", function () { openEvidence(blockKey, propId); });
+    button.addEventListener("click", function () { openEvidence(blockKey, propId, scopeOverride); });
     return button;
   }
 
-  function appendWithCitations(parent, text, fileNames) {
+  function appendWithCitations(parent, text, fileNames, scopeOverride) {
     var pattern = /\[([^\[\]|\r\n]+)\|([^\[\]|\r\n]+)\|p\.(\d+)\]/g;
     var source = String(text == null ? "" : text);
     var last = 0;
     var match = pattern.exec(source);
     while (match) {
       if (match.index > last) parent.appendChild(document.createTextNode(source.slice(last, match.index)));
-      parent.appendChild(citationButton(match[1], match[2], match[3], null, "", fileNames, ""));
+      parent.appendChild(citationButton(match[1], match[2], match[3], null, "", fileNames, "", scopeOverride));
       last = match.index + match[0].length;
       match = pattern.exec(source);
     }
     if (last < source.length) parent.appendChild(document.createTextNode(source.slice(last)));
   }
 
-  function appendFormattedText(parent, text, fileNames) {
+  function appendFormattedText(parent, text, fileNames, scopeOverride) {
     var boldPattern = /\*\*([^\r\n]+?)\*\*/g;
     var source = String(text == null ? "" : text);
     var last = 0;
     var match = boldPattern.exec(source);
     while (match) {
-      if (match.index > last) appendWithCitations(parent, source.slice(last, match.index), fileNames);
+      if (match.index > last) appendWithCitations(parent, source.slice(last, match.index), fileNames, scopeOverride);
       var strong = document.createElement("strong");
-      appendWithCitations(strong, match[1], fileNames);
+      appendWithCitations(strong, match[1], fileNames, scopeOverride);
       parent.appendChild(strong);
       last = match.index + match[0].length;
       match = boldPattern.exec(source);
     }
-    if (last < source.length) appendWithCitations(parent, source.slice(last), fileNames);
+    if (last < source.length) appendWithCitations(parent, source.slice(last), fileNames, scopeOverride);
   }
 
-  function renderProse(container, text, fileNames) {
+  function renderProse(container, text, fileNames, scopeOverride) {
     clearNode(container);
     var lines = String(text == null ? "" : text).split(/\r?\n/);
     var currentList = null;
@@ -648,13 +825,13 @@ pre, .evidence-text {
           container.appendChild(currentList);
         }
         var li = document.createElement("li");
-        appendFormattedText(li, bulletMatch[1], fileNames);
+        appendFormattedText(li, bulletMatch[1], fileNames, scopeOverride);
         currentList.appendChild(li);
         written = true;
       } else {
         currentList = null;
         var paragraph = document.createElement("p");
-        appendFormattedText(paragraph, trimmed, fileNames);
+        appendFormattedText(paragraph, trimmed, fileNames, scopeOverride);
         container.appendChild(paragraph);
         written = true;
       }
@@ -1203,7 +1380,7 @@ pre, .evidence-text {
     renderAudit(payload.property_audit);
   }
 
-  function openEvidence(blockId, propId) {
+  function openEvidence(blockId, propId, scopeOverride) {
     if (!blockId) return;
     var serial = evidenceSerial + 1;
     evidenceSerial = serial;
@@ -1223,7 +1400,7 @@ pre, .evidence-text {
     document.getElementById("ev-audit-section").hidden = true;
     var params = new URLSearchParams();
     if (propId) params.set("prop_id", String(propId));
-    params.set("caller_scope_filter", currentScope());
+    params.set("caller_scope_filter", scopeOverride || currentScope());
     var url = "/api/v1/evidence/" + encodeURIComponent(String(blockId)) + "?" + params.toString();
     fetch(url, { headers: { Accept: "application/json" } })
       .then(function (response) {
@@ -1250,6 +1427,373 @@ pre, .evidence-text {
   function closeDrawer() {
     document.getElementById("evidence-root").hidden = true;
   }
+
+  function switchTab(tabId) {
+    var isExp = tabId === "exp";
+    var qaTab = document.getElementById("tab-qa");
+    var expTab = document.getElementById("tab-exp");
+    var qaPanel = document.getElementById("panel-qa");
+    var expPanel = document.getElementById("panel-exp");
+    qaTab.className = isExp ? "tab-btn" : "tab-btn is-active";
+    qaTab.setAttribute("aria-selected", isExp ? "false" : "true");
+    expTab.className = isExp ? "tab-btn is-active" : "tab-btn";
+    expTab.setAttribute("aria-selected", isExp ? "true" : "false");
+    qaPanel.hidden = isExp;
+    expPanel.hidden = !isExp;
+  }
+
+  function showExpStatus(message) {
+    var node = document.getElementById("expStatus");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function showExpError(message) {
+    var node = document.getElementById("expError");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function showExpAdviseError(message) {
+    var node = document.getElementById("expAdviseError");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function appendEmptyRow(tbody, colSpan, text) {
+    var tr = document.createElement("tr");
+    var td = document.createElement("td");
+    td.colSpan = colSpan;
+    td.className = "muted";
+    td.textContent = text;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  function joinOrDash(list) {
+    if (!Array.isArray(list) || list.length === 0) return "—";
+    var clean = [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] != null && String(list[i]).trim()) clean.push(String(list[i]));
+    }
+    return clean.length ? clean.join("；") : "—";
+  }
+
+  function renderProjectSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return;
+    document.getElementById("expSummaryCard").hidden = false;
+    document.getElementById("expTitle").textContent = snapshot.title || snapshot.project_code || "—";
+    document.getElementById("expFamily").textContent = snapshot.polymer_family || "—";
+    document.getElementById("expRunCount").textContent = String(snapshot.run_count || 0) + " runs";
+    document.getElementById("expScope").textContent = snapshot.scope_tag || "—";
+    document.getElementById("expProjectStatus").textContent = snapshot.status || "—";
+
+    var gapsBody = document.getElementById("expGapsBody");
+    clearNode(gapsBody);
+    var gaps = Array.isArray(snapshot.target_gaps) ? snapshot.target_gaps : [];
+    if (!gaps.length) {
+      appendEmptyRow(gapsBody, 5, "暂无目标规格记录。");
+    } else {
+      for (var i = 0; i < gaps.length; i += 1) {
+        var gap = gaps[i] || {};
+        var tr = document.createElement("tr");
+        var tdProp = document.createElement("td");
+        tdProp.textContent = gap.property_name_std || "—";
+        tr.appendChild(tdProp);
+
+        var tdTarget = document.createElement("td");
+        tdTarget.textContent = [gap.op || "", gap.target_display || ""].join(" ").trim() || "—";
+        tr.appendChild(tdTarget);
+
+        var tdBest = document.createElement("td");
+        var bestParts = [];
+        if (gap.best_run_code) bestParts.push(String(gap.best_run_code));
+        if (gap.best_value_display) bestParts.push(String(gap.best_value_display));
+        tdBest.textContent = bestParts.length ? bestParts.join(": ") : "—";
+        tr.appendChild(tdBest);
+
+        var tdMet = document.createElement("td");
+        var pill = document.createElement("span");
+        pill.className = gap.met ? "tag pill-met" : "tag pill-unmet";
+        pill.textContent = gap.met ? "已达标" : "未达标";
+        tdMet.appendChild(pill);
+        tr.appendChild(tdMet);
+
+        var tdNote = document.createElement("td");
+        tdNote.textContent = gap.status_note || "—";
+        tr.appendChild(tdNote);
+
+        gapsBody.appendChild(tr);
+      }
+    }
+
+    var deltasBody = document.getElementById("expDeltasBody");
+    clearNode(deltasBody);
+    var deltas = Array.isArray(snapshot.lineage_deltas) ? snapshot.lineage_deltas : [];
+    if (!deltas.length) {
+      appendEmptyRow(deltasBody, 5, "暂无父子轮次迭代对比。");
+    } else {
+      for (var d = 0; d < deltas.length; d += 1) {
+        var delta = deltas[d] || {};
+        var dtr = document.createElement("tr");
+        var dPath = document.createElement("td");
+        dPath.textContent = String(delta.parent_run_code || "?") + " -> " + String(delta.child_run_code || "?");
+        dtr.appendChild(dPath);
+
+        var dForm = document.createElement("td");
+        dForm.textContent = joinOrDash(delta.formulation_changes);
+        dtr.appendChild(dForm);
+
+        var dProc = document.createElement("td");
+        dProc.textContent = joinOrDash(delta.process_changes);
+        dtr.appendChild(dProc);
+
+        var dProp = document.createElement("td");
+        dProp.textContent = joinOrDash(delta.property_changes);
+        dtr.appendChild(dProp);
+
+        var dStatus = document.createElement("td");
+        dStatus.textContent = delta.child_status || "—";
+        dtr.appendChild(dStatus);
+
+        deltasBody.appendChild(dtr);
+      }
+    }
+
+    var redlinesHost = document.getElementById("expRedlinesList");
+    clearNode(redlinesHost);
+    var redlines = Array.isArray(snapshot.redlines) ? snapshot.redlines : [];
+    if (!redlines.length) {
+      var none = document.createElement("p");
+      none.className = "muted";
+      none.textContent = "暂无阻断或预警红线记录。";
+      redlinesHost.appendChild(none);
+    } else {
+      for (var r = 0; r < redlines.length; r += 1) {
+        var rl = redlines[r] || {};
+        var isBlocker = rl.severity === "blocker";
+        var card = document.createElement("div");
+        card.className = isBlocker ? "redline-card is-blocker" : "redline-card";
+
+        var head = document.createElement("div");
+        head.className = "redline-head";
+        var sevPill = document.createElement("span");
+        sevPill.className = isBlocker ? "tag pill-blocker" : "tag pill-warning";
+        sevPill.textContent = rl.severity || "warning";
+        head.appendChild(sevPill);
+
+        var runTag = document.createElement("strong");
+        runTag.textContent = rl.run_code || "—";
+        head.appendChild(runTag);
+
+        if (rl.failure_category) {
+          var catTag = document.createElement("span");
+          catTag.className = "badge";
+          catTag.textContent = String(rl.failure_category);
+          head.appendChild(catTag);
+        }
+        card.appendChild(head);
+
+        var summary = document.createElement("div");
+        summary.textContent = rl.summary_text || "—";
+        card.appendChild(summary);
+
+        if (rl.formulation_hint || rl.process_hint) {
+          var hintLine = document.createElement("div");
+          hintLine.className = "redline-meta";
+          var hintParts = [];
+          if (rl.formulation_hint) hintParts.push("配方：" + rl.formulation_hint);
+          if (rl.process_hint) hintParts.push("工艺：" + rl.process_hint);
+          hintLine.textContent = hintParts.join(" · ");
+          card.appendChild(hintLine);
+        }
+        redlinesHost.appendChild(card);
+      }
+    }
+  }
+
+  function renderExpAdviseResult(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (payload.snapshot) renderProjectSnapshot(payload.snapshot);
+    document.getElementById("expResultCard").hidden = false;
+
+    var abstainBadge = document.getElementById("expAbstainBadge");
+    if (payload.abstained) {
+      abstainBadge.hidden = false;
+      abstainBadge.textContent = "abstained" + (payload.abstention_reason ? " · " + payload.abstention_reason : "");
+    } else {
+      abstainBadge.hidden = true;
+      abstainBadge.textContent = "";
+    }
+
+    var warnHost = document.getElementById("expWarnings");
+    clearNode(warnHost);
+    var warnings = Array.isArray(payload.guardrail_warnings) ? payload.guardrail_warnings : [];
+    warnHost.hidden = warnings.length === 0;
+    for (var w = 0; w < warnings.length; w += 1) {
+      var item = warnings[w] || {};
+      var chip = document.createElement("span");
+      chip.className = item.severity === "blocker" ? "tag pill-blocker" : "tag pill-warning";
+      chip.textContent = (item.code ? String(item.code) + ": " : "") + String(item.message || "");
+      warnHost.appendChild(chip);
+    }
+
+    var fileNames = Object.create(null);
+    var refs = Array.isArray(payload.literature_refs) ? payload.literature_refs : [];
+    for (var i = 0; i < refs.length; i += 1) {
+      var ref = refs[i] || {};
+      if (ref.doc_id && ref.file_name) fileNames[String(ref.doc_id)] = String(ref.file_name);
+    }
+    renderProse(document.getElementById("expProposalBody"), payload.proposal_text || "", fileNames, "public");
+
+    var litSection = document.getElementById("expLitSection");
+    var litList = document.getElementById("expLitList");
+    clearNode(litList);
+    if (refs.length) {
+      litSection.hidden = false;
+      for (var l = 0; l < refs.length; l += 1) {
+        var lref = refs[l] || {};
+        litList.appendChild(
+          citationButton(
+            lref.doc_id,
+            lref.block_id,
+            lref.page_no,
+            null,
+            "",
+            fileNames,
+            lref.file_name || "",
+            "public"
+          )
+        );
+      }
+    } else {
+      litSection.hidden = true;
+    }
+  }
+
+  function loadProjectSnapshot() {
+    var code = document.getElementById("expProjectCode").value.trim();
+    if (!code) {
+      showExpError("请先输入课题代号（如 pa66_fr_demo）。");
+      return;
+    }
+    showExpError("");
+    showExpStatus("正在加载课题看板…");
+    var btn = document.getElementById("expLoadBtn");
+    btn.disabled = true;
+    var scope = "project:" + code;
+    var url = "/api/v1/projects/" + encodeURIComponent(code)
+      + "/snapshot?caller_scope_filter=" + encodeURIComponent(scope);
+    fetch(url, { headers: { Accept: "application/json" } })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          document.getElementById("expSummaryCard").hidden = true;
+          showExpStatus("");
+          showExpError(describeError(result.data, result.status));
+          return;
+        }
+        showExpStatus("已加载课题：" + (result.data.project_code || code));
+        renderProjectSnapshot(result.data);
+      })
+      .catch(function () {
+        document.getElementById("expSummaryCard").hidden = true;
+        showExpStatus("");
+        showExpError("无法连接课题看板接口。");
+      })
+      .then(function () {
+        btn.disabled = false;
+      });
+  }
+
+  var expBusy = false;
+  function setExpBusy(isBusy) {
+    document.getElementById("expAdviseBtn").disabled = isBusy;
+    document.getElementById("expQueryInput").disabled = isBusy;
+    document.getElementById("expAdviseSpinner").hidden = !isBusy;
+    document.getElementById("expAdviseLabel").textContent = isBusy ? "生成中…" : "生成下轮实验方案";
+  }
+
+  function runExpAdvise() {
+    if (expBusy) return;
+    var code = document.getElementById("expProjectCode").value.trim();
+    var query = document.getElementById("expQueryInput").value.trim();
+    if (!code) {
+      showExpAdviseError("请先输入课题代号（如 pa66_fr_demo）。");
+      return;
+    }
+    if (!query) {
+      showExpAdviseError("请输入下一轮实验优化目标或问题。");
+      return;
+    }
+    showExpAdviseError("");
+    expBusy = true;
+    setExpBusy(true);
+    var url = "/api/v1/projects/" + encodeURIComponent(code) + "/advise";
+    var body = {
+      query: query,
+      caller_scope_filter: "project:" + code,
+      include_literature: document.getElementById("expIncludeLit").checked,
+      top_k: 5
+    };
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body)
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          document.getElementById("expResultCard").hidden = true;
+          showExpAdviseError(describeError(result.data, result.status));
+          return;
+        }
+        renderExpAdviseResult(result.data);
+      })
+      .catch(function () {
+        document.getElementById("expResultCard").hidden = true;
+        showExpAdviseError("无法连接 Mode D 建议接口。");
+      })
+      .then(function () {
+        expBusy = false;
+        setExpBusy(false);
+      });
+  }
+
+  document.getElementById("tab-qa").addEventListener("click", function () { switchTab("qa"); });
+  document.getElementById("tab-exp").addEventListener("click", function () { switchTab("exp"); });
+  document.getElementById("expLoadBtn").addEventListener("click", loadProjectSnapshot);
+  document.getElementById("expAdviseForm").addEventListener("submit", function (event) {
+    event.preventDefault();
+    runExpAdvise();
+  });
 
   document.getElementById("query-form").addEventListener("submit", function (event) {
     event.preventDefault();

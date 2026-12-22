@@ -25,10 +25,13 @@ from polymer_kb.api.schemas import (
     EntityRelationSummary,
     EvidenceItemPayload,
     EvidenceSourceResponse,
+    ExperimentAdviseRequest,
     HealthResponse,
     LiteratureSearchRequest,
     LiteratureSearchResponse,
     MaterialEntityMatch,
+    ProjectListEntry,
+    ProjectListResponse,
     ReadinessResponse,
     ResolveEntityResponse,
     RouteDecisionPayload,
@@ -39,6 +42,12 @@ from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.experiments.models import (
+    ExperimentAdviseResult,
+    ExternalLiteratureRef,
+    ProjectAnalysisSnapshot,
+    project_scope_tag,
+)
 from polymer_kb.ingestion.grade_resolver import alias_key
 from polymer_kb.query.answerer import (
     GroundedAnswer,
@@ -124,6 +133,7 @@ class PolymerKBService:
         synthesize_fn: SynthesizeFn | None = None,
         answer_verifier: VerifyAnswerFn | None = None,
         enable_answer_verification: bool = True,
+        experiment_advisor_fn: Callable[[str, str], str] | None = None,
     ) -> None:
         self._database_url = database_url
         self._conn = conn
@@ -132,8 +142,10 @@ class PolymerKBService:
         self._synthesize_fn = synthesize_fn
         self._answer_verifier = answer_verifier
         self._enable_answer_verification = enable_answer_verification
+        self._experiment_advisor_fn = experiment_advisor_fn
         self._built_synthesize_fn: SynthesizeFn | None = None
         self._built_answer_verifier: VerifyAnswerFn | None = None
+        self._built_experiment_advisor_fn: Callable[[str, str], str] | None = None
         self._answer_client: DashScopeClient | None = None
         self._owned_clients: list[DashScopeClient] = []
         self._owned_retriever: HybridRetriever | None = None
@@ -166,6 +178,7 @@ class PolymerKBService:
         self._closed = True
         self._built_synthesize_fn = None
         self._built_answer_verifier = None
+        self._built_experiment_advisor_fn = None
         self._answer_client = None
         retriever = self._owned_retriever
         self._owned_retriever = None
@@ -594,6 +607,124 @@ class PolymerKBService:
             latest_doc_id=latest[-1] if latest else None,
             total_revisions=len(revisions),
             revisions=revisions,
+        )
+
+    def list_projects(self, *, caller_scope_filter: str = "public") -> ProjectListResponse:
+        """List experiment projects visible under ``caller_scope_filter``.
+
+        Non-project scopes short-circuit to an empty list without opening DB.
+        """
+
+        if not caller_scope_filter.startswith("project:"):
+            return ProjectListResponse(caller_scope_filter=caller_scope_filter, projects=[])
+        from polymer_kb.experiments.analytics import list_projects_in_scope
+
+        with self._connection() as conn:
+            rows = list_projects_in_scope(conn, caller_scope_filter=caller_scope_filter)
+        entries = [
+            ProjectListEntry(
+                project_id=str(row["project_id"]),
+                project_code=str(row["project_code"]),
+                scope_tag=str(row["scope_tag"]),
+                title=str(row["title"]),
+                polymer_family=str(row["polymer_family"]),
+                status=str(row["status"]),
+                run_count=int(row.get("run_count", 0)),
+            )
+            for row in rows
+        ]
+        return ProjectListResponse(caller_scope_filter=caller_scope_filter, projects=entries)
+
+    def get_project_snapshot(
+        self,
+        project_code: str,
+        *,
+        caller_scope_filter: str = "public",
+    ) -> ProjectAnalysisSnapshot | None:
+        """Return project analytics snapshot if ``caller_scope_filter`` matches scope."""
+
+        try:
+            expected_scope = project_scope_tag(project_code)
+        except ValueError:
+            return None
+        if caller_scope_filter != expected_scope:
+            return None
+        from polymer_kb.experiments.analytics import load_project_snapshot
+
+        with self._connection() as conn:
+            return load_project_snapshot(
+                conn,
+                project_code,
+                caller_scope_filter=caller_scope_filter,
+            )
+
+    def advise_next_experiment(
+        self,
+        project_code: str,
+        request: ExperimentAdviseRequest,
+    ) -> ExperimentAdviseResult | None:
+        """Run Mode D experiment analysis and next-run proposal generation."""
+
+        snapshot = self.get_project_snapshot(
+            project_code,
+            caller_scope_filter=request.caller_scope_filter,
+        )
+        if snapshot is None:
+            return None
+
+        literature_search_fn: Callable[[str], list[ExternalLiteratureRef]] | None = None
+        if request.include_literature:
+
+            def _search_public_literature(lit_q: str) -> list[ExternalLiteratureRef]:
+                lit_resp = self.search_literature_evidence(
+                    LiteratureSearchRequest(
+                        query=lit_q,
+                        caller_scope_filter="public",
+                        top_k=request.top_k,
+                        experiment_id="E4b",
+                    )
+                )
+                doc_ids = [item.doc_id for item in lit_resp.results if item.doc_id]
+                file_names = self._lookup_doc_file_names(doc_ids, caller_scope_filter="public")
+                return [
+                    ExternalLiteratureRef(
+                        doc_id=item.doc_id,
+                        block_id=item.block_id,
+                        page_no=item.page_no,
+                        file_name=file_names.get(item.doc_id),
+                        excerpt=(item.body_text or "").strip()[:320],
+                    )
+                    for item in lit_resp.results
+                ]
+
+            literature_search_fn = _search_public_literature
+
+        synthesize_fn: Callable[[str, str], str] | None
+        if self._experiment_advisor_fn is not None:
+            synthesize_fn = self._experiment_advisor_fn
+        elif self._synthesize_fn is not None:
+            # Pure-offline stub safety: never open live DashScope when only synthesize_fn is set.
+            synthesize_fn = None
+        else:
+
+            def _lazy_advisor(system_prompt: str, user_prompt: str) -> str:
+                built = self._built_experiment_advisor_fn
+                if built is None:
+                    from polymer_kb.experiments.advisor import dashscope_experiment_advisor
+
+                    built = dashscope_experiment_advisor(self._get_answer_client())
+                    self._built_experiment_advisor_fn = built
+                return built(system_prompt, user_prompt)
+
+            synthesize_fn = _lazy_advisor
+
+        from polymer_kb.experiments.advisor import advise_next_experiment as run_advisor
+
+        return run_advisor(
+            snapshot,
+            request.query,
+            literature_search_fn=literature_search_fn,
+            synthesize_fn=synthesize_fn,
         )
 
     def _require_retriever(self) -> HybridRetriever:

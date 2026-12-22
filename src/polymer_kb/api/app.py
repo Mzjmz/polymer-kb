@@ -17,9 +17,13 @@ from polymer_kb.api.schemas import (
     AnswerResponse,
     DocumentRevisionsResponse,
     EvidenceSourceResponse,
+    ExperimentAdviseRequest,
+    ExperimentAdviseResult,
     HealthResponse,
     LiteratureSearchRequest,
     LiteratureSearchResponse,
+    ProjectAnalysisSnapshot,
+    ProjectListResponse,
     ReadinessResponse,
     ResolveEntityResponse,
     RoutedQueryRequest,
@@ -131,6 +135,45 @@ def create_app(
             doc_id,
             caller_scope_filter=caller_scope_filter,
         )
+        if found is None:
+            return JSONResponse(
+                status_code=404,
+                content={"detail": "not_found_or_out_of_scope"},
+            )
+        return found
+
+    @app.get("/api/v1/projects", response_model=ProjectListResponse)
+    def list_projects(caller_scope_filter: str = "public") -> ProjectListResponse:
+        return resolved.list_projects(caller_scope_filter=caller_scope_filter)
+
+    @app.get(
+        "/api/v1/projects/{project_code}/snapshot",
+        response_model=ProjectAnalysisSnapshot,
+    )
+    def project_snapshot(
+        project_code: str,
+        caller_scope_filter: str = "public",
+    ) -> ProjectAnalysisSnapshot | JSONResponse:
+        found = resolved.get_project_snapshot(
+            project_code,
+            caller_scope_filter=caller_scope_filter,
+        )
+        if found is None:
+            return JSONResponse(
+                status_code=404,
+                content={"detail": "not_found_or_out_of_scope"},
+            )
+        return found
+
+    @app.post(
+        "/api/v1/projects/{project_code}/advise",
+        response_model=ExperimentAdviseResult,
+    )
+    def project_advise(
+        project_code: str,
+        body: ExperimentAdviseRequest,
+    ) -> ExperimentAdviseResult | JSONResponse:
+        found = resolved.advise_next_experiment(project_code, body)
         if found is None:
             return JSONResponse(
                 status_code=404,

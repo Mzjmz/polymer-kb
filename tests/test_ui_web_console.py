@@ -31,6 +31,9 @@ _REST_PATHS = {
     "/api/v1/search/literature",
     "/api/v1/evidence/{block_id}",
     "/api/v1/documents/{doc_id}/revisions",
+    "/api/v1/projects",
+    "/api/v1/projects/{project_code}/snapshot",
+    "/api/v1/projects/{project_code}/advise",
 }
 
 _EXAMPLES = (
@@ -73,6 +76,13 @@ def test_get_root_renders_self_contained_console() -> None:
     assert 'id="top-k" type="number" min="1" max="20" step="1" value="5"' in body
     assert 'id="allow-cross" type="checkbox"' in body
     assert 'id="verifyAnswer" type="checkbox" checked' in body
+    assert 'id="tab-qa"' in body
+    assert 'id="tab-exp"' in body
+    assert 'id="expProjectCode"' in body
+    assert 'id="expLoadBtn"' in body
+    assert 'id="expAdviseForm"' in body
+    assert 'id="expIncludeLit"' in body
+    assert "/api/v1/projects/" in body
     assert "二阶段忠实度核验（关闭进入快速模式）" in body
     assert 'id="fast-mode-badge"' in body
     assert "快速模式" in body

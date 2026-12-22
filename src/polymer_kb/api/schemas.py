@@ -11,12 +11,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from polymer_kb.experiments.models import ExperimentAdviseResult, ProjectAnalysisSnapshot
 from polymer_kb.query.models import GatedPropertyFact, GatedQueryResult, MultiPropertyFilterQuery
 from polymer_kb.query.retriever import EvidenceRole, ExperimentId
 from polymer_kb.query.router import RouteMode
 
 TrustLevelName = Literal["model_extracted", "expert_verified"]
-DocTypeName = Literal["TDS", "PAPER", "PATENT"]
+DocTypeName = Literal["TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPORT"]
 EntityMatchKind = Literal["exact_canonical", "approved_alias", "exact_token"]
 
 
@@ -262,6 +263,34 @@ class AnswerResponse(BaseModel):
     query_response: RoutedQueryResponse
 
 
+class ProjectListEntry(BaseModel):
+    """Summary row for one in-scope experiment project."""
+
+    project_id: str
+    project_code: str
+    scope_tag: str
+    title: str
+    polymer_family: str
+    status: str
+    run_count: int = 0
+
+
+class ProjectListResponse(BaseModel):
+    """Projects visible under ``caller_scope_filter``."""
+
+    caller_scope_filter: str
+    projects: list[ProjectListEntry] = Field(default_factory=list)
+
+
+class ExperimentAdviseRequest(BaseModel):
+    """Mode D request asking for the next experiment proposal."""
+
+    query: str
+    caller_scope_filter: str = "public"
+    include_literature: bool = True
+    top_k: int = Field(default=5, ge=1, le=20)
+
+
 __all__ = [
     "AnswerCitationPayload",
     "AnswerRequest",
@@ -271,10 +300,15 @@ __all__ = [
     "EntityRelationSummary",
     "EvidenceItemPayload",
     "EvidenceSourceResponse",
+    "ExperimentAdviseRequest",
+    "ExperimentAdviseResult",
     "HealthResponse",
     "LiteratureSearchRequest",
     "LiteratureSearchResponse",
     "MaterialEntityMatch",
+    "ProjectAnalysisSnapshot",
+    "ProjectListEntry",
+    "ProjectListResponse",
     "ReadinessResponse",
     "ResolveEntityResponse",
     "RouteDecisionPayload",

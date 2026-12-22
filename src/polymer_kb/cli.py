@@ -1,8 +1,9 @@
-"""Read-only terminal entry points: ``ask``, ``chat``, and ``serve``.
+"""Terminal entry points: ``ask``, ``chat``, ``serve``, and ``exp-*``.
 
-Profiles select a PostgreSQL database and a Milvus collection. Commands never
-write rows, never touch ``data/eval``, and redact configured secrets before
-anything is printed.
+Profiles select a PostgreSQL database and a Milvus collection. Read commands
+never write rows, never touch ``data/eval``, and redact configured secrets
+before anything is printed. ``exp-import`` refuses non-dry-run writes to the
+frozen ``v1`` database unless ``--allow-v1-write`` is passed explicitly.
 """
 
 from __future__ import annotations
@@ -325,7 +326,7 @@ def create_app(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run ``ask``, ``chat``, or ``serve``. Return a process status code."""
+    """Run ``ask``, ``chat``, ``serve``, or ``exp-*``. Return a process status code."""
 
     parser = _build_parser()
     try:
@@ -376,6 +377,62 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.set_defaults(handler=_cmd_serve)
+
+    exp_tpl = subparsers.add_parser(
+        "exp-template",
+        help="Generate a 7-sheet experiment workbook template (.xlsx).",
+    )
+    exp_tpl.add_argument("output_path", help="Destination .xlsx file path.")
+    exp_tpl.add_argument(
+        "--blank",
+        action="store_true",
+        help="Write headers only without sample PA66-GF30 demo rows.",
+    )
+    exp_tpl.set_defaults(handler=_cmd_exp_template)
+
+    exp_imp = subparsers.add_parser(
+        "exp-import",
+        help="Validate and import a project experiment workbook (.xlsx/.json/CSV dir).",
+    )
+    exp_imp.add_argument("input_path", help="Path to .xlsx, .json, or CSV directory.")
+    exp_imp.add_argument("--profile", choices=PROFILES, default="v1")
+    exp_imp.add_argument("--db-name", default=None)
+    exp_imp.add_argument("--dry-run", action="store_true", help="Validate without writing to DB.")
+    exp_imp.add_argument(
+        "--no-outbox",
+        action="store_true",
+        help="Skip enqueueing synthetic experiment blocks into milvus_sync_outbox.",
+    )
+    exp_imp.add_argument(
+        "--allow-v1-write",
+        action="store_true",
+        help="Allow non-dry-run import into the frozen v1 database.",
+    )
+    exp_imp.add_argument("--json", action="store_true", help="Print ImportResult JSON.")
+    exp_imp.set_defaults(handler=_cmd_exp_import)
+
+    exp_adv = subparsers.add_parser(
+        "exp-advise",
+        help="Analyze a project's experiment history and propose the next run (Mode D).",
+    )
+    exp_adv.add_argument("project_code", help="Project code (isolated scope project:<code>).")
+    exp_adv.add_argument("query", nargs="+", help="Question or optimization goal.")
+    exp_adv.add_argument("--profile", choices=PROFILES, default="v1")
+    exp_adv.add_argument("--db-name", default=None)
+    exp_adv.add_argument("--collection", default=None)
+    exp_adv.add_argument(
+        "--direct",
+        action="store_true",
+        help="Ignore HTTP(S)_PROXY (trust_env=False) for domestic endpoints.",
+    )
+    exp_adv.add_argument(
+        "--no-literature",
+        action="store_true",
+        help="Skip public literature evidence retrieval.",
+    )
+    exp_adv.add_argument("--top-k", type=int, default=5)
+    exp_adv.add_argument("--json", action="store_true", help="Print ExperimentAdviseResult JSON.")
+    exp_adv.set_defaults(handler=_cmd_exp_advise)
     return parser
 
 
@@ -499,6 +556,175 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(f"Swagger: http://{host}:{port}/docs")
         print(f"Profile: {target.profile} db={target.db_name} collection={target.collection_name}")
         uvicorn.run(app, host=host, port=port)
+        return 0
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
+        _print_error(exc)
+        return 1
+    finally:
+        _close_quietly(close_all)
+
+
+def format_advise_text(result: Any) -> str:
+    """Render one Mode D ExperimentAdviseResult for the terminal."""
+
+    snapshot = result.snapshot
+    status = "abstained" if result.abstained else "advised"
+    lines = [
+        (
+            f"[Mode D] {status} | project={result.project_code} "
+            f"scope={snapshot.scope_tag} runs={snapshot.run_count}"
+        ),
+    ]
+    if result.abstained and result.abstention_reason:
+        lines.append(f"[ABSTAINED] reason={result.abstention_reason}")
+
+    if snapshot.target_gaps:
+        lines.append("Target Gaps:")
+        for gap in snapshot.target_gaps:
+            state = "MET" if gap.met else "UNMET"
+            best = (
+                f"{gap.best_run_code}={gap.best_value_display}"
+                if gap.best_run_code or gap.best_value_display
+                else "-"
+            )
+            note = f" ({gap.status_note})" if gap.status_note else ""
+            lines.append(
+                f"  - [{state}] {gap.property_name_std} {gap.op} {gap.target_display} "
+                f"| best={best}{note}"
+            )
+
+    if snapshot.redlines:
+        lines.append("Redlines:")
+        for redline in snapshot.redlines:
+            cat = f"[{redline.failure_category}] " if redline.failure_category else ""
+            hint = f" | hint={redline.formulation_hint}" if redline.formulation_hint else ""
+            lines.append(
+                f"  - ({redline.severity}) {redline.run_code}: {cat}{redline.summary_text}{hint}"
+            )
+
+    if result.guardrail_warnings:
+        lines.append("Guardrail Warnings:")
+        for warning in result.guardrail_warnings:
+            lines.append(f"  - ({warning.severity}) {warning.code}: {warning.message}")
+
+    lines.append("Proposal:")
+    lines.append(result.proposal_text)
+
+    if result.literature_refs:
+        lines.append("External Literature Refs:")
+        for ref in result.literature_refs:
+            label = f"{ref.file_name} " if ref.file_name else ""
+            lines.append(f"  - {label}[{ref.doc_id}|{ref.block_id}|p.{ref.page_no}]")
+    return "\n".join(lines)
+
+
+def _cmd_exp_template(args: argparse.Namespace) -> int:
+    from polymer_kb.experiments.spreadsheet import STANDARD_SHEETS, write_experiment_template_xlsx
+
+    out = write_experiment_template_xlsx(Path(args.output_path), include_sample=not args.blank)
+    mode_label = "blank" if args.blank else "sample"
+    print(f"Generated {mode_label} experiment template: {out}")
+    print(f"Sheets ({len(STANDARD_SHEETS)}): {', '.join(STANDARD_SHEETS)}")
+    return 0
+
+
+def _cmd_exp_import(args: argparse.Namespace) -> int:
+    try:
+        target = resolve_profile_target(profile=args.profile, db_name=args.db_name)
+    except ValueError as exc:
+        print(redact_secrets(str(exc)), file=sys.stderr)
+        return 2
+
+    frozen_db = get_settings().pg_database
+    if not args.dry_run and target.db_name == frozen_db and not args.allow_v1_write:
+        print(
+            f"Refusing non-dry-run write to frozen v1 database '{frozen_db}'. "
+            "Use --dry-run to validate, --profile stress100 or --db-name <isolated_db> "
+            "for an isolated target, or pass --allow-v1-write to override.",
+            file=sys.stderr,
+        )
+        return 2
+
+    from polymer_kb.experiments.importer import import_experiment_file
+
+    result = import_experiment_file(
+        Path(args.input_path),
+        database_url=target.database_url,
+        dry_run=bool(args.dry_run),
+        enqueue_outbox=not args.no_outbox,
+    )
+    if args.json:
+        print(result.model_dump_json(indent=2))
+    else:
+        print(f"project_code: {result.project_code}")
+        print(f"scope_tag: {result.scope_tag}")
+        print(f"valid: {result.valid}")
+        print(f"runs_imported: {result.runs_imported}")
+        print(f"properties_imported: {result.properties_imported}")
+        print(f"outcomes_imported: {result.outcomes_imported}")
+        print(f"outbox_enqueued: {result.outbox_enqueued}")
+        issues = getattr(result, "issues", None)
+        if issues is None:
+            issues = getattr(result, "validation_issues", [])
+        if issues:
+            print(f"issues ({len(issues)}):")
+            for issue in issues:
+                sev = getattr(issue, "severity", "info")
+                run_code = getattr(issue, "run_code", None)
+                field = getattr(issue, "field", "")
+                msg = getattr(issue, "message", str(issue))
+                prefix = f"[{sev}]" + (f" {run_code}" if run_code else "")
+                loc = f" {field}:" if field else ""
+                print(f"  - {prefix}{loc} {msg}")
+    return 0 if result.valid else 1
+
+
+def _cmd_exp_advise(args: argparse.Namespace) -> int:
+    from polymer_kb.experiments.models import project_scope_tag
+
+    query = " ".join(args.query).strip()
+    if not query:
+        print("query is required", file=sys.stderr)
+        return 2
+    if args.top_k < 1:
+        print("top-k must be >= 1", file=sys.stderr)
+        return 2
+    try:
+        scope = project_scope_tag(args.project_code)
+        target = resolve_profile_target(
+            profile=args.profile,
+            db_name=args.db_name,
+            collection=args.collection,
+        )
+    except ValueError as exc:
+        print(redact_secrets(str(exc)), file=sys.stderr)
+        return 2
+
+    _bind_api_classes()
+    from polymer_kb.api.schemas import ExperimentAdviseRequest
+
+    close_all: Callable[[], None] | None = None
+    try:
+        service, close_all = build_cli_service(target, direct=bool(args.direct))
+        result = service.advise_next_experiment(
+            args.project_code,
+            ExperimentAdviseRequest(
+                query=query,
+                caller_scope_filter=scope,
+                include_literature=not args.no_literature,
+                top_k=args.top_k,
+            ),
+        )
+        if result is None:
+            print(
+                f"Project '{args.project_code}' not found or out of scope ({scope}).",
+                file=sys.stderr,
+            )
+            return 1
+        if args.json:
+            print(result.model_dump_json(indent=2))
+        else:
+            print(format_advise_text(result))
         return 0
     except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
         _print_error(exc)
