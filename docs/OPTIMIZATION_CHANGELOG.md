@@ -1,9 +1,10 @@
 # Polymer-KB 演进总账与待开工优化清单（Optimization Changelog & Backlog）
 
-> **维护规则（硬约束）**：
-> 1. 每次大版本功能开发、架构重构或对抗优化验收提交前，**必须同步更新本文档**：将已完成内容记入「一、历次重大改动与验收台账」，并从「二、尚未开工任务清单」中划掉或更新状态。
-> 2. **固定开发协作分工**：大脑与架构决策（`Neon XHigh`）+ 并发实施工人（`Helium High`，按文件隔离矩阵并行）+ 独立挑刺甲方复审（`Helium XHigh`），最后跑全量回归 + 真库实测验证后提交。
-> 3. **当前最新基线**：`main @ 508080a`（`2026-12-22`，全量单测 **`681 passed`**、`ruff` 0 告警、冻结 `v1` 账本 `1055 + 22 / total_diff=0`）。
+> **维护规则（最高治理铁律）**：
+> 1. **AWR 全流程闭环强制令**：无论是每一次的**版本优化、性能优化、Bug 修复还是前端建设**，全部必须通过 **AWR**（`.awr/intake/work-ledger.yaml` 建单 → `awr work prepare/claim` 认领 → 实施与实测 → 落盘 `.awr/artifacts/*-report.json` 验收证据 → `awr work prepare-completion` / `awr work complete` 关单）进行全生命周期闭环管理，同时严守 `src/polymer_kb/` 与 `eval/` **零 `import awr`** 的物理隔离红线。
+> 2. **三层协作开发模式铁律**：严格执行 **「`Neon (XHigh)` 做大脑 + `Helium (High)` 并发开发 + `Helium (XHigh)` 挑刺复审」**（疑难架构决策交 `Neon (XHigh)` 拍板），每次大改必须全量 `ruff` + `pytest` + 冻结 `v1` 对账 `total_diff=0` 后提交。
+> 3. **双账同步**：每次验收提交前，必须同步更新本文档与 `.awr/intake/work-ledger.yaml`（对应工作项 ID：`W7B-01..03`、`W7C-01..04`、`W6D-01`）。
+> 4. **当前最新基线**：`main @ 508080a`（`2026-12-22`，全量单测 **`681 passed`**、`ruff` 0 告警、冻结 `v1` 账本 `1055 + 22 / total_diff=0`）。
 
 ---
 

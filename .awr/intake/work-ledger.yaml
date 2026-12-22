@@ -16,6 +16,25 @@ goals:
   - 在 test_dataset_v1.jsonl 上完成 E0–E4b 单次正式盲测并只读归档 eval_report_v1_official.md（含 E4b 0 误放与逐题附录）。
   - FastAPI 与 FastMCP 4 个工具验通并满足单元格级引用、完整条件回显、同桶多源全列与多桶分组告警。
 
+- id: evolution-goal
+  status: active
+  title: Polymer-KB 持续演进：性能/精度优化、前端建设与课题实验决策闭环（Wave 1 → Wave 7+）
+  summary: |-
+    在完成 Local MVP v2.5（Stage 1–5 冻结基线）基础上，持续推进 104 篇论文压测优化、统一 Web/CLI 入口、
+    Mode B 提速与多文档多样性、第四类数据源（课题全量实验数据 & Mode D 双源实验方案指导）以及企业级生产加固。
+    【硬治理铁律一：AWR 全闭环管理】无论是版本优化、性能优化、Bug 修复还是前端建设，全部必须通过 AWR
+    （.awr/intake/work-ledger.yaml 建单/认领 + .awr/artifacts/*-report.json 验收证据落盘 + awr 关单 + 同步 docs/OPTIMIZATION_CHANGELOG.md）
+    全流程闭环管控；同时严守 src/polymer_kb/ 与 eval/ 零 import awr 的物理隔离红线。
+    【硬治理铁律二：三层协作开发模式】严格执行“Neon (XHigh) 做大脑 + Helium (High) 并发开发 + Helium (XHigh) 挑刺复审”
+    （疑难架构决策交 Neon XHigh 拍板），每次大改必须全量 ruff + pytest + 冻结 v1 对账 total_diff=0 后提交。
+    Provenance: user governance directives (2026-12-16 to 2026-12-22) & docs/OPTIMIZATION_CHANGELOG.md.
+  success_criteria:
+  - 每一次版本优化、性能优化、Bug 修复与前端建设均在 .awr/intake/work-ledger.yaml 闭环留痕并绑定真实 source_sha 证据报告。
+  - 严守冻结 v1 主库（1055 + 22, total_diff=0）、sql/001 不可变、FastMCP 4 工具、/healthz 零 IO 与零 awr 运行时导入红线。
+  - Wave 7B 解决学术论文 ± 数据损失（auto_approved 显著跃迁）、表头/脚注召回与 Mode C 压测覆盖。
+  - Wave 7C 落地企业级鉴权（杜绝客户端伪造 scope）、PG 连接池、Web 上传与审核工作台、SSE 进度流与多轮对话。
+  - Wave 6D 落地实验室复制微调表单、非标周报抽取人工确认流与统计 DoE 融合。
+
 work_items:
 - id: INTAKE-001
   goal: intake-goal
@@ -368,3 +387,336 @@ work_items:
   next_action: "Dispatch S5-02 blind evaluation harness + single formal E0-E4b run + eval_report_v1_official.md archive to Grok 4.7 xhigh; Brain independently verifies all hashes, metrics, 0 false admission redline, and closes project."
   "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\s5-02-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+
+# ==================== 持续演进历史补账（Wave 1 → Wave 7A，已完成并绑定真实历史 SHA） ====================
+- id: W1-01
+  goal: evolution-goal
+  tags:
+  - wave-1
+  - wave-2
+  - optimization
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - S5-02
+  title: Wave 1 & 2（OPT-1/2）：文献噪声过滤、多牌号/干湿态、重试缓存与 /api/v1/answer、/readyz
+  summary: |-
+    基于冻结 v1 盲测分析完成前两波优化（commit 13cea42）：文献噪声过滤、多牌号与干湿态 Mode A、LaTeX/脚注修复、
+    DashScope 重试、Milvus ensure_ready 与别名缓存、answerer.py、POST /api/v1/answer 与 GET /readyz。
+  acceptance:
+  - 文献噪声过滤、多牌号/干湿态 Mode A、LaTeX/脚注修复、重试缓存与 /api/v1/answer、/readyz 全部落地并通过 478 项 pytest。
+  - 探索复测 E4b Structured Exact 达 100% (21/21)，冻结 v1 账本 total_diff=0。
+  next_action: Completed and backfilled from verified commit 13cea422f1e569c0459fb104b1ee802821a33037.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w1-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W3-01
+  goal: evolution-goal
+  tags:
+  - wave-3
+  - stress100
+  - optimization
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - W1-01
+  title: Wave 3（OPT-3）：104 篇论文隔离压测平台与 6 项对抗修复
+  summary: |-
+    构建严格隔离的 100 篇论文 + 4 份 TDS 压测平台（polymer_kb_stress100 / polymer_knowledge_chunks_stress100，commit d0ce8d5），
+    修复未见树脂放行、假 Mode A 误杀（66.7%->0%）与 Hb-Si@MAH 大小写 bug、垃圾牌号、大表分块与事务解耦、代理重试与英文样板过滤。
+  acceptance:
+  - 建立严格隔离的 104 篇论文压测平台（polymer_kb_stress100），实现 104/104 全量解析入库与同步。
+  - 修复假 Mode A 误杀（66.7%->0%）、未见树脂放行、大表事务耦合与英文样板噪声，492 项 pytest 通过且 Doc Hit@5 达 12/12。
+  next_action: Completed and backfilled from verified commit d0ce8d57584f0d6b1c2cc9fb249feb3d46082d03.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w3-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W4-01
+  goal: evolution-goal
+  tags:
+  - wave-4
+  - optimization
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - W3-01
+  title: Wave 4（OPT-4）：大表自适应分块、17 族 Schema（sql/002）、论文样品隔离与 Mode B 二阶段核验
+  summary: |-
+    三路并行完成 Wave 4 优化（commit 6a56806）：max_cells_per_call=30 自适应分块（提取物性 729->984）、
+    sql/002_expand_polymer_families.sql（17 族）与 PAPER 样品隔离（跨文档碰撞 7->0）、Mode B 二阶段逐句核验。
+  acceptance:
+  - 完成大表自适应单元格预算分块、17 族 Schema（sql/002）与论文级短编号隔离（跨文档牌号碰撞 7->0）。
+  - 落地 Mode B 二阶段事实核验，529 项 pytest 通过，100 篇忠实度达 11/12 (91.7%)，冻结 v1 total_diff=0。
+  next_action: Completed and backfilled from verified commit 6a56806a09b8bf708f96e810a09ce4e24ade6895.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w4-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W4-02
+  goal: evolution-goal
+  tags:
+  - frontend
+  - cli
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - W4-01
+  title: 统一问答入口：零依赖离线 Web 问答控制台（GET /）与统一终端 CLI（polymer-kb）
+  summary: |-
+    落地零第三方依赖单页 Web 问答控制台（GET /，ui.py，证据抽屉，include_in_schema=False）
+    与统一终端 CLI（polymer-kb ask/chat/serve，支持 v1/stress100、--direct、密钥脱敏，commit a4a8a97）。
+  acceptance:
+  - 落地零外部依赖离线 Web 问答控制台（GET /，include_in_schema=False，0 innerHTML，0 CDN）与证据抽屉。
+  - 落地统一终端 CLI（polymer-kb ask/chat/serve），544 项 pytest 通过且 stress100 真库烟雾测试全通。
+  next_action: Completed and backfilled from verified commit a4a8a972a6306687701fee08ded540a54e06223b.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w4-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W5-01
+  goal: evolution-goal
+  tags:
+  - wave-5
+  - performance
+  - frontend
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - W4-02
+  title: Wave 5（OPT-5）：二阶段 JSON 差分核验提速、多文档多样性上限与 Web 体验打磨
+  summary: |-
+    Neon XHigh 做大脑 + 3 路 Helium High 并发落地 Wave 5（commit 0134b9e）：issues-first 差分核验（answer-v5 + answer-verify-v5）、
+    E4b max_chunks_per_doc=2 多样性上限、Web 论文短名胶囊 + 纯 DOM 安全轻 Markdown + 内联 Favicon + 快速模式开关。
+  acceptance:
+  - Mode B 二阶段升级为 issues-first JSON 差分核验（answer-v5 + answer-verify-v5），100 篇忠实度保持 >= 11/12 且延迟显著下降。
+  - 落地多文档多样性上限（max_chunks_per_doc=2）及 Web 论文名胶囊、安全轻 Markdown、内联 Favicon 与快速模式开关，570 项 pytest 通过。
+  next_action: Completed and backfilled from verified commit 0134b9edc1cc6dafa7d63aa796112e8b5a0a9c50.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w5-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W6-01
+  goal: evolution-goal
+  tags:
+  - wave-6
+  - experiments
+  - mode-d
+  - frontend
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - W5-01
+  title: Wave 6（6A/6B/6C）：课题全量实验数据 L5 底座、零依赖模板导入与 Mode D 双源方案指导
+  summary: |-
+    Neon XHigh 做大脑 + 5 路 Helium High 两轮并发落地 Wave 6（commit 869bb2b）：sql/003（5 张 L5 课题实验表与 64 字符 scope_tag）、
+    零依赖 7-Sheet .xlsx/CSV/JSON 引擎与幂等入库、确定性 Gap/Delta/Redline 分析、Mode D 双源指导引擎与 4 道护栏、
+    3 个 /api/v1/projects/* 端点、CLI exp-template/import/advise 与 Web Mode D 看板页签。
+  acceptance:
+  - 落地 sql/003_project_experiment_schema.sql（5 张 L5 课题实验表与 64 字符 scope_tag）及零依赖 7-Sheet .xlsx/CSV/JSON 模板读写与幂等入库。
+  - 落地确定性 Gap/Delta/Redline 分析、Mode D 双源实验方案引擎（带 4 道护栏）、3 个项目 REST 端点、CLI 子命令与 Web Mode D 页签，614 项 pytest 通过且真库 9 步联调全绿。
+  next_action: Completed and backfilled from verified commit 869bb2bc5ec5fba78389f9116b0ca0605810ed64.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w6-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W7A-01
+  goal: evolution-goal
+  tags:
+  - wave-7a
+  - adversarial-fix
+  - frontend
+  - reliability
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W6-01
+  title: Wave 7A：挑刺甲方对抗审计首轮止血包（同步修复、帕累托 Mode D、前端 4 段引用与并发加固）
+  summary: |-
+    Neon XHigh 做大脑 + 4 路 Helium High 并发开发 + Helium XHigh 挑刺复审并清零全部 9 项必修缺陷（commit 508080a）：
+    修复 LAB_EXPERIMENT 同步崩溃与 64 字节 scope_tag、入库删旧块 DELETE outbox 与模板标准枚举、Mode D 帕累托联合达标与结构化红线护栏、
+    Web 4 段式引用与表格引用切分 + 全量纯 DOM Markdown + 计时/取消、服务/Milvus 线程锁 + Windows 缓存重试 + 安全响应头 + 高精度图表噪声过滤。
+  acceptance:
+  - 修复 LAB_EXPERIMENT 同步崩溃与 64 字节 scope_tag、入库孤儿块 DELETE outbox 与模板标准枚举，实测 exp-import --sync 同步 6/6 零失败。
+  - 修复 Mode D 帕累托多目标假达标、UL94 排序、干湿态/失败批次门控与结构化红线/护栏缺陷，通过 Helium XHigh 独立挑刺复审。
+  - 修复 Web 4 段式引用与表格引用切分、全量纯 DOM 安全 Markdown、服务/Milvus 线程锁、Windows 缓存竞态、核验回退告警与高精度图表噪声过滤，681 项 pytest 全绿且冻结 v1 total_diff=0。
+  next_action: Completed and backfilled from verified commit 508080abd0094ea41e8f245474d89d8d8783da3d.
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w7a-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+# ==================== 待开工队列：Wave 7B（学术论文数据召回率大跃迁，可 3 路并发） ====================
+- id: W7B-01
+  goal: evolution-goal
+  tags:
+  - wave-7b
+  - ingestion
+  - accuracy
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - W7A-01
+  title: Wave 7B.1：支持学术论文 mean ± sd（均值±标准差）解析、增量迁移与安全区间门控
+  summary: |-
+    解决 stress100 中 511/984 (51.9%) 条物性因 plus_minus_unsupported 被打入 pending_review 的最大数据损失：
+    新增 sql/004_support_plus_minus_values.sql（严禁改 001/002），升级 intervals.py、verifier.py、sql_builder.py，
+    将 195 ± 5 MPa 解析为安全区间 [190, 200] 并保留 mean/sd 溯源；按 Neon XHigh 大脑 + Helium High 开发 + Helium XHigh 挑刺复审闭环验收。
+  acceptance:
+  - 新增 sql/004 幂等迁移与 domains/intervals/verifier/sql_builder 支持 mean ± sd 解析与门控，保留显式 mean/sd 溯源。
+  - 新增 tests/test_wave7b_plus_minus.py 与全量 pytest + ruff 100% 通过，冻结 v1 total_diff=0，TDS 基准 false_admissions=0 且 21/21 精确。
+  - stress100 隔离库验证 auto_approved 可用率由 22.3% (219/984) 显著提升至 55%+，并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Claim W7B-01 via AWR; Neon XHigh orchestrates Helium High worker (sql/004, intervals.py, verifier.py, sql_builder.py) + Helium XHigh adversarial review."
+
+- id: W7B-02
+  goal: evolution-goal
+  tags:
+  - wave-7b
+  - ingestion
+  - extraction
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - W7A-01
+  title: Wave 7B.2：表格表头放宽、脚注模糊挂接与 MD/TD 非牌号方向词过滤
+  summary: |-
+    解决 stress100 中 224/470 (47.7%) 张表格被判无表头跳过、脚注挂接率仅 0.85%（4/470）以及 MD/TD 测试方向缩写被当成牌号污染的问题：
+    优化 table_grid.py、extractor.py 与 grade_resolver.py；按 Neon XHigh 大脑 + Helium High 开发 + Helium XHigh 挑刺复审闭环验收。
+  acceptance:
+  - "放宽 table_grid.py 合理学术对比表表头识别并增强脚注挂接（支持 a)、*、†、注:/Note: 及邻近匹配），显著降低 headerless 跳过率并提升脚注挂接率。"
+  - grade_resolver.py 过滤 MD/TD/LD/WD/Control/Blank 等测试方向与占位词，杜绝其作为材料牌号入库。
+  - 新增 tests/test_wave7b_table_and_grades.py 与全量 pytest + ruff 通过，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Claim W7B-02 via AWR in parallel with W7B-01/W7B-03; Helium High implements table_grid/extractor/grade_resolver + Helium XHigh adversarial review."
+
+- id: W7B-03
+  goal: evolution-goal
+  tags:
+  - wave-7b
+  - eval
+  - routing
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - W7A-01
+  title: Wave 7B.3：补齐 Mode C 压测、攻克 005 因果反转与清理 stress100 13 张孤儿物性卡
+  summary: |-
+    补齐 eval/stress100.py 中 Mode C 专项压测用例（解决当前 n=0 盲区）、修复 router.py 17 族提示词漏 MULTI 与 PEEK/TPU 路由边角、
+    攻克 005 因果反转（冲击 12/12 忠实度）与 4/12 机理误拒答，并在 stress100 执行对账清理 13 张孤儿物性卡至 total_diff=0。
+  acceptance:
+  - eval/stress100.py 新增 Mode C 专项压测与延迟/引用统计，stress100 集合对账清理至 total_diff=0。
+  - 修复 router.py 提示词漏 MULTI 及边界路由问题，复测 100 篇 Faithfulness >= 11/12（力争 12/12）且 Citations/Doc Hit@5/Abstention 保持 100%。
+  - 新增 tests/test_wave7b_eval_and_router.py 与全量 pytest + ruff 通过，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Claim W7B-03 via AWR in parallel with W7B-01/W7B-02; Helium High implements eval/stress100 & router fixes + Helium XHigh adversarial review."
+
+# ==================== 待开工队列：Wave 7C（企业级生产加固与全流程 Web 交互，可 4 路并发） ====================
+- id: W7C-01
+  goal: evolution-goal
+  tags:
+  - wave-7c
+  - security
+  - api
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - W7B-01
+  - W7B-02
+  - W7B-03
+  title: Wave 7C.1：服务端 API Key / 课题作用域绑定鉴权与授权课题发现
+  summary: |-
+    彻底堵死 P0-2 客户端伪造 caller_scope_filter 越权漏洞：新增 api/auth.py，从服务端 Token 映射解析授权 scope_tags
+    （本机 localhost 默认开发兼容，启用鉴权或监听非 127.0.0.1 强制校验），并让 GET /api/v1/projects 自动返回当前凭证有权访问的课题列表。
+  acceptance:
+  - 启用鉴权时完全由服务端 Token 决定允许访问的 scope_tags，拒绝伪造或越权 caller_scope_filter（返回 401/403/404），并支持按授权列举课题。
+  - 新增 tests/test_wave7c_auth.py 与全量 pytest + ruff 通过，保持 /healthz 零 IO 与 FastMCP 4 工具，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Claim W7C-01 via AWR after Wave 7B; Helium High builds api/auth.py + integration + Helium XHigh security review."
+
+- id: W7C-02
+  goal: evolution-goal
+  tags:
+  - wave-7c
+  - performance
+  - reliability
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - W7B-01
+  - W7B-02
+  - W7B-03
+  title: Wave 7C.2：PostgreSQL 连接池、CORS 与高成本 LLM 端点限流/并发护栏
+  summary: |-
+    消除单次请求新建 2~7 条 PG TCP 连接的瓶颈：在 db/connection.py 引入连接池复用，为 app.py 增加可配置 CORSMiddleware、
+    LLM 端点令牌桶限流与并发信号量保护，并优化 dashscope.py 缓存退避不持全局锁休眠。
+  acceptance:
+  - 实现线程安全的 PostgreSQL 连接池并在高并发压测中复用连接、零泄漏；按配置启用 CORS 与 LLM 限流保护。
+  - 新增 tests/test_wave7c_pool_and_limits.py 与全量 pytest + ruff 通过，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Claim W7C-02 via AWR in parallel with W7C-01; Helium High implements connection pool & HTTP limits + Helium XHigh adversarial review."
+
+- id: W7C-03
+  goal: evolution-goal
+  tags:
+  - wave-7c
+  - frontend
+  - experiments
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - W7C-01
+  title: Wave 7C.3：Web 端 .xlsx 上传导入、课题下拉选择器与 pending_review 在线审核工作台
+  summary: |-
+    补齐前端核心研发闭环：新增模板下载（GET /api/v1/projects/template.xlsx）、.xlsx/.json 上传预检与入库接口（POST /api/v1/projects/import）、
+    Mode D 课题下拉选择器，以及 pending_review（755 条）在线审核 API 与 Web 工作台（零外部 CDN、零 innerHTML）。
+  acceptance:
+  - Web 端支持下载模板、拖拽上传 .xlsx 预检并确认入库、下拉切换授权课题，以及在线浏览并裁决 pending_review 队列。
+  - 新增 tests/test_wave7c_web_workflows.py，node --check 与 0 innerHTML / 0 CDN 断言通过，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Claim W7C-03 via AWR after W7C-01; Helium High implements upload/review endpoints & pure-DOM Web UI + Helium XHigh adversarial review."
+
+- id: W7C-04
+  goal: evolution-goal
+  tags:
+  - wave-7c
+  - performance
+  - frontend
+  - ux
+  priority: P2
+  required: true
+  status: ready
+  depends_on:
+  - W7B-01
+  - W7B-02
+  - W7B-03
+  title: Wave 7C.4：SSE 阶段进度流（OPT-5.4）与 Web/CLI 多轮对话指代记忆
+  summary: |-
+    新增 POST /api/v1/answer/stream（text/event-stream）实时推送 routing->retrieving->reranking->synthesizing->verifying 阶段进度并自动降级兼容，
+    同时为 Web 端与 cli chat 增加轻量多轮上下文指代解析（追问“湿态下呢？”等自动承接前文牌号/条件）。
+  acceptance:
+  - SSE 接口实时推送阶段进度且前端体感响应 < 2s，故障自动降级回同步 /api/v1/answer。
+  - Web 与 cli chat 支持多轮指代追问（不污染无状态直接 API 调用），新增 tests/test_wave7c_sse_and_multiturn.py 并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Claim W7C-04 via AWR in parallel with Wave 7C; Helium High implements SSE stream & multi-turn context + Helium XHigh adversarial review."
+
+# ==================== 待开工队列：Wave 6D（课题实验高级研发闭环） ====================
+- id: W6D-01
+  goal: evolution-goal
+  tags:
+  - wave-6d
+  - experiments
+  - frontend
+  - doe
+  priority: P2
+  required: true
+  status: ready
+  depends_on:
+  - W7C-03
+  title: Wave 6D：Web 复制批次微调表单、非标周报半自动抽取（人工确认）与统计 DoE 融合
+  summary: |-
+    打造实验室日常高频闭环：Web 端支持基于历史 Run 一键复制微调创建新批次（自动生成 parent_run_id 与 diff）、
+    非标 Word/PDF 实验周报 LLM 抽取候选 RunDraft（强制人工确认入库）及经典统计 DoE（正交/响应面建议）与 Mode D 机理解读融合。
+  acceptance:
+  - Web 端支持复制历史批次微调提交并自动维护谱系与配方守恒校验，非标实验报告抽取严格走 pending_review 人工确认流。
+  - 集成确定性统计 DoE 建议模块并与 Mode D 融合，全量 pytest + ruff + Helium XHigh 挑刺复审通过并完成 AWR 证据归档。
+  next_action: "Claim W6D-01 via AWR after W7C-03; Neon XHigh designs DoE/form contracts, Helium High implements concurrently, Helium XHigh reviews."
