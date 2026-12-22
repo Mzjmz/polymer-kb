@@ -34,6 +34,9 @@ _REST_PATHS = {
     "/api/v1/projects",
     "/api/v1/projects/{project_code}/snapshot",
     "/api/v1/projects/{project_code}/advise",
+    "/api/v1/catalog/overview",
+    "/api/v1/catalog/documents",
+    "/api/v1/catalog/grades",
 }
 
 _EXAMPLES = (

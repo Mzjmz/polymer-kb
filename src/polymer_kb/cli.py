@@ -191,6 +191,7 @@ def create_app(
     ui_collection_name: str | None = None,
     auth_policy: Any | None = None,
     enable_mcp_http: bool = True,
+    enable_openai_compat: bool = False,
     cors_origins: Sequence[str] | None = None,
     max_concurrent_llm: int | None = None,
     audit_log_enabled: bool | None = None,
@@ -207,6 +208,7 @@ def create_app(
         ui_collection_name=ui_collection_name,
         auth_policy=auth_policy,
         enable_mcp_http=enable_mcp_http,
+        enable_openai_compat=enable_openai_compat,
         cors_origins=cors_origins,
         max_concurrent_llm=max_concurrent_llm,
         audit_log_enabled=audit_log_enabled,
@@ -315,6 +317,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-mcp",
         action="store_true",
         help="Disable the Streamable HTTP /mcp mount.",
+    )
+    serve.add_argument(
+        "--enable-openai-compat",
+        action="store_true",
+        help="Enable OpenAI-compatible /v1/models and /v1/chat/completions endpoints.",
     )
     serve.add_argument(
         "--allow-insecure-public",
@@ -585,6 +592,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         args.allow_insecure_public or settings.gateway_allow_insecure_public_bind
     )
     enable_mcp = (not args.no_mcp) and bool(settings.gateway_enable_mcp_http)
+    enable_openai = bool(
+        args.enable_openai_compat or getattr(settings, "gateway_enable_openai_compat", False)
+    )
 
     try:
         validate_public_bind_policy(
@@ -612,6 +622,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         gateway_kwargs: dict[str, Any] = {
             "auth_policy": auth_policy,
             "enable_mcp_http": enable_mcp,
+            "enable_openai_compat": enable_openai,
             "cors_origins": settings.cors_origins_list,
             "max_concurrent_llm": settings.gateway_max_concurrent_llm,
             "audit_log_enabled": settings.gateway_audit_log_enabled,
@@ -630,6 +641,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(f"Swagger: http://{host}:{port}/docs")
         if enable_mcp:
             print(f"MCP HTTP: http://{host}:{port}/mcp")
+        if enable_openai:
+            print(f"OpenAI Compat: http://{host}:{port}/v1")
         print(f"Auth: {auth_mode}")
         print(f"Profile: {target.profile} db={target.db_name} collection={target.collection_name}")
         uvicorn.run(app, host=host, port=port)

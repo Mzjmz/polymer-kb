@@ -291,10 +291,132 @@ class ExperimentAdviseRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=20)
 
 
+class CatalogCapabilities(BaseModel):
+    """Server feature flags exposed to catalog/portal consumers."""
+
+    mcp_http_enabled: bool = True
+    mcp_endpoint: str = "/mcp"
+    openai_compat_enabled: bool = False
+    auth_mode: Literal["none", "api_key"] = "none"
+
+
+class CatalogCounts(BaseModel):
+    """Scope-filtered headline counts for the knowledge base."""
+
+    documents_ready: int = 0
+    documents_total: int = 0
+    grades_total: int = 0
+    active_blocks: int = 0
+    searchable_properties: int = 0
+    open_reviews: int = 0
+    outbox_pending: int = 0
+
+
+class CatalogFamilySummary(BaseModel):
+    """Per-polymer-family counts within the caller scope."""
+
+    polymer_family: str
+    document_count: int = 0
+    grade_count: int = 0
+    searchable_property_count: int = 0
+
+
+class CatalogDocTypeSummary(BaseModel):
+    """Latest-revision document count grouped by ``doc_type``."""
+
+    doc_type: str
+    document_count: int = 0
+
+
+class CatalogPropertyVocabularyItem(BaseModel):
+    """One authoritative property definition from ``PROPERTY_VOCABULARY``."""
+
+    property_name_std: str
+    category: str
+    si_unit: str
+    is_enum: bool = False
+    enum_values: list[str] = Field(default_factory=list)
+
+
+class CatalogOverviewResponse(BaseModel):
+    """Scope-isolated catalog overview for discovery UIs and agents."""
+
+    scope_tag: str
+    profile: str = "v1"
+    db_name: str | None = None
+    collection_name: str = "polymer_knowledge_chunks"
+    capabilities: CatalogCapabilities = Field(default_factory=CatalogCapabilities)
+    counts: CatalogCounts = Field(default_factory=CatalogCounts)
+    family_distribution: list[CatalogFamilySummary] = Field(default_factory=list)
+    doc_type_distribution: list[CatalogDocTypeSummary] = Field(default_factory=list)
+    polymer_families: list[str] = Field(default_factory=list)
+    property_vocabulary: list[CatalogPropertyVocabularyItem] = Field(default_factory=list)
+
+
+class CatalogDocumentItem(BaseModel):
+    """One catalog document row with active block and searchable property counts."""
+
+    doc_id: str
+    file_name: str | None = None
+    doc_type: str
+    polymer_family: str
+    manufacturer: str | None = None
+    doc_revision: str
+    is_latest_revision: bool
+    parse_status: str
+    scope_tag: str
+    active_block_count: int = 0
+    searchable_property_count: int = 0
+    created_at: datetime | None = None
+
+
+class CatalogDocumentsResponse(BaseModel):
+    """Paginated list of scope-isolated catalog documents."""
+
+    scope_tag: str
+    total: int = 0
+    limit: int = 20
+    offset: int = 0
+    items: list[CatalogDocumentItem] = Field(default_factory=list)
+
+
+class CatalogGradeItem(BaseModel):
+    """One grade visible through at least one in-scope document property."""
+
+    grade_id: str
+    canonical_grade: str
+    polymer_family: str
+    manufacturer: str | None = None
+    base_grade_code: str | None = None
+    color_variant_code: str | None = None
+    document_count: int = 0
+    searchable_property_count: int = 0
+
+
+class CatalogGradesResponse(BaseModel):
+    """Paginated list of scope-isolated catalog grades."""
+
+    scope_tag: str
+    total: int = 0
+    limit: int = 20
+    offset: int = 0
+    items: list[CatalogGradeItem] = Field(default_factory=list)
+
+
 __all__ = [
     "AnswerCitationPayload",
     "AnswerRequest",
     "AnswerResponse",
+    "CatalogCapabilities",
+    "CatalogCounts",
+    "CatalogDocTypeSummary",
+    "CatalogDocumentItem",
+    "CatalogDocumentsResponse",
+    "CatalogFamilySummary",
+    "CatalogGradeItem",
+    "CatalogGradesResponse",
+    "CatalogOverviewResponse",
+    "CatalogPropertyVocabularyItem",
     "DocumentRevisionEntry",
     "DocumentRevisionsResponse",
     "EntityRelationSummary",

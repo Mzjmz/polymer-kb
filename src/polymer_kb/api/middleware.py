@@ -105,12 +105,22 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
     return path.startswith("/api/v1/projects/") and path.endswith("/advise")
 
 
+_GET_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/v1/projects",
+        "/api/v1/catalog/overview",
+        "/api/v1/catalog/documents",
+        "/api/v1/catalog/grades",
+    }
+)
+
+
 def _is_get_scope_bearing_path(path: str) -> bool:
+    if path in _GET_SCOPE_EXACT_PATHS:
+        return True
     if path.startswith("/api/v1/evidence/"):
         return True
     if path.startswith("/api/v1/documents/") and path.endswith("/revisions"):
-        return True
-    if path == "/api/v1/projects":
         return True
     return path.startswith("/api/v1/projects/") and path.endswith("/snapshot")
 

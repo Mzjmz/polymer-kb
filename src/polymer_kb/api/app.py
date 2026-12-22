@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from polymer_kb.api.auth import (
@@ -25,6 +25,10 @@ from polymer_kb.api.middleware import error_envelope, install_gateway_middleware
 from polymer_kb.api.schemas import (
     AnswerRequest,
     AnswerResponse,
+    CatalogCapabilities,
+    CatalogDocumentsResponse,
+    CatalogGradesResponse,
+    CatalogOverviewResponse,
     DocumentRevisionsResponse,
     EvidenceSourceResponse,
     ExperimentAdviseRequest,
@@ -81,6 +85,7 @@ def create_app(
     ui_collection_name: str | None = None,
     auth_policy: AuthPolicy | None = None,
     enable_mcp_http: bool = True,
+    enable_openai_compat: bool = False,
     cors_origins: Sequence[str] | None = None,
     max_concurrent_llm: int | None = None,
     audit_log_enabled: bool | None = None,
@@ -124,6 +129,7 @@ def create_app(
     if auth_policy is not None:
         app.state.auth_policy = auth_policy
     app.state.mcp_http_enabled = bool(enable_mcp_http)
+    app.state.openai_compat_enabled = bool(enable_openai_compat)
     app.state.ui_profile = ui_profile or "v1"
     app.state.ui_db_name = ui_db_name
     app.state.ui_collection_name = ui_collection_name or "polymer_knowledge_chunks"
@@ -318,6 +324,104 @@ def create_app(
                 content={"detail": "not_found_or_out_of_scope"},
             )
         return found
+
+    @app.get("/api/v1/catalog/overview", response_model=CatalogOverviewResponse)
+    def catalog_overview(
+        caller_scope_filter: str = Query(default="public", max_length=100),
+    ) -> CatalogOverviewResponse:
+        if "\x00" in caller_scope_filter:
+            raise HTTPException(
+                status_code=422,
+                detail="caller_scope_filter must not contain NUL bytes",
+            )
+        effective_scope = _enforce_scope(caller_scope_filter)
+        capabilities = CatalogCapabilities(
+            mcp_http_enabled=bool(enable_mcp_http),
+            mcp_endpoint="/mcp",
+            openai_compat_enabled=bool(enable_openai_compat),
+            auth_mode=policy_provider.get().mode,
+        )
+        resolved_db_name = ui_db_name if ui_db_name is not None else _ui_database_name()
+        return resolved.get_catalog_overview(
+            caller_scope_filter=effective_scope,
+            profile=ui_profile or "v1",
+            db_name=resolved_db_name,
+            collection_name=ui_collection_name or "polymer_knowledge_chunks",
+            capabilities=capabilities,
+        )
+
+    @app.get("/api/v1/catalog/documents", response_model=CatalogDocumentsResponse)
+    def catalog_documents(
+        caller_scope_filter: str = Query(default="public", max_length=100),
+        polymer_family: str | None = Query(default=None, max_length=100),
+        doc_type: str | None = Query(default=None, max_length=100),
+        q: str | None = Query(default=None, max_length=256),
+        latest_only: bool = True,
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=1_000_000),
+    ) -> CatalogDocumentsResponse:
+        for field_name, field_val in (
+            ("caller_scope_filter", caller_scope_filter),
+            ("polymer_family", polymer_family),
+            ("doc_type", doc_type),
+            ("q", q),
+        ):
+            if field_val is not None and "\x00" in field_val:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{field_name} must not contain NUL bytes",
+                )
+        effective_scope = _enforce_scope(caller_scope_filter)
+        return resolved.list_catalog_documents(
+            caller_scope_filter=effective_scope,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            q=q,
+            latest_only=latest_only,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/v1/catalog/grades", response_model=CatalogGradesResponse)
+    def catalog_grades(
+        caller_scope_filter: str = Query(default="public", max_length=100),
+        polymer_family: str | None = Query(default=None, max_length=100),
+        manufacturer: str | None = Query(default=None, max_length=100),
+        q: str | None = Query(default=None, max_length=256),
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=1_000_000),
+    ) -> CatalogGradesResponse:
+        for field_name, field_val in (
+            ("caller_scope_filter", caller_scope_filter),
+            ("polymer_family", polymer_family),
+            ("manufacturer", manufacturer),
+            ("q", q),
+        ):
+            if field_val is not None and "\x00" in field_val:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{field_name} must not contain NUL bytes",
+                )
+        effective_scope = _enforce_scope(caller_scope_filter)
+        return resolved.list_catalog_grades(
+            caller_scope_filter=effective_scope,
+            polymer_family=polymer_family,
+            manufacturer=manufacturer,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+
+    if enable_openai_compat:
+        from polymer_kb.api.openai_compat import create_openai_compat_router
+
+        app.include_router(
+            create_openai_compat_router(
+                resolved,
+                require_authenticated=_require_authenticated,
+                enforce_scope=_enforce_scope,
+            )
+        )
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def web_console() -> HTMLResponse:

@@ -20,6 +20,16 @@ from polymer_kb.api.schemas import (
     AnswerCitationPayload,
     AnswerRequest,
     AnswerResponse,
+    CatalogCapabilities,
+    CatalogCounts,
+    CatalogDocTypeSummary,
+    CatalogDocumentItem,
+    CatalogDocumentsResponse,
+    CatalogFamilySummary,
+    CatalogGradeItem,
+    CatalogGradesResponse,
+    CatalogOverviewResponse,
+    CatalogPropertyVocabularyItem,
     DocumentRevisionEntry,
     DocumentRevisionsResponse,
     EntityRelationSummary,
@@ -41,7 +51,9 @@ from polymer_kb.api.schemas import (
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
+from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 from polymer_kb.experiments.models import (
     ExperimentAdviseResult,
     ExternalLiteratureRef,
@@ -677,6 +689,389 @@ class PolymerKBService:
             revisions=revisions,
         )
 
+    def get_catalog_overview(
+        self,
+        *,
+        caller_scope_filter: str = "public",
+        profile: str = "v1",
+        db_name: str | None = None,
+        collection_name: str = "polymer_knowledge_chunks",
+        capabilities: CatalogCapabilities | None = None,
+    ) -> CatalogOverviewResponse:
+        """Return strictly scope-isolated counts, distributions, and vocabulary."""
+
+        scope = (
+            _sanitize_catalog_text(
+                caller_scope_filter,
+                field_name="caller_scope_filter",
+                max_length=100,
+            )
+            or "public"
+        )
+        scope_params = {"scope": scope}
+        with self._connection() as conn:
+            counts_row = _fetchone(
+                conn,
+                """
+                SELECT
+                    (SELECT COUNT(*)::int FROM raw_documents
+                      WHERE scope_tag = %(scope)s
+                        AND parse_status = 'ready_for_index') AS documents_ready,
+                    (SELECT COUNT(*)::int FROM raw_documents
+                      WHERE scope_tag = %(scope)s) AS documents_total,
+                    (SELECT COUNT(DISTINCT mp.grade_id)::int
+                       FROM material_properties mp
+                       JOIN raw_documents rd ON mp.doc_id = rd.doc_id
+                      WHERE rd.scope_tag = %(scope)s) AS grades_total,
+                    (SELECT COUNT(*)::int
+                       FROM parsed_blocks pb
+                       JOIN raw_documents rd ON pb.doc_id = rd.doc_id
+                      WHERE rd.scope_tag = %(scope)s
+                        AND pb.is_active_parse) AS active_blocks,
+                    (SELECT COUNT(*)::int
+                       FROM v_searchable_properties
+                      WHERE scope_tag = %(scope)s) AS searchable_properties,
+                    (SELECT COUNT(*)::int
+                       FROM review_queue rq
+                       JOIN raw_documents rd ON rq.doc_id = rd.doc_id
+                      WHERE rd.scope_tag = %(scope)s
+                        AND rq.status = 'open') AS open_reviews,
+                    (SELECT COUNT(*)::int
+                       FROM milvus_sync_outbox o
+                       JOIN raw_documents rd ON o.doc_id = rd.doc_id
+                      WHERE rd.scope_tag = %(scope)s
+                        AND o.status = 'pending') AS outbox_pending
+                """,
+                scope_params,
+            )
+            doc_family_rows = _fetchall(
+                conn,
+                """
+                SELECT polymer_family, COUNT(*)::int AS document_count
+                FROM raw_documents
+                WHERE scope_tag = %(scope)s
+                  AND is_latest_revision = TRUE
+                GROUP BY polymer_family
+                """,
+                scope_params,
+            )
+            grade_family_rows = _fetchall(
+                conn,
+                """
+                SELECT mg.polymer_family, COUNT(DISTINCT mp.grade_id)::int AS grade_count
+                FROM material_properties mp
+                JOIN raw_documents rd ON mp.doc_id = rd.doc_id
+                JOIN material_grades mg ON mg.grade_id = mp.grade_id
+                WHERE rd.scope_tag = %(scope)s
+                GROUP BY mg.polymer_family
+                """,
+                scope_params,
+            )
+            prop_family_rows = _fetchall(
+                conn,
+                """
+                SELECT polymer_family, COUNT(*)::int AS searchable_property_count
+                FROM v_searchable_properties
+                WHERE scope_tag = %(scope)s
+                GROUP BY polymer_family
+                """,
+                scope_params,
+            )
+            doc_type_rows = _fetchall(
+                conn,
+                """
+                SELECT doc_type, COUNT(*)::int AS document_count
+                FROM raw_documents
+                WHERE scope_tag = %(scope)s
+                  AND is_latest_revision = TRUE
+                GROUP BY doc_type
+                ORDER BY document_count DESC, doc_type ASC
+                """,
+                scope_params,
+            )
+
+        counts = (
+            CatalogCounts(
+                documents_ready=int(counts_row.get("documents_ready", 0) or 0),
+                documents_total=int(counts_row.get("documents_total", 0) or 0),
+                grades_total=int(counts_row.get("grades_total", 0) or 0),
+                active_blocks=int(counts_row.get("active_blocks", 0) or 0),
+                searchable_properties=int(counts_row.get("searchable_properties", 0) or 0),
+                open_reviews=int(counts_row.get("open_reviews", 0) or 0),
+                outbox_pending=int(counts_row.get("outbox_pending", 0) or 0),
+            )
+            if counts_row is not None
+            else CatalogCounts()
+        )
+        doc_counts: dict[str, int] = {
+            str(row["polymer_family"]): int(row.get("document_count", 0) or 0)
+            for row in doc_family_rows
+            if row.get("polymer_family") is not None
+        }
+        grade_counts: dict[str, int] = {
+            str(row["polymer_family"]): int(row.get("grade_count", 0) or 0)
+            for row in grade_family_rows
+            if row.get("polymer_family") is not None
+        }
+        prop_counts: dict[str, int] = {
+            str(row["polymer_family"]): int(row.get("searchable_property_count", 0) or 0)
+            for row in prop_family_rows
+            if row.get("polymer_family") is not None
+        }
+        all_families = set(POLYMER_FAMILIES) | set(doc_counts) | set(grade_counts) | set(prop_counts)
+        family_distribution = sorted(
+            (
+                CatalogFamilySummary(
+                    polymer_family=family,
+                    document_count=doc_counts.get(family, 0),
+                    grade_count=grade_counts.get(family, 0),
+                    searchable_property_count=prop_counts.get(family, 0),
+                )
+                for family in all_families
+            ),
+            key=lambda item: (-item.document_count, -item.searchable_property_count, item.polymer_family),
+        )
+        doc_type_distribution = [
+            CatalogDocTypeSummary(
+                doc_type=str(row["doc_type"]),
+                document_count=int(row.get("document_count", 0) or 0),
+            )
+            for row in doc_type_rows
+            if row.get("doc_type") is not None
+        ]
+        property_vocabulary = [
+            CatalogPropertyVocabularyItem(
+                property_name_std=spec.property_name_std,
+                category=spec.category,
+                si_unit=spec.si_unit,
+                is_enum=spec.is_enum,
+                enum_values=sorted(spec.enum_values) if spec.enum_values else [],
+            )
+            for spec in sorted(
+                PROPERTY_VOCABULARY.values(),
+                key=lambda spec: (spec.category, spec.property_name_std),
+            )
+        ]
+        return CatalogOverviewResponse(
+            scope_tag=scope,
+            profile=profile,
+            db_name=db_name,
+            collection_name=collection_name,
+            capabilities=capabilities if capabilities is not None else CatalogCapabilities(),
+            counts=counts,
+            family_distribution=family_distribution,
+            doc_type_distribution=doc_type_distribution,
+            polymer_families=sorted(POLYMER_FAMILIES),
+            property_vocabulary=property_vocabulary,
+        )
+
+    def list_catalog_documents(
+        self,
+        *,
+        caller_scope_filter: str = "public",
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        q: str | None = None,
+        latest_only: bool = True,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> CatalogDocumentsResponse:
+        """List paginated, strictly scope-isolated documents matching optional filters."""
+
+        _validate_pagination(limit, offset)
+        scope = _sanitize_catalog_text(caller_scope_filter, field_name="caller_scope_filter", max_length=100) or "public"
+        family = _sanitize_catalog_text(polymer_family, field_name="polymer_family", max_length=100)
+        dtype = _sanitize_catalog_text(doc_type, field_name="doc_type", max_length=100)
+        search = _sanitize_catalog_text(q, field_name="q", max_length=256)
+
+        clauses = ["rd.scope_tag = %(scope)s"]
+        filter_params: dict[str, Any] = {"scope": scope}
+        if family is not None:
+            clauses.append("UPPER(rd.polymer_family) = UPPER(%(polymer_family)s)")
+            filter_params["polymer_family"] = family
+        if dtype is not None:
+            clauses.append("UPPER(rd.doc_type) = UPPER(%(doc_type)s)")
+            filter_params["doc_type"] = dtype
+        if latest_only:
+            clauses.append("rd.is_latest_revision = TRUE")
+        if search is not None:
+            filter_params["q_pattern"] = f"%{_escape_like_pattern(search)}%"
+            clauses.append(
+                r"(rd.file_name ILIKE %(q_pattern)s ESCAPE '\'"
+                r" OR rd.doc_id ILIKE %(q_pattern)s ESCAPE '\'"
+                r" OR rd.manufacturer ILIKE %(q_pattern)s ESCAPE '\')"
+            )
+        where_sql = " AND ".join(clauses)
+        page_params = {**filter_params, "limit": limit, "offset": offset}
+
+        with self._connection() as conn:
+            total_row = _fetchone(
+                conn,
+                f"SELECT COUNT(*)::int AS total FROM raw_documents rd WHERE {where_sql}",
+                filter_params,
+            )
+            rows = _fetchall(
+                conn,
+                f"""
+                SELECT rd.doc_id, rd.file_name, rd.doc_type, rd.polymer_family,
+                       rd.manufacturer, rd.doc_revision, rd.is_latest_revision,
+                       rd.parse_status, rd.scope_tag, rd.created_at,
+                       (
+                           SELECT COUNT(*)::int
+                           FROM parsed_blocks pb
+                           WHERE pb.doc_id = rd.doc_id
+                             AND pb.is_active_parse
+                       ) AS active_block_count,
+                       (
+                           SELECT COUNT(*)::int
+                           FROM v_searchable_properties vsp
+                           WHERE vsp.doc_id = rd.doc_id
+                             AND vsp.scope_tag = %(scope)s
+                       ) AS searchable_property_count
+                FROM raw_documents rd
+                WHERE {where_sql}
+                ORDER BY rd.created_at DESC NULLS LAST, rd.doc_id ASC
+                LIMIT %(limit)s OFFSET %(offset)s
+                """,
+                page_params,
+            )
+
+        total = int(total_row.get("total", 0) or 0) if total_row is not None else 0
+        items = [
+            CatalogDocumentItem(
+                doc_id=str(row["doc_id"]),
+                file_name=_text_or_none(row.get("file_name")),
+                doc_type=str(row["doc_type"]),
+                polymer_family=str(row["polymer_family"]),
+                manufacturer=_text_or_none(row.get("manufacturer")),
+                doc_revision=str(row["doc_revision"]),
+                is_latest_revision=bool(row["is_latest_revision"]),
+                parse_status=str(row["parse_status"]),
+                scope_tag=str(row["scope_tag"]),
+                active_block_count=int(row.get("active_block_count", 0) or 0),
+                searchable_property_count=int(row.get("searchable_property_count", 0) or 0),
+                created_at=row.get("created_at"),
+            )
+            for row in rows
+        ]
+        return CatalogDocumentsResponse(
+            scope_tag=scope,
+            total=total,
+            limit=limit,
+            offset=offset,
+            items=items,
+        )
+
+    def list_catalog_grades(
+        self,
+        *,
+        caller_scope_filter: str = "public",
+        polymer_family: str | None = None,
+        manufacturer: str | None = None,
+        q: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> CatalogGradesResponse:
+        """List paginated grades visible through at least one in-scope document property."""
+
+        _validate_pagination(limit, offset)
+        scope = _sanitize_catalog_text(caller_scope_filter, field_name="caller_scope_filter", max_length=100) or "public"
+        family = _sanitize_catalog_text(polymer_family, field_name="polymer_family", max_length=100)
+        maker = _sanitize_catalog_text(manufacturer, field_name="manufacturer", max_length=100)
+        search = _sanitize_catalog_text(q, field_name="q", max_length=256)
+
+        clauses: list[str] = []
+        filter_params: dict[str, Any] = {"scope": scope}
+        if family is not None:
+            clauses.append("UPPER(mg.polymer_family) = UPPER(%(polymer_family)s)")
+            filter_params["polymer_family"] = family
+        if maker is not None:
+            clauses.append("LOWER(BTRIM(mg.manufacturer)) = LOWER(BTRIM(%(manufacturer)s))")
+            filter_params["manufacturer"] = maker
+        if search is not None:
+            filter_params["q_pattern"] = f"%{_escape_like_pattern(search)}%"
+            clauses.append(
+                r"(mg.canonical_grade ILIKE %(q_pattern)s ESCAPE '\'"
+                r" OR mg.grade_id ILIKE %(q_pattern)s ESCAPE '\'"
+                r" OR mg.manufacturer ILIKE %(q_pattern)s ESCAPE '\'"
+                r" OR mg.base_grade_code ILIKE %(q_pattern)s ESCAPE '\')"
+            )
+        where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        page_params = {**filter_params, "limit": limit, "offset": offset}
+
+        with self._connection() as conn:
+            total_row = _fetchone(
+                conn,
+                f"""
+                WITH scoped_grades AS (
+                    SELECT mp.grade_id,
+                           COUNT(DISTINCT mp.doc_id)::int AS document_count
+                    FROM material_properties mp
+                    JOIN raw_documents rd ON mp.doc_id = rd.doc_id
+                    WHERE rd.scope_tag = %(scope)s
+                    GROUP BY mp.grade_id
+                )
+                SELECT COUNT(*)::int AS total
+                FROM material_grades mg
+                JOIN scoped_grades sg ON sg.grade_id = mg.grade_id
+                {where_clause}
+                """,
+                filter_params,
+            )
+            rows = _fetchall(
+                conn,
+                f"""
+                WITH scoped_grades AS (
+                    SELECT mp.grade_id,
+                           COUNT(DISTINCT mp.doc_id)::int AS document_count
+                    FROM material_properties mp
+                    JOIN raw_documents rd ON mp.doc_id = rd.doc_id
+                    WHERE rd.scope_tag = %(scope)s
+                    GROUP BY mp.grade_id
+                ),
+                scoped_props AS (
+                    SELECT grade_id,
+                           COUNT(*)::int AS searchable_property_count
+                    FROM v_searchable_properties
+                    WHERE scope_tag = %(scope)s
+                    GROUP BY grade_id
+                )
+                SELECT mg.grade_id, mg.canonical_grade, mg.polymer_family,
+                       mg.manufacturer, mg.base_grade_code, mg.color_variant_code,
+                       sg.document_count,
+                       COALESCE(sp.searchable_property_count, 0)::int AS searchable_property_count
+                FROM material_grades mg
+                JOIN scoped_grades sg ON sg.grade_id = mg.grade_id
+                LEFT JOIN scoped_props sp ON sp.grade_id = mg.grade_id
+                {where_clause}
+                ORDER BY searchable_property_count DESC, mg.canonical_grade ASC, mg.grade_id ASC
+                LIMIT %(limit)s OFFSET %(offset)s
+                """,
+                page_params,
+            )
+
+        total = int(total_row.get("total", 0) or 0) if total_row is not None else 0
+        items = [
+            CatalogGradeItem(
+                grade_id=str(row["grade_id"]),
+                canonical_grade=str(row["canonical_grade"]),
+                polymer_family=str(row["polymer_family"]),
+                manufacturer=_text_or_none(row.get("manufacturer")),
+                base_grade_code=_text_or_none(row.get("base_grade_code")),
+                color_variant_code=_text_or_none(row.get("color_variant_code")),
+                document_count=int(row.get("document_count", 0) or 0),
+                searchable_property_count=int(row.get("searchable_property_count", 0) or 0),
+            )
+            for row in rows
+        ]
+        return CatalogGradesResponse(
+            scope_tag=scope,
+            total=total,
+            limit=limit,
+            offset=offset,
+            items=items,
+        )
+
     def list_projects(self, *, caller_scope_filter: str = "public") -> ProjectListResponse:
         """List experiment projects visible under ``caller_scope_filter``.
 
@@ -1294,6 +1689,36 @@ def _redact_detail(text: str) -> str:
     except Exception:  # noqa: BLE001 - redaction still returns the scrubbed text
         return redact_secrets(text, settings=object())
     return redact_secrets(text, settings=settings)
+
+
+_MAX_CATALOG_OFFSET = 1_000_000
+
+
+def _validate_pagination(limit: int, offset: int) -> None:
+    if type(limit) is not int or not (1 <= limit <= 100):
+        raise ValueError("limit must be an integer between 1 and 100")
+    if type(offset) is not int or not (0 <= offset <= _MAX_CATALOG_OFFSET):
+        raise ValueError(f"offset must be an integer between 0 and {_MAX_CATALOG_OFFSET}")
+
+
+def _sanitize_catalog_text(
+    value: str | None,
+    *,
+    field_name: str,
+    max_length: int,
+) -> str | None:
+    if value is None:
+        return None
+    if "\x00" in value:
+        raise ValueError(f"{field_name} must not contain NUL bytes")
+    if len(value) > max_length:
+        raise ValueError(f"{field_name} exceeds maximum length of {max_length}")
+    stripped = value.strip()
+    return stripped or None
+
+
+def _escape_like_pattern(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _blank_to_none(value: str | None) -> str | None:
