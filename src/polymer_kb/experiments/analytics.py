@@ -6,7 +6,7 @@ Pure SQL + deterministic math with zero LLM calls and strict ``scope_tag`` isola
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from psycopg.rows import dict_row
@@ -685,6 +685,60 @@ def list_projects_in_scope(
         }
         for row in rows
     ]
+
+
+def list_projects_for_scopes(
+    conn: Any,
+    *,
+    allows_scope: Callable[[str], bool],
+) -> list[dict[str, Any]]:
+    """List research projects strictly authorized by ``allows_scope``.
+
+    Only rows with a ``project:`` ``scope_tag`` for which
+    ``allows_scope(scope_tag)`` returns ``True`` are returned.
+    """
+
+    rows = _fetchall(
+        conn,
+        """
+        SELECT
+            rp.project_id,
+            rp.project_code,
+            rp.scope_tag,
+            rp.title,
+            rp.polymer_family,
+            rp.status,
+            COUNT(er.run_id) AS run_count
+        FROM research_projects rp
+        LEFT JOIN experiment_runs er ON er.project_id = rp.project_id
+        GROUP BY
+            rp.project_id,
+            rp.project_code,
+            rp.scope_tag,
+            rp.title,
+            rp.polymer_family,
+            rp.status
+        ORDER BY rp.project_code ASC
+        """,
+        {},
+    )
+    authorized: list[dict[str, Any]] = []
+    for row in rows:
+        scope_tag = str(row["scope_tag"])
+        if not scope_tag.startswith("project:") or not allows_scope(scope_tag):
+            continue
+        authorized.append(
+            {
+                "project_id": str(row["project_id"]),
+                "project_code": str(row["project_code"]),
+                "scope_tag": scope_tag,
+                "title": str(row["title"]),
+                "polymer_family": str(row["polymer_family"]),
+                "status": str(row["status"]),
+                "run_count": int(row["run_count"]),
+            }
+        )
+    return authorized
 
 
 def _compute_joint_feasibility(

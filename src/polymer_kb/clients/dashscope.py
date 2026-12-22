@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -253,34 +254,36 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
     The temporary file sits next to the destination so the replace stays on
     one volume and a crash cannot leave a half-written cache record in place.
-    Guards concurrent access with ``_CACHE_IO_LOCK`` and retries transient
-    ``PermissionError`` failures (Windows sharing violations).
+    Guards only the ``os.replace`` step with ``_CACHE_IO_LOCK`` and retries
+    transient ``PermissionError`` failures (Windows sharing violations)
+    without holding the lock during backoff sleeps.
     """
 
-    with _CACHE_IO_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            dir=path.parent,
-        )
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(text)
-                handle.flush()
-                os.fsync(handle.fileno())
-            for attempt in range(_CACHE_IO_MAX_ATTEMPTS):
-                try:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        for attempt in range(_CACHE_IO_MAX_ATTEMPTS):
+            try:
+                with _CACHE_IO_LOCK:
                     os.replace(tmp_path, path)
-                    break
-                except PermissionError:
-                    if attempt >= _CACHE_IO_MAX_ATTEMPTS - 1:
-                        raise
-                    time.sleep(_cache_io_delay(attempt))
-        except Exception:
+                break
+            except PermissionError:
+                if attempt >= _CACHE_IO_MAX_ATTEMPTS - 1:
+                    raise
+                time.sleep(_cache_io_delay(attempt))
+    except BaseException:
+        with suppress(OSError):
             tmp_path.unlink(missing_ok=True)
-            raise
+        raise
 
 
 def _record(
@@ -857,20 +860,20 @@ class DashScopeClient:
 
     def _load(self, namespace: str, cache_key: str) -> dict[str, Any] | None:
         path = self._cache_path(namespace, cache_key)
-        with _CACHE_IO_LOCK:
-            if not path.is_file():
-                return None
-            raw: str | None = None
-            for attempt in range(_CACHE_IO_MAX_ATTEMPTS):
-                try:
+        raw: str | None = None
+        for attempt in range(_CACHE_IO_MAX_ATTEMPTS):
+            try:
+                with _CACHE_IO_LOCK:
+                    if not path.is_file():
+                        return None
                     raw = path.read_text(encoding="utf-8")
-                    break
-                except PermissionError:
-                    if attempt >= _CACHE_IO_MAX_ATTEMPTS - 1:
-                        raise DashScopeError(f"corrupt cache file {path.name}") from None
-                    time.sleep(_cache_io_delay(attempt))
-                except OSError:
+                break
+            except PermissionError:
+                if attempt >= _CACHE_IO_MAX_ATTEMPTS - 1:
                     raise DashScopeError(f"corrupt cache file {path.name}") from None
+                time.sleep(_cache_io_delay(attempt))
+            except OSError:
+                raise DashScopeError(f"corrupt cache file {path.name}") from None
         if raw is None:
             raise DashScopeError(f"corrupt cache file {path.name}")
         try:

@@ -14,10 +14,12 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from polymer_kb.api.auth import (
+    ANONYMOUS_PRINCIPAL,
     AuthPolicy,
     GatewayAuthError,
     LazyAuthPolicy,
     enforce_current_scope,
+    enforce_project_code_scope,
     get_current_principal,
     get_current_request_id,
 )
@@ -44,6 +46,7 @@ from polymer_kb.api.schemas import (
     RoutedQueryResponse,
 )
 from polymer_kb.api.service import PolymerKBService
+from polymer_kb.api.streaming import create_streaming_router
 from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
@@ -88,6 +91,8 @@ def create_app(
     enable_openai_compat: bool = False,
     cors_origins: Sequence[str] | None = None,
     max_concurrent_llm: int | None = None,
+    llm_rate_limit_per_min: int | None = None,
+    llm_rate_limit_burst: int | None = None,
     audit_log_enabled: bool | None = None,
     mcp_stateless_http: bool = False,
 ) -> FastAPI:
@@ -169,6 +174,8 @@ def create_app(
         auth_policy=policy_provider,
         cors_origins=cors_origins,
         max_concurrent_llm=max_concurrent_llm,
+        llm_rate_limit_per_min=llm_rate_limit_per_min,
+        llm_rate_limit_burst=llm_rate_limit_burst,
         audit_log_enabled=audit_log_enabled,
     )
 
@@ -282,9 +289,25 @@ def create_app(
         return found
 
     @app.get("/api/v1/projects", response_model=ProjectListResponse)
-    def list_projects(caller_scope_filter: str = "public") -> ProjectListResponse:
-        effective_scope = _enforce_scope(caller_scope_filter)
-        return resolved.list_projects(caller_scope_filter=effective_scope)
+    def list_projects(
+        caller_scope_filter: str | None = None,
+        discover: bool = False,
+    ) -> ProjectListResponse:
+        if caller_scope_filter is not None:
+            effective_scope = _enforce_scope(caller_scope_filter)
+            return resolved.list_projects(caller_scope_filter=effective_scope)
+        policy = policy_provider.get()
+        if policy.mode == "api_key":
+            _require_authenticated()
+            principal = get_current_principal()
+            assert principal is not None
+            if hasattr(resolved, "list_authorized_projects"):
+                return resolved.list_authorized_projects(principal)
+            effective_scope = _enforce_scope("public")
+            return resolved.list_projects(caller_scope_filter=effective_scope)
+        if discover and hasattr(resolved, "list_authorized_projects"):
+            return resolved.list_authorized_projects(ANONYMOUS_PRINCIPAL)
+        return resolved.list_projects(caller_scope_filter="public")
 
     @app.get(
         "/api/v1/projects/{project_code}/snapshot",
@@ -295,6 +318,15 @@ def create_app(
         caller_scope_filter: str = "public",
     ) -> ProjectAnalysisSnapshot | JSONResponse:
         effective_scope = _enforce_scope(caller_scope_filter)
+        policy = policy_provider.get()
+        if policy.mode == "api_key":
+            try:
+                enforce_project_code_scope(policy, get_current_principal(), project_code)
+            except ValueError:
+                return JSONResponse(
+                    status_code=404,
+                    content={"detail": "not_found_or_out_of_scope"},
+                )
         found = resolved.get_project_snapshot(
             project_code,
             caller_scope_filter=effective_scope,
@@ -315,6 +347,15 @@ def create_app(
         body: ExperimentAdviseRequest,
     ) -> ExperimentAdviseResult | JSONResponse:
         effective_scope = _enforce_scope(body.caller_scope_filter)
+        policy = policy_provider.get()
+        if policy.mode == "api_key":
+            try:
+                enforce_project_code_scope(policy, get_current_principal(), project_code)
+            except ValueError:
+                return JSONResponse(
+                    status_code=404,
+                    content={"detail": "not_found_or_out_of_scope"},
+                )
         if effective_scope != body.caller_scope_filter:
             body = body.model_copy(update={"caller_scope_filter": effective_scope})
         found = resolved.advise_next_experiment(project_code, body)
@@ -411,6 +452,13 @@ def create_app(
             limit=limit,
             offset=offset,
         )
+
+    app.include_router(
+        create_streaming_router(
+            resolved,
+            enforce_scope=_enforce_scope,
+        )
+    )
 
     if enable_openai_compat:
         from polymer_kb.api.openai_compat import create_openai_compat_router

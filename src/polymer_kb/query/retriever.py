@@ -35,6 +35,22 @@ ExperimentId = Literal["E0", "E1", "E2a", "E2b", "E3", "E4a", "E4b"]
 TrustLevel = Literal["model_extracted", "expert_verified"]
 Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
 LLMParser = Callable[[str], MultiPropertyFilterQuery | None]
+StageCallback = Callable[[str, dict[str, Any]], None]
+
+
+def _emit_stage(
+    on_stage: StageCallback | None,
+    stage: str,
+    detail: dict[str, Any] | None = None,
+) -> None:
+    """Invoke a stage progress callback without ever breaking retrieval/synthesis."""
+
+    if on_stage is None:
+        return
+    try:
+        on_stage(stage, dict(detail) if detail else {})
+    except Exception:  # noqa: BLE001 - progress hooks must never fail a query
+        return
 
 _EXPERIMENT_FLAGS: dict[str, dict[str, bool]] = {
     "E0": {
@@ -566,6 +582,7 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        on_stage: StageCallback | None = None,
     ) -> QueryResponse:
         """Answer ``query_text`` under ``config`` or this retriever's config.
 
@@ -583,6 +600,7 @@ class HybridRetriever:
         if not isinstance(query_text, str):
             raise TypeError("query_text must be a string")
         cfg = config if config is not None else (self.config or RetrievalConfig())
+        _emit_stage(on_stage, "routing")
         aliases = self._resolve_aliases(alias_registry)
         decision = route_query(
             query_text,
@@ -609,6 +627,7 @@ class HybridRetriever:
                 polymer_family=polymer_family,
                 doc_type=doc_type,
                 canonical_grade=canonical_grade,
+                on_stage=on_stage,
             )
         gated = self._run_gate(
             query_text,
@@ -622,10 +641,11 @@ class HybridRetriever:
             polymer_family=polymer_family,
             doc_type=doc_type,
             canonical_grade=canonical_grade,
+            on_stage=on_stage,
         )
         if gated.abstained or decision.mode == "A":
             return gated
-        literature = self.search_literature(
+        literature = self._search_literature_impl(
             query_text,
             caller_scope_filter=caller_scope_filter,
             config=cfg,
@@ -633,6 +653,8 @@ class HybridRetriever:
             polymer_family=polymer_family,
             doc_type=doc_type,
             canonical_grade=canonical_grade,
+            on_stage=on_stage,
+            emit_retrieving=False,
         )
         mechanism = [] if literature.abstained else literature.items
         return _response(
@@ -654,6 +676,7 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        on_stage: StageCallback | None = None,
     ) -> LiteratureSearchResult:
         """Hybrid literature search for Mode B and for ``search_literature_evidence``.
 
@@ -663,7 +686,34 @@ class HybridRetriever:
         same ``RetrievalFilter``. ``None`` does not add a clause.
         """
 
+        return self._search_literature_impl(
+            query_text,
+            caller_scope_filter=caller_scope_filter,
+            config=config,
+            alias_registry=alias_registry,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            canonical_grade=canonical_grade,
+            on_stage=on_stage,
+            emit_retrieving=True,
+        )
+
+    def _search_literature_impl(
+        self,
+        query_text: str,
+        *,
+        caller_scope_filter: str = "public",
+        config: RetrievalConfig | None = None,
+        alias_registry: Mapping[str, Any] | None = None,
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        canonical_grade: str | None = None,
+        on_stage: StageCallback | None = None,
+        emit_retrieving: bool = True,
+    ) -> LiteratureSearchResult:
         cfg = config if config is not None else (self.config or RetrievalConfig())
+        if emit_retrieving:
+            _emit_stage(on_stage, "retrieving", {"mode": "B", "trigger_reasons": []})
         aliases = self._resolve_aliases(alias_registry)
         kinds = ("parsed_chunk", "property_card") if cfg.include_property_cards else ("parsed_chunk",)
         retrieval_filter = RetrievalFilter(
@@ -711,6 +761,7 @@ class HybridRetriever:
             )
         if self.rerank_fn is None:
             raise RuntimeError(_RERANK_REQUIRED)
+        _emit_stage(on_stage, "reranking", {"candidates": len(hits)})
         diversity_active = (
             cfg.max_chunks_per_doc is not None
             and cfg.max_chunks_per_doc > 0
@@ -856,8 +907,14 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        on_stage: StageCallback | None = None,
     ) -> QueryResponse:
-        literature = self.search_literature(
+        _emit_stage(
+            on_stage,
+            "retrieving",
+            {"mode": decision.mode, "trigger_reasons": list(decision.trigger_reasons)},
+        )
+        literature = self._search_literature_impl(
             query_text,
             caller_scope_filter=caller_scope_filter,
             config=config,
@@ -865,6 +922,8 @@ class HybridRetriever:
             polymer_family=polymer_family,
             doc_type=doc_type,
             canonical_grade=canonical_grade,
+            on_stage=on_stage,
+            emit_retrieving=False,
         )
         if literature.abstained:
             return _response(
@@ -895,7 +954,13 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        on_stage: StageCallback | None = None,
     ) -> QueryResponse:
+        _emit_stage(
+            on_stage,
+            "retrieving",
+            {"mode": decision.mode, "trigger_reasons": list(decision.trigger_reasons)},
+        )
         try:
             if structured_query is None:
                 parsed = parse_structured_query(
@@ -946,6 +1011,7 @@ class HybridRetriever:
             polymer_family=polymer_family,
             doc_type=doc_type,
             canonical_grade=canonical_grade,
+            on_stage=on_stage,
         )
         return _response(
             query=query_text,
@@ -966,6 +1032,7 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        on_stage: StageCallback | None = None,
     ) -> list[EvidenceItem]:
         if not config.fetch_mode_a_supplementary_context or not gated.allowed_block_ids:
             return []
@@ -990,6 +1057,7 @@ class HybridRetriever:
             return [_evidence(hit) for hit in hits[: config.top_k]]
         if self.rerank_fn is None:
             raise RuntimeError(_RERANK_REQUIRED)
+        _emit_stage(on_stage, "reranking", {"candidates": len(hits)})
         ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=config.top_k)
         return [_evidence(hit, rerank_score=score) for hit, score in ranked]
 
@@ -1026,6 +1094,7 @@ __all__ = [
     "LiteratureSearchResult",
     "QueryResponse",
     "RetrievalConfig",
+    "StageCallback",
     "classify_evidence_role",
     "is_literature_noise_hit",
     "select_diverse_ranked_hits",

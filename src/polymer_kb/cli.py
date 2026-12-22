@@ -25,10 +25,16 @@ from typing import Any
 
 import uvicorn
 
-from polymer_kb.api.schemas import AnswerRequest, AnswerResponse, EvidenceSourceResponse
+from polymer_kb.api.schemas import (
+    AnswerRequest,
+    AnswerResponse,
+    ConversationTurnPayload,
+    EvidenceSourceResponse,
+)
 from polymer_kb.api.service import PolymerKBService
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.config import get_settings
+from polymer_kb.query.multiturn import extract_turn_context
 from polymer_kb.runtime import (
     PROFILES,
     ProfileTarget,
@@ -53,6 +59,7 @@ Commands:
   /profile                  show profile, database, and collection
   /status                   show PostgreSQL, index, and outbox readiness
   /evidence <block_id>      show one in-scope source block
+  /reset, /clear            clear multi-turn conversation context
   /quit, /exit              leave the chat
 Any other non-empty line is a question.
 """
@@ -194,6 +201,8 @@ def create_app(
     enable_openai_compat: bool = False,
     cors_origins: Sequence[str] | None = None,
     max_concurrent_llm: int | None = None,
+    llm_rate_limit_per_min: int | None = None,
+    llm_rate_limit_burst: int | None = None,
     audit_log_enabled: bool | None = None,
     mcp_stateless_http: bool = False,
 ) -> Any:
@@ -211,6 +220,8 @@ def create_app(
         enable_openai_compat=enable_openai_compat,
         cors_origins=cors_origins,
         max_concurrent_llm=max_concurrent_llm,
+        llm_rate_limit_per_min=llm_rate_limit_per_min,
+        llm_rate_limit_burst=llm_rate_limit_burst,
         audit_log_enabled=audit_log_enabled,
         mcp_stateless_http=mcp_stateless_http,
     )
@@ -625,6 +636,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             "enable_openai_compat": enable_openai,
             "cors_origins": settings.cors_origins_list,
             "max_concurrent_llm": settings.gateway_max_concurrent_llm,
+            "llm_rate_limit_per_min": getattr(settings, "gateway_llm_rate_limit_per_min", 0),
+            "llm_rate_limit_burst": getattr(settings, "gateway_llm_rate_limit_burst", 0),
             "audit_log_enabled": settings.gateway_audit_log_enabled,
         }
         params = inspect.signature(create_app).parameters
@@ -1181,8 +1194,9 @@ def _chat_loop(args: argparse.Namespace, target: ProfileTarget, service: Polymer
     print(
         "Polymer-KB Chat | "
         f"profile={target.profile} db={target.db_name} collection={target.collection_name} | "
-        "/help /status /evidence <block_id> /quit"
+        "/help /status /evidence <block_id> /reset /quit"
     )
+    history: list[ConversationTurnPayload] = []
     while True:
         try:
             line = input("polymer-kb> ")
@@ -1193,7 +1207,7 @@ def _chat_loop(args: argparse.Namespace, target: ProfileTarget, service: Polymer
             print()
             return
         try:
-            if _dispatch_chat_line(args, target, service, line):
+            if _dispatch_chat_line(args, target, service, line, history=history):
                 return
         except KeyboardInterrupt:
             print()
@@ -1207,6 +1221,8 @@ def _dispatch_chat_line(
     target: ProfileTarget,
     service: PolymerKBService,
     line: str,
+    *,
+    history: list[ConversationTurnPayload] | None = None,
 ) -> bool:
     """Handle one chat line. Return True when the REPL should stop."""
 
@@ -1217,6 +1233,11 @@ def _dispatch_chat_line(
         return True
     if text == "/help":
         print(_HELP, end="")
+        return False
+    if text in {"/reset", "/clear"}:
+        if history is not None:
+            history.clear()
+        print("Conversation context cleared.")
         return False
     if text == "/profile":
         print(f"profile={target.profile} db={target.db_name} collection={target.collection_name}")
@@ -1236,9 +1257,26 @@ def _dispatch_chat_line(
         print(f"unknown command: {text.split()[0]}", file=sys.stderr)
         return False
     started = time.perf_counter()
-    response = service.answer_query(_answer_request(args, text))
+    req = _answer_request(args, text, history=history[-6:] if history else None)
+    response = service.answer_query(req)
     elapsed_ms = (time.perf_counter() - started) * 1000.0
+    if response.resolved_query and response.resolved_query != text:
+        print(f"Context rewrite: {response.resolved_query}")
     print(format_answer_text(response, elapsed_ms=elapsed_ms, show_evidence_hint=True))
+    if history is not None:
+        turn = extract_turn_context(response.resolved_query or text, response)
+        history.append(
+            ConversationTurnPayload(
+                query=turn.query[:4000],
+                answer_summary=turn.answer_summary[:500],
+                mode=turn.mode,
+                grades=list(turn.grades)[:20],
+                polymer_families=list(turn.polymer_families)[:10],
+                properties=list(turn.properties)[:20],
+                condition_state=turn.condition_state,
+            )
+        )
+        del history[:-6]
     return False
 
 
@@ -1257,13 +1295,19 @@ def _print_status_readiness(ready: Any) -> None:
         print(f"detail={ready.detail}")
 
 
-def _answer_request(args: argparse.Namespace, query: str) -> AnswerRequest:
+def _answer_request(
+    args: argparse.Namespace,
+    query: str,
+    *,
+    history: Sequence[ConversationTurnPayload] | None = None,
+) -> AnswerRequest:
     return AnswerRequest(
         query=query,
         caller_scope_filter=args.scope,
         allow_cross_doc_join=bool(args.cross_doc),
         experiment_id=args.experiment_id,
         top_k=args.top_k,
+        conversation_history=list(history) if history else [],
     )
 
 

@@ -11,7 +11,7 @@ import ipaddress
 import json
 import posixpath
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,7 +58,9 @@ class AuthPrincipal:
     def allows_scope(self, scope: str) -> bool:
         """Return True if this principal may access ``scope``."""
 
-        cleaned = scope.strip() if isinstance(scope, str) else ""
+        if not isinstance(scope, str) or "\x00" in scope:
+            return False
+        cleaned = scope.strip()
         if not cleaned:
             return False
         if "*" in self.allowed_scopes:
@@ -71,6 +73,30 @@ class AuthPrincipal:
                 if cleaned.startswith(prefix) and len(cleaned) > len(prefix):
                     return True
         return False
+
+    def has_project_scope_access(self) -> bool:
+        """Return True if this principal is granted ``*`` or any ``project:<name>`` scope."""
+
+        return "*" in self.allowed_scopes or any(
+            scope.startswith("project:") and len(scope) > len("project:")
+            for scope in self.allowed_scopes
+        )
+
+    def filter_authorized_scopes(self, scopes: Iterable[str]) -> list[str]:
+        """Return unique authorized scopes from ``scopes``, preserving order."""
+
+        result: list[str] = []
+        seen: set[str] = set()
+        for raw in scopes:
+            if not isinstance(raw, str) or "\x00" in raw:
+                continue
+            cleaned = raw.strip()
+            if not cleaned or cleaned in seen:
+                continue
+            if self.allows_scope(cleaned):
+                seen.add(cleaned)
+                result.append(cleaned)
+        return result
 
 
 ANONYMOUS_PRINCIPAL = AuthPrincipal(
@@ -427,11 +453,23 @@ class AuthPolicy:
     def enforce_scope(self, principal: AuthPrincipal, scope: str) -> str:
         """Validate that ``principal`` is allowed to query ``scope``."""
 
+        if isinstance(scope, str) and "\x00" in scope:
+            raise GatewayAuthError(
+                403,
+                "FORBIDDEN_SCOPE",
+                "Scope filter must not contain NUL bytes.",
+            )
         cleaned = scope.strip() if isinstance(scope, str) else ""
         if not cleaned:
             raise GatewayAuthError(403, "FORBIDDEN_SCOPE", "Scope filter must be non-empty.")
         if self.mode == "none":
             return cleaned
+        if "*" in cleaned:
+            raise GatewayAuthError(
+                403,
+                "FORBIDDEN_SCOPE",
+                "Wildcard scope filters are not allowed in requests.",
+            )
         if not principal.allows_scope(cleaned):
             raise GatewayAuthError(
                 403,
@@ -484,6 +522,27 @@ def enforce_current_scope(policy: AuthPolicy, scope: str) -> str:
     if principal is None or not principal.authenticated:
         raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
     return policy.enforce_scope(principal, scope)
+
+
+def enforce_project_code_scope(
+    policy: AuthPolicy,
+    principal: AuthPrincipal | None,
+    project_code: str,
+) -> str:
+    """Compute ``project:<code>`` from ``project_code`` and enforce caller scope.
+
+    Re-raises :class:`ValueError` for invalid project codes so callers can
+    return HTTP 404 cleanly.
+    """
+
+    from polymer_kb.experiments.models import project_scope_tag
+
+    if policy.mode == "none":
+        return project_scope_tag(project_code)
+    if principal is None or not principal.authenticated:
+        raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
+    expected_scope = project_scope_tag(project_code)
+    return policy.enforce_scope(principal, expected_scope)
 
 
 def is_loopback_host(host: str) -> bool:
@@ -544,6 +603,7 @@ __all__ = [
     "LazyAuthPolicy",
     "RoleName",
     "enforce_current_scope",
+    "enforce_project_code_scope",
     "get_current_principal",
     "get_current_request_id",
     "is_auth_exempt_path",

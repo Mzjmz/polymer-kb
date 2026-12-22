@@ -12,12 +12,15 @@ import asyncio
 import hmac
 import json
 import logging
+import math
 import re
 import threading
 import time
 import uuid
 import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs
@@ -46,6 +49,7 @@ _MAX_BODY_INSPECT_BYTES = 2 * 1024 * 1024
 _HEAVY_EXACT_POST_PATHS: frozenset[str] = frozenset(
     {
         "/api/v1/answer",
+        "/api/v1/answer/stream",
         "/api/v1/query",
         "/api/v1/search/literature",
         "/v1/chat/completions",
@@ -56,10 +60,12 @@ _POST_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
         "/api/v1/query/properties",
         "/api/v1/query",
         "/api/v1/answer",
+        "/api/v1/answer/stream",
         "/api/v1/search/literature",
         "/v1/chat/completions",
     }
 )
+_TRUTHY_QUERY_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _CORS_ALLOW_METHODS = "GET, POST, OPTIONS"
 _CORS_ALLOW_HEADERS = "Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id"
 _CORS_EXPOSE_HEADERS = "X-Request-ID, Mcp-Session-Id"
@@ -251,6 +257,87 @@ def _append_vary_origin(headers: MutableHeaders) -> None:
     headers["Vary"] = ", ".join(parts)
 
 
+class TokenBucketRateLimiter:
+    """Thread-safe, memory-bounded per-key token bucket rate limiter."""
+
+    def __init__(
+        self,
+        rate_per_min: int,
+        burst: int = 0,
+        *,
+        max_keys: int = 4096,
+    ) -> None:
+        if rate_per_min <= 0:
+            raise ValueError("rate_per_min must be > 0")
+        if burst < 0:
+            raise ValueError("burst must be >= 0")
+        if max_keys <= 0:
+            raise ValueError("max_keys must be > 0")
+        self._rate_per_min = int(rate_per_min)
+        self._rate_per_s = self._rate_per_min / 60.0
+        if burst > 0:
+            self._capacity = float(burst)
+        else:
+            self._capacity = float(
+                max(1, min(self._rate_per_min, max(2, self._rate_per_min // 6)))
+            )
+        self._max_keys = int(max_keys)
+        self._lock = threading.Lock()
+        self._buckets: OrderedDict[str, tuple[float, float]] = OrderedDict()
+
+    @property
+    def rate_per_min(self) -> int:
+        return self._rate_per_min
+
+    @property
+    def capacity(self) -> float:
+        return self._capacity
+
+    @property
+    def tracked_keys(self) -> int:
+        with self._lock:
+            return len(self._buckets)
+
+    def _evict_locked(self, now: float) -> None:
+        stale_keys = [
+            key
+            for key, (tokens, last_ts) in self._buckets.items()
+            if tokens + max(0.0, now - last_ts) * self._rate_per_s >= self._capacity
+        ]
+        for key in stale_keys:
+            del self._buckets[key]
+        while len(self._buckets) >= self._max_keys:
+            self._buckets.popitem(last=False)
+
+    def allow(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        """Consume one token for ``key`` and return ``(allowed, retry_after_s)``."""
+
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            entry = self._buckets.get(key)
+            if entry is None:
+                if len(self._buckets) >= self._max_keys:
+                    self._evict_locked(ts)
+                tokens = self._capacity
+                last_ts = ts
+            else:
+                tokens, last_ts = entry
+                elapsed = ts - last_ts
+                if elapsed > 0:
+                    tokens = min(self._capacity, tokens + elapsed * self._rate_per_s)
+                last_ts = ts
+
+            if tokens >= 1.0:
+                self._buckets[key] = (tokens - 1.0, last_ts)
+                self._buckets.move_to_end(key)
+                return True, 0.0
+
+            self._buckets[key] = (tokens, last_ts)
+            self._buckets.move_to_end(key)
+            deficit = 1.0 - tokens
+            return False, max(0.0, deficit / self._rate_per_s)
+
+
 class GatewayGovernanceMiddleware:
     """Pure-ASGI governance middleware with lazy zero-IO construction."""
 
@@ -261,6 +348,8 @@ class GatewayGovernanceMiddleware:
         auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy] | None = None,
         cors_origins: Sequence[str] | None = None,
         max_concurrent_llm: int | None = None,
+        llm_rate_limit_per_min: int | None = None,
+        llm_rate_limit_burst: int | None = None,
         audit_log_enabled: bool | None = None,
         acquire_timeout_s: float = 0.05,
     ) -> None:
@@ -268,6 +357,8 @@ class GatewayGovernanceMiddleware:
         self._explicit_auth_policy = auth_policy
         self._explicit_cors_origins = tuple(cors_origins) if cors_origins is not None else None
         self._explicit_max_concurrent_llm = max_concurrent_llm
+        self._explicit_llm_rate_limit_per_min = llm_rate_limit_per_min
+        self._explicit_llm_rate_limit_burst = llm_rate_limit_burst
         self._explicit_audit_log_enabled = audit_log_enabled
         self._acquire_timeout_s = acquire_timeout_s
 
@@ -279,6 +370,8 @@ class GatewayGovernanceMiddleware:
         )
         self._cors_origins_cache: tuple[str, ...] | None = self._explicit_cors_origins
         self._max_concurrent_llm_cache: int | None = max_concurrent_llm
+        self._rate_limiter_loaded = False
+        self._rate_limiter_cache: TokenBucketRateLimiter | None = None
         self._audit_log_enabled_cache: bool | None = audit_log_enabled
         self._semaphores: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, asyncio.Semaphore
@@ -313,6 +406,33 @@ class GatewayGovernanceMiddleware:
                     self._get_settings_lazy().gateway_max_concurrent_llm
                 )
             return self._max_concurrent_llm_cache
+
+    def _get_rate_limiter(self) -> TokenBucketRateLimiter | None:
+        with self._lock:
+            if self._rate_limiter_loaded:
+                return self._rate_limiter_cache
+            if self._explicit_llm_rate_limit_per_min is not None:
+                rate_per_min = int(self._explicit_llm_rate_limit_per_min)
+                burst = (
+                    int(self._explicit_llm_rate_limit_burst)
+                    if self._explicit_llm_rate_limit_burst is not None
+                    else 0
+                )
+            else:
+                settings = self._get_settings_lazy()
+                rate_per_min = int(settings.gateway_llm_rate_limit_per_min)
+                burst = (
+                    int(self._explicit_llm_rate_limit_burst)
+                    if self._explicit_llm_rate_limit_burst is not None
+                    else int(settings.gateway_llm_rate_limit_burst)
+                )
+            self._rate_limiter_cache = (
+                TokenBucketRateLimiter(rate_per_min=rate_per_min, burst=burst)
+                if rate_per_min > 0
+                else None
+            )
+            self._rate_limiter_loaded = True
+            return self._rate_limiter_cache
 
     def _is_audit_log_enabled(self, *, exempt_request: bool) -> bool:
         with self._lock:
@@ -538,7 +658,14 @@ class GatewayGovernanceMiddleware:
                         for scope_value in qs_params["caller_scope_filter"]:
                             policy.enforce_scope(principal, scope_value)
                     elif method == "GET" and _is_get_scope_bearing_path(path):
-                        policy.enforce_scope(principal, "public")
+                        discover_vals = qs_params.get("discover")
+                        is_project_discover = (
+                            path == "/api/v1/projects"
+                            and bool(discover_vals)
+                            and discover_vals[-1].strip().lower() in _TRUTHY_QUERY_VALUES
+                        )
+                        if not is_project_discover:
+                            policy.enforce_scope(principal, "public")
 
                     is_mcp = path == "/mcp" or path.startswith("/mcp/")
                     if (
@@ -564,8 +691,36 @@ class GatewayGovernanceMiddleware:
 
             semaphore: asyncio.Semaphore | None = None
             acquired = False
+            slot_transferred = False
+            slot_released = False
+            release_on_loop: Callable[[], None] | None = None
             try:
                 if is_heavy_llm_path(path, method):
+                    limiter = self._get_rate_limiter()
+                    if limiter is not None:
+                        if principal is not None and principal.authenticated:
+                            rate_key = f"caller:{principal.caller_id}"
+                        else:
+                            client = scope.get("client")
+                            client_host = (
+                                client[0]
+                                if client and isinstance(client[0], str) and client[0]
+                                else "unknown"
+                            )
+                            rate_key = f"ip:{client_host}"
+                        allowed, retry_after_s = limiter.allow(rate_key)
+                        if not allowed:
+                            retry_after_header = str(max(1, math.ceil(retry_after_s)))
+                            response = error_envelope(
+                                status_code=429,
+                                code="TOO_MANY_REQUESTS",
+                                message="Rate limit exceeded. Please retry shortly.",
+                                request_id=request_id,
+                            )
+                            response.headers["Retry-After"] = retry_after_header
+                            await response(scope, receive_to_use, send_with_headers)
+                            return
+
                     limit = self._get_max_concurrent_llm()
                     if limit > 0:
                         semaphore = self._get_semaphore(limit)
@@ -585,10 +740,40 @@ class GatewayGovernanceMiddleware:
                             await response(scope, receive_to_use, send_with_headers)
                             return
 
+                        loop = asyncio.get_running_loop()
+                        sem_ref = semaphore
+                        release_lock = threading.Lock()
+
+                        def _release_on_loop() -> None:
+                            nonlocal slot_released
+                            with release_lock:
+                                if slot_released:
+                                    return
+                                slot_released = True
+                            sem_ref.release()
+
+                        release_on_loop = _release_on_loop
+
+                        def _claim_llm_slot() -> Callable[[], None]:
+                            nonlocal slot_transferred
+                            slot_transferred = True
+
+                            def release_from_worker() -> None:
+                                try:
+                                    loop.call_soon_threadsafe(_release_on_loop)
+                                except RuntimeError:
+                                    with suppress(RuntimeError):
+                                        _release_on_loop()
+
+                            return release_from_worker
+
+                        scope["_polymer_kb_claim_llm_slot"] = _claim_llm_slot
+
                 await self.app(scope, receive_to_use, send_with_headers)
             finally:
-                if semaphore is not None and acquired:
-                    semaphore.release()
+                scope.pop("_polymer_kb_claim_llm_slot", None)
+                if release_on_loop is not None and acquired and not slot_transferred:
+                    release_on_loop()
 
         except GatewayAuthError as exc:
             if response_started:
@@ -637,6 +822,8 @@ def install_gateway_middleware(
     auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy] | None = None,
     cors_origins: Sequence[str] | None = None,
     max_concurrent_llm: int | None = None,
+    llm_rate_limit_per_min: int | None = None,
+    llm_rate_limit_burst: int | None = None,
     audit_log_enabled: bool | None = None,
     acquire_timeout_s: float = 0.05,
 ) -> None:
@@ -647,6 +834,8 @@ def install_gateway_middleware(
         auth_policy=auth_policy,
         cors_origins=cors_origins,
         max_concurrent_llm=max_concurrent_llm,
+        llm_rate_limit_per_min=llm_rate_limit_per_min,
+        llm_rate_limit_burst=llm_rate_limit_burst,
         audit_log_enabled=audit_log_enabled,
         acquire_timeout_s=acquire_timeout_s,
     )
@@ -655,6 +844,7 @@ def install_gateway_middleware(
 __all__ = [
     "AUDIT_LOGGER_NAME",
     "GatewayGovernanceMiddleware",
+    "TokenBucketRateLimiter",
     "error_envelope",
     "install_gateway_middleware",
     "is_heavy_llm_path",

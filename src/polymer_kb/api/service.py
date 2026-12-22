@@ -7,6 +7,7 @@ on first use so importing the API does not open PostgreSQL or Milvus.
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -16,6 +17,7 @@ from typing import Any
 
 from psycopg.rows import dict_row
 
+from polymer_kb.api.auth import AuthPrincipal
 from polymer_kb.api.schemas import (
     AnswerCitationPayload,
     AnswerRequest,
@@ -76,6 +78,7 @@ from polymer_kb.query.models import (
     GatedQueryResult,
     MultiPropertyFilterQuery,
 )
+from polymer_kb.query.multiturn import resolve_followup_query
 from polymer_kb.query.pg_gate import execute_pg_gate
 from polymer_kb.query.reranker import dashscope_reranker
 from polymer_kb.query.retriever import (
@@ -83,6 +86,7 @@ from polymer_kb.query.retriever import (
     HybridRetriever,
     QueryResponse,
     RetrievalConfig,
+    StageCallback,
 )
 from polymer_kb.query.router import dashscope_structured_query_parser
 from polymer_kb.runtime import redact_secrets
@@ -346,8 +350,22 @@ class PolymerKBService:
         )
         return _routed_response(response)
 
-    def answer_query(self, request: AnswerRequest) -> AnswerResponse:
+    def answer_query(
+        self,
+        request: AnswerRequest,
+        *,
+        on_stage: StageCallback | None = None,
+    ) -> AnswerResponse:
         """Route one question and synthesize a grounded answer."""
+
+        effective_query = request.query
+        resolved_query: str | None = None
+        if request.conversation_history:
+            history_turns = [turn.model_dump() for turn in request.conversation_history]
+            rewrite = resolve_followup_query(request.query, history_turns)
+            if rewrite.rewritten and rewrite.resolved_query.strip():
+                effective_query = rewrite.resolved_query
+                resolved_query = rewrite.resolved_query
 
         config = _retrieval_config(
             experiment_id=request.experiment_id,
@@ -356,25 +374,34 @@ class PolymerKBService:
             enable_mode_a_routing=request.enable_mode_a_routing,
             fetch_mode_a_supplementary_context=request.fetch_mode_a_supplementary_context,
         )
-        response = self._require_retriever().query(
-            request.query,
-            structured_query=request.structured_query,
-            caller_scope_filter=request.caller_scope_filter,
-            allow_cross_doc_join=request.allow_cross_doc_join,
-            min_trust_level=request.min_trust_level,
-            config=config,
-        )
+        retriever = self._require_retriever()
+        query_kwargs: dict[str, Any] = {
+            "structured_query": request.structured_query,
+            "caller_scope_filter": request.caller_scope_filter,
+            "allow_cross_doc_join": request.allow_cross_doc_join,
+            "min_trust_level": request.min_trust_level,
+            "config": config,
+        }
+        if on_stage is not None and _accepts_kwarg(retriever.query, "on_stage"):
+            query_kwargs["on_stage"] = on_stage
+        response = retriever.query(effective_query, **query_kwargs)
         grounded = synthesize_grounded_answer(
             response,
             synthesize_fn=self._answer_synthesize_fn(),
             verify_fn=self._resolve_answer_verifier(verify_override=request.verify_answer),
+            on_stage=on_stage,
         )
         doc_ids = [item.doc_id for item in grounded.citations if item.doc_id]
         doc_file_names = self._lookup_doc_file_names(
             doc_ids,
             caller_scope_filter=request.caller_scope_filter,
         )
-        return _answer_response(grounded, doc_file_names=doc_file_names)
+        return _answer_response(
+            grounded,
+            doc_file_names=doc_file_names,
+            display_query=request.query,
+            resolved_query=resolved_query,
+        )
 
     def search_literature_evidence(
         self,
@@ -1098,6 +1125,41 @@ class PolymerKBService:
         ]
         return ProjectListResponse(caller_scope_filter=caller_scope_filter, projects=entries)
 
+    def list_authorized_projects(
+        self,
+        principal: AuthPrincipal,
+        *,
+        requested_scope: str | None = None,
+    ) -> ProjectListResponse:
+        """List projects visible to ``principal`` across its authorized scopes.
+
+        When ``requested_scope`` is explicitly provided, strict single-scope
+        filtering is applied. Otherwise, principals without any ``project:*``
+        or ``*`` scope short-circuit to an empty list with zero DB queries.
+        """
+
+        if requested_scope is not None:
+            return self.list_projects(caller_scope_filter=requested_scope)
+        if not principal.has_project_scope_access():
+            return ProjectListResponse(caller_scope_filter="authorized", projects=[])
+        from polymer_kb.experiments.analytics import list_projects_for_scopes
+
+        with self._connection() as conn:
+            rows = list_projects_for_scopes(conn, allows_scope=principal.allows_scope)
+        entries = [
+            ProjectListEntry(
+                project_id=str(row["project_id"]),
+                project_code=str(row["project_code"]),
+                scope_tag=str(row["scope_tag"]),
+                title=str(row["title"]),
+                polymer_family=str(row["polymer_family"]),
+                status=str(row["status"]),
+                run_count=int(row.get("run_count", 0)),
+            )
+            for row in rows
+        ]
+        return ProjectListResponse(caller_scope_filter="authorized", projects=entries)
+
     def get_project_snapshot(
         self,
         project_code: str,
@@ -1438,15 +1500,28 @@ def _retrieval_config(
     return replace(config, **changes)
 
 
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
 def _answer_response(
     grounded: GroundedAnswer,
     *,
     doc_file_names: Mapping[str, str] | None = None,
+    display_query: str | None = None,
+    resolved_query: str | None = None,
 ) -> AnswerResponse:
     names = doc_file_names or {}
     routed = _routed_response(grounded.query_response)
     return AnswerResponse(
-        query=grounded.query,
+        query=display_query if display_query is not None else grounded.query,
+        resolved_query=resolved_query,
         route=routed.route,
         abstained=grounded.abstained,
         abstention_reason=grounded.abstention_reason,

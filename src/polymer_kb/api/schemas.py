@@ -242,10 +242,26 @@ class AnswerCitationPayload(BaseModel):
     file_name: str | None = None
 
 
+class ConversationTurnPayload(BaseModel):
+    """One compact historical turn sent for stateless multi-turn follow-ups."""
+
+    query: str = Field(..., min_length=1, max_length=4000)
+    answer_summary: str = Field(default="", max_length=500)
+    mode: str | None = None
+    grades: list[str] = Field(default_factory=list, max_length=20)
+    polymer_families: list[str] = Field(default_factory=list, max_length=10)
+    properties: list[str] = Field(default_factory=list, max_length=20)
+    condition_state: str | None = None
+
+
 class AnswerRequest(RoutedQueryRequest):
     """Routed question whose answer is synthesized from the retrieval result."""
 
     verify_answer: bool | None = None
+    conversation_history: list[ConversationTurnPayload] = Field(
+        default_factory=list,
+        max_length=20,
+    )
 
 
 class AnswerResponse(BaseModel):
@@ -261,6 +277,7 @@ class AnswerResponse(BaseModel):
     citations: list[AnswerCitationPayload] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     query_response: RoutedQueryResponse
+    resolved_query: str | None = None
 
 
 class ProjectListEntry(BaseModel):
@@ -417,6 +434,7 @@ __all__ = [
     "CatalogGradesResponse",
     "CatalogOverviewResponse",
     "CatalogPropertyVocabularyItem",
+    "ConversationTurnPayload",
     "DocumentRevisionEntry",
     "DocumentRevisionsResponse",
     "EntityRelationSummary",

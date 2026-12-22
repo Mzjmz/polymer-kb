@@ -19,7 +19,7 @@ from typing import Any
 
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.query.models import ConditionEcho, GatedPropertyFact, GatedQueryResult
-from polymer_kb.query.retriever import EvidenceItem, QueryResponse
+from polymer_kb.query.retriever import EvidenceItem, QueryResponse, StageCallback, _emit_stage
 from polymer_kb.query.router import RouteDecision
 
 ABSTAIN_TEXT = "ABSTAIN: insufficient evidence in provided context"
@@ -453,6 +453,7 @@ def synthesize_grounded_answer(
     *,
     synthesize_fn: SynthesizeFn | None = None,
     verify_fn: VerifyAnswerFn | None = None,
+    on_stage: StageCallback | None = None,
 ) -> GroundedAnswer:
     """Synthesize Mode A, B, or C. A failed gate never calls ``synthesize_fn``.
 
@@ -464,9 +465,9 @@ def synthesize_grounded_answer(
     if mode == "A":
         return _mode_a(response)
     if mode == "B":
-        return _mode_b(response, synthesize_fn, verify_fn)
+        return _mode_b(response, synthesize_fn, verify_fn, on_stage=on_stage)
     if mode == "C":
-        return _mode_c(response, synthesize_fn, verify_fn)
+        return _mode_c(response, synthesize_fn, verify_fn, on_stage=on_stage)
     raise ValueError(f"unsupported route mode: {mode!r}")
 
 
@@ -493,10 +494,12 @@ def _mode_b(
     response: QueryResponse,
     synthesize_fn: SynthesizeFn | None,
     verify_fn: VerifyAnswerFn | None = None,
+    *,
+    on_stage: StageCallback | None = None,
 ) -> GroundedAnswer:
     if response.abstained or not response.mechanism_context:
         return _abstained(response, reason=_abstain_reason(response))
-    mechanism = _synthesize_mechanism(response, synthesize_fn, verify_fn)
+    mechanism = _synthesize_mechanism(response, synthesize_fn, verify_fn, on_stage=on_stage)
     if mechanism.abstained:
         return _abstained(response, reason=mechanism.reason, citations=mechanism.citations)
     return GroundedAnswer(
@@ -517,6 +520,8 @@ def _mode_c(
     response: QueryResponse,
     synthesize_fn: SynthesizeFn | None,
     verify_fn: VerifyAnswerFn | None = None,
+    *,
+    on_stage: StageCallback | None = None,
 ) -> GroundedAnswer:
     gated = response.gated_structured_facts
     if response.abstained or gated is None or gated.abstained:
@@ -525,7 +530,7 @@ def _mode_c(
     mechanism_text: str | None = None
     mechanism_missing = True
     if response.mechanism_context and synthesize_fn is not None:
-        mechanism = _synthesize_mechanism(response, synthesize_fn, verify_fn)
+        mechanism = _synthesize_mechanism(response, synthesize_fn, verify_fn, on_stage=on_stage)
         if not mechanism.abstained:
             mechanism_text = mechanism.text
             citations = [*citations, *mechanism.citations]
@@ -552,10 +557,17 @@ def _synthesize_mechanism(
     response: QueryResponse,
     synthesize_fn: SynthesizeFn | None,
     verify_fn: VerifyAnswerFn | None = None,
+    *,
+    on_stage: StageCallback | None = None,
 ) -> _MechanismSynthesis:
     if synthesize_fn is None:
         raise RuntimeError("synthesize_fn is required for Mode B/C grounded answers")
     passages = [_passage(item) for item in response.mechanism_context]
+    _emit_stage(
+        on_stage,
+        "synthesizing",
+        {"passages": len(passages), "mode": response.route.mode},
+    )
     raw_answer = synthesize_fn(response.query, passages)
     if not isinstance(raw_answer, str):
         raw_answer = str(raw_answer)
@@ -583,6 +595,7 @@ def _synthesize_mechanism(
             text=raw_answer,
             citations=stage1_citations,
         )
+    _emit_stage(on_stage, "verifying", {"passages": len(passages)})
     repaired, verifier_fallback = _repair_answer(
         verify_fn, response.query, passages, raw_answer
     )

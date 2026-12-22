@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     pg_database: str = "polymer_kb"
     pg_user: str = "polymer"
     pg_password: str = Field(default="polymer_local_dev", repr=False)
+    pg_pool_enabled: bool = True
+    pg_pool_max_size: int = Field(default=16, ge=1, le=200)
+    pg_pool_idle_timeout_s: float = Field(default=300.0, ge=0.0)
+    pg_pool_acquire_timeout_s: float = Field(default=10.0, ge=0.1)
 
     milvus_uri: str = "http://127.0.0.1:19530"
     milvus_collection_name: str = "polymer_knowledge_chunks"
@@ -55,6 +59,8 @@ class Settings(BaseSettings):
     gateway_allow_insecure_public_bind: bool = False
     gateway_cors_origins: str = ""
     gateway_max_concurrent_llm: int = Field(default=4, ge=0)
+    gateway_llm_rate_limit_per_min: int = Field(default=0, ge=0)
+    gateway_llm_rate_limit_burst: int = Field(default=0, ge=0)
     gateway_enable_mcp_http: bool = True
     gateway_enable_openai_compat: bool = False
     gateway_audit_log_enabled: bool = True

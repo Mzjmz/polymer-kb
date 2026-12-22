@@ -201,6 +201,64 @@ textarea:focus, input:focus, select:focus {
   cursor: pointer;
 }
 .btn-cancel:hover { background: #fbeae7; border-color: #c79a92; }
+.context-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+  padding-top: 0.5rem;
+  border-top: 1px dashed var(--line);
+}
+.btn-subtle {
+  font: inherit;
+  font-size: 0.8rem;
+  border: 1px solid var(--line);
+  background: #f6fafb;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 0.16rem 0.65rem;
+  cursor: pointer;
+}
+.btn-subtle:hover:not(:disabled) { border-color: var(--teal); color: var(--teal); }
+.btn-subtle:disabled { opacity: 0.5; cursor: default; }
+.stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 0.85rem;
+  padding: 0.6rem 0.85rem;
+  margin-bottom: 0.75rem;
+  border-radius: 10px;
+  border: 1px solid #cce3e1;
+  background: #f2f9f8;
+}
+.stage-pills { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.stage-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.12rem 0.58rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: #e3eded;
+  color: var(--muted);
+}
+.stage-pill.is-done { background: #d6ede7; color: #0d5a3b; }
+.stage-pill.is-active {
+  background: var(--teal);
+  color: #fff;
+  box-shadow: 0 0 0 2px rgba(15, 110, 107, 0.18);
+}
+.stage-label { font-size: 0.83rem; color: #1f4f4d; }
+.resolved-note {
+  margin: 0.25rem 0 0;
+  padding: 0.22rem 0.6rem;
+  border-radius: 8px;
+  background: #f1f7f7;
+  color: #245c59;
+  font-size: 0.82rem;
+}
 .spinner {
   width: 0.9rem;
   height: 0.9rem;
@@ -477,6 +535,14 @@ pre, .evidence-text {
               </button>
             </div>
           </div>
+          <div class="context-row">
+            <label class="exp-inline-check" for="use-context">
+              <input id="use-context" type="checkbox" checked>
+              连续追问上下文
+            </label>
+            <span id="context-count" class="badge">0 轮</span>
+            <button type="button" class="btn-subtle" id="clear-context-btn" disabled>清空上下文</button>
+          </div>
         </form>
         <div class="chips" aria-label="示例问题">
           <button type="button" class="example-chip">Zytel 70G33L 的干态拉伸强度是多少？</button>
@@ -516,6 +582,16 @@ pre, .evidence-text {
       </section>
       <section class="card" id="answer-panel" aria-live="polite" aria-busy="false">
         <h2>回答</h2>
+        <div id="stream-stage-bar" class="stage-bar" hidden aria-live="polite">
+          <div class="stage-pills">
+            <span class="stage-pill" data-stage="routing">路由</span>
+            <span class="stage-pill" data-stage="retrieving">召回</span>
+            <span class="stage-pill" data-stage="reranking">精排</span>
+            <span class="stage-pill" data-stage="synthesizing">生成</span>
+            <span class="stage-pill" data-stage="verifying">核验</span>
+          </div>
+          <span id="stream-stage-label" class="stage-label"></span>
+        </div>
         <p id="answer-empty" class="muted">提交问题后，模式、物性表、机理和引用会显示在这里。</p>
         <div id="answer-error" class="error-card" hidden></div>
         <div id="answer-result" hidden>
@@ -528,6 +604,7 @@ pre, .evidence-text {
           <div id="trigger-reasons" class="tag-row" hidden></div>
           <div id="warnings" class="tag-row" hidden></div>
           <p id="answer-query" class="query-echo"></p>
+          <p id="answer-resolved-query" class="resolved-note" hidden></p>
           <div id="abstain-card" class="abstain-card" hidden>
             <h3>未能给出可交付结论</h3>
             <p id="abstain-reason"></p>
@@ -702,7 +779,9 @@ pre, .evidence-text {
   "use strict";
 
   var sessionHistory = [];
+  var conversationContext = [];
   var selectedHistory = -1;
+  var STAGE_ORDER = ["routing", "retrieving", "reranking", "synthesizing", "verifying"];
   var busy = false;
   var readyKnown = false;
   var evidenceSerial = 0;
@@ -1234,6 +1313,16 @@ pre, .evidence-text {
     document.getElementById("answer-error").hidden = true;
     document.getElementById("answer-result").hidden = false;
     document.getElementById("answer-query").textContent = payload.query || "";
+    var resolvedNode = document.getElementById("answer-resolved-query");
+    var rawQuery = typeof payload.query === "string" ? payload.query.trim() : "";
+    var resolvedText = typeof payload.resolved_query === "string" ? payload.resolved_query.trim() : "";
+    if (resolvedText && resolvedText !== rawQuery) {
+      resolvedNode.hidden = false;
+      resolvedNode.textContent = "已承接上下文改写为：" + resolvedText;
+    } else {
+      resolvedNode.hidden = true;
+      resolvedNode.textContent = "";
+    }
     var pill = document.getElementById("mode-pill");
     var mode = payload.route && payload.route.mode ? String(payload.route.mode) : "";
     pill.className = "mode-pill";
@@ -1373,30 +1462,183 @@ pre, .evidence-text {
     renderSuccess(item.payload, item.elapsedMs, item.verifyAnswer);
   }
 
-  function runQuery() {
-    if (busy) return;
-    var queryText = document.getElementById("query-text").value.trim();
-    if (!queryText) return;
-    var options = readOptions();
-    var body = {
+  function updateContextBadge() {
+    var countNode = document.getElementById("context-count");
+    var clearBtn = document.getElementById("clear-context-btn");
+    if (countNode) countNode.textContent = String(conversationContext.length) + " 轮";
+    if (clearBtn) clearBtn.disabled = conversationContext.length === 0;
+  }
+
+  function clearConversationContext() {
+    conversationContext = [];
+    updateContextBadge();
+  }
+
+  function pushUnique(target, value) {
+    if (typeof value !== "string") return;
+    var cleaned = value.trim();
+    if (!cleaned) return;
+    var key = cleaned.toLowerCase();
+    for (var i = 0; i < target.length; i += 1) {
+      if (target[i].toLowerCase() === key) return;
+    }
+    target.push(cleaned);
+  }
+
+  function recordConversationTurn(rawQuery, payload, scope) {
+    var grades = [];
+    var families = [];
+    var properties = [];
+    var condSet = {};
+    var gated = payload && payload.query_response && payload.query_response.gated_structured_facts;
+    if (gated && typeof gated === "object") {
+      var rows = Array.isArray(gated.rows) ? gated.rows : [];
+      for (var i = 0; i < rows.length; i += 1) {
+        var row = rows[i] || {};
+        pushUnique(grades, row.canonical_grade);
+        pushUnique(families, row.polymer_family);
+        pushUnique(properties, row.property_name_std);
+        var state = row.conditions && row.conditions.condition_state;
+        if (state === "dry" || state === "conditioned") condSet[state] = true;
+      }
+      var buckets = Array.isArray(gated.buckets) ? gated.buckets : [];
+      for (var b = 0; b < buckets.length; b += 1) {
+        var bucket = buckets[b] || {};
+        pushUnique(grades, bucket.canonical_grade);
+        pushUnique(properties, bucket.property_name_std);
+      }
+    }
+    var condKeys = Object.keys(condSet);
+    var condState = condKeys.length === 1 ? condKeys[0] : null;
+    var effectiveQuery = (payload && typeof payload.resolved_query === "string" && payload.resolved_query.trim())
+      ? payload.resolved_query.trim()
+      : String(rawQuery || "").trim();
+    if (!effectiveQuery) return;
+    conversationContext.push({
+      scope: scope,
+      query: effectiveQuery.slice(0, 4000),
+      answer_summary: String((payload && payload.answer_text) || "").slice(0, 300),
+      mode: (payload && payload.route && payload.route.mode) || null,
+      grades: grades.slice(0, 20),
+      polymer_families: families.slice(0, 10),
+      properties: properties.slice(0, 20),
+      condition_state: condState
+    });
+    if (conversationContext.length > 10) conversationContext.shift();
+    updateContextBadge();
+  }
+
+  function buildConversationHistory(scope) {
+    var useCtx = document.getElementById("use-context");
+    if (!useCtx || !useCtx.checked) return [];
+    var matched = [];
+    for (var i = 0; i < conversationContext.length; i += 1) {
+      var item = conversationContext[i];
+      if (!item || item.scope !== scope) continue;
+      matched.push({
+        query: item.query,
+        answer_summary: item.answer_summary,
+        mode: item.mode,
+        grades: item.grades,
+        polymer_families: item.polymer_families,
+        properties: item.properties,
+        condition_state: item.condition_state
+      });
+    }
+    if (matched.length > 6) return matched.slice(matched.length - 6);
+    return matched;
+  }
+
+  function setStageProgress(stageName, labelText) {
+    var bar = document.getElementById("stream-stage-bar");
+    var label = document.getElementById("stream-stage-label");
+    if (!bar || !label) return;
+    bar.hidden = false;
+    var activeIdx = STAGE_ORDER.indexOf(String(stageName || ""));
+    var pills = bar.querySelectorAll(".stage-pill");
+    for (var i = 0; i < pills.length; i += 1) {
+      var pill = pills[i];
+      var pStage = pill.getAttribute("data-stage") || "";
+      var pIdx = STAGE_ORDER.indexOf(pStage);
+      pill.className = "stage-pill";
+      if (pStage === stageName) pill.classList.add("is-active");
+      else if (activeIdx !== -1 && pIdx !== -1 && pIdx < activeIdx) pill.classList.add("is-done");
+    }
+    label.textContent = labelText ? String(labelText) : String(stageName || "");
+  }
+
+  function hideStageProgress() {
+    var bar = document.getElementById("stream-stage-bar");
+    var label = document.getElementById("stream-stage-label");
+    if (!bar || !label) return;
+    bar.hidden = true;
+    label.textContent = "";
+    var pills = bar.querySelectorAll(".stage-pill");
+    for (var i = 0; i < pills.length; i += 1) pills[i].className = "stage-pill";
+  }
+
+  function parseSseFrames(buffer, flushFinal) {
+    var normalized = String(buffer || "").replace(/\r\n/g, "\n");
+    if (flushFinal) {
+      normalized = normalized.replace(/\r/g, "\n") + "\n\n";
+    } else {
+      normalized = normalized.replace(/\r(?!$)/g, "\n");
+    }
+    var parts = normalized.split("\n\n");
+    var rest = parts.pop();
+    var events = [];
+    for (var i = 0; i < parts.length; i += 1) {
+      var block = parts[i];
+      if (!block) continue;
+      var eventName = "message";
+      var dataLines = [];
+      var lines = block.split("\n");
+      for (var l = 0; l < lines.length; l += 1) {
+        var line = lines[l];
+        if (!line || line.charAt(0) === ":") continue;
+        if (line.indexOf("event:") === 0) {
+          eventName = line.slice(6).trim();
+        } else if (line.indexOf("data:") === 0) {
+          var chunk = line.slice(5);
+          if (chunk.charAt(0) === " ") chunk = chunk.slice(1);
+          dataLines.push(chunk);
+        }
+      }
+      if (!dataLines.length) continue;
+      var rawData = dataLines.join("\n");
+      var parsed = null;
+      try { parsed = JSON.parse(rawData); } catch (err) { parsed = null; }
+      events.push({ event: eventName, data: parsed, raw: rawData });
+    }
+    return { events: events, rest: rest == null ? "" : rest };
+  }
+
+  function handleAnswerSuccess(queryText, payload, elapsedMs, options) {
+    recordConversationTurn(queryText, payload, options.scope);
+    sessionHistory.unshift({
       query: queryText,
-      experiment_id: options.experimentId,
-      caller_scope_filter: options.scope,
-      allow_cross_doc_join: options.allowCross,
-      verify_answer: options.verifyAnswer,
-      top_k: options.topK
-    };
-    var started = (window.performance && performance.now) ? performance.now() : Date.now();
-    busy = true;
-    qaAbortController = typeof AbortController === "function" ? new AbortController() : null;
-    setBusy(true, started);
+      payload: payload,
+      elapsedMs: elapsedMs,
+      scope: options.scope,
+      experimentId: options.experimentId,
+      topK: options.topK,
+      allowCross: options.allowCross,
+      verifyAnswer: options.verifyAnswer
+    });
+    if (sessionHistory.length > 20) sessionHistory.pop();
+    selectedHistory = 0;
+    renderHistory();
+    renderSuccess(payload, elapsedMs, options.verifyAnswer);
+  }
+
+  function runSyncAnswerFallback(queryText, body, options, started) {
     var fetchOpts = {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(body)
     };
     if (qaAbortController) fetchOpts.signal = qaAbortController.signal;
-    fetch("/api/v1/answer", fetchOpts)
+    return fetch("/api/v1/answer", fetchOpts)
       .then(function (response) {
         return response.text().then(function (raw) {
           var data = null;
@@ -1410,29 +1652,138 @@ pre, .evidence-text {
           showError(describeError(result.data, result.status));
           return;
         }
-        sessionHistory.unshift({
-          query: queryText,
-          payload: result.data,
-          elapsedMs: now - started,
-          scope: options.scope,
-          experimentId: options.experimentId,
-          topK: options.topK,
-          allowCross: options.allowCross,
-          verifyAnswer: options.verifyAnswer
+        handleAnswerSuccess(queryText, result.data, now - started, options);
+      });
+  }
+
+  function readSseStream(response, queryText, options, started) {
+    var reader = response.body.getReader();
+    var decoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8") : null;
+    var buffer = "";
+    var finished = false;
+    function consume(ev) {
+      if (ev.event === "stage" && ev.data && typeof ev.data === "object") {
+        setStageProgress(ev.data.stage, ev.data.label);
+      } else if (ev.event === "done") {
+        finished = true;
+        if (ev.data && typeof ev.data === "object" && !Array.isArray(ev.data)) {
+          var now = (window.performance && performance.now) ? performance.now() : Date.now();
+          handleAnswerSuccess(queryText, ev.data, now - started, options);
+        } else {
+          showError("流式响应解析失败。");
+        }
+      } else if (ev.event === "error") {
+        finished = true;
+        var msg = (ev.data && typeof ev.data.message === "string" && ev.data.message)
+          ? ev.data.message
+          : "流式问答失败。";
+        showError(msg);
+      }
+    }
+    function pump() {
+      return reader.read().then(function (step) {
+        if (step.done) {
+          if (decoder) buffer += decoder.decode();
+          var tail = parseSseFrames(buffer, true);
+          for (var t = 0; t < tail.events.length; t += 1) {
+            consume(tail.events[t]);
+            if (finished) break;
+          }
+          return finished;
+        }
+        if (decoder) buffer += decoder.decode(step.value, { stream: true });
+        else buffer += String(step.value || "");
+        var parsed = parseSseFrames(buffer, false);
+        buffer = parsed.rest;
+        for (var i = 0; i < parsed.events.length; i += 1) {
+          consume(parsed.events[i]);
+          if (finished) break;
+        }
+        if (finished) {
+          if (reader && typeof reader.cancel === "function") {
+            reader.cancel().catch(function () {});
+          }
+          return true;
+        }
+        return pump();
+      });
+    }
+    return pump();
+  }
+
+  function runQuery() {
+    if (busy) return;
+    var queryText = document.getElementById("query-text").value.trim();
+    if (!queryText) return;
+    var options = readOptions();
+    var historyPayload = buildConversationHistory(options.scope);
+    var body = {
+      query: queryText,
+      experiment_id: options.experimentId,
+      caller_scope_filter: options.scope,
+      allow_cross_doc_join: options.allowCross,
+      verify_answer: options.verifyAnswer,
+      top_k: options.topK
+    };
+    if (historyPayload.length) body.conversation_history = historyPayload;
+    var started = (window.performance && performance.now) ? performance.now() : Date.now();
+    busy = true;
+    qaAbortController = typeof AbortController === "function" ? new AbortController() : null;
+    setBusy(true, started);
+    setStageProgress("routing", "正在分析问题并路由模式...");
+    var streamOpts = {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(body)
+    };
+    if (qaAbortController) streamOpts.signal = qaAbortController.signal;
+    var terminalHttpError = false;
+    fetch("/api/v1/answer/stream", streamOpts)
+      .then(function (response) {
+        if (response.status === 404 || response.status === 405 || response.status === 501) {
+          return runSyncAnswerFallback(queryText, body, options, started);
+        }
+        if (!response.ok) {
+          terminalHttpError = true;
+          return response.text().then(function (raw) {
+            var data = null;
+            try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+            showError(describeError(data, response.status));
+          });
+        }
+        var contentType = (response.headers && response.headers.get("content-type")) || "";
+        if (
+          contentType.toLowerCase().indexOf("text/event-stream") === -1
+          || !response.body
+          || typeof response.body.getReader !== "function"
+        ) {
+          return runSyncAnswerFallback(queryText, body, options, started);
+        }
+        return readSseStream(response, queryText, options, started).then(function (finished) {
+          if (!finished) {
+            return runSyncAnswerFallback(queryText, body, options, started);
+          }
         });
-        if (sessionHistory.length > 20) sessionHistory.pop();
-        selectedHistory = 0;
-        renderHistory();
-        renderSuccess(result.data, now - started, options.verifyAnswer);
       })
       .catch(function (err) {
         if (err && err.name === "AbortError") {
           showError("已取消本次查询。");
           return;
         }
-        showError("无法连接问答接口。");
+        if (terminalHttpError) {
+          showError("无法连接问答接口。");
+          return;
+        }
+        return runSyncAnswerFallback(queryText, body, options, started).catch(function (fallbackErr) {
+          if (fallbackErr && fallbackErr.name === "AbortError") {
+            showError("已取消本次查询。");
+            return;
+          }
+          showError("无法连接问答接口。");
+        });
       })
       .then(function () {
+        hideStageProgress();
         qaAbortController = null;
         busy = false;
         setBusy(false);
@@ -2156,6 +2507,8 @@ pre, .evidence-text {
   document.getElementById("ask-cancel").addEventListener("click", function () {
     if (qaAbortController) qaAbortController.abort();
   });
+  document.getElementById("clear-context-btn").addEventListener("click", clearConversationContext);
+  updateContextBadge();
 
   document.getElementById("query-form").addEventListener("submit", function (event) {
     event.preventDefault();
