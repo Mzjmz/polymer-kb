@@ -555,7 +555,7 @@ work_items:
   - accuracy
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7A-01
   title: Wave 7B.1：支持学术论文 mean ± sd（均值±标准差）解析、增量迁移与安全区间门控
@@ -567,7 +567,9 @@ work_items:
   - 新增 sql/004 幂等迁移与 domains/intervals/verifier/sql_builder 支持 mean ± sd 解析与门控，保留显式 mean/sd 溯源。
   - 新增 tests/test_wave7b_plus_minus.py 与全量 pytest + ruff 100% 通过，冻结 v1 total_diff=0，TDS 基准 false_admissions=0 且 21/21 精确。
   - stress100 隔离库验证 auto_approved 可用率由 22.3% (219/984) 显著提升至 55%+，并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Claim W7B-01 via AWR; Neon XHigh orchestrates Helium High worker (sql/004, intervals.py, verifier.py, sql_builder.py) + Helium XHigh adversarial review."
+  next_action: "Complete W7B-01 with verified w7b-01-report evidence at c328de6 and close session."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w7b-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W7B-02
   goal: evolution-goal
@@ -577,7 +579,7 @@ work_items:
   - extraction
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7A-01
   title: Wave 7B.2：表格表头放宽、脚注模糊挂接与 MD/TD 非牌号方向词过滤
@@ -588,7 +590,9 @@ work_items:
   - "放宽 table_grid.py 合理学术对比表表头识别并增强脚注挂接（支持 a)、*、†、注:/Note: 及邻近匹配），显著降低 headerless 跳过率并提升脚注挂接率。"
   - grade_resolver.py 过滤 MD/TD/LD/WD/Control/Blank 等测试方向与占位词，杜绝其作为材料牌号入库。
   - 新增 tests/test_wave7b_table_and_grades.py 与全量 pytest + ruff 通过，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Claim W7B-02 via AWR in parallel with W7B-01/W7B-03; Helium High implements table_grid/extractor/grade_resolver + Helium XHigh adversarial review."
+  next_action: "Complete W7B-02 with verified w7b-02-report evidence at c328de6 and close session."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w7b-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W7B-03
   goal: evolution-goal
@@ -598,7 +602,7 @@ work_items:
   - routing
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7A-01
   title: Wave 7B.3：补齐 Mode C 压测、攻克 005 因果反转与清理 stress100 13 张孤儿物性卡
@@ -609,7 +613,9 @@ work_items:
   - eval/stress100.py 新增 Mode C 专项压测与延迟/引用统计，stress100 集合对账清理至 total_diff=0。
   - 修复 router.py 提示词漏 MULTI 及边界路由问题，复测 100 篇 Faithfulness >= 11/12（力争 12/12）且 Citations/Doc Hit@5/Abstention 保持 100%。
   - 新增 tests/test_wave7b_eval_and_router.py 与全量 pytest + ruff 通过，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Claim W7B-03 via AWR in parallel with W7B-01/W7B-02; Helium High implements eval/stress100 & router fixes + Helium XHigh adversarial review."
+  next_action: "Complete W7B-03 with verified w7b-03-report evidence at c328de6 and close session."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w7b-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== 待开工队列：Wave 7C（企业级生产加固与全流程 Web 交互，可 4 路并发） ====================
 - id: W7C-01
