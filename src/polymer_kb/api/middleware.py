@@ -117,6 +117,7 @@ _GET_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
+        "/api/v1/review/queue",
     }
 )
 
@@ -134,7 +135,9 @@ def _is_get_scope_bearing_path(path: str) -> bool:
 def _is_post_scope_bearing_path(path: str) -> bool:
     if path in _POST_SCOPE_EXACT_PATHS:
         return True
-    return path.startswith("/api/v1/projects/") and path.endswith("/advise")
+    if path.startswith("/api/v1/projects/") and path.endswith("/advise"):
+        return True
+    return path.startswith("/api/v1/review/") and path.endswith("/decision")
 
 
 def _classify_protocol(path: str) -> str:

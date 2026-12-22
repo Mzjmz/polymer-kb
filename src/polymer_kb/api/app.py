@@ -48,6 +48,7 @@ from polymer_kb.api.schemas import (
 from polymer_kb.api.service import PolymerKBService
 from polymer_kb.api.streaming import create_streaming_router
 from polymer_kb.api.ui import render_web_ui_html
+from polymer_kb.api.workflows import create_workflows_router
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
 
@@ -457,6 +458,15 @@ def create_app(
         create_streaming_router(
             resolved,
             enforce_scope=_enforce_scope,
+        )
+    )
+    app.include_router(
+        create_workflows_router(
+            resolved,
+            policy_provider=policy_provider,
+            require_authenticated=_require_authenticated,
+            enforce_scope=_enforce_scope,
+            ui_db_name=ui_db_name,
         )
     )
 

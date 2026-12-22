@@ -1,0 +1,964 @@
+"""Web workflow routes: template download, experiment import, and review queue.
+
+All routes are registered with ``include_in_schema=False`` so the locked
+15-path public OpenAPI contract remains unchanged. Importing this module
+performs no disk, database, or network IO.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import tempfile
+import zipfile
+import zlib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import JSONResponse
+from psycopg import ProgrammingError
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.rows import dict_row
+from starlette.concurrency import run_in_threadpool
+
+from polymer_kb.api.auth import (
+    AuthPolicy,
+    GatewayAuthError,
+    LazyAuthPolicy,
+    get_current_principal,
+    get_current_request_id,
+)
+from polymer_kb.api.middleware import error_envelope
+from polymer_kb.api.schemas import (
+    ImportIssuePayload,
+    ProjectImportResponse,
+    ReviewDecisionRequest,
+    ReviewDecisionResponse,
+    ReviewQueueItemPayload,
+    ReviewQueueResponse,
+)
+from polymer_kb.config import get_settings
+from polymer_kb.db.connection import connect
+from polymer_kb.experiments.importer import import_experiment_workbook, parse_experiment_workbook
+from polymer_kb.experiments.models import (
+    deterministic_exp_doc_id,
+    normalize_project_code,
+    project_scope_tag,
+)
+from polymer_kb.experiments.spreadsheet import (
+    SHEET_FORMULATION,
+    SHEET_OUTCOMES,
+    SHEET_PROCESS,
+    SHEET_PROJECT,
+    SHEET_RESULTS,
+    SHEET_RUNS,
+    SHEET_TARGETS,
+    write_experiment_template_xlsx,
+)
+from polymer_kb.ingestion.conflicts import ExpertConflictBlockedError
+from polymer_kb.ingestion.review_cli import (
+    approve_property,
+    edit_approve_property,
+    reject_property,
+)
+from polymer_kb.runtime import redact_secrets
+
+MAX_IMPORT_BYTES = 10 * 1024 * 1024
+MAX_XLSX_UNCOMPRESSED_BYTES = 30 * 1024 * 1024
+MAX_XLSX_MEMBERS = 200
+
+_ALLOWED_IMPORT_EXTENSIONS: frozenset[str] = frozenset({".xlsx", ".json"})
+_IMPORT_CHUNK_BYTES = 64 * 1024
+_WRITER_ROLES: frozenset[str] = frozenset({"reviewer", "admin"})
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_EMPTY_SETTINGS = object()
+_XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_FORBIDDEN_XML_DECL_MARKERS: tuple[bytes, ...] = (
+    b"<!doctype",
+    b"<!entity",
+    "<!doctype".encode("utf-16le"),
+    "<!entity".encode("utf-16le"),
+    "<!doctype".encode("utf-16be"),
+    "<!entity".encode("utf-16be"),
+)
+_XML_DECL_OVERLAP = 32
+
+
+def _safe_redact(message: str) -> str:
+    try:
+        return redact_secrets(message)
+    except Exception:  # noqa: BLE001 - error formatting must never crash
+        return redact_secrets(message, settings=_EMPTY_SETTINGS)
+
+
+def _resolve_policy(
+    policy_provider: LazyAuthPolicy | AuthPolicy | Callable[[], AuthPolicy],
+) -> AuthPolicy:
+    if isinstance(policy_provider, AuthPolicy):
+        return policy_provider
+    get_fn = getattr(policy_provider, "get", None)
+    if callable(get_fn):
+        return get_fn()
+    if callable(policy_provider):
+        return policy_provider()
+    raise TypeError("policy_provider must be an AuthPolicy, LazyAuthPolicy, or callable")
+
+
+def _require_writer_role(policy: AuthPolicy) -> None:
+    if policy.mode != "api_key":
+        return
+    principal = get_current_principal()
+    if principal is None or not principal.authenticated:
+        raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
+    if principal.role not in _WRITER_ROLES:
+        raise GatewayAuthError(
+            403,
+            "FORBIDDEN_ROLE",
+            "Reviewer or admin role is required for write operations.",
+        )
+
+
+def _require_admin_role(policy: AuthPolicy) -> None:
+    if policy.mode != "api_key":
+        return
+    principal = get_current_principal()
+    if principal is None or not principal.authenticated:
+        raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
+    if principal.role != "admin":
+        raise GatewayAuthError(
+            403,
+            "FORBIDDEN_ROLE",
+            "Admin role is required to override frozen v1 write protection.",
+        )
+
+
+def _contains_nul(obj: Any) -> bool:
+    stack: list[Any] = [obj]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, str):
+            if "\x00" in current:
+                return True
+        elif isinstance(current, dict):
+            for key, val in current.items():
+                stack.append(key)
+                stack.append(val)
+        elif isinstance(current, (list, tuple, set)):
+            stack.extend(current)
+    return False
+
+
+def _safe_source_name(filename: str | None, fallback_ext: str) -> str:
+    raw = Path(filename or "").name
+    cleaned = _CONTROL_CHARS_RE.sub("", raw).strip()
+    cleaned = cleaned.replace("\\", "_").replace("/", "_")
+    if not cleaned or cleaned in {".", ".."}:
+        return f"upload{fallback_ext}"
+    if len(cleaned) > 128:
+        stem = Path(cleaned).stem[: 128 - len(fallback_ext)]
+        return f"{stem}{fallback_ext}"
+    return cleaned
+
+
+def _validate_xlsx_zip_safety(raw_bytes: bytes) -> None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes), mode="r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_XLSX_MEMBERS:
+                raise ValueError(
+                    f"xlsx archive contains too many members ({len(infos)} > {MAX_XLSX_MEMBERS})"
+                )
+            declared_total = 0
+            for info in infos:
+                for name in (info.filename, getattr(info, "orig_filename", info.filename)):
+                    if (
+                        "\x00" in name
+                        or "\\" in name
+                        or name.startswith("/")
+                        or _DRIVE_PREFIX_RE.match(name)
+                        or any(part == ".." for part in name.split("/"))
+                    ):
+                        raise ValueError(f"unsafe path in xlsx archive: {name!r}")
+                if info.file_size < 0:
+                    raise ValueError(f"invalid negative size in xlsx archive: {name!r}")
+                declared_total += info.file_size
+                if declared_total > MAX_XLSX_UNCOMPRESSED_BYTES:
+                    raise ValueError(
+                        "xlsx archive exceeds maximum uncompressed size "
+                        f"({MAX_XLSX_UNCOMPRESSED_BYTES} bytes)"
+                    )
+
+            actual_total = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                check_xml = info.filename.lower().endswith((".xml", ".rels"))
+                tail = b""
+                with zf.open(info, mode="r") as stream:
+                    while True:
+                        chunk = stream.read(_IMPORT_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        actual_total += len(chunk)
+                        if actual_total > MAX_XLSX_UNCOMPRESSED_BYTES:
+                            raise ValueError(
+                                "xlsx archive exceeds maximum uncompressed size "
+                                f"({MAX_XLSX_UNCOMPRESSED_BYTES} bytes)"
+                            )
+                        if check_xml:
+                            window = (tail + chunk).lower()
+                            if any(marker in window for marker in _FORBIDDEN_XML_DECL_MARKERS):
+                                raise ValueError(
+                                    "XML DTD/ENTITY declarations are not permitted "
+                                    "in uploaded workbooks."
+                                )
+                            tail = chunk[-_XML_DECL_OVERLAP:]
+    except ValueError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+        RuntimeError,
+        EOFError,
+        OSError,
+    ) as exc:
+        raise ValueError(f"invalid xlsx zip archive: {exc}") from exc
+
+
+def _infer_issue_sheet(field: str | None) -> str | None:
+    if not field:
+        return None
+    if field.startswith("project.target_spec"):
+        return SHEET_TARGETS
+    if field.startswith("project."):
+        return SHEET_PROJECT
+    if field.startswith("formulation"):
+        return SHEET_FORMULATION
+    if field.startswith("process_params"):
+        return SHEET_PROCESS
+    if field.startswith("test_results"):
+        return SHEET_RESULTS
+    if field.startswith("outcomes"):
+        return SHEET_OUTCOMES
+    if field.startswith(("runs", "run_code", "parent_run_code", "overall_status", "run_date")):
+        return SHEET_RUNS
+    return None
+
+
+def _extract_dbname_from_dsn(dsn: str | None) -> str:
+    if not isinstance(dsn, str) or not dsn.strip():
+        return ""
+    try:
+        info = conninfo_to_dict(dsn.strip())
+    except ProgrammingError:
+        return ""
+    raw_name = info.get("dbname")
+    if not isinstance(raw_name, str):
+        return ""
+    return raw_name.strip().rstrip("/")
+
+
+def _frozen_db_names(settings: Any) -> set[str]:
+    names: set[str] = set()
+    pg_db = (getattr(settings, "pg_database", "") or "").strip().rstrip("/")
+    if pg_db:
+        names.add(pg_db.lower())
+    dsn_db = _extract_dbname_from_dsn(getattr(settings, "database_url", None))
+    if dsn_db:
+        names.add(dsn_db.lower())
+    return names
+
+
+def _resolve_target_db_name(
+    service: Any,
+    *,
+    ui_db_name: str | None = None,
+    settings: Any | None = None,
+) -> str:
+    _ = ui_db_name  # display-only label must never govern frozen-v1 write checks
+    active_settings = settings if settings is not None else get_settings()
+    fallback_db = (getattr(active_settings, "pg_database", "") or "").strip().rstrip("/")
+    effective_dsn = getattr(service, "_database_url", None) or getattr(
+        active_settings, "database_url", None
+    )
+    parsed = _extract_dbname_from_dsn(effective_dsn)
+    return parsed or fallback_db
+
+
+@contextmanager
+def _service_connection(service: Any) -> Iterator[Any]:
+    conn_ctx = getattr(service, "_connection", None)
+    if callable(conn_ctx):
+        with conn_ctx() as conn:
+            yield conn
+        return
+    injected = getattr(service, "_conn", None)
+    if injected is not None:
+        yield injected
+        return
+    with connect(getattr(service, "_database_url", None)) as conn:
+        yield conn
+
+
+def _reject_nul_fields(fields: dict[str, str | None]) -> None:
+    for name, value in fields.items():
+        if value is not None and "\x00" in value:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{name} must not contain NUL bytes",
+            )
+
+
+def _text_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(value)
+
+
+def _float_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    return float(value)
+
+
+def _build_review_item(row: dict[str, Any]) -> ReviewQueueItemPayload:
+    return ReviewQueueItemPayload(
+        review_id=int(row["review_id"]),
+        prop_id=_text_or_none(row.get("prop_id")),
+        block_id=_text_or_none(row.get("block_id")),
+        doc_id=str(row["doc_id"]),
+        file_name=_text_or_none(row.get("file_name")),
+        scope_tag=str(row["scope_tag"]),
+        reason_code=str(row["reason_code"]),
+        is_safe_deferral=bool(row.get("is_safe_deferral", False)),
+        status=str(row["status"]),
+        reviewer_note=_text_or_none(row.get("reviewer_note")),
+        payload_json=row.get("payload_json"),
+        created_at=row.get("created_at"),
+        resolved_at=row.get("resolved_at"),
+        grade_id=_text_or_none(row.get("grade_id")),
+        canonical_grade=_text_or_none(row.get("canonical_grade")),
+        property_name_std=_text_or_none(row.get("property_name_std")),
+        review_status=_text_or_none(row.get("review_status")),
+        trust_level=_text_or_none(row.get("trust_level")),
+        raw_value_str=_text_or_none(row.get("raw_value_str")),
+        raw_unit=_text_or_none(row.get("raw_unit")),
+        value_role=_text_or_none(row.get("value_role")),
+        condition_state=_text_or_none(row.get("condition_state")),
+        conflict_group_id=_text_or_none(row.get("conflict_group_id")),
+        si_lower=_float_or_none(row.get("si_lower")),
+        si_upper=_float_or_none(row.get("si_upper")),
+    )
+
+
+def create_workflows_router(
+    service: Any,
+    *,
+    policy_provider: LazyAuthPolicy | Callable[[], AuthPolicy],
+    require_authenticated: Callable[[], None],
+    enforce_scope: Callable[[str], str],
+    ui_db_name: str | None = None,
+) -> APIRouter:
+    """Build an APIRouter exposing template download, project import, and review APIs."""
+
+    router = APIRouter()
+
+    @router.get("/api/v1/projects/template.xlsx", include_in_schema=False)
+    def download_project_template(sample: bool = True) -> Response:
+        require_authenticated()
+        fname = (
+            "experiment_template_sample.xlsx"
+            if sample
+            else "experiment_template_blank.xlsx"
+        )
+        with tempfile.TemporaryDirectory(prefix="polymer_kb_tpl_") as tmp_dir:
+            tmp_file = Path(tmp_dir) / fname
+            write_experiment_template_xlsx(tmp_file, include_sample=sample)
+            data = tmp_file.read_bytes()
+        return Response(
+            content=data,
+            media_type=_XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    def _process_import_sync(
+        raw_bytes: bytes,
+        raw_filename: str,
+        suffix: str,
+        *,
+        policy: AuthPolicy,
+        dry_run: bool,
+        enqueue_outbox: bool,
+        sync: bool,
+        allow_v1_write: bool,
+    ) -> ProjectImportResponse | JSONResponse:
+        if suffix == ".xlsx":
+            try:
+                _validate_xlsx_zip_safety(raw_bytes)
+            except ValueError as exc:
+                return error_envelope(
+                    status_code=422,
+                    code="INVALID_XLSX",
+                    message=_safe_redact(str(exc)),
+                    request_id=get_current_request_id(),
+                )
+
+        safe_source_name = _safe_source_name(raw_filename, suffix)
+        with tempfile.TemporaryDirectory(prefix="polymer_kb_imp_") as tmp_dir:
+            upload_path = Path(tmp_dir) / f"upload{suffix}"
+            upload_path.write_bytes(raw_bytes)
+            try:
+                workbook = parse_experiment_workbook(upload_path)
+            except (
+                ValueError,
+                json.JSONDecodeError,
+                KeyError,
+                zipfile.BadZipFile,
+                RecursionError,
+            ) as exc:
+                return error_envelope(
+                    status_code=422,
+                    code="INVALID_WORKBOOK",
+                    message=_safe_redact(str(exc)),
+                    request_id=get_current_request_id(),
+                )
+
+        if _contains_nul(workbook.model_dump()):
+            return error_envelope(
+                status_code=422,
+                code="INVALID_WORKBOOK",
+                message="Workbook content must not contain NUL bytes.",
+                request_id=get_current_request_id(),
+            )
+
+        try:
+            project_code = normalize_project_code(workbook.project.project_code)
+        except ValueError as exc:
+            if policy.mode == "api_key":
+                return error_envelope(
+                    status_code=422,
+                    code="INVALID_PROJECT_CODE",
+                    message=_safe_redact(str(exc)),
+                    request_id=get_current_request_id(),
+                )
+            project_code = None
+
+        if project_code is not None and policy.mode == "api_key":
+            expected_scope = project_scope_tag(project_code)
+            enforce_scope(expected_scope)
+            if not dry_run:
+                _require_writer_role(policy)
+
+        if not dry_run and not allow_v1_write and getattr(service, "_conn", None) is None:
+            active_settings = get_settings()
+            target_db = _resolve_target_db_name(service, settings=active_settings)
+            frozen_dbs = _frozen_db_names(active_settings)
+            if target_db and target_db.lower() in frozen_dbs:
+                return error_envelope(
+                    status_code=409,
+                    code="FROZEN_V1_WRITE_BLOCKED",
+                    message=(
+                        "Refusing write to frozen v1 database; pass allow_v1_write=true "
+                        "or target an isolated database."
+                    ),
+                    request_id=get_current_request_id(),
+                )
+
+        result = import_experiment_workbook(
+            workbook,
+            conn=getattr(service, "_conn", None),
+            database_url=getattr(service, "_database_url", None),
+            source_name=safe_source_name,
+            dry_run=dry_run,
+            enqueue_outbox=enqueue_outbox,
+        )
+
+        sync_summary: dict[str, Any] | None = None
+        warnings: list[str] = []
+        if sync and not dry_run and result.valid and enqueue_outbox and result.outbox_enqueued > 0:
+            retriever = getattr(service, "_retriever", None)
+            index_store = getattr(retriever, "index_store", None) if retriever is not None else None
+            embed_fn = getattr(retriever, "embed_fn", None) if retriever is not None else None
+            db_url = getattr(service, "_database_url", None) or getattr(
+                retriever, "database_url", None
+            )
+            if index_store is not None and callable(embed_fn) and isinstance(db_url, str) and db_url:
+                imported_doc_ids = (
+                    [
+                        deterministic_exp_doc_id(project_code, run.run_code)
+                        for run in workbook.runs
+                        if isinstance(run.run_code, str) and run.run_code.strip()
+                    ]
+                    if project_code is not None
+                    else []
+                )
+                if imported_doc_ids:
+                    try:
+                        from polymer_kb.sync.worker import MilvusSyncWorker
+
+                        worker = MilvusSyncWorker(
+                            database_url=db_url,
+                            index_store=index_store,
+                            embed_fn=embed_fn,
+                        )
+                        raw_summary = worker.drain(doc_ids=imported_doc_ids).as_dict()
+                        if isinstance(raw_summary.get("errors"), list):
+                            raw_summary = dict(raw_summary)
+                            raw_summary["errors"] = [
+                                _safe_redact(str(err)) for err in raw_summary["errors"]
+                            ]
+                        sync_summary = raw_summary
+                    except Exception as exc:  # noqa: BLE001 - committed PG import still returns 200
+                        warnings.append(f"sync_failed: {_safe_redact(str(exc))}")
+            else:
+                warnings.append("sync_skipped: retriever not initialized or offline")
+
+        issues = [
+            ImportIssuePayload(
+                severity=issue.severity,
+                sheet=_infer_issue_sheet(issue.field),
+                run_code=issue.run_code,
+                field=issue.field,
+                message=issue.message,
+            )
+            for issue in result.validation.issues
+        ]
+        return ProjectImportResponse(
+            project_code=result.project_code,
+            project_id=result.project_id,
+            scope_tag=result.scope_tag,
+            dry_run=result.dry_run,
+            valid=result.valid,
+            runs_imported=result.runs_imported,
+            properties_imported=result.properties_imported,
+            outcomes_imported=result.outcomes_imported,
+            outbox_enqueued=result.outbox_enqueued,
+            issues=issues,
+            sync_summary=sync_summary,
+            warnings=warnings,
+        )
+
+    @router.post(
+        "/api/v1/projects/import",
+        response_model=ProjectImportResponse,
+        include_in_schema=False,
+    )
+    async def import_project(
+        file: Annotated[UploadFile, File()],
+        dry_run: bool = Form(True),
+        enqueue_outbox: bool = Form(True),
+        sync: bool = Form(False),
+        allow_v1_write: bool = Form(False),
+    ) -> ProjectImportResponse | JSONResponse:
+        try:
+            require_authenticated()
+            policy = _resolve_policy(policy_provider)
+            if not dry_run:
+                _require_writer_role(policy)
+                if allow_v1_write and policy.mode == "api_key":
+                    _require_admin_role(policy)
+
+            raw_filename = file.filename or ""
+            suffix = Path(raw_filename).suffix.lower()
+            if suffix not in _ALLOWED_IMPORT_EXTENSIONS:
+                return error_envelope(
+                    status_code=422,
+                    code="UNSUPPORTED_FILE_TYPE",
+                    message=(
+                        f"Unsupported file extension {suffix or '(none)'!r}; "
+                        "only .xlsx and .json are allowed."
+                    ),
+                    request_id=get_current_request_id(),
+                )
+
+            chunks: list[bytes] = []
+            total_bytes = 0
+            while True:
+                chunk = await file.read(_IMPORT_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_IMPORT_BYTES:
+                    return error_envelope(
+                        status_code=413,
+                        code="PAYLOAD_TOO_LARGE",
+                        message=f"Import file exceeds maximum size of {MAX_IMPORT_BYTES} bytes.",
+                        request_id=get_current_request_id(),
+                    )
+                chunks.append(chunk)
+            raw_bytes = b"".join(chunks)
+            if not raw_bytes:
+                return error_envelope(
+                    status_code=422,
+                    code="EMPTY_FILE",
+                    message="Uploaded import file is empty.",
+                    request_id=get_current_request_id(),
+                )
+
+            return await run_in_threadpool(
+                _process_import_sync,
+                raw_bytes,
+                raw_filename,
+                suffix,
+                policy=policy,
+                dry_run=dry_run,
+                enqueue_outbox=enqueue_outbox,
+                sync=sync,
+                allow_v1_write=allow_v1_write,
+            )
+        finally:
+            await file.close()
+
+    @router.get(
+        "/api/v1/review/queue",
+        response_model=ReviewQueueResponse,
+        include_in_schema=False,
+    )
+    def review_queue(
+        status: Literal["open", "resolved", "dismissed"] = "open",
+        caller_scope_filter: str = Query(default="public", max_length=100),
+        doc_id: str | None = Query(default=None, max_length=128),
+        reason_code: str | None = Query(default=None, max_length=128),
+        safe_deferral_only: bool = False,
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=1_000_000),
+    ) -> ReviewQueueResponse:
+        _reject_nul_fields(
+            {
+                "caller_scope_filter": caller_scope_filter,
+                "doc_id": doc_id,
+                "reason_code": reason_code,
+            }
+        )
+        effective_scope = enforce_scope(caller_scope_filter)
+
+        clauses = ["rd.scope_tag = %(scope)s", "q.status = %(status)s"]
+        params: dict[str, Any] = {
+            "scope": effective_scope,
+            "status": status,
+            "limit": limit,
+            "offset": offset,
+        }
+        if doc_id is not None and doc_id.strip():
+            clauses.append("q.doc_id = %(doc_id)s")
+            params["doc_id"] = doc_id.strip()
+        if reason_code is not None and reason_code.strip():
+            clauses.append("q.reason_code = %(reason_code)s")
+            params["reason_code"] = reason_code.strip()
+        if safe_deferral_only:
+            clauses.append("q.is_safe_deferral = TRUE")
+        where_sql = " AND ".join(clauses)
+
+        with _service_connection(service) as conn, conn.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                f"""
+                SELECT COUNT(*)::int AS total
+                FROM review_queue q
+                JOIN raw_documents rd ON rd.doc_id = q.doc_id
+                WHERE {where_sql}
+                """,
+                params,
+            )
+            count_row = cursor.fetchone()
+            total = int(count_row["total"]) if count_row is not None else 0
+
+            cursor.execute(
+                f"""
+                SELECT
+                    q.review_id, q.prop_id, q.block_id, q.doc_id,
+                    rd.file_name, rd.scope_tag,
+                    q.reason_code, q.is_safe_deferral, q.status,
+                    q.reviewer_note, q.payload_json, q.created_at, q.resolved_at,
+                    p.grade_id, mg.canonical_grade, p.property_name_std,
+                    p.review_status, p.trust_level, p.raw_value_str, p.raw_unit,
+                    p.value_role, p.condition_state, p.conflict_group_id,
+                    p.si_lower, p.si_upper
+                FROM review_queue q
+                JOIN raw_documents rd ON rd.doc_id = q.doc_id
+                LEFT JOIN material_properties p ON p.prop_id = q.prop_id
+                LEFT JOIN material_grades mg ON mg.grade_id = p.grade_id
+                WHERE {where_sql}
+                ORDER BY q.review_id ASC
+                LIMIT %(limit)s OFFSET %(offset)s
+                """,
+                params,
+            )
+            rows = [dict(row) for row in cursor.fetchall()]
+
+        return ReviewQueueResponse(
+            scope_tag=effective_scope,
+            status=status,
+            total=total,
+            limit=limit,
+            offset=offset,
+            items=[_build_review_item(row) for row in rows],
+        )
+
+    @router.post(
+        "/api/v1/review/{review_id}/decision",
+        response_model=ReviewDecisionResponse,
+        include_in_schema=False,
+    )
+    def review_decision(
+        review_id: int,
+        body: ReviewDecisionRequest,
+    ) -> ReviewDecisionResponse | JSONResponse:
+        if review_id <= 0:
+            return error_envelope(
+                status_code=422,
+                code="INVALID_REVIEW_ID",
+                message="review_id must be a positive integer.",
+                request_id=get_current_request_id(),
+            )
+        nul_fields: dict[str, str | None] = {
+            "caller_scope_filter": body.caller_scope_filter,
+            "raw_value_str": body.raw_value_str,
+            "raw_unit": body.raw_unit,
+            "reviewer_note": body.reviewer_note,
+        }
+        for idx, item in enumerate(body.supersede_existing):
+            nul_fields[f"supersede_existing[{idx}]"] = item
+        _reject_nul_fields(nul_fields)
+
+        effective_scope = enforce_scope(body.caller_scope_filter)
+        policy = _resolve_policy(policy_provider)
+        _require_writer_role(policy)
+
+        try:
+            with _service_connection(service) as conn:
+                use_tx = (
+                    getattr(service, "_conn", None) is None
+                    and callable(getattr(conn, "transaction", None))
+                )
+                tx_ctx = conn.transaction() if use_tx else nullcontext()
+                with tx_ctx:
+                    with conn.cursor(row_factory=dict_row) as cursor:
+                        cursor.execute(
+                            """
+                            SELECT
+                                q.review_id, q.prop_id, q.status, q.doc_id, rd.scope_tag,
+                                mp.grade_id, mp.property_name_std
+                            FROM review_queue q
+                            JOIN raw_documents rd ON rd.doc_id = q.doc_id
+                            LEFT JOIN material_properties mp ON mp.prop_id = q.prop_id
+                            WHERE q.review_id = %(review_id)s
+                              AND rd.scope_tag = %(scope)s
+                            FOR UPDATE OF q
+                            """,
+                            {"review_id": review_id, "scope": effective_scope},
+                        )
+                        row_raw = cursor.fetchone()
+                    if row_raw is None:
+                        return JSONResponse(
+                            status_code=404,
+                            content={"detail": "not_found_or_out_of_scope"},
+                        )
+                    row = dict(row_raw)
+                    if row["status"] != "open":
+                        return error_envelope(
+                            status_code=409,
+                            code="REVIEW_ALREADY_CLOSED",
+                            message=f"Review item {review_id} is already {row['status']}.",
+                            request_id=get_current_request_id(),
+                        )
+
+                    prop_id = _text_or_none(row.get("prop_id"))
+                    if body.action == "dismiss":
+                        if prop_id is not None:
+                            return error_envelope(
+                                status_code=422,
+                                code="USE_REJECT_FOR_PROPERTY",
+                                message=(
+                                    "Review items linked to a property cannot be dismissed; "
+                                    "use action='reject', 'approve', or 'edit_approve'."
+                                ),
+                                request_id=get_current_request_id(),
+                            )
+                        with conn.cursor() as cursor:
+                            cursor.execute(
+                                """
+                                UPDATE review_queue
+                                SET status = 'dismissed',
+                                    reviewer_note = %(note)s,
+                                    resolved_at = NOW()
+                                WHERE review_id = %(review_id)s
+                                """,
+                                {"review_id": review_id, "note": body.reviewer_note},
+                            )
+                        return ReviewDecisionResponse(
+                            review_id=review_id,
+                            action="dismiss",
+                            prop_id=prop_id,
+                            review_status="dismissed",
+                        )
+
+                    if not prop_id:
+                        return error_envelope(
+                            status_code=422,
+                            code="NO_LINKED_PROPERTY",
+                            message=(
+                                "Review item has no linked property; use action='dismiss'."
+                            ),
+                            request_id=get_current_request_id(),
+                        )
+
+                    validated_supersede: list[str] = []
+                    if body.action in {"approve", "edit_approve"} and body.supersede_existing:
+                        for item in body.supersede_existing:
+                            if not isinstance(item, str) or not item.strip():
+                                return error_envelope(
+                                    status_code=422,
+                                    code="INVALID_REVIEW_REQUEST",
+                                    message="supersede_existing entries must be non-empty strings.",
+                                    request_id=get_current_request_id(),
+                                )
+                        validated_supersede = list(
+                            dict.fromkeys(item.strip() for item in body.supersede_existing)
+                        )
+                        with conn.cursor(row_factory=dict_row) as cursor:
+                            cursor.execute(
+                                """
+                                SELECT mp.prop_id, mp.grade_id, mp.property_name_std, rd.scope_tag
+                                FROM material_properties mp
+                                JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+                                WHERE mp.prop_id = ANY(%(ids)s)
+                                  AND rd.scope_tag = %(scope)s
+                                """,
+                                {"ids": validated_supersede, "scope": effective_scope},
+                            )
+                            sup_rows = {
+                                str(sr["prop_id"]): sr
+                                for sr in cursor.fetchall()
+                                if sr.get("prop_id") is not None
+                            }
+                        target_grade = _text_or_none(row.get("grade_id"))
+                        target_prop_name = _text_or_none(row.get("property_name_std"))
+                        if len(sup_rows) != len(validated_supersede):
+                            return JSONResponse(
+                                status_code=404,
+                                content={"detail": "not_found_or_out_of_scope"},
+                            )
+                        for sr in sup_rows.values():
+                            sr_scope = _text_or_none(sr.get("scope_tag"))
+                            if sr_scope is not None and sr_scope != effective_scope:
+                                return JSONResponse(
+                                    status_code=404,
+                                    content={"detail": "not_found_or_out_of_scope"},
+                                )
+                            if (
+                                target_grade is not None
+                                and _text_or_none(sr.get("grade_id")) != target_grade
+                            ):
+                                return JSONResponse(
+                                    status_code=404,
+                                    content={"detail": "not_found_or_out_of_scope"},
+                                )
+                            if (
+                                target_prop_name is not None
+                                and _text_or_none(sr.get("property_name_std")) != target_prop_name
+                            ):
+                                return JSONResponse(
+                                    status_code=404,
+                                    content={"detail": "not_found_or_out_of_scope"},
+                                )
+
+                    if body.action == "approve":
+                        result = approve_property(
+                            conn,
+                            prop_id,
+                            reviewer_note=body.reviewer_note,
+                            supersede_existing=validated_supersede,
+                        )
+                    elif body.action == "edit_approve":
+                        result = edit_approve_property(
+                            conn,
+                            prop_id,
+                            raw_value_str=body.raw_value_str,
+                            raw_unit=body.raw_unit,
+                            value_role=body.value_role,
+                            condition_state=body.condition_state,
+                            reviewer_note=body.reviewer_note,
+                            supersede_existing=validated_supersede,
+                        )
+                    else:
+                        result = reject_property(
+                            conn,
+                            prop_id,
+                            reviewer_note=body.reviewer_note,
+                        )
+                    return ReviewDecisionResponse(
+                        review_id=review_id,
+                        action=body.action,
+                        **result.as_dict(),
+                    )
+        except ExpertConflictBlockedError as exc:
+            raw_ids = [str(pid) for pid in exc.conflicting_prop_ids]
+            visible_ids: list[str] = []
+            if raw_ids:
+                try:
+                    with (
+                        _service_connection(service) as filter_conn,
+                        filter_conn.cursor(row_factory=dict_row) as cursor,
+                    ):
+                            cursor.execute(
+                                """
+                                SELECT mp.prop_id
+                                FROM material_properties mp
+                                JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+                                WHERE mp.prop_id = ANY(%(ids)s)
+                                  AND rd.scope_tag = %(scope)s
+                                """,
+                                {"ids": raw_ids, "scope": effective_scope},
+                            )
+                            in_scope_set = {
+                                str(r["prop_id"])
+                                for r in cursor.fetchall()
+                                if r.get("prop_id") is not None
+                            }
+                    visible_ids = [pid for pid in raw_ids if pid in in_scope_set]
+                except Exception:  # noqa: BLE001 - fail closed: never leak foreign prop IDs
+                    visible_ids = []
+            if visible_ids and len(visible_ids) == len(raw_ids):
+                listed = ", ".join(visible_ids)
+                conflict_message = (
+                    "EXPERT_CONFLICT_BLOCKED: approval contradicts active "
+                    f"expert_verified rows [{listed}]. Pass supersede_existing to "
+                    "reject those rows in the same transaction."
+                )
+            else:
+                conflict_message = "Approval blocked by an existing conflicting expert value."
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "expert_conflict_blocked",
+                    "code": exc.code,
+                    "conflicting_prop_ids": visible_ids,
+                    "message": conflict_message,
+                },
+            )
+        except ValueError as exc:
+            return error_envelope(
+                status_code=422,
+                code="INVALID_REVIEW_REQUEST",
+                message=_safe_redact(str(exc)),
+                request_id=get_current_request_id(),
+            )
+
+    return router
+
+
+__all__ = [
+    "MAX_IMPORT_BYTES",
+    "MAX_XLSX_MEMBERS",
+    "MAX_XLSX_UNCOMPRESSED_BYTES",
+    "create_workflows_router",
+]

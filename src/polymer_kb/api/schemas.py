@@ -420,6 +420,103 @@ class CatalogGradesResponse(BaseModel):
     items: list[CatalogGradeItem] = Field(default_factory=list)
 
 
+class ImportIssuePayload(BaseModel):
+    """One validation issue produced during experiment workbook import."""
+
+    severity: str
+    sheet: str | None = None
+    run_code: str | None = None
+    field: str | None = None
+    message: str
+
+
+class ProjectImportResponse(BaseModel):
+    """Result payload for ``POST /api/v1/projects/import``."""
+
+    project_code: str
+    project_id: str
+    scope_tag: str
+    dry_run: bool
+    valid: bool
+    runs_imported: int = 0
+    properties_imported: int = 0
+    outcomes_imported: int = 0
+    outbox_enqueued: int = 0
+    issues: list[ImportIssuePayload] = Field(default_factory=list)
+    sync_summary: dict[str, Any] | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReviewQueueItemPayload(BaseModel):
+    """One scope-isolated row from ``review_queue`` joined with property metadata."""
+
+    review_id: int
+    prop_id: str | None = None
+    block_id: str | None = None
+    doc_id: str
+    file_name: str | None = None
+    scope_tag: str
+    reason_code: str
+    is_safe_deferral: bool = False
+    status: str
+    reviewer_note: str | None = None
+    payload_json: Any = None
+    created_at: datetime | None = None
+    resolved_at: datetime | None = None
+    grade_id: str | None = None
+    canonical_grade: str | None = None
+    property_name_std: str | None = None
+    review_status: str | None = None
+    trust_level: str | None = None
+    raw_value_str: str | None = None
+    raw_unit: str | None = None
+    value_role: str | None = None
+    condition_state: str | None = None
+    conflict_group_id: str | None = None
+    si_lower: float | None = None
+    si_upper: float | None = None
+
+
+class ReviewQueueResponse(BaseModel):
+    """Paginated list of scope-isolated review-queue items."""
+
+    scope_tag: str
+    status: str
+    total: int = 0
+    limit: int = 20
+    offset: int = 0
+    items: list[ReviewQueueItemPayload] = Field(default_factory=list)
+
+
+class ReviewDecisionRequest(BaseModel):
+    """Reviewer action body for ``POST /api/v1/review/{review_id}/decision``."""
+
+    action: Literal["approve", "edit_approve", "reject", "dismiss"]
+    caller_scope_filter: str = Field(default="public", max_length=100)
+    raw_value_str: str | None = Field(default=None, max_length=256)
+    raw_unit: str | None = Field(default=None, max_length=64)
+    value_role: Literal["typical", "nominal", "min", "max", "unspecified"] | None = None
+    condition_state: Literal["dry", "conditioned", "unspecified"] | None = None
+    reviewer_note: str = Field(default="", max_length=2000)
+    supersede_existing: list[str] = Field(default_factory=list, max_length=50)
+
+
+class ReviewDecisionResponse(BaseModel):
+    """Outcome payload for ``POST /api/v1/review/{review_id}/decision``."""
+
+    review_id: int
+    action: str
+    prop_id: str | None = None
+    review_status: str
+    trust_level: str | None = None
+    conflict_group_id: str | None = None
+    outbox_seq_ids: list[int] = Field(default_factory=list)
+    rechecked_singleton_ids: list[str] = Field(default_factory=list)
+    restored_auto_approved_ids: list[str] = Field(default_factory=list)
+    demoted_pending_ids: list[str] = Field(default_factory=list)
+    secondary_conflict_groups: list[dict[str, Any]] = Field(default_factory=list)
+
+
 __all__ = [
     "AnswerCitationPayload",
     "AnswerRequest",
@@ -443,14 +540,20 @@ __all__ = [
     "ExperimentAdviseRequest",
     "ExperimentAdviseResult",
     "HealthResponse",
+    "ImportIssuePayload",
     "LiteratureSearchRequest",
     "LiteratureSearchResponse",
     "MaterialEntityMatch",
     "ProjectAnalysisSnapshot",
+    "ProjectImportResponse",
     "ProjectListEntry",
     "ProjectListResponse",
     "ReadinessResponse",
     "ResolveEntityResponse",
+    "ReviewDecisionRequest",
+    "ReviewDecisionResponse",
+    "ReviewQueueItemPayload",
+    "ReviewQueueResponse",
     "RouteDecisionPayload",
     "RoutedQueryRequest",
     "RoutedQueryResponse",

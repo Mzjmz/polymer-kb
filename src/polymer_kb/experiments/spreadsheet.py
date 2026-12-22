@@ -486,19 +486,18 @@ def _read_zip_member(zf: zipfile.ZipFile, name: str, name_map: dict[str, str]) -
 def _extract_text_skip_phonetic(elem: ET.Element) -> str:
     """Collect all `<t>` text descendants inside `<si>` or `<is>`, ignoring `<rPh>` runs."""
     parts: list[str] = []
-
-    def _walk(node: ET.Element) -> None:
+    stack: list[ET.Element] = [elem]
+    while stack:
+        node = stack.pop()
         lname = _local_name(node.tag)
         if lname == "rPh":
-            return
+            continue
         if lname == "t":
             if node.text:
                 parts.append(node.text)
-            return
-        for child in node:
-            _walk(child)
-
-    _walk(elem)
+            continue
+        if len(node):
+            stack.extend(reversed(list(node)))
     return "".join(parts)
 
 

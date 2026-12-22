@@ -388,11 +388,13 @@ class MilvusSyncWorker:
         *,
         max_chunks_per_batch: int = 100,
         max_batches: int = 1000,
+        doc_ids: Sequence[str] | None = None,
     ) -> SyncBatchSummary:
         """Repeat ``run_once`` until a batch does no upsert, delete, or retry.
 
         Branch 0 deferrals stay pending, so a batch that only defers stops the
-        loop instead of spinning on the same rows.
+        loop instead of spinning on the same rows. When ``doc_ids`` is given,
+        only pending outbox rows for those documents are drained for this call.
         """
 
         total = SyncBatchSummary()
@@ -402,11 +404,20 @@ class MilvusSyncWorker:
             or max_batches < 1
         ):
             return total
-        for _ in range(max_batches):
-            batch = self.run_once(max_chunks=max_chunks_per_batch)
-            total.absorb(batch)
-            if _acted(batch) == 0:
-                break
+        override_ids: tuple[str, ...] | None = None
+        if doc_ids is not None:
+            override_ids, _ = normalize_doc_scope(doc_ids, None)
+        previous_doc_ids = self.doc_ids
+        if override_ids is not None:
+            self.doc_ids = override_ids
+        try:
+            for _ in range(max_batches):
+                batch = self.run_once(max_chunks=max_chunks_per_batch)
+                total.absorb(batch)
+                if _acted(batch) == 0:
+                    break
+        finally:
+            self.doc_ids = previous_doc_ids
         return total
 
     def _select_chunk_ids(self, conn: Connection[Any], max_chunks: int) -> list[str]:

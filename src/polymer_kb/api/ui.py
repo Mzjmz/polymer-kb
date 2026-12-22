@@ -490,6 +490,157 @@ pre, .evidence-text {
   margin: 0.4rem 0 0;
 }
 .drawer table td { font-size: 0.82rem; }
+.api-key-input {
+  width: 13.5rem;
+  max-width: 100%;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.82rem;
+  border-radius: 999px;
+  background: #f8fbfb;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.exp-discover-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 0.65rem;
+}
+.exp-discover-row select {
+  flex: 1 1 16rem;
+  min-width: 12rem;
+  padding: 0.42rem 0.65rem;
+}
+.btn-secondary {
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  border: 1px solid #b7d4d2;
+  background: #f3faf9;
+  color: #0f5c59;
+  border-radius: 999px;
+  padding: 0.42rem 0.95rem;
+  cursor: pointer;
+}
+.btn-secondary:hover:not(:disabled) { background: #e3f3f1; border-color: var(--teal); }
+.btn-secondary:disabled { opacity: 0.5; cursor: default; }
+.btn-danger {
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  border: 1px solid #dfb7b2;
+  background: #fdf2f0;
+  color: #9c2b23;
+  border-radius: 999px;
+  padding: 0.45rem 1rem;
+  cursor: pointer;
+}
+.btn-danger:hover:not(:disabled) { background: #f8e1dd; border-color: #c78b83; }
+.btn-danger:disabled { opacity: 0.5; cursor: default; }
+.primary:disabled { cursor: default; }
+.dropzone {
+  margin-top: 0.7rem;
+  padding: 1.15rem 1rem;
+  border: 2px dashed #b9d1d5;
+  border-radius: 12px;
+  background: #f8fbfc;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.dropzone:hover, .dropzone:focus-visible {
+  border-color: var(--teal);
+  background: #f0f9f8;
+  outline: none;
+}
+.dropzone.is-dragover {
+  border-color: var(--teal);
+  background: #e3f4f2;
+}
+.dropzone-title { font-weight: 620; color: #1f4f4d; }
+.dropzone-meta { margin-top: 0.35rem; font-size: 0.83rem; }
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+}
+.import-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.65rem;
+}
+.badge-safe { background: #e5f6ee; color: #0d6a45; }
+.badge-error { background: #fbeae8; color: #9c2b23; }
+.review-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.65rem 0.85rem;
+  align-items: end;
+}
+.review-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.75rem;
+}
+.review-row.is-selected td { background: #eef8f7; }
+.pager-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.review-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
+  gap: 0.65rem 0.85rem;
+  margin-top: 0.85rem;
+}
+.review-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+.conflict-box {
+  margin-top: 0.85rem;
+  padding: 0.8rem 0.95rem;
+  border-radius: 10px;
+  border: 1px solid #e3b4ad;
+  background: #fdf4f2;
+  color: #6f2a22;
+}
+.conflict-box h3 { margin: 0 0 0.35rem; font-size: 0.92rem; color: #8c271e; }
+.conflict-ids { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.45rem 0; }
+.ok-banner {
+  margin-top: 0.75rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid #b7dcc8;
+  background: #e9f7f0;
+  color: #0d5a3b;
+  font-size: 0.88rem;
+}
+.payload-pre { max-height: 14rem; overflow: auto; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
   .top-actions { margin-left: 0; }
@@ -506,6 +657,7 @@ pre, .evidence-text {
     <span class="badge" title="collection_name: %%COLLECTION%%">Collection %%COLLECTION%%</span>
   </div>
   <div class="top-actions">
+    <input id="api-key-input" type="password" class="api-key-input" autocomplete="off" spellcheck="false" placeholder="可选 API Key（鉴权模式）" aria-label="可选 API Key">
     <button type="button" id="ready-indicator" class="status checking" title="postgres: checking · milvus: checking · outbox: checking">
       <span class="dot" aria-hidden="true"></span>
       <span id="ready-label">checking</span>
@@ -516,6 +668,7 @@ pre, .evidence-text {
 <nav class="tabbar" role="tablist" aria-label="工作台视图">
   <button type="button" role="tab" id="tab-qa" class="tab-btn is-active" aria-selected="true" aria-controls="panel-qa">知识库问答 (Mode A/B/C)</button>
   <button type="button" role="tab" id="tab-exp" class="tab-btn" aria-selected="false" aria-controls="panel-exp">课题实验复盘 &amp; 方案建议 (Mode D)</button>
+  <button type="button" role="tab" id="tab-review" class="tab-btn" aria-selected="false" aria-controls="panel-review">人工审核工作台 (Review)</button>
 </nav>
 <main class="shell">
   <div id="panel-qa" role="tabpanel" aria-labelledby="tab-qa">
@@ -650,12 +803,46 @@ pre, .evidence-text {
     <div class="stack">
       <section class="card" aria-labelledby="exp-load-heading">
         <h2 id="exp-load-heading">课题实验复盘 &amp; 方案建议 (Mode D)</h2>
+        <div class="exp-discover-row">
+          <select id="expProjectSelect" aria-label="已授权课题列表">
+            <option value="">— 选择已授权课题 —</option>
+          </select>
+          <button type="button" class="btn-secondary" id="expRefreshProjectsBtn">刷新列表</button>
+          <span id="expProjectListHint" class="hint"></span>
+        </div>
         <div class="exp-load-row">
           <input id="expProjectCode" type="text" placeholder="如 pa66_fr_demo" spellcheck="false" aria-label="课题代号">
           <button type="button" class="primary" id="expLoadBtn">加载课题看板</button>
         </div>
         <p id="expStatus" class="hint" hidden></p>
         <div id="expError" class="error-card" hidden></div>
+      </section>
+      <section class="card" id="expImportCard" aria-labelledby="exp-import-heading">
+        <div class="exp-summary-head">
+          <h2 id="exp-import-heading">模板下载与实验数据导入 (.xlsx / .json)</h2>
+          <div class="action-group">
+            <button type="button" class="btn-secondary" id="expDownloadSampleBtn">下载示例模板 .xlsx</button>
+            <button type="button" class="btn-secondary" id="expDownloadBlankBtn">下载空白模板 .xlsx</button>
+          </div>
+        </div>
+        <input id="expFileInput" type="file" accept=".xlsx,.json" class="sr-only">
+        <div id="expDropzone" class="dropzone" role="button" tabindex="0" aria-label="拖拽或点击选择 .xlsx 或 .json 实验数据文件">
+          <div class="dropzone-title">拖拽 .xlsx / .json 文件到此处，或点击选择文件</div>
+          <div id="expFileMeta" class="dropzone-meta muted">未选择文件</div>
+        </div>
+        <div class="import-actions">
+          <label class="exp-inline-check" for="expSyncAfterImport">
+            <input id="expSyncAfterImport" type="checkbox" checked>
+            入库后自动同步索引
+          </label>
+          <div class="action-group">
+            <button type="button" class="btn-secondary" id="expDryRunBtn" disabled>预检校验 (Dry-Run)</button>
+            <button type="button" class="primary" id="expConfirmImportBtn" disabled>确认正式入库</button>
+          </div>
+        </div>
+        <p id="expImportStatus" class="hint" hidden></p>
+        <div id="expImportError" class="error-card" hidden></div>
+        <div id="expImportResult" class="section-gap" hidden></div>
       </section>
       <section class="card" id="expSummaryCard" hidden>
         <div class="exp-summary-head">
@@ -741,6 +928,124 @@ pre, .evidence-text {
       </section>
     </div>
   </div>
+  <div id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
+    <div class="stack">
+      <section class="card" id="reviewFilterCard" aria-labelledby="review-heading">
+        <div class="exp-summary-head">
+          <h2 id="review-heading">人工审核工作台 (Pending Review)</h2>
+          <span id="reviewTotalBadge" class="badge">共 0 条</span>
+        </div>
+        <div class="review-filter-grid">
+          <label class="field" for="reviewStatusSelect">状态
+            <select id="reviewStatusSelect">
+              <option value="open" selected>open</option>
+              <option value="resolved">resolved</option>
+              <option value="dismissed">dismissed</option>
+            </select>
+          </label>
+          <label class="field" for="reviewScopeInput">caller_scope_filter
+            <input id="reviewScopeInput" type="text" value="public" spellcheck="false">
+          </label>
+          <label class="field" for="reviewDocIdInput">doc_id（可选）
+            <input id="reviewDocIdInput" type="text" placeholder="按文档 ID 筛选" spellcheck="false">
+          </label>
+          <label class="field" for="reviewReasonInput">reason_code（可选）
+            <input id="reviewReasonInput" type="text" placeholder="按原因码筛选" spellcheck="false">
+          </label>
+        </div>
+        <div class="review-filter-actions">
+          <label class="exp-inline-check" for="reviewSafeOnly">
+            <input id="reviewSafeOnly" type="checkbox">
+            仅看安全延迟项
+          </label>
+          <button type="button" class="primary" id="reviewLoadBtn">刷新队列</button>
+          <span id="reviewStatus" class="hint" hidden></span>
+        </div>
+        <div id="reviewError" class="error-card" hidden></div>
+      </section>
+      <section class="card" aria-labelledby="review-queue-heading">
+        <h2 id="review-queue-heading">待审队列</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">review_id</th>
+                <th scope="col">来源文档</th>
+                <th scope="col">牌号</th>
+                <th scope="col">物性</th>
+                <th scope="col">原始值 / 单位 / 角色 / 工况</th>
+                <th scope="col">原因码</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody id="reviewTableBody"></tbody>
+          </table>
+        </div>
+        <div class="pager-row">
+          <span id="reviewPageInfo" class="muted">第 1 页</span>
+          <div class="action-group">
+            <button type="button" class="btn-secondary" id="reviewPrevBtn" disabled>上一页</button>
+            <button type="button" class="btn-secondary" id="reviewNextBtn" disabled>下一页</button>
+          </div>
+        </div>
+      </section>
+      <section class="card" id="reviewActionCard" hidden aria-labelledby="review-action-heading">
+        <div class="exp-summary-head">
+          <h2 id="review-action-heading">审核详情与裁决</h2>
+          <button type="button" class="icon-button" id="reviewActionCloseBtn">收起</button>
+        </div>
+        <dl class="meta-grid" id="reviewActionMeta"></dl>
+        <div class="section-gap">
+          <h3>payload_json</h3>
+          <pre id="reviewPayloadPre" class="payload-pre"></pre>
+        </div>
+        <div class="review-edit-grid">
+          <label class="field" for="reviewEditValue">raw_value_str
+            <input id="reviewEditValue" type="text" spellcheck="false">
+          </label>
+          <label class="field" for="reviewEditUnit">raw_unit
+            <input id="reviewEditUnit" type="text" spellcheck="false">
+          </label>
+          <label class="field" for="reviewEditRole">value_role
+            <select id="reviewEditRole">
+              <option value="typical">typical</option>
+              <option value="nominal">nominal</option>
+              <option value="min">min</option>
+              <option value="max">max</option>
+              <option value="unspecified">unspecified</option>
+            </select>
+          </label>
+          <label class="field" for="reviewEditState">condition_state
+            <select id="reviewEditState">
+              <option value="dry">dry</option>
+              <option value="conditioned">conditioned</option>
+              <option value="unspecified">unspecified</option>
+            </select>
+          </label>
+        </div>
+        <label class="field section-gap" for="reviewNoteInput">reviewer_note
+          <input id="reviewNoteInput" type="text" placeholder="可选审核备注（驳回或修订时建议填写原因）" spellcheck="false">
+        </label>
+        <div id="reviewConflictBox" class="conflict-box" hidden>
+          <h3>检测到专家值冲突 (Defense B · 409)</h3>
+          <p id="reviewConflictMessage" class="hint"></p>
+          <div id="reviewConflictList" class="conflict-ids"></div>
+          <label class="exp-inline-check" for="reviewSupersedeCheck">
+            <input id="reviewSupersedeCheck" type="checkbox">
+            确认覆盖以上冲突专家值 (supersede_existing)
+          </label>
+        </div>
+        <div class="review-action-buttons">
+          <button type="button" class="primary" id="reviewApproveBtn">直接通过</button>
+          <button type="button" class="btn-secondary" id="reviewEditApproveBtn">修订并通过</button>
+          <button type="button" class="btn-danger" id="reviewRejectBtn">驳回</button>
+          <button type="button" class="btn-secondary" id="reviewDismissBtn">关闭/忽略 (Dismiss)</button>
+        </div>
+        <div id="reviewActionStatus" class="ok-banner" hidden></div>
+        <div id="reviewActionError" class="error-card" hidden></div>
+      </section>
+    </div>
+  </div>
 </main>
 <div id="evidence-root" class="evidence-root" hidden>
   <button type="button" class="evidence-backdrop" id="evidence-backdrop" aria-label="关闭证据"></button>
@@ -790,6 +1095,33 @@ pre, .evidence-text {
   var expAbortController = null;
   var expTimerId = null;
   var loadedProjectCode = "";
+  var apiKeyMemory = "";
+  var projectsLoaded = false;
+  var selectedImportFile = null;
+  var dryRunPassed = false;
+  var importBusy = false;
+  var reviewLoaded = false;
+  var reviewBusy = false;
+  var reviewLimit = 20;
+  var reviewOffset = 0;
+  var reviewTotal = 0;
+  var reviewItems = [];
+  var selectedReviewItem = null;
+  var pendingConflictIds = [];
+  var reviewQueueSeq = 0;
+
+  function buildAuthHeaders(baseHeaders) {
+    var headers = {};
+    if (baseHeaders && typeof baseHeaders === "object") {
+      var keys = Object.keys(baseHeaders);
+      for (var i = 0; i < keys.length; i += 1) {
+        headers[keys[i]] = baseHeaders[keys[i]];
+      }
+    }
+    var trimmed = String(apiKeyMemory || "").trim();
+    if (trimmed) headers["X-API-Key"] = trimmed;
+    return headers;
+  }
 
   function normalizeProjectCode(raw) {
     return String(raw == null ? "" : raw).trim().toLowerCase().replace(/\s+/g, "_");
@@ -854,7 +1186,7 @@ pre, .evidence-text {
       indicator.className = "status checking";
       label.textContent = "checking";
     }
-    return fetch("/readyz", { headers: { Accept: "application/json" } })
+    return fetch("/readyz", { headers: buildAuthHeaders({ Accept: "application/json" }) })
       .then(function (response) { return response.json(); })
       .then(function (data) {
         readyKnown = true;
@@ -1399,6 +1731,9 @@ pre, .evidence-text {
   }
 
   function describeError(data, status) {
+    if (data && data.error && typeof data.error.message === "string" && data.error.message.trim()) {
+      return data.error.message.trim();
+    }
     if (data && typeof data.detail === "string") return data.detail;
     if (data && Array.isArray(data.detail)) {
       var parts = [];
@@ -1634,7 +1969,7 @@ pre, .evidence-text {
   function runSyncAnswerFallback(queryText, body, options, started) {
     var fetchOpts = {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
       body: JSON.stringify(body)
     };
     if (qaAbortController) fetchOpts.signal = qaAbortController.signal;
@@ -1733,7 +2068,7 @@ pre, .evidence-text {
     setStageProgress("routing", "正在分析问题并路由模式...");
     var streamOpts = {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "text/event-stream" }),
       body: JSON.stringify(body)
     };
     if (qaAbortController) streamOpts.signal = qaAbortController.signal;
@@ -2016,7 +2351,7 @@ pre, .evidence-text {
     if (propId) params.set("prop_id", String(propId));
     params.set("caller_scope_filter", scopeOverride || currentScope());
     var url = "/api/v1/evidence/" + encodeURIComponent(String(blockId)) + "?" + params.toString();
-    fetch(url, { headers: { Accept: "application/json" } })
+    fetch(url, { headers: buildAuthHeaders({ Accept: "application/json" }) })
       .then(function (response) {
         return response.text().then(function (raw) {
           var data = null;
@@ -2043,17 +2378,25 @@ pre, .evidence-text {
   }
 
   function switchTab(tabId) {
-    var isExp = tabId === "exp";
-    var qaTab = document.getElementById("tab-qa");
-    var expTab = document.getElementById("tab-exp");
-    var qaPanel = document.getElementById("panel-qa");
-    var expPanel = document.getElementById("panel-exp");
-    qaTab.className = isExp ? "tab-btn" : "tab-btn is-active";
-    qaTab.setAttribute("aria-selected", isExp ? "false" : "true");
-    expTab.className = isExp ? "tab-btn is-active" : "tab-btn";
-    expTab.setAttribute("aria-selected", isExp ? "true" : "false");
-    qaPanel.hidden = isExp;
-    expPanel.hidden = !isExp;
+    var active = (tabId === "exp" || tabId === "review") ? tabId : "qa";
+    var tabs = ["qa", "exp", "review"];
+    for (var i = 0; i < tabs.length; i += 1) {
+      var key = tabs[i];
+      var isCurrent = key === active;
+      var btn = document.getElementById("tab-" + key);
+      var panel = document.getElementById("panel-" + key);
+      if (btn) {
+        btn.className = isCurrent ? "tab-btn is-active" : "tab-btn";
+        btn.setAttribute("aria-selected", isCurrent ? "true" : "false");
+      }
+      if (panel) panel.hidden = !isCurrent;
+    }
+    if (active === "exp" && !projectsLoaded) {
+      refreshAuthorizedProjects();
+    }
+    if (active === "review" && !reviewLoaded) {
+      loadReviewQueue(0);
+    }
   }
 
   function showExpStatus(message) {
@@ -2355,7 +2698,7 @@ pre, .evidence-text {
     var scope = "project:" + code;
     var url = "/api/v1/projects/" + encodeURIComponent(code)
       + "/snapshot?caller_scope_filter=" + encodeURIComponent(scope);
-    fetch(url, { headers: { Accept: "application/json" } })
+    fetch(url, { headers: buildAuthHeaders({ Accept: "application/json" }) })
       .then(function (response) {
         return response.text().then(function (raw) {
           var data = null;
@@ -2374,6 +2717,16 @@ pre, .evidence-text {
           return;
         }
         loadedProjectCode = normalizeProjectCode(result.data.project_code || code);
+        var expSelect = document.getElementById("expProjectSelect");
+        if (expSelect) {
+          for (var optIdx = 0; optIdx < expSelect.options.length; optIdx += 1) {
+            var optVal = expSelect.options[optIdx].value;
+            if (optVal && normalizeProjectCode(optVal) === loadedProjectCode) {
+              expSelect.value = optVal;
+              break;
+            }
+          }
+        }
         showExpStatus("已加载课题：" + (result.data.project_code || code));
         renderProjectSnapshot(result.data);
       })
@@ -2446,7 +2799,7 @@ pre, .evidence-text {
     };
     var fetchOpts = {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
       body: JSON.stringify(body)
     };
     if (expAbortController) fetchOpts.signal = expAbortController.signal;
@@ -2482,9 +2835,846 @@ pre, .evidence-text {
       });
   }
 
+  function formatFileSize(bytes) {
+    var num = Number(bytes || 0);
+    if (!Number.isFinite(num) || num < 0) return "0 B";
+    if (num < 1024) return String(Math.round(num)) + " B";
+    if (num < 1024 * 1024) return (num / 1024).toFixed(1) + " KB";
+    return (num / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function showExpImportStatus(message) {
+    var node = document.getElementById("expImportStatus");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function showExpImportError(message) {
+    var node = document.getElementById("expImportError");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function updateImportButtons() {
+    var hasFile = selectedImportFile !== null;
+    document.getElementById("expDryRunBtn").disabled = importBusy || !hasFile;
+    document.getElementById("expConfirmImportBtn").disabled = importBusy || !hasFile || !dryRunPassed;
+    document.getElementById("expDownloadSampleBtn").disabled = importBusy;
+    document.getElementById("expDownloadBlankBtn").disabled = importBusy;
+  }
+
+  function setSelectedImportFile(file) {
+    var meta = document.getElementById("expFileMeta");
+    var resultNode = document.getElementById("expImportResult");
+    dryRunPassed = false;
+    showExpImportError("");
+    showExpImportStatus("");
+    clearNode(resultNode);
+    resultNode.hidden = true;
+    if (!file) {
+      selectedImportFile = null;
+      meta.textContent = "未选择文件";
+      updateImportButtons();
+      return;
+    }
+    var lower = String(file.name || "").toLowerCase();
+    if (!/\.(xlsx|json)$/.test(lower)) {
+      selectedImportFile = null;
+      meta.textContent = "未选择文件";
+      showExpImportError("仅支持 .xlsx 或 .json 文件。");
+      updateImportButtons();
+      return;
+    }
+    selectedImportFile = file;
+    meta.textContent = String(file.name) + " · " + formatFileSize(file.size) + "（请先执行预检校验）";
+    updateImportButtons();
+  }
+
+  function refreshAuthorizedProjects(preferredCode) {
+    var select = document.getElementById("expProjectSelect");
+    var hint = document.getElementById("expProjectListHint");
+    var btn = document.getElementById("expRefreshProjectsBtn");
+    btn.disabled = true;
+    hint.textContent = "正在加载课题列表…";
+    return fetch("/api/v1/projects?discover=true", {
+      headers: buildAuthHeaders({ Accept: "application/json" })
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        projectsLoaded = true;
+        clearNode(select);
+        var placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "— 选择已授权课题 —";
+        select.appendChild(placeholder);
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          hint.textContent = describeError(result.data, result.status);
+          return;
+        }
+        var projects = Array.isArray(result.data.projects) ? result.data.projects : [];
+        if (!projects.length) {
+          hint.textContent = "暂无已导入课题，可下方下载模板并上传 .xlsx 导入";
+          return;
+        }
+        var targetCode = preferredCode ? normalizeProjectCode(preferredCode) : normalizeProjectCode(document.getElementById("expProjectCode").value);
+        for (var i = 0; i < projects.length; i += 1) {
+          var proj = projects[i] || {};
+          var code = String(proj.project_code || "");
+          if (!code) continue;
+          var opt = document.createElement("option");
+          opt.value = code;
+          var labelParts = [code];
+          if (proj.title) labelParts.push(String(proj.title));
+          if (proj.run_count != null) labelParts.push(String(proj.run_count) + " runs");
+          opt.textContent = labelParts.join(" · ");
+          if (targetCode && normalizeProjectCode(code) === targetCode) opt.selected = true;
+          select.appendChild(opt);
+        }
+        hint.textContent = "共 " + String(projects.length) + " 个已授权课题";
+      })
+      .catch(function () {
+        projectsLoaded = true;
+        hint.textContent = "无法获取课题列表。";
+      })
+      .then(function () {
+        btn.disabled = false;
+      });
+  }
+
+  function downloadFilenameFromHeader(disposition, fallbackName) {
+    if (!disposition) return fallbackName;
+    var match = /filename\*=UTF-8''([^;\r\n]+)/i.exec(disposition);
+    if (match && match[1]) {
+      try { return decodeURIComponent(match[1]).replace(/[/\\]/g, "_"); } catch (err) { /* ignore */ }
+    }
+    var plain = /filename="([^"]+)"/i.exec(disposition) || /filename=([^;\r\n]+)/i.exec(disposition);
+    if (plain && plain[1]) return String(plain[1]).trim().replace(/[/\\]/g, "_");
+    return fallbackName;
+  }
+
+  function downloadProjectTemplate(sample) {
+    var fallbackName = sample ? "polymer_experiment_sample.xlsx" : "polymer_experiment_template.xlsx";
+    var url = "/api/v1/projects/template.xlsx?sample=" + (sample ? "true" : "false");
+    showExpImportError("");
+    showExpImportStatus("正在下载模板…");
+    fetch(url, {
+      headers: buildAuthHeaders({
+        Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/json"
+      })
+    })
+      .then(function (response) {
+        if (!response.ok) {
+          return response.text().then(function (raw) {
+            var data = null;
+            try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+            throw new Error(describeError(data, response.status));
+          });
+        }
+        var fname = downloadFilenameFromHeader(
+          response.headers && response.headers.get("content-disposition"),
+          fallbackName
+        );
+        return response.blob().then(function (blob) {
+          return { blob: blob, fileName: fname };
+        });
+      })
+      .then(function (payload) {
+        var objUrl = window.URL.createObjectURL(payload.blob);
+        var link = document.createElement("a");
+        link.href = objUrl;
+        link.download = payload.fileName;
+        link.style.display = "none";
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(function () { window.URL.revokeObjectURL(objUrl); }, 1000);
+        showExpImportStatus("已下载模板：" + payload.fileName);
+      })
+      .catch(function (err) {
+        showExpImportStatus("");
+        showExpImportError(err && err.message ? String(err.message) : "下载模板失败。");
+      });
+  }
+
+  function makeBadge(text, extraClass) {
+    var span = document.createElement("span");
+    span.className = extraClass ? "badge " + extraClass : "badge";
+    span.textContent = text;
+    return span;
+  }
+
+  function renderImportResult(data) {
+    var host = document.getElementById("expImportResult");
+    clearNode(host);
+    if (!data || typeof data !== "object") {
+      host.hidden = true;
+      return;
+    }
+    host.hidden = false;
+    var summaryRow = document.createElement("div");
+    summaryRow.className = "import-summary-row";
+    summaryRow.appendChild(makeBadge(data.dry_run ? "Dry-Run 预检" : "正式入库", data.dry_run ? "" : "badge-safe"));
+    summaryRow.appendChild(makeBadge(data.valid ? "校验通过" : "校验未通过", data.valid ? "badge-safe" : "badge-error"));
+    if (data.project_code) summaryRow.appendChild(makeBadge("project_code: " + String(data.project_code)));
+    if (data.scope_tag) summaryRow.appendChild(makeBadge("scope: " + String(data.scope_tag)));
+    summaryRow.appendChild(makeBadge("runs: " + String(data.runs_imported != null ? data.runs_imported : 0)));
+    summaryRow.appendChild(makeBadge("properties: " + String(data.properties_imported != null ? data.properties_imported : 0)));
+    summaryRow.appendChild(makeBadge("outcomes: " + String(data.outcomes_imported != null ? data.outcomes_imported : 0)));
+    summaryRow.appendChild(makeBadge("outbox: " + String(data.outbox_enqueued != null ? data.outbox_enqueued : 0)));
+    host.appendChild(summaryRow);
+
+    if (data.sync_summary) {
+      var syncP = document.createElement("p");
+      syncP.className = "hint";
+      syncP.textContent = "索引同步结果：" + (
+        typeof data.sync_summary === "string" ? data.sync_summary : JSON.stringify(data.sync_summary)
+      );
+      host.appendChild(syncP);
+    }
+
+    var warnings = Array.isArray(data.warnings) ? data.warnings : [];
+    if (warnings.length) {
+      var warnRow = document.createElement("div");
+      warnRow.className = "tag-row";
+      for (var w = 0; w < warnings.length; w += 1) {
+        var wChip = document.createElement("span");
+        wChip.className = "tag pill-warning";
+        wChip.textContent = String(warnings[w]);
+        warnRow.appendChild(wChip);
+      }
+      host.appendChild(warnRow);
+    }
+
+    var issues = Array.isArray(data.issues) ? data.issues : [];
+    if (issues.length) {
+      var heading = document.createElement("h3");
+      heading.className = "section-gap";
+      heading.textContent = "校验问题列表 (" + String(issues.length) + ")";
+      host.appendChild(heading);
+
+      var wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      var table = document.createElement("table");
+      var thead = document.createElement("thead");
+      var headTr = document.createElement("tr");
+      var cols = ["severity", "sheet", "run_code", "field", "message"];
+      for (var c = 0; c < cols.length; c += 1) {
+        var th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = cols[c];
+        headTr.appendChild(th);
+      }
+      thead.appendChild(headTr);
+      table.appendChild(thead);
+
+      var tbody = document.createElement("tbody");
+      for (var i = 0; i < issues.length; i += 1) {
+        var issue = issues[i] || {};
+        var tr = document.createElement("tr");
+        var tdSev = document.createElement("td");
+        var sevPill = document.createElement("span");
+        var sevText = String(issue.severity || "info");
+        sevPill.className = sevText === "error" || sevText === "blocker" ? "tag pill-blocker" : "tag pill-warning";
+        sevPill.textContent = sevText;
+        tdSev.appendChild(sevPill);
+        tr.appendChild(tdSev);
+
+        var values = [issue.sheet, issue.run_code, issue.field, issue.message];
+        for (var v = 0; v < values.length; v += 1) {
+          var td = document.createElement("td");
+          td.textContent = values[v] == null || values[v] === "" ? "—" : String(values[v]);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      host.appendChild(wrap);
+    }
+  }
+
+  function runProjectImport(dryRun) {
+    if (importBusy || !selectedImportFile) return;
+    if (!dryRun && !dryRunPassed) return;
+    importBusy = true;
+    updateImportButtons();
+    showExpImportError("");
+    showExpImportStatus(dryRun ? "正在执行预检校验 (Dry-Run)…" : "正在导入实验数据…");
+    var formData = new FormData();
+    formData.append("file", selectedImportFile);
+    formData.append("dry_run", dryRun ? "true" : "false");
+    formData.append("enqueue_outbox", "true");
+    formData.append("sync", (!dryRun && document.getElementById("expSyncAfterImport").checked) ? "true" : "false");
+    formData.append("allow_v1_write", "false");
+
+    fetch("/api/v1/projects/import", {
+      method: "POST",
+      headers: buildAuthHeaders({ Accept: "application/json" }),
+      body: formData
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          if (dryRun) dryRunPassed = false;
+          showExpImportStatus("");
+          showExpImportError(describeError(result.data, result.status));
+          return;
+        }
+        renderImportResult(result.data);
+        if (dryRun) {
+          dryRunPassed = Boolean(result.data.valid);
+          showExpImportStatus(
+            dryRunPassed
+              ? "预检通过，可点击“确认正式入库”提交写入。"
+              : "预检存在阻断问题，请修正文件后重新上传预检。"
+          );
+        } else if (result.data.valid) {
+          dryRunPassed = false;
+          showExpImportStatus("已成功导入课题：" + String(result.data.project_code || ""));
+          if (result.data.project_code) {
+            var importedCode = String(result.data.project_code);
+            document.getElementById("expProjectCode").value = importedCode;
+            refreshAuthorizedProjects(importedCode);
+            loadProjectSnapshot();
+          }
+        } else {
+          showExpImportStatus("导入未完成，请检查下方校验问题。");
+        }
+      })
+      .catch(function () {
+        if (dryRun) dryRunPassed = false;
+        showExpImportStatus("");
+        showExpImportError("无法连接导入接口。");
+      })
+      .then(function () {
+        importBusy = false;
+        updateImportButtons();
+      });
+  }
+
+  function reviewCurrentScope() {
+    var value = document.getElementById("reviewScopeInput").value.trim();
+    return value || "public";
+  }
+
+  function showReviewStatus(message) {
+    var node = document.getElementById("reviewStatus");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function showReviewError(message) {
+    var node = document.getElementById("reviewError");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function showReviewActionStatus(message) {
+    var node = document.getElementById("reviewActionStatus");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function showReviewActionError(message) {
+    var node = document.getElementById("reviewActionError");
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function hideReviewConflictBox() {
+    pendingConflictIds = [];
+    document.getElementById("reviewConflictBox").hidden = true;
+    document.getElementById("reviewConflictMessage").textContent = "";
+    document.getElementById("reviewSupersedeCheck").checked = false;
+    clearNode(document.getElementById("reviewConflictList"));
+  }
+
+  function showReviewConflictBox(message, conflictIds) {
+    pendingConflictIds = Array.isArray(conflictIds)
+      ? conflictIds.filter(function (id) { return id != null && String(id).trim() !== ""; }).map(String)
+      : [];
+    document.getElementById("reviewConflictBox").hidden = false;
+    document.getElementById("reviewConflictMessage").textContent = message || "该牌号与物性已存在受保护的专家值，直接通过可能造成冲突。";
+    document.getElementById("reviewSupersedeCheck").checked = false;
+    var list = document.getElementById("reviewConflictList");
+    clearNode(list);
+    if (pendingConflictIds.length) {
+      for (var i = 0; i < pendingConflictIds.length; i += 1) {
+        list.appendChild(makeBadge("prop_id: " + pendingConflictIds[i], "badge-error"));
+      }
+    } else {
+      list.appendChild(makeBadge("未返回具体 prop_id", "badge-error"));
+    }
+  }
+
+  function updateReviewActionButtons() {
+    var item = selectedReviewItem;
+    var isOpen = Boolean(item && item.status === "open");
+    var hasProp = Boolean(item && item.prop_id != null && String(item.prop_id).trim() !== "");
+    var dismissBtn = document.getElementById("reviewDismissBtn");
+    document.getElementById("reviewApproveBtn").disabled = reviewBusy || !isOpen || !hasProp;
+    document.getElementById("reviewEditApproveBtn").disabled = reviewBusy || !isOpen || !hasProp;
+    document.getElementById("reviewRejectBtn").disabled = reviewBusy || !isOpen || !hasProp;
+    dismissBtn.disabled = reviewBusy || !isOpen || hasProp;
+    dismissBtn.title = hasProp ? "关联物性行请使用「驳回」或「通过」" : "";
+  }
+
+  function prettyJsonText(raw) {
+    if (raw == null || raw === "") return "—";
+    if (typeof raw === "object") {
+      try { return JSON.stringify(raw, null, 2); } catch (err) { return String(raw); }
+    }
+    var text = String(raw);
+    try { return JSON.stringify(JSON.parse(text), null, 2); } catch (err) { return text; }
+  }
+
+  function selectSelectValue(selectEl, value, fallback) {
+    var candidate = value == null ? "" : String(value);
+    for (var i = 0; i < selectEl.options.length; i += 1) {
+      if (selectEl.options[i].value === candidate) {
+        selectEl.value = candidate;
+        return;
+      }
+    }
+    selectEl.value = fallback;
+  }
+
+  function renderReviewActionMeta(item) {
+    var metaHost = document.getElementById("reviewActionMeta");
+    clearNode(metaHost);
+    if (!item) return;
+    var pairs = [
+      ["review_id", item.review_id],
+      ["prop_id", item.prop_id],
+      ["doc_id", item.doc_id],
+      ["file_name", item.file_name],
+      ["canonical_grade", item.canonical_grade || item.grade_id],
+      ["property_name_std", item.property_name_std],
+      ["reason_code", item.reason_code],
+      ["status", item.status],
+      ["scope_tag", item.scope_tag],
+      ["is_safe_deferral", item.is_safe_deferral ? "true" : "false"]
+    ];
+    for (var i = 0; i < pairs.length; i += 1) {
+      var dt = document.createElement("dt");
+      dt.textContent = pairs[i][0];
+      var dd = document.createElement("dd");
+      dd.textContent = pairs[i][1] == null || pairs[i][1] === "" ? "—" : String(pairs[i][1]);
+      metaHost.appendChild(dt);
+      metaHost.appendChild(dd);
+    }
+  }
+
+  function openReviewItem(item) {
+    if (reviewBusy) return;
+    selectedReviewItem = item || null;
+    hideReviewConflictBox();
+    showReviewActionStatus("");
+    showReviewActionError("");
+    var card = document.getElementById("reviewActionCard");
+    if (!selectedReviewItem) {
+      card.hidden = true;
+      updateReviewActionButtons();
+      renderReviewTableRows();
+      return;
+    }
+    card.hidden = false;
+    renderReviewActionMeta(selectedReviewItem);
+    document.getElementById("reviewPayloadPre").textContent = prettyJsonText(selectedReviewItem.payload_json);
+    document.getElementById("reviewEditValue").value = selectedReviewItem.raw_value_str == null ? "" : String(selectedReviewItem.raw_value_str);
+    document.getElementById("reviewEditUnit").value = selectedReviewItem.raw_unit == null ? "" : String(selectedReviewItem.raw_unit);
+    selectSelectValue(document.getElementById("reviewEditRole"), selectedReviewItem.value_role, "unspecified");
+    selectSelectValue(document.getElementById("reviewEditState"), selectedReviewItem.condition_state, "unspecified");
+    document.getElementById("reviewNoteInput").value = selectedReviewItem.reviewer_note == null ? "" : String(selectedReviewItem.reviewer_note);
+    updateReviewActionButtons();
+    renderReviewTableRows();
+  }
+
+  function renderReviewTableRows() {
+    var tbody = document.getElementById("reviewTableBody");
+    clearNode(tbody);
+    if (!reviewItems.length) {
+      appendEmptyRow(tbody, 7, "当前筛选条件下暂无审核项。");
+      return;
+    }
+    for (var i = 0; i < reviewItems.length; i += 1) {
+      (function (item) {
+        var tr = document.createElement("tr");
+        var isSel = selectedReviewItem && selectedReviewItem.review_id === item.review_id;
+        tr.className = isSel ? "review-row is-selected" : "review-row";
+
+        var tdId = document.createElement("td");
+        tdId.textContent = item.review_id == null ? "—" : String(item.review_id);
+        tr.appendChild(tdId);
+
+        var tdDoc = document.createElement("td");
+        if (item.block_id) {
+          var evBtn = citationButton(
+            item.doc_id || "",
+            item.block_id,
+            null,
+            item.prop_id || null,
+            "",
+            null,
+            item.file_name || item.doc_id || "",
+            item.scope_tag || reviewCurrentScope()
+          );
+          tdDoc.appendChild(evBtn);
+        } else {
+          tdDoc.textContent = item.file_name || item.doc_id || "—";
+        }
+        if (item.doc_id && item.file_name) {
+          var sub = document.createElement("div");
+          sub.className = "muted";
+          sub.textContent = String(item.doc_id);
+          tdDoc.appendChild(sub);
+        }
+        tr.appendChild(tdDoc);
+
+        var tdGrade = document.createElement("td");
+        tdGrade.textContent = item.canonical_grade || item.grade_id || "—";
+        tr.appendChild(tdGrade);
+
+        var tdProp = document.createElement("td");
+        tdProp.textContent = item.property_name_std || "—";
+        tr.appendChild(tdProp);
+
+        var tdVal = document.createElement("td");
+        var valMain = [item.raw_value_str, item.raw_unit].filter(function (v) { return v != null && String(v) !== ""; }).join(" ");
+        var valMeta = [item.value_role, item.condition_state].filter(function (v) { return v != null && String(v) !== ""; }).join(" / ");
+        var mainDiv = document.createElement("div");
+        mainDiv.textContent = valMain || "—";
+        tdVal.appendChild(mainDiv);
+        if (valMeta) {
+          var metaDiv = document.createElement("div");
+          metaDiv.className = "muted";
+          metaDiv.textContent = valMeta;
+          tdVal.appendChild(metaDiv);
+        }
+        tr.appendChild(tdVal);
+
+        var tdReason = document.createElement("td");
+        var rSpan = document.createElement("span");
+        rSpan.textContent = item.reason_code || "—";
+        tdReason.appendChild(rSpan);
+        if (item.is_safe_deferral) {
+          var safeTag = makeBadge("safe", "badge-safe");
+          safeTag.style.marginLeft = "0.35rem";
+          tdReason.appendChild(safeTag);
+        }
+        tr.appendChild(tdReason);
+
+        var tdOp = document.createElement("td");
+        var opBtn = document.createElement("button");
+        opBtn.type = "button";
+        opBtn.className = "btn-subtle";
+        opBtn.textContent = "操作";
+        opBtn.addEventListener("click", function () { openReviewItem(item); });
+        tdOp.appendChild(opBtn);
+        tr.appendChild(tdOp);
+
+        tbody.appendChild(tr);
+      })(reviewItems[i] || {});
+    }
+  }
+
+  function updateReviewPager() {
+    document.getElementById("reviewTotalBadge").textContent = "共 " + String(reviewTotal) + " 条";
+    var pageNo = reviewLimit > 0 ? Math.floor(reviewOffset / reviewLimit) + 1 : 1;
+    var pageCount = reviewLimit > 0 ? Math.max(1, Math.ceil(reviewTotal / reviewLimit)) : 1;
+    document.getElementById("reviewPageInfo").textContent = "第 " + String(pageNo) + " / " + String(pageCount) + " 页";
+    document.getElementById("reviewPrevBtn").disabled = reviewBusy || reviewOffset <= 0;
+    document.getElementById("reviewNextBtn").disabled = reviewBusy || (reviewOffset + reviewLimit >= reviewTotal);
+  }
+
+  function loadReviewQueue(offsetOverride) {
+    if (offsetOverride != null) reviewOffset = Math.max(0, Number(offsetOverride) || 0);
+    var seq = reviewQueueSeq + 1;
+    reviewQueueSeq = seq;
+    showReviewError("");
+    showReviewStatus("正在加载审核队列…");
+    var params = new URLSearchParams();
+    params.set("status", document.getElementById("reviewStatusSelect").value || "open");
+    params.set("caller_scope_filter", reviewCurrentScope());
+    params.set("safe_deferral_only", document.getElementById("reviewSafeOnly").checked ? "true" : "false");
+    params.set("limit", String(reviewLimit));
+    params.set("offset", String(reviewOffset));
+    var docFilter = document.getElementById("reviewDocIdInput").value.trim();
+    var reasonFilter = document.getElementById("reviewReasonInput").value.trim();
+    if (docFilter) params.set("doc_id", docFilter);
+    if (reasonFilter) params.set("reason_code", reasonFilter);
+
+    return fetch("/api/v1/review/queue?" + params.toString(), {
+      headers: buildAuthHeaders({ Accept: "application/json" })
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (seq !== reviewQueueSeq) return;
+        reviewLoaded = true;
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          reviewItems = [];
+          reviewTotal = 0;
+          renderReviewTableRows();
+          updateReviewPager();
+          showReviewStatus("");
+          showReviewError(describeError(result.data, result.status));
+          return;
+        }
+        reviewItems = Array.isArray(result.data.items) ? result.data.items : [];
+        reviewTotal = Number(result.data.total != null ? result.data.total : reviewItems.length);
+        if (result.data.offset != null) reviewOffset = Number(result.data.offset) || 0;
+        renderReviewTableRows();
+        updateReviewPager();
+        showReviewStatus("已加载 " + String(reviewItems.length) + " 条记录");
+      })
+      .catch(function () {
+        if (seq !== reviewQueueSeq) return;
+        reviewLoaded = true;
+        showReviewStatus("");
+        showReviewError("无法连接人工审核队列接口。");
+      });
+  }
+
+  function submitReviewDecision(action) {
+    if (reviewBusy || !selectedReviewItem) return;
+    var reviewId = selectedReviewItem.review_id;
+    var scope = selectedReviewItem.scope_tag || reviewCurrentScope();
+    var payload = {
+      action: action,
+      caller_scope_filter: scope,
+      reviewer_note: document.getElementById("reviewNoteInput").value.trim()
+    };
+    if (action === "edit_approve") {
+      var rawVal = document.getElementById("reviewEditValue").value.trim();
+      var rawUnit = document.getElementById("reviewEditUnit").value.trim();
+      payload.raw_value_str = rawVal ? rawVal : null;
+      payload.raw_unit = rawUnit ? rawUnit : null;
+      payload.value_role = document.getElementById("reviewEditRole").value;
+      payload.condition_state = document.getElementById("reviewEditState").value;
+    }
+    if (
+      (action === "approve" || action === "edit_approve")
+      && document.getElementById("reviewSupersedeCheck").checked
+      && pendingConflictIds.length
+    ) {
+      payload.supersede_existing = pendingConflictIds.slice();
+    }
+
+    reviewBusy = true;
+    updateReviewActionButtons();
+    updateReviewPager();
+    showReviewActionStatus("");
+    showReviewActionError("");
+
+    fetch("/api/v1/review/" + encodeURIComponent(String(reviewId)) + "/decision", {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
+      body: JSON.stringify(payload)
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (
+          result.status === 409
+          && result.data
+          && typeof result.data === "object"
+          && result.data.code === "EXPERT_CONFLICT_BLOCKED"
+        ) {
+          var conflicts = Array.isArray(result.data.conflicting_prop_ids) ? result.data.conflicting_prop_ids : [];
+          var conflictMsg = result.data.message || result.data.detail || "检测到专家值冲突";
+          showReviewConflictBox(String(conflictMsg), conflicts);
+          showReviewActionError("提交被阻断（409）：请核对冲突专家值后再决定是否勾选覆盖。");
+          return;
+        }
+        if (result.status === 409) {
+          hideReviewConflictBox();
+          showReviewActionError(describeError(result.data, result.status));
+          loadReviewQueue();
+          return;
+        }
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          showReviewActionError(describeError(result.data, result.status));
+          return;
+        }
+        hideReviewConflictBox();
+        selectedReviewItem.status = (action === "dismiss") ? "dismissed" : "resolved";
+        renderReviewActionMeta(selectedReviewItem);
+        var outboxCount = Array.isArray(result.data.outbox_seq_ids) ? result.data.outbox_seq_ids.length : 0;
+        var summaryParts = ["裁决已提交：" + String(result.data.action || action)];
+        if (result.data.review_status) summaryParts.push("review_status=" + String(result.data.review_status));
+        if (result.data.trust_level) summaryParts.push("trust_level=" + String(result.data.trust_level));
+        if (outboxCount > 0) summaryParts.push("outbox=" + String(outboxCount));
+        showReviewActionStatus(summaryParts.join(" · "));
+        updateReviewActionButtons();
+        if (reviewOffset > 0 && reviewItems.length <= 1) {
+          reviewOffset = Math.max(0, reviewOffset - reviewLimit);
+        }
+        loadReviewQueue();
+      })
+      .catch(function () {
+        showReviewActionError("无法连接审核裁决接口。");
+      })
+      .then(function () {
+        reviewBusy = false;
+        updateReviewActionButtons();
+        updateReviewPager();
+      });
+  }
+
+  document.getElementById("api-key-input").addEventListener("input", function () {
+    apiKeyMemory = this.value || "";
+    projectsLoaded = false;
+    reviewLoaded = false;
+    loadedProjectCode = "";
+    expSnapshotSeq += 1;
+    reviewQueueSeq += 1;
+    var expSelect = document.getElementById("expProjectSelect");
+    if (expSelect) {
+      clearNode(expSelect);
+      var opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "— 选择已授权课题 —";
+      expSelect.appendChild(opt);
+    }
+    var expListHint = document.getElementById("expProjectListHint");
+    if (expListHint) expListHint.textContent = "";
+    var expSummaryCard = document.getElementById("expSummaryCard");
+    if (expSummaryCard) expSummaryCard.hidden = true;
+    var expResultCard = document.getElementById("expResultCard");
+    if (expResultCard) expResultCard.hidden = true;
+    showExpStatus("");
+    showExpError("");
+    showExpAdviseError("");
+    reviewItems = [];
+    reviewTotal = 0;
+    reviewOffset = 0;
+    selectedReviewItem = null;
+    clearNode(document.getElementById("reviewTableBody"));
+    document.getElementById("reviewActionCard").hidden = true;
+    hideReviewConflictBox();
+    showReviewStatus("");
+    showReviewError("");
+    showReviewActionStatus("");
+    showReviewActionError("");
+    updateReviewPager();
+    updateReviewActionButtons();
+    if (typeof refreshReady === "function") refreshReady(true);
+  });
   document.getElementById("tab-qa").addEventListener("click", function () { switchTab("qa"); });
   document.getElementById("tab-exp").addEventListener("click", function () { switchTab("exp"); });
+  document.getElementById("tab-review").addEventListener("click", function () { switchTab("review"); });
+  document.getElementById("expRefreshProjectsBtn").addEventListener("click", function () { refreshAuthorizedProjects(); });
+  document.getElementById("expProjectSelect").addEventListener("change", function () {
+    var chosen = this.value || "";
+    if (!chosen) return;
+    document.getElementById("expProjectCode").value = chosen;
+    loadProjectSnapshot();
+  });
+  document.getElementById("expDownloadSampleBtn").addEventListener("click", function () { downloadProjectTemplate(true); });
+  document.getElementById("expDownloadBlankBtn").addEventListener("click", function () { downloadProjectTemplate(false); });
+  var expDropzone = document.getElementById("expDropzone");
+  var expFileInput = document.getElementById("expFileInput");
+  expFileInput.addEventListener("click", function (event) { event.stopPropagation(); });
+  expDropzone.addEventListener("click", function (event) {
+    if (event.target === expFileInput) return;
+    expFileInput.value = "";
+    expFileInput.click();
+  });
+  expDropzone.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      expFileInput.value = "";
+      expFileInput.click();
+    }
+  });
+  expDropzone.addEventListener("dragover", function (event) {
+    event.preventDefault();
+    expDropzone.classList.add("is-dragover");
+  });
+  expDropzone.addEventListener("dragenter", function (event) {
+    event.preventDefault();
+    expDropzone.classList.add("is-dragover");
+  });
+  expDropzone.addEventListener("dragleave", function () {
+    expDropzone.classList.remove("is-dragover");
+  });
+  expDropzone.addEventListener("drop", function (event) {
+    event.preventDefault();
+    expDropzone.classList.remove("is-dragover");
+    var files = event.dataTransfer && event.dataTransfer.files;
+    if (files && files.length > 0) setSelectedImportFile(files[0]);
+  });
+  expFileInput.addEventListener("change", function () {
+    var files = this.files;
+    setSelectedImportFile(files && files.length > 0 ? files[0] : null);
+  });
+  document.getElementById("expDryRunBtn").addEventListener("click", function () { runProjectImport(true); });
+  document.getElementById("expConfirmImportBtn").addEventListener("click", function () { runProjectImport(false); });
   document.getElementById("expLoadBtn").addEventListener("click", loadProjectSnapshot);
+  document.getElementById("reviewLoadBtn").addEventListener("click", function () { loadReviewQueue(0); });
+  document.getElementById("reviewPrevBtn").addEventListener("click", function () { loadReviewQueue(Math.max(0, reviewOffset - reviewLimit)); });
+  document.getElementById("reviewNextBtn").addEventListener("click", function () { loadReviewQueue(reviewOffset + reviewLimit); });
+  document.getElementById("reviewActionCloseBtn").addEventListener("click", function () { openReviewItem(null); });
+  document.getElementById("reviewApproveBtn").addEventListener("click", function () { submitReviewDecision("approve"); });
+  document.getElementById("reviewEditApproveBtn").addEventListener("click", function () { submitReviewDecision("edit_approve"); });
+  document.getElementById("reviewRejectBtn").addEventListener("click", function () { submitReviewDecision("reject"); });
+  document.getElementById("reviewDismissBtn").addEventListener("click", function () { submitReviewDecision("dismiss"); });
+  updateImportButtons();
+  updateReviewPager();
+  updateReviewActionButtons();
   document.getElementById("expProjectCode").addEventListener("keydown", function (event) {
     if (event.key === "Enter") {
       event.preventDefault();
