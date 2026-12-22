@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, computed_field, model_validator
+from pydantic import Field, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -49,11 +49,33 @@ class Settings(BaseSettings):
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     enable_headerless_table_merge: bool = False
 
+    gateway_auth_mode: Literal["none", "api_key"] = "none"
+    gateway_api_keys_json: str = Field(default="", repr=False)
+    gateway_api_keys_file: Path | None = None
+    gateway_allow_insecure_public_bind: bool = False
+    gateway_cors_origins: str = ""
+    gateway_max_concurrent_llm: int = Field(default=4, ge=0)
+    gateway_enable_mcp_http: bool = True
+    gateway_enable_openai_compat: bool = False
+    gateway_audit_log_enabled: bool = True
+    gateway_web_dist_dir: Path = Path("web/dist")
+
     project_root: Path = Field(default_factory=lambda: _PROJECT_ROOT)
     data_dir: Path = Path("data")
     parsed_cache_dir: Path = Path("data/parsed_cache")
     llm_cache_dir: Path = Path("data/llm_cache")
     eval_dir: Path = Path("data/eval")
+
+    @field_validator("gateway_api_keys_file", mode="before")
+    @classmethod
+    def _blank_api_keys_file_to_none(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        if isinstance(value, Path) and value == Path(""):
+            return None
+        return value
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> Settings:
@@ -64,9 +86,22 @@ class Settings(BaseSettings):
         )
         object.__setattr__(self, "llm_cache_dir", _under_root(root, self.llm_cache_dir))
         object.__setattr__(self, "eval_dir", _under_root(root, self.eval_dir))
+        object.__setattr__(
+            self, "gateway_web_dist_dir", _under_root(root, self.gateway_web_dist_dir)
+        )
+        if self.gateway_api_keys_file is not None:
+            object.__setattr__(
+                self, "gateway_api_keys_file", _under_root(root, self.gateway_api_keys_file)
+            )
         return self
 
-    @computed_field
+    @property
+    def cors_origins_list(self) -> tuple[str, ...]:
+        return tuple(
+            item.strip() for item in self.gateway_cors_origins.split(",") if item.strip()
+        )
+
+    @computed_field(repr=False)
     @property
     def database_url(self) -> str:
         user = quote_plus(self.pg_user)
