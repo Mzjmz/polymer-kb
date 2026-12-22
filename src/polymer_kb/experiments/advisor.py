@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Sequence
 
 from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.experiments.analytics import _evaluate_target_gap
 from polymer_kb.experiments.models import (
     ExperimentAdviseResult,
     ExternalLiteratureRef,
@@ -33,11 +34,17 @@ _SCHEME_LINE_RE = re.compile(
     r"^(?:[-*+]\s*|\d+[.)]\s*|\|)",
 )
 _WT_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)", re.IGNORECASE)
-_TEMP_RE = re.compile(r"(?<!\d)(\d{2,3}(?:\.\d+)?)\s*(?:°C|℃)")
+_PHR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*phr\b", re.IGNORECASE)
+_TEMP_C_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,3}(?:\.\d+)?)\s*(?:°C|℃|C(?![A-Za-z0-9]))")
+_TEMP_K_RE = re.compile(r"(?<![A-Za-z0-9])(\d{3,4}(?:\.\d+)?)\s*K(?![A-Za-z0-9])")
 _DELTA_PREFIX_RE = re.compile(
-    r"(?:[+\-−±~～–—]|->|→|至|\bto\b|增加|减少|提高|降低|上调|下调)\s*$",
+    r"(?:(?:[±~～–—]|\bto\b|至|增加|减少|提高|降低|上调|下调)\s*"
+    r"|(?:↓|↑)\s*[A-Za-z0-9_\u4e00-\u9fff-]{0,20}\s*"
+    r"|(?<![0-9A-Za-z%])[+\-−])$",
     re.IGNORECASE,
 )
+_INLINE_ARROW_RE = re.compile(r"\d\s*(?:->|→)\s*\d")
+_DIM_TOKEN_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:mm|cm|um|μm|nm|m|g|kg|ml|l)$", re.IGNORECASE)
 _RANGE_SUFFIX_RE = re.compile(
     r"^\s*(?:~|～|–|—|->|→|-|\bto\b|至)\s*\d+",
     re.IGNORECASE,
@@ -46,24 +53,33 @@ _NON_RECIPE_LINE_RE = re.compile(
     r"(?:红线|blocker|warning|禁用|禁止|避免|切勿|失败|redline|avoid|do not|不得重复)",
     re.IGNORECASE,
 )
+_NON_RECIPE_HEADING_RE = re.compile(
+    r"红线|redline|历史规律|避坑红线|父子实验变化|lineage\s+deltas?|进度与目标|目标差距|联合达标|joint\s+feasibility|单项指标差距|target\s+gaps|风险提示|验证测试|verification|外部公开文献|约束条件",
+    re.IGNORECASE,
+)
+_SEPARATOR_LINE_RE = re.compile(r"^[-*_]{3,}$")
+_PHR_ACTION_VERB_RE = re.compile(
+    r"(?:添加|加入|提高|降低|增加|减少|补充|引入|含有|掺入|\badd\b|\badded\b|\bwith\b|\bincrease\b|\bdecrease\b)",
+    re.IGNORECASE,
+)
 _TEMP_SKIP_PREFIX_RE = re.compile(
-    r"(?:不超过|不得超过|禁止超过|上限|限制|低于|小于|<=|≤|<|\bmax\b|\blimit\b|\bnot\s+exceed\b|\bbelow\b|\bunder\b|历史|红线|失败|分解温度)",
+    r"(?:不超过|不得超过|禁止超过|上限|限制|低于|小于|<=|≤|<|\bmax\b|\blimit\b|\bdo\s+not\s+exceed\b|\bnot\s+exceed\b|\bbelow\b|\bunder\b|分解温度)",
     re.IGNORECASE,
 )
 _FABRICATED_PRED_ZH_RE = re.compile(
-    r"(?:预计|预测|预期|将会?|可精确|将精确|必然|保证)[^。；\n]{0,18}?(?:达到|升至|提升至|提高到|降到|降至|保持在)\s*(?![<>]=?|[≤≥])(\d+(?:\.\d+)?)\s*(MPa|GPa|kJ/m²|kJ/m2|J/m|%|°C|℃|g/cm³|g/cm3|ppm/K)",
+    r"(?:(?:预计|预测|预期|将会?|可精确|将精确|必然|保证|有望|可望)[^。；\n]{0,18}?(?:达到|升至|提升至|提高到|降到|降至|保持在|可达)|可达)\s*(?:约|大约|约为)?\s*(?![<>]=?|[≤≥])(\d+(?:\.\d+)?)\s*(MPa|GPa|kJ/m²|kJ/m2|J/m|%|°C|℃|g/cm³|g/cm3|ppm/K)",
     re.IGNORECASE,
 )
 _FABRICATED_PRED_EN_RE = re.compile(
-    r"(?:will\s+(?:precisely\s+|exactly\s+)?(?:achieve|reach|hit|attain)|predicted\s+(?:\w+\s+){0,3}(?:of|at|is|=|to\s+be)|expected\s+to\s+(?:precisely\s+|exactly\s+)?(?:achieve|reach|hit))\s*(?![<>]=?|[≤≥])(\d+(?:\.\d+)?)\s*(MPa|GPa|kJ/m²|kJ/m2|J/m|%|°C|℃|g/cm³|g/cm3|ppm/K)",
+    r"(?:"
+    r"will\s+(?:precisely\s+|exactly\s+)?(?:achieve|reach|hit|attain)"
+    r"|predicted\s+(?:[A-Za-z0-9_-]+\s+){0,3}[A-Za-z0-9_-]*\s*(?:of|at|is|=|:|to\s+be)"
+    r"|expected\s+(?:to\s+(?:precisely\s+|exactly\s+)?(?:achieve|reach|hit)|(?:[A-Za-z0-9_-]+\s+){0,3}[A-Za-z0-9_-]*\s*(?:of|at|is|=|:))"
+    r")\s*(?:about\s+|approx\.?\s+|~\s*)?(?![<>]=?|[≤≥])(\d+(?:\.\d+)?)\s*(MPa|GPa|kJ/m²|kJ/m2|J/m|%|°C|℃|g/cm³|g/cm3|ppm/K)",
     re.IGNORECASE,
 )
-_BLOCKER_TOKEN_RE = re.compile(
-    r"([A-Za-z][A-Za-z0-9_/-]*)\s+(\d+(?:\.\d+)?)\s*(wt%|phr|mol%|vol%|g)",
-    re.IGNORECASE,
-)
-_NEGATION_LINE_RE = re.compile(
-    r"(?:避免|禁止|切勿|不再|避开|不可|严禁|红线|blocker|warning|redline|avoid|do\s+not|never|历史上|曾导致|导致.*失败)",
+_LOCAL_NEGATION_RE = re.compile(
+    r"(?:避免|不要|禁止|切勿|不再|避开|不可|严禁|红线|blocker|warning|redline|avoid|do\s+not|never|曾导致)",
     re.IGNORECASE,
 )
 _COMMON_MATRIX_TOKENS: tuple[str, ...] = (
@@ -75,8 +91,15 @@ _COMMON_MATRIX_TOKENS: tuple[str, ...] = (
     "peek",
     "psu",
     "pbat",
+    "petg",
     "pet",
     "pbt",
+    "abs",
+    "pom",
+    "pps",
+    "pei",
+    "pmma",
+    "ps",
     "pp",
     "pe",
     "pla",
@@ -173,6 +196,8 @@ _INTERNAL_QUERY_NOISE_RE = re.compile(
     r"|请?结合本课题[^，。,.;；]*"
     r"|给出[^，。,.;；]*方案[^，。,.;；]*"
     r"|与风险提示|红线|梯度数据"
+    r"|(?:>=|<=|≥|≤|>|<)\s*\d+(?:\.\d+)?\s*(?:MPa|GPa|kJ/m[²2]|J/m|°C|℃|C|wt%|%)"
+    r"|从\s*\d+(?:\.\d+)?\s*(?:MPa|GPa|kJ/m[²2]|°C|℃)?\s*提升到\s*\d+(?:\.\d+)?\s*(?:MPa|GPa|kJ/m[²2]|°C|℃)?(?:以上)?"
     r")",
     re.IGNORECASE,
 )
@@ -188,13 +213,33 @@ def build_external_literature_query(
     if snapshot.polymer_family.strip():
         parts.append(snapshot.polymer_family.strip())
 
-    # Prefer unmet targets first; if all targets are met, fall back to top priority targets.
+    # Prioritize: (1) globally unmet must targets, (2) joint_best_run_code failed
+    # must bottlenecks (even if another run met them individually), (3) other unmet targets.
     unmet_props: list[str] = []
+    for gap in snapshot.target_gaps:
+        if gap.priority == "must" and not gap.met and gap.property_name_std not in unmet_props:
+            unmet_props.append(gap.property_name_std)
+
+    if not snapshot.joint_feasible and snapshot.joint_best_run_code:
+        best_run = next(
+            (r for r in snapshot.runs if r.run_code == snapshot.joint_best_run_code),
+            None,
+        )
+        if best_run is not None:
+            for spec in snapshot.target_spec:
+                if spec.priority != "must":
+                    continue
+                if (
+                    not _evaluate_target_gap(spec, [best_run]).met
+                    and spec.property_name_std not in unmet_props
+                ):
+                    unmet_props.append(spec.property_name_std)
+
     for gap in snapshot.target_gaps:
         if not gap.met and gap.property_name_std not in unmet_props:
             unmet_props.append(gap.property_name_std)
-        if len(unmet_props) >= 3:
-            break
+
+    unmet_props = unmet_props[:3]
     if not unmet_props:
         for gap in snapshot.target_gaps[:2]:
             if gap.property_name_std not in unmet_props:
@@ -235,7 +280,33 @@ def _matrix_tokens(snapshot: ProjectAnalysisSnapshot) -> set[str]:
 
 def _has_matrix_mention(text: str, matrix_tokens: set[str]) -> bool:
     lowered = text.lower()
-    return any(tok in lowered for tok in matrix_tokens if tok)
+    for tok in matrix_tokens:
+        if not tok:
+            continue
+        if tok.isascii() and len(tok) <= 3 and tok.isalnum():
+            if re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", lowered):
+                return True
+        elif tok in lowered:
+            return True
+    return False
+
+
+def _split_proposal_blocks(proposal_text: str) -> list[tuple[str, list[str]]]:
+    blocks: list[tuple[str, list[str]]] = []
+    current_label = "proposal"
+    current_lines: list[str] = []
+    for raw_line in proposal_text.splitlines():
+        line = raw_line.strip()
+        if _SCHEME_HEADING_RE.match(line):
+            if current_lines:
+                blocks.append((current_label, current_lines))
+            current_label = line.lstrip("#").strip("* ").strip()[:48] or "scheme"
+            current_lines = [line]
+        else:
+            current_lines.append(line)
+    if current_lines:
+        blocks.append((current_label, current_lines))
+    return blocks
 
 
 def _extract_wt_amounts(text: str) -> list[float]:
@@ -252,12 +323,34 @@ def _extract_wt_amounts(text: str) -> list[float]:
     return values
 
 
+def _extract_phr_matrix_amounts(text: str, matrix_tokens: set[str]) -> list[float]:
+    matrix_values: list[float] = []
+    for segment in re.split(r"[+,，;；|、]", text):
+        seg = segment.strip()
+        if not seg:
+            continue
+        for match in _PHR_RE.finditer(seg):
+            start, end = match.span()
+            prefix = seg[max(0, start - 12) : start]
+            suffix = seg[end : min(len(seg), end + 16)]
+            if _DELTA_PREFIX_RE.search(prefix):
+                continue
+            if _RANGE_SUFFIX_RE.search(suffix):
+                continue
+            lead = seg[:start].strip()
+            if not lead or _PHR_ACTION_VERB_RE.search(lead):
+                continue
+            if _has_matrix_mention(lead, matrix_tokens):
+                matrix_values.append(float(match.group(1)))
+    return matrix_values
+
+
 def _audit_wt_sum(
     proposal_text: str,
     matrix_tokens: set[str],
 ) -> list[ProposalGuardrailWarning]:
     warnings: list[ProposalGuardrailWarning] = []
-    seen_sigs: set[tuple[str, float]] = set()
+    seen_sigs: set[tuple[str, str, float]] = set()
 
     def _check_amounts(label: str, text: str, amounts: list[float]) -> None:
         if len(amounts) < 2 or not _has_matrix_mention(text, matrix_tokens):
@@ -265,7 +358,7 @@ def _audit_wt_sum(
         total = round(sum(amounts), 2)
         if abs(total - 100.0) <= 0.5:
             return
-        sig = (label, total)
+        sig = ("wt%", label, total)
         if sig in seen_sigs:
             return
         seen_sigs.add(sig)
@@ -280,47 +373,81 @@ def _audit_wt_sum(
             )
         )
 
-    blocks: list[tuple[str, list[str]]] = []
-    current_label = "proposal"
-    current_lines: list[str] = []
-    for raw_line in proposal_text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if _SCHEME_HEADING_RE.match(line):
-            if current_lines:
-                blocks.append((current_label, current_lines))
-            current_label = line.lstrip("#").strip("* ").strip()[:48] or "scheme"
-            current_lines = [line]
-        else:
-            current_lines.append(line)
-    if current_lines:
-        blocks.append((current_label, current_lines))
+    def _check_phr_amounts(label: str, amounts: list[float]) -> None:
+        if not amounts:
+            return
+        total = round(sum(amounts), 2)
+        if abs(total - 100.0) <= 0.5:
+            return
+        sig = ("phr", label, total)
+        if sig in seen_sigs:
+            return
+        seen_sigs.add(sig)
+        warnings.append(
+            ProposalGuardrailWarning(
+                code="formulation_phr_matrix_violation",
+                severity="blocker",
+                message=(
+                    f"Proposed phr recipe ({label}) matrix/resin phr values sum to {total:g} phr "
+                    f"(expected 100 ± 0.5 phr): {amounts}"
+                ),
+            )
+        )
 
-    non_recipe_heading = re.compile(
-        r"红线|redline|历史规律|进度与目标|目标差距|风险提示|验证测试|verification",
-        re.IGNORECASE,
-    )
+    blocks = _split_proposal_blocks(proposal_text)
     for label, lines in blocks:
-        if non_recipe_heading.search(label):
+        if _NON_RECIPE_HEADING_RE.search(label):
             continue
         single_component_amounts: list[float] = []
         single_component_text: list[str] = []
+        single_phr_matrix_amounts: list[float] = []
+        single_phr_count = 0
+
+        def _flush_accumulators(block_label: str = label) -> None:
+            nonlocal single_component_amounts, single_component_text
+            nonlocal single_phr_matrix_amounts, single_phr_count
+            if len(single_component_amounts) >= 2:
+                combined_text = " ".join(single_component_text)
+                _check_amounts(block_label, combined_text, single_component_amounts)
+            if single_phr_matrix_amounts and single_phr_count >= 1:
+                _check_phr_amounts(block_label, single_phr_matrix_amounts)
+            single_component_amounts = []
+            single_component_text = []
+            single_phr_matrix_amounts = []
+            single_phr_count = 0
+
         for line in lines:
+            if not line or _SEPARATOR_LINE_RE.match(line):
+                if label == "proposal" or _SEPARATOR_LINE_RE.match(line):
+                    _flush_accumulators()
+                continue
             if _NON_RECIPE_LINE_RE.search(line):
                 continue
-            if "->" in line or "→" in line:
-                continue
+
             amounts = _extract_wt_amounts(line)
             if len(amounts) >= 2:
                 line_label = label if label != "proposal" else line[:40].strip()
                 _check_amounts(line_label, line, amounts)
-            elif len(amounts) == 1 and (_SCHEME_LINE_RE.match(line) or ":" in line or "：" in line):
+            elif (
+                len(amounts) == 1
+                and not line.startswith("|")
+                and not _INLINE_ARROW_RE.search(line)
+                and (_SCHEME_LINE_RE.match(line) or ":" in line or "：" in line)
+            ):
                 single_component_amounts.append(amounts[0])
                 single_component_text.append(line)
-        if len(single_component_amounts) >= 2:
-            combined_text = " ".join(single_component_text)
-            _check_amounts(label, combined_text, single_component_amounts)
+
+            phr_hits = _PHR_RE.findall(line)
+            if phr_hits:
+                phr_matrix = _extract_phr_matrix_amounts(line, matrix_tokens)
+                if len(phr_hits) >= 2 and phr_matrix:
+                    line_label = label if label != "proposal" else line[:40].strip()
+                    _check_phr_amounts(line_label, phr_matrix)
+                elif len(phr_hits) == 1 and (_SCHEME_LINE_RE.match(line) or ":" in line or "：" in line):
+                    single_phr_count += 1
+                    single_phr_matrix_amounts.extend(phr_matrix)
+
+        _flush_accumulators()
 
     return warnings
 
@@ -339,15 +466,21 @@ def _audit_temp_constraints(
 
     warnings: list[ProposalGuardrailWarning] = []
     seen: set[tuple[str, float]] = set()
-    for match in _TEMP_RE.finditer(proposal_text):
+
+    def _has_skip_prefix(start: int) -> bool:
+        prefix = proposal_text[max(0, start - 20) : start]
+        for sep in (",", "，", "。", ".", "；", ";", "\n"):
+            if sep in prefix:
+                prefix = prefix.rsplit(sep, 1)[-1]
+        return bool(_TEMP_SKIP_PREFIX_RE.search(prefix))
+
+    for match in _TEMP_C_RE.finditer(proposal_text):
         temp = float(match.group(1))
-        start = match.start()
-        prefix = proposal_text[max(0, start - 16) : start]
-        if _TEMP_SKIP_PREFIX_RE.search(prefix):
+        if _has_skip_prefix(match.start()):
             continue
         for key, limit in limits:
-            if temp > limit and (key, temp) not in seen:
-                seen.add((key, temp))
+            if temp > limit and (key, round(temp, 2)) not in seen:
+                seen.add((key, round(temp, 2)))
                 warnings.append(
                     ProposalGuardrailWarning(
                         code="constraint_temp_exceeded",
@@ -358,6 +491,28 @@ def _audit_temp_constraints(
                         ),
                     )
                 )
+
+    for match in _TEMP_K_RE.finditer(proposal_text):
+        kelvin = float(match.group(1))
+        if kelvin < 273.15:
+            continue
+        temp_c = round(kelvin - 273.15, 2)
+        if _has_skip_prefix(match.start()):
+            continue
+        for key, limit in limits:
+            if temp_c > limit and (key, temp_c) not in seen:
+                seen.add((key, temp_c))
+                warnings.append(
+                    ProposalGuardrailWarning(
+                        code="constraint_temp_exceeded",
+                        severity="blocker",
+                        message=(
+                            f"Proposed temperature {temp_c:g} °C ({kelvin:g} K) exceeds "
+                            f"constraint {key}={limit:g} °C"
+                        ),
+                    )
+                )
+
     return warnings
 
 
@@ -388,68 +543,201 @@ def _audit_fabricated_predictions(
     return warnings
 
 
+def _derive_material_aliases(material_name: str) -> list[str]:
+    name = material_name.strip()
+    if not name:
+        return []
+
+    candidates: list[str] = [name]
+    # Parenthesized acronyms or names (ASCII and full-width).
+    for paren in re.findall(r"[（(]([^()（）]+)[）)]", name):
+        tok = paren.strip()
+        if tok:
+            candidates.append(tok)
+    # Name without parenthetical notes.
+    outside = re.sub(r"[（(][^()（）]*[）)]", " ", name)
+    outside = re.sub(r"\s+", " ", outside).strip()
+    if outside:
+        candidates.append(outside)
+    # Chinese tokens (>= 2 chars).
+    candidates.extend(re.findall(r"[\u4e00-\u9fff]{2,}", name))
+    # Digit-containing product codes (e.g. "Irganox 1098", "AO-1098", "GF30").
+    for code in re.findall(r"\b[A-Za-z][A-Za-z-]*\s?\d+[A-Za-z0-9]*\b", name):
+        tok = code.strip()
+        if tok:
+            candidates.append(tok)
+
+    deduped: list[str] = []
+    seen_lower: set[str] = set()
+    for cand in sorted(candidates, key=len, reverse=True):
+        key = cand.lower()
+        if key in seen_lower:
+            continue
+        if cand.isascii() and len(cand) < 2:
+            continue
+        if cand.isdigit():
+            continue
+        if _DIM_TOKEN_RE.match(cand):
+            continue
+        seen_lower.add(key)
+        deduped.append(cand)
+    return deduped
+
+
+def _unit_pattern(unit: str) -> str:
+    if unit.lower() == "wt%":
+        return r"(?:wt\.?\s*%|质量%|重量%)"
+    escaped = re.escape(unit)
+    if unit[-1].isalnum():
+        return rf"{escaped}(?![A-Za-z0-9])"
+    return escaped
+
+
+def _alias_loading_regexes(alias: str, unit: str) -> list[re.Pattern[str]]:
+    prefix = r"(?<![A-Za-z0-9])" if alias[0].isascii() and alias[0].isalnum() else ""
+    suffix = r"(?![A-Za-z0-9])" if alias[-1].isascii() and alias[-1].isalnum() else ""
+    u_pat = _unit_pattern(unit)
+    # Forward / parenthesized / Markdown table cell: "ADP 16 wt%", "ADP (16 wt%)", "| ADP | 16 wt% |"
+    forward = re.compile(
+        rf"{prefix}{re.escape(alias)}{suffix}[\s:=：为达约到至(（|]{{0,10}}(\d+(?:\.\d+)?)\s*{u_pat}",
+        re.IGNORECASE,
+    )
+    # Inverted: "16 wt% ADP"
+    inverted = re.compile(
+        rf"(?<!\d)(\d+(?:\.\d+)?)\s*{u_pat}[\s(（]{{0,4}}{prefix}{re.escape(alias)}{suffix}",
+        re.IGNORECASE,
+    )
+    return [forward, inverted]
+
+
+def _is_locally_negated(line: str, match_start: int) -> bool:
+    prefix = line[max(0, match_start - 18) : match_start]
+    for sep in ("，", "。", "；", ";", ","):
+        if sep in prefix:
+            prefix = prefix.rsplit(sep, 1)[-1]
+    return bool(_LOCAL_NEGATION_RE.search(prefix))
+
+
 def _audit_redline_overlap(
     proposal_text: str,
     snapshot: ProjectAnalysisSnapshot,
     matrix_tokens: set[str],
 ) -> list[ProposalGuardrailWarning]:
     blocker_redlines = [r for r in snapshot.redlines if r.severity == "blocker"]
-    if not blocker_redlines:
+    blocker_run_codes = {r.run_code for r in blocker_redlines}
+    for run in snapshot.runs:
+        if run.overall_status == "failed" or any(o.severity == "blocker" for o in run.outcomes):
+            blocker_run_codes.add(run.run_code)
+
+    if not blocker_run_codes:
         return []
 
+    redline_by_run: dict[str, str] = {}
+    for r in blocker_redlines:
+        redline_by_run.setdefault(r.run_code, r.summary_text)
+
     non_failed_tokens: set[tuple[str, float, str]] = set()
+    non_failed_amounts_by_mat: dict[tuple[str, str], set[float]] = {}
     for run in snapshot.runs:
         if run.overall_status in ("failed", "aborted"):
             continue
         for comp in run.formulation:
-            non_failed_tokens.add(
-                (comp.material_name.strip().lower(), round(float(comp.amount_value), 4), comp.amount_unit.lower())
+            mat_key = comp.material_name.strip().lower()
+            unit_key = comp.amount_unit.lower()
+            amt_key = round(float(comp.amount_value), 4)
+            non_failed_tokens.add((mat_key, amt_key, unit_key))
+            non_failed_amounts_by_mat.setdefault((mat_key, unit_key), set()).add(amt_key)
+
+    # Extract blocker additive loadings directly from structured RunSummary.formulation rows.
+    blocker_specs: list[tuple[str, str, float, str, list[str], str]] = []
+    for run in snapshot.runs:
+        if run.run_code not in blocker_run_codes:
+            continue
+        reason = redline_by_run.get(
+            run.run_code,
+            "; ".join(n.summary_text.strip() for n in run.outcomes if n.summary_text.strip())
+            or f"status={run.overall_status}",
+        )
+        for comp in run.formulation:
+            mat_name = comp.material_name.strip()
+            if not mat_name:
+                continue
+            if comp.component_role == "matrix" or mat_name.lower() in matrix_tokens:
+                continue
+            key = (mat_name.lower(), round(float(comp.amount_value), 4), comp.amount_unit.lower())
+            if key in non_failed_tokens:
+                continue
+            aliases = _derive_material_aliases(mat_name)
+            if not aliases:
+                continue
+            blocker_specs.append(
+                (
+                    run.run_code,
+                    mat_name,
+                    float(comp.amount_value),
+                    comp.amount_unit,
+                    aliases,
+                    reason,
+                )
             )
 
     warnings: list[ProposalGuardrailWarning] = []
-    seen_tokens: set[str] = set()
+    seen_hits: set[tuple[str, str, str]] = set()
 
-    positive_lines = [
-        line.strip()
-        for line in proposal_text.splitlines()
-        if line.strip() and not _NEGATION_LINE_RE.search(line)
-    ]
-
-    for redline in blocker_redlines:
-        for mat, amt, unit in _BLOCKER_TOKEN_RE.findall(redline.formulation_hint):
-            if mat.lower() in matrix_tokens:
+    blocks = _split_proposal_blocks(proposal_text)
+    for label, lines in blocks:
+        if _NON_RECIPE_HEADING_RE.search(label):
+            continue
+        for line in lines:
+            if not line:
                 continue
-            if (mat.lower(), round(float(amt), 4), unit.lower()) in non_failed_tokens:
-                continue
-            token_label = f"{mat} {amt} {unit}"
-            key = token_label.lower()
-            if key in seen_tokens:
-                continue
-            token_re = re.compile(
-                rf"(?<![A-Za-z0-9]){re.escape(mat)}[\s:=：]*{re.escape(amt)}\s*{re.escape(unit)}",
-                re.IGNORECASE,
-            )
-            if any(token_re.search(line) for line in positive_lines):
-                seen_tokens.add(key)
-                warnings.append(
-                    ProposalGuardrailWarning(
-                        code="redline_overlap_warning",
-                        severity="warning",
-                        message=(
-                            f"Proposal repeats blocker formulation token '{token_label}' "
-                            f"associated with failed run [{redline.run_code}]: {redline.summary_text}"
-                        ),
-                    )
-                )
+            for run_code, mat_name, blocker_amt, unit, aliases, reason in blocker_specs:
+                hit_key = (run_code, mat_name.lower(), unit.lower())
+                if hit_key in seen_hits:
+                    continue
+                for alias in aliases:
+                    matched = False
+                    safe_amts = non_failed_amounts_by_mat.get((mat_name.lower(), unit.lower()), set())
+                    for pattern in _alias_loading_regexes(alias, unit):
+                        for match in pattern.finditer(line):
+                            suffix = line[match.end() : min(len(line), match.end() + 16)]
+                            if _RANGE_SUFFIX_RE.search(suffix):
+                                continue
+                            if _is_locally_negated(line, match.start()):
+                                continue
+                            proposed_amt = float(match.group(1))
+                            if round(proposed_amt, 4) in safe_amts:
+                                continue
+                            if proposed_amt >= blocker_amt - 0.5:
+                                amt_str = match.group(1)
+                                blocker_amt_str = f"{blocker_amt:g}"
+                                seen_hits.add(hit_key)
+                                warnings.append(
+                                    ProposalGuardrailWarning(
+                                        code="redline_overlap_warning",
+                                        severity="warning",
+                                        message=(
+                                            f"Proposal repeats blocker additive '{alias} {amt_str} {unit}' "
+                                            f"(>= blocker threshold {blocker_amt_str} {unit} for {mat_name}) "
+                                            f"associated with failed run [{run_code}]: {reason}"
+                                        ),
+                                    )
+                                )
+                                matched = True
+                                break
+                        if matched:
+                            break
+                    if matched:
+                        break
 
     if not warnings:
         lowered = proposal_text.lower()
         addressed = any(
             marker in lowered
             for marker in ("红线", "避坑", "blocker", "避免", "avoid", "redline")
-        ) or any(r.run_code.lower() in lowered for r in blocker_redlines)
+        ) or any(code.lower() in lowered for code in blocker_run_codes)
         if not addressed:
-            codes = ", ".join(sorted({r.run_code for r in blocker_redlines}))
+            codes = ", ".join(sorted(blocker_run_codes))
             warnings.append(
                 ProposalGuardrailWarning(
                     code="redline_overlap_warning",
@@ -490,7 +778,22 @@ def render_deterministic_snapshot_brief(
         f"- 聚合物体系：`{snapshot.polymer_family}` | 状态：`{snapshot.status}` | 实验轮次：{snapshot.run_count}",
         "",
         "## 1. 当前课题进度与目标差距",
+        "### 联合达标状态 (Joint Feasibility)",
     ]
+    if snapshot.joint_must_total > 0:
+        jf_label = "TRUE (单轮全达标)" if snapshot.joint_feasible else "FALSE (存在 Pareto 权衡/未全达标)"
+        best_label = f"`{snapshot.joint_best_run_code}`" if snapshot.joint_best_run_code else "无"
+        lines.append(
+            f"- `joint_feasible`: **{jf_label}** | 最接近轮次：{best_label} "
+            f"(`{snapshot.joint_must_met_count}/{snapshot.joint_must_total}` must 达标)"
+        )
+        if snapshot.joint_summary:
+            lines.append(f"- 摘要：{snapshot.joint_summary}")
+    elif snapshot.joint_summary:
+        lines.append(f"- `joint_feasible`: **{snapshot.joint_feasible}** — {snapshot.joint_summary}")
+    else:
+        lines.append(f"- `joint_feasible`: **{snapshot.joint_feasible}** (未定义 must 目标)")
+    lines.append("### 单项指标差距 (Target Gaps)")
     if snapshot.target_gaps:
         for gap in snapshot.target_gaps:
             status_icon = "MET" if gap.met else "GAP"

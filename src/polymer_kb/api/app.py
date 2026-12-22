@@ -67,6 +67,14 @@ def create_app(
     app = FastAPI(title="polymer-kb", version="0.1.0", lifespan=lifespan)
     app.state.service = resolved
 
+    @app.middleware("http")
+    async def _security_headers(request, call_next):  # type: ignore[no-untyped-def]
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        return response
+
     @app.get("/healthz", response_model=HealthResponse)
     def healthz() -> HealthResponse:
         return resolved.health()
@@ -190,6 +198,7 @@ def create_app(
                 active_profile=ui_profile or "v1",
                 db_name=ui_db_name or _ui_database_name(),
                 collection_name=ui_collection_name or "polymer_knowledge_chunks",
+                default_verify_answer=resolved.default_verify_answer,
             )
         )
 

@@ -9,7 +9,9 @@ from __future__ import annotations
 import html
 import re
 
-_TOKENS = re.compile(r"%%(?:TITLE|PROFILE|DB_NAME|COLLECTION)%%")
+_TOKENS = re.compile(
+    r"%%(?:TITLE|PROFILE|DB_NAME|COLLECTION|DEFAULT_VERIFY_CHECKED|DEFAULT_VERIFY_BOOL)%%"
+)
 
 
 def render_web_ui_html(
@@ -18,14 +20,18 @@ def render_web_ui_html(
     active_profile: str = "v1",
     db_name: str = "polymer_kb",
     collection_name: str = "polymer_knowledge_chunks",
+    default_verify_answer: bool = True,
 ) -> str:
     """Return one offline HTML page. Every interpolated value is escaped."""
 
+    verify_flag = bool(default_verify_answer)
     replacements = {
         "%%TITLE%%": html.escape(title, quote=True),
         "%%PROFILE%%": html.escape(active_profile, quote=True),
         "%%DB_NAME%%": html.escape(db_name, quote=True),
         "%%COLLECTION%%": html.escape(collection_name, quote=True),
+        "%%DEFAULT_VERIFY_CHECKED%%": " checked" if verify_flag else "",
+        "%%DEFAULT_VERIFY_BOOL%%": "true" if verify_flag else "false",
     }
     return _TOKENS.sub(lambda match: replacements[match.group(0)], _PAGE)
 
@@ -183,6 +189,18 @@ textarea:focus, input:focus, select:focus {
   gap: 0.45rem;
 }
 .primary:disabled, .example-chip:disabled { opacity: 0.6; cursor: progress; }
+.action-group { display: inline-flex; align-items: center; gap: 0.45rem; }
+.btn-cancel {
+  font: inherit;
+  font-size: 0.88rem;
+  border: 1px solid #d7c0bb;
+  background: #fff8f6;
+  color: #8c342b;
+  border-radius: 999px;
+  padding: 0.45rem 0.95rem;
+  cursor: pointer;
+}
+.btn-cancel:hover { background: #fbeae7; border-color: #c79a92; }
 .spinner {
   width: 0.9rem;
   height: 0.9rem;
@@ -233,6 +251,26 @@ summary { cursor: pointer; font-weight: 650; color: #245c59; }
 .pill-unmet { background: #f8efe2; color: #8a5710; }
 .pill-blocker { background: #fbeae8; color: #9c2b23; }
 .pill-warning { background: #f8efe2; color: #8a5710; }
+.pill-mismatch { background: #f5eefb; color: #643591; }
+.joint-banner {
+  border-radius: 10px;
+  padding: 0.65rem 0.9rem;
+  margin-top: 0.65rem;
+  font-size: 0.88rem;
+  border: 1px solid var(--line);
+  background: #f6fafb;
+  color: var(--ink);
+}
+.joint-banner.is-feasible {
+  background: #e9f7f0;
+  border-color: #b7dcc8;
+  color: #0d5a3b;
+}
+.joint-banner.is-infeasible {
+  background: #fdf6ea;
+  border-color: #ead3aa;
+  color: #7c4d0d;
+}
 .exp-load-row {
   display: flex;
   flex-wrap: wrap;
@@ -279,10 +317,24 @@ summary { cursor: pointer; font-weight: 650; color: #245c59; }
   font-size: 0.86rem;
   color: var(--ink);
 }
-#expProposalBody p { margin: 0.35rem 0; }
-#expProposalBody ul { margin: 0.45rem 0 0.55rem; padding-left: 1.35rem; }
-#expProposalBody li { margin: 0.25rem 0; }
-#expProposalBody strong { font-weight: 680; color: var(--ink); }
+#expProposalBody p, #mechanism-body p, #abstain-text p { margin: 0.35rem 0; }
+#expProposalBody ul, #mechanism-body ul, #abstain-text ul,
+#expProposalBody ol, #mechanism-body ol, #abstain-text ol { margin: 0.45rem 0 0.55rem; padding-left: 1.35rem; }
+#expProposalBody li, #mechanism-body li, #abstain-text li { margin: 0.25rem 0; }
+#expProposalBody strong, #mechanism-body strong, #abstain-text strong { font-weight: 680; color: var(--ink); }
+#expProposalBody h2, #mechanism-body h2, #abstain-text h2 { margin: 0.85rem 0 0.4rem; font-size: 1.05rem; font-weight: 700; color: var(--ink); }
+#expProposalBody h3, #mechanism-body h3, #abstain-text h3 { margin: 0.75rem 0 0.35rem; font-size: 0.96rem; font-weight: 680; color: #1f4f4d; }
+#expProposalBody h4, #mechanism-body h4, #abstain-text h4 { margin: 0.6rem 0 0.25rem; font-size: 0.9rem; font-weight: 650; color: var(--muted); }
+#expProposalBody hr, #mechanism-body hr, #abstain-text hr { border: 0; border-top: 1px solid var(--line); margin: 0.8rem 0; }
+#expProposalBody code, #mechanism-body code, #abstain-text code {
+  font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
+  font-size: 0.84em;
+  background: #edf3f4;
+  border-radius: 4px;
+  padding: 0.08rem 0.32rem;
+}
+.md-table { margin: 0.55rem 0 0.7rem; font-size: 0.88rem; }
+.md-table th { background: #f2f7f8; font-weight: 650; color: var(--ink); }
 .abstain-badge, .tag.warning { background: #f8efe2; color: #8a5710; }
 .tag { background: var(--teal-soft); color: #0f5c59; }
 .meta { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
@@ -417,10 +469,13 @@ pre, .evidence-text {
           <textarea id="query-text" name="query" required spellcheck="false" placeholder="输入牌号物性、筛选条件或机理问题"></textarea>
           <div class="ask-row">
             <p class="hint">Ctrl+Enter 或 Cmd+Enter 提交。数字只来自门控物性，机理句保留原文引用。</p>
-            <button type="submit" class="primary" id="ask-button">
-              <span class="spinner" id="ask-spinner" hidden></span>
-              <span id="ask-label">提问</span>
-            </button>
+            <div class="action-group">
+              <button type="button" class="btn-cancel" id="ask-cancel" hidden>取消</button>
+              <button type="submit" class="primary" id="ask-button">
+                <span class="spinner" id="ask-spinner" hidden></span>
+                <span id="ask-label">提问</span>
+              </button>
+            </div>
           </div>
         </form>
         <div class="chips" aria-label="示例问题">
@@ -454,7 +509,7 @@ pre, .evidence-text {
               <input id="allow-cross" type="checkbox">
             </label>
             <label class="field check" for="verifyAnswer">二阶段忠实度核验（关闭进入快速模式）
-              <input id="verifyAnswer" type="checkbox" checked>
+              <input id="verifyAnswer" type="checkbox"%%DEFAULT_VERIFY_CHECKED%% data-default-verify="%%DEFAULT_VERIFY_BOOL%%">
             </label>
           </div>
         </details>
@@ -535,6 +590,7 @@ pre, .evidence-text {
             <span class="badge" id="expProjectStatus">—</span>
           </div>
         </div>
+        <div id="expJointBanner" class="joint-banner" hidden></div>
         <div class="section-gap">
           <h3>目标差距表 (Target Gaps)</h3>
           <div class="table-wrap">
@@ -583,10 +639,13 @@ pre, .evidence-text {
               <input id="expIncludeLit" type="checkbox" checked>
               结合公共文献机理检索
             </label>
-            <button type="submit" class="primary" id="expAdviseBtn">
-              <span class="spinner" id="expAdviseSpinner" hidden></span>
-              <span id="expAdviseLabel">生成下轮实验方案</span>
-            </button>
+            <div class="action-group">
+              <button type="button" class="btn-cancel" id="expAdviseCancel" hidden>取消</button>
+              <button type="submit" class="primary" id="expAdviseBtn">
+                <span class="spinner" id="expAdviseSpinner" hidden></span>
+                <span id="expAdviseLabel">生成下轮实验方案</span>
+              </button>
+            </div>
           </div>
         </form>
         <div id="expAdviseError" class="error-card" hidden></div>
@@ -647,6 +706,15 @@ pre, .evidence-text {
   var busy = false;
   var readyKnown = false;
   var evidenceSerial = 0;
+  var qaAbortController = null;
+  var qaTimerId = null;
+  var expAbortController = null;
+  var expTimerId = null;
+  var loadedProjectCode = "";
+
+  function normalizeProjectCode(raw) {
+    return String(raw == null ? "" : raw).trim().toLowerCase().replace(/\s+/g, "_");
+  }
 
   function clearNode(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
@@ -669,11 +737,32 @@ pre, .evidence-text {
     else form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   }
 
-  function setBusy(isBusy) {
+  function stopQaTimer() {
+    if (qaTimerId !== null) {
+      window.clearInterval(qaTimerId);
+      qaTimerId = null;
+    }
+  }
+
+  function setBusy(isBusy, startedMs) {
     document.getElementById("query-text").disabled = isBusy;
     document.getElementById("ask-button").disabled = isBusy;
-    document.getElementById("ask-label").textContent = isBusy ? "查询中" : "提问";
+    document.getElementById("ask-cancel").hidden = !isBusy;
     document.getElementById("ask-spinner").hidden = !isBusy;
+    var label = document.getElementById("ask-label");
+    stopQaTimer();
+    if (isBusy) {
+      var origin = startedMs != null ? startedMs : ((window.performance && performance.now) ? performance.now() : Date.now());
+      var update = function () {
+        var now = (window.performance && performance.now) ? performance.now() : Date.now();
+        var sec = Math.max(0, (now - origin) / 1000).toFixed(1);
+        label.textContent = "处理中 " + sec + "s...";
+      };
+      update();
+      qaTimerId = window.setInterval(update, 100);
+    } else {
+      label.textContent = "提问";
+    }
     var chips = document.querySelectorAll(".example-chip");
     for (var i = 0; i < chips.length; i += 1) chips[i].disabled = isBusy;
     document.getElementById("answer-panel").setAttribute("aria-busy", isBusy ? "true" : "false");
@@ -778,17 +867,46 @@ pre, .evidence-text {
   }
 
   function appendWithCitations(parent, text, fileNames, scopeOverride) {
-    var pattern = /\[([^\[\]|\r\n]+)\|([^\[\]|\r\n]+)\|p\.(\d+)\]/g;
+    var pattern = /`\[(?:(外部文献)\|)?([^\[\]|\r\n]+)\|([^\[\]|\r\n]+)\|p\.(\d+)\]`|\[(?:(外部文献)\|)?([^\[\]|\r\n]+)\|([^\[\]|\r\n]+)\|p\.(\d+)\]/g;
     var source = String(text == null ? "" : text);
     var last = 0;
     var match = pattern.exec(source);
     while (match) {
       if (match.index > last) parent.appendChild(document.createTextNode(source.slice(last, match.index)));
-      parent.appendChild(citationButton(match[1], match[2], match[3], null, "", fileNames, "", scopeOverride));
+      var isExternal = Boolean(match[1] || match[5]);
+      var docId = match[2] != null ? match[2] : match[6];
+      var blockId = match[3] != null ? match[3] : match[7];
+      var pageNo = match[4] != null ? match[4] : match[8];
+      var effScope = isExternal ? "public" : scopeOverride;
+      parent.appendChild(citationButton(docId, blockId, pageNo, null, "", fileNames, "", effScope));
       last = match.index + match[0].length;
       match = pattern.exec(source);
     }
     if (last < source.length) parent.appendChild(document.createTextNode(source.slice(last)));
+  }
+
+  function appendCodeAndCitations(parent, text, fileNames, scopeOverride) {
+    var source = String(text == null ? "" : text);
+    var pattern = /`\[(?:(外部文献)\|)?([^\[\]|\r\n]+)\|([^\[\]|\r\n]+)\|p\.(\d+)\]`|`([^`\r\n]+)`/g;
+    var last = 0;
+    var match = pattern.exec(source);
+    while (match) {
+      if (match.index > last) {
+        appendWithCitations(parent, source.slice(last, match.index), fileNames, scopeOverride);
+      }
+      if (match[5] != null) {
+        var code = document.createElement("code");
+        code.textContent = match[5];
+        parent.appendChild(code);
+      } else {
+        var isExternal = Boolean(match[1]);
+        var effScope = isExternal ? "public" : scopeOverride;
+        parent.appendChild(citationButton(match[2], match[3], match[4], null, "", fileNames, "", effScope));
+      }
+      last = match.index + match[0].length;
+      match = pattern.exec(source);
+    }
+    if (last < source.length) appendWithCitations(parent, source.slice(last), fileNames, scopeOverride);
   }
 
   function appendFormattedText(parent, text, fileNames, scopeOverride) {
@@ -797,44 +915,179 @@ pre, .evidence-text {
     var last = 0;
     var match = boldPattern.exec(source);
     while (match) {
-      if (match.index > last) appendWithCitations(parent, source.slice(last, match.index), fileNames, scopeOverride);
+      if (match.index > last) appendCodeAndCitations(parent, source.slice(last, match.index), fileNames, scopeOverride);
       var strong = document.createElement("strong");
-      appendWithCitations(strong, match[1], fileNames, scopeOverride);
+      appendCodeAndCitations(strong, match[1], fileNames, scopeOverride);
       parent.appendChild(strong);
       last = match.index + match[0].length;
       match = boldPattern.exec(source);
     }
-    if (last < source.length) appendWithCitations(parent, source.slice(last), fileNames, scopeOverride);
+    if (last < source.length) appendCodeAndCitations(parent, source.slice(last), fileNames, scopeOverride);
+  }
+
+  function isTableSeparatorLine(line) {
+    return /^\s*\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)*\s*\|?\s*$/.test(String(line == null ? "" : line));
+  }
+
+  function splitTableCells(line) {
+    var s = String(line == null ? "" : line).trim();
+    if (s.charAt(0) === "|") s = s.slice(1);
+    if (s.charAt(s.length - 1) === "|" && s.charAt(s.length - 2) !== "\\") {
+      s = s.slice(0, -1);
+    }
+    var cells = [];
+    var buf = "";
+    var bracketDepth = 0;
+    var inBacktick = false;
+    for (var i = 0; i < s.length; i += 1) {
+      var ch = s.charAt(i);
+      if (ch === "\\" && i + 1 < s.length) {
+        var next = s.charAt(i + 1);
+        if (next === "|" || next === "`" || next === "[" || next === "]" || next === "\\") {
+          buf += next;
+          i += 1;
+          continue;
+        }
+      }
+      if (ch === "`") {
+        inBacktick = !inBacktick;
+        buf += ch;
+        continue;
+      }
+      if (!inBacktick) {
+        if (ch === "[") bracketDepth += 1;
+        else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+        else if (ch === "|" && bracketDepth === 0) {
+          cells.push(buf.trim());
+          buf = "";
+          continue;
+        }
+      }
+      buf += ch;
+    }
+    cells.push(buf.trim());
+    return cells;
+  }
+
+  function renderMarkdownTable(headerCells, bodyRows, fileNames, scopeOverride) {
+    var wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+    var table = document.createElement("table");
+    table.className = "md-table";
+    var thead = document.createElement("thead");
+    var headTr = document.createElement("tr");
+    for (var h = 0; h < headerCells.length; h += 1) {
+      var th = document.createElement("th");
+      th.scope = "col";
+      appendFormattedText(th, headerCells[h], fileNames, scopeOverride);
+      headTr.appendChild(th);
+    }
+    thead.appendChild(headTr);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    for (var r = 0; r < bodyRows.length; r += 1) {
+      var tr = document.createElement("tr");
+      var cells = bodyRows[r];
+      var colCount = Math.max(headerCells.length, cells.length);
+      for (var c = 0; c < colCount; c += 1) {
+        var td = document.createElement("td");
+        appendFormattedText(td, c < cells.length ? cells[c] : "", fileNames, scopeOverride);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    return wrap;
   }
 
   function renderProse(container, text, fileNames, scopeOverride) {
     clearNode(container);
     var lines = String(text == null ? "" : text).split(/\r?\n/);
     var currentList = null;
+    var currentListTag = "";
     var written = false;
-    for (var i = 0; i < lines.length; i += 1) {
+    var i = 0;
+    while (i < lines.length) {
       var trimmed = String(lines[i]).trim();
       if (!trimmed) {
         currentList = null;
+        currentListTag = "";
+        i += 1;
+        continue;
+      }
+      if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+        currentList = null;
+        currentListTag = "";
+        container.appendChild(document.createElement("hr"));
+        written = true;
+        i += 1;
+        continue;
+      }
+      var headingMatch = /^(#{1,4})\s+(.*)$/.exec(trimmed);
+      if (headingMatch) {
+        currentList = null;
+        currentListTag = "";
+        var level = headingMatch[1].length;
+        var tag = level <= 2 ? "h2" : (level === 3 ? "h3" : "h4");
+        var heading = document.createElement(tag);
+        appendFormattedText(heading, headingMatch[2], fileNames, scopeOverride);
+        container.appendChild(heading);
+        written = true;
+        i += 1;
+        continue;
+      }
+      if (trimmed.indexOf("|") !== -1 && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+        currentList = null;
+        currentListTag = "";
+        var headerCells = splitTableCells(trimmed);
+        var bodyRows = [];
+        i += 2;
+        while (i < lines.length) {
+          var rowText = String(lines[i]).trim();
+          if (!rowText || rowText.indexOf("|") === -1) break;
+          bodyRows.push(splitTableCells(rowText));
+          i += 1;
+        }
+        container.appendChild(renderMarkdownTable(headerCells, bodyRows, fileNames, scopeOverride));
+        written = true;
         continue;
       }
       var bulletMatch = /^[-*•]\s+(.*)$/.exec(trimmed);
       if (bulletMatch) {
-        if (!currentList) {
+        if (!currentList || currentListTag !== "ul") {
           currentList = document.createElement("ul");
+          currentListTag = "ul";
           container.appendChild(currentList);
         }
-        var li = document.createElement("li");
-        appendFormattedText(li, bulletMatch[1], fileNames, scopeOverride);
-        currentList.appendChild(li);
+        var uli = document.createElement("li");
+        appendFormattedText(uli, bulletMatch[1], fileNames, scopeOverride);
+        currentList.appendChild(uli);
         written = true;
-      } else {
-        currentList = null;
-        var paragraph = document.createElement("p");
-        appendFormattedText(paragraph, trimmed, fileNames, scopeOverride);
-        container.appendChild(paragraph);
-        written = true;
+        i += 1;
+        continue;
       }
+      var orderedMatch = /^\d+[.)]\s+(.*)$/.exec(trimmed);
+      if (orderedMatch) {
+        if (!currentList || currentListTag !== "ol") {
+          currentList = document.createElement("ol");
+          currentListTag = "ol";
+          container.appendChild(currentList);
+        }
+        var oli = document.createElement("li");
+        appendFormattedText(oli, orderedMatch[1], fileNames, scopeOverride);
+        currentList.appendChild(oli);
+        written = true;
+        i += 1;
+        continue;
+      }
+      currentList = null;
+      currentListTag = "";
+      var paragraph = document.createElement("p");
+      appendFormattedText(paragraph, trimmed, fileNames, scopeOverride);
+      container.appendChild(paragraph);
+      written = true;
+      i += 1;
     }
     if (!written) {
       var empty = document.createElement("p");
@@ -1133,14 +1386,17 @@ pre, .evidence-text {
       verify_answer: options.verifyAnswer,
       top_k: options.topK
     };
-    busy = true;
-    setBusy(true);
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
-    fetch("/api/v1/answer", {
+    busy = true;
+    qaAbortController = typeof AbortController === "function" ? new AbortController() : null;
+    setBusy(true, started);
+    var fetchOpts = {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(body)
-    })
+    };
+    if (qaAbortController) fetchOpts.signal = qaAbortController.signal;
+    fetch("/api/v1/answer", fetchOpts)
       .then(function (response) {
         return response.text().then(function (raw) {
           var data = null;
@@ -1169,8 +1425,15 @@ pre, .evidence-text {
         renderHistory();
         renderSuccess(result.data, now - started, options.verifyAnswer);
       })
-      .catch(function () { showError("无法连接问答接口。"); })
+      .catch(function (err) {
+        if (err && err.name === "AbortError") {
+          showError("已取消本次查询。");
+          return;
+        }
+        showError("无法连接问答接口。");
+      })
       .then(function () {
+        qaAbortController = null;
         busy = false;
         setBusy(false);
       });
@@ -1503,6 +1766,31 @@ pre, .evidence-text {
     document.getElementById("expScope").textContent = snapshot.scope_tag || "—";
     document.getElementById("expProjectStatus").textContent = snapshot.status || "—";
 
+    var jointBanner = document.getElementById("expJointBanner");
+    if (snapshot.joint_summary) {
+      jointBanner.hidden = false;
+      if (snapshot.joint_must_total === 0) {
+        jointBanner.className = "joint-banner";
+        jointBanner.textContent = "无必须项指标 · " + String(snapshot.joint_summary);
+      } else if (snapshot.joint_feasible === true) {
+        jointBanner.className = "joint-banner is-feasible";
+        jointBanner.textContent = "联合可行 · " + String(snapshot.joint_summary);
+      } else if (snapshot.joint_feasible === false) {
+        jointBanner.className = "joint-banner is-infeasible";
+        var bestNote = snapshot.joint_best_run_code
+          ? "（最优折中轮次：" + String(snapshot.joint_best_run_code) + "）"
+          : "（无可用达标轮次）";
+        jointBanner.textContent = "Pareto 权衡提示" + bestNote + " · " + String(snapshot.joint_summary);
+      } else {
+        jointBanner.className = "joint-banner";
+        jointBanner.textContent = String(snapshot.joint_summary);
+      }
+    } else {
+      jointBanner.hidden = true;
+      jointBanner.textContent = "";
+      jointBanner.className = "joint-banner";
+    }
+
     var gapsBody = document.getElementById("expGapsBody");
     clearNode(gapsBody);
     var gaps = Array.isArray(snapshot.target_gaps) ? snapshot.target_gaps : [];
@@ -1528,10 +1816,19 @@ pre, .evidence-text {
         tr.appendChild(tdBest);
 
         var tdMet = document.createElement("td");
+        var isMismatch = Boolean(gap.condition_mismatch)
+          || (gap.status_note && String(gap.status_note).indexOf("condition_state_mismatch") !== -1);
         var pill = document.createElement("span");
         pill.className = gap.met ? "tag pill-met" : "tag pill-unmet";
         pill.textContent = gap.met ? "已达标" : "未达标";
         tdMet.appendChild(pill);
+        if (isMismatch) {
+          var mismatchPill = document.createElement("span");
+          mismatchPill.className = "tag pill-mismatch";
+          mismatchPill.textContent = "工况不匹配";
+          mismatchPill.style.marginLeft = "0.3rem";
+          tdMet.appendChild(mismatchPill);
+        }
         tr.appendChild(tdMet);
 
         var tdNote = document.createElement("td");
@@ -1686,11 +1983,19 @@ pre, .evidence-text {
     }
   }
 
+  var expSnapshotSeq = 0;
+
   function loadProjectSnapshot() {
-    var code = document.getElementById("expProjectCode").value.trim();
+    var code = normalizeProjectCode(document.getElementById("expProjectCode").value);
     if (!code) {
       showExpError("请先输入课题代号（如 pa66_fr_demo）。");
       return;
+    }
+    var seq = expSnapshotSeq + 1;
+    expSnapshotSeq = seq;
+    if (code !== loadedProjectCode) {
+      document.getElementById("expResultCard").hidden = true;
+      showExpAdviseError("");
     }
     showExpError("");
     showExpStatus("正在加载课题看板…");
@@ -1708,36 +2013,65 @@ pre, .evidence-text {
         });
       })
       .then(function (result) {
+        if (seq !== expSnapshotSeq) return;
         if (!result.ok || !result.data || typeof result.data !== "object") {
           document.getElementById("expSummaryCard").hidden = true;
+          document.getElementById("expResultCard").hidden = true;
+          loadedProjectCode = "";
           showExpStatus("");
           showExpError(describeError(result.data, result.status));
           return;
         }
+        loadedProjectCode = normalizeProjectCode(result.data.project_code || code);
         showExpStatus("已加载课题：" + (result.data.project_code || code));
         renderProjectSnapshot(result.data);
       })
       .catch(function () {
+        if (seq !== expSnapshotSeq) return;
         document.getElementById("expSummaryCard").hidden = true;
+        document.getElementById("expResultCard").hidden = true;
+        loadedProjectCode = "";
         showExpStatus("");
         showExpError("无法连接课题看板接口。");
       })
       .then(function () {
-        btn.disabled = false;
+        if (seq === expSnapshotSeq && !expBusy) btn.disabled = false;
       });
   }
 
   var expBusy = false;
-  function setExpBusy(isBusy) {
+  function stopExpTimer() {
+    if (expTimerId !== null) {
+      window.clearInterval(expTimerId);
+      expTimerId = null;
+    }
+  }
+
+  function setExpBusy(isBusy, startedMs) {
+    document.getElementById("expLoadBtn").disabled = isBusy;
     document.getElementById("expAdviseBtn").disabled = isBusy;
+    document.getElementById("expAdviseCancel").hidden = !isBusy;
     document.getElementById("expQueryInput").disabled = isBusy;
     document.getElementById("expAdviseSpinner").hidden = !isBusy;
-    document.getElementById("expAdviseLabel").textContent = isBusy ? "生成中…" : "生成下轮实验方案";
+    var label = document.getElementById("expAdviseLabel");
+    stopExpTimer();
+    if (isBusy) {
+      var origin = startedMs != null ? startedMs : ((window.performance && performance.now) ? performance.now() : Date.now());
+      var update = function () {
+        var now = (window.performance && performance.now) ? performance.now() : Date.now();
+        var sec = Math.max(0, (now - origin) / 1000).toFixed(1);
+        label.textContent = "处理中 " + sec + "s...";
+      };
+      update();
+      expTimerId = window.setInterval(update, 100);
+    } else {
+      label.textContent = "生成下轮实验方案";
+    }
   }
 
   function runExpAdvise() {
     if (expBusy) return;
-    var code = document.getElementById("expProjectCode").value.trim();
+    var code = normalizeProjectCode(document.getElementById("expProjectCode").value);
     var query = document.getElementById("expQueryInput").value.trim();
     if (!code) {
       showExpAdviseError("请先输入课题代号（如 pa66_fr_demo）。");
@@ -1748,8 +2082,10 @@ pre, .evidence-text {
       return;
     }
     showExpAdviseError("");
+    var started = (window.performance && performance.now) ? performance.now() : Date.now();
     expBusy = true;
-    setExpBusy(true);
+    expAbortController = typeof AbortController === "function" ? new AbortController() : null;
+    setExpBusy(true, started);
     var url = "/api/v1/projects/" + encodeURIComponent(code) + "/advise";
     var body = {
       query: query,
@@ -1757,11 +2093,13 @@ pre, .evidence-text {
       include_literature: document.getElementById("expIncludeLit").checked,
       top_k: 5
     };
-    fetch(url, {
+    var fetchOpts = {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(body)
-    })
+    };
+    if (expAbortController) fetchOpts.signal = expAbortController.signal;
+    fetch(url, fetchOpts)
       .then(function (response) {
         return response.text().then(function (raw) {
           var data = null;
@@ -1775,13 +2113,19 @@ pre, .evidence-text {
           showExpAdviseError(describeError(result.data, result.status));
           return;
         }
+        loadedProjectCode = normalizeProjectCode((result.data.snapshot && result.data.snapshot.project_code) || code);
         renderExpAdviseResult(result.data);
       })
-      .catch(function () {
+      .catch(function (err) {
+        if (err && err.name === "AbortError") {
+          showExpAdviseError("已取消本次方案生成。");
+          return;
+        }
         document.getElementById("expResultCard").hidden = true;
         showExpAdviseError("无法连接 Mode D 建议接口。");
       })
       .then(function () {
+        expAbortController = null;
         expBusy = false;
         setExpBusy(false);
       });
@@ -1790,9 +2134,27 @@ pre, .evidence-text {
   document.getElementById("tab-qa").addEventListener("click", function () { switchTab("qa"); });
   document.getElementById("tab-exp").addEventListener("click", function () { switchTab("exp"); });
   document.getElementById("expLoadBtn").addEventListener("click", loadProjectSnapshot);
+  document.getElementById("expProjectCode").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      loadProjectSnapshot();
+    }
+  });
   document.getElementById("expAdviseForm").addEventListener("submit", function (event) {
     event.preventDefault();
     runExpAdvise();
+  });
+  document.getElementById("expQueryInput").addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      runExpAdvise();
+    }
+  });
+  document.getElementById("expAdviseCancel").addEventListener("click", function () {
+    if (expAbortController) expAbortController.abort();
+  });
+  document.getElementById("ask-cancel").addEventListener("click", function () {
+    if (qaAbortController) qaAbortController.abort();
   });
 
   document.getElementById("query-form").addEventListener("submit", function (event) {

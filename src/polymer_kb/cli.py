@@ -1,138 +1,64 @@
-"""Terminal entry points: ``ask``, ``chat``, ``serve``, and ``exp-*``.
+"""Unified terminal entry points for the full ``polymer-kb`` lifecycle.
 
-Profiles select a PostgreSQL database and a Milvus collection. Read commands
-never write rows, never touch ``data/eval``, and redact configured secrets
-before anything is printed. ``exp-import`` refuses non-dry-run writes to the
-frozen ``v1`` database unless ``--allow-v1-write`` is passed explicitly.
+Query commands: ``ask``, ``chat``, ``serve``, ``status``, ``mcp``.
+Lifecycle commands: ``db migrate``, ``ingest``, ``review``, ``sync worker``,
+``sync reconcile``.
+Experiment commands: ``exp-template``, ``exp-import``, ``exp-advise``.
+
+Profiles select a PostgreSQL database and a vector index collection. Read
+commands never write rows, never touch ``data/eval``, and redact configured
+secrets before anything is printed. ``exp-import`` refuses non-dry-run writes
+to the frozen ``v1`` database unless ``--allow-v1-write`` is passed explicitly.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, quote_plus
 
 import uvicorn
 
+from polymer_kb.api.schemas import AnswerRequest, AnswerResponse, EvidenceSourceResponse
+from polymer_kb.api.service import PolymerKBService
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.config import get_settings
-from polymer_kb.query.reranker import dashscope_reranker
-from polymer_kb.query.retriever import HybridRetriever
-from polymer_kb.query.router import dashscope_structured_query_parser
-from polymer_kb.sync.milvus_store import MilvusIndexStore
-from polymer_kb.sync.worker import dashscope_embedder
-
-AnswerRequest, AnswerResponse, EvidenceSourceResponse, PolymerKBService = (
-    None,
-    None,
-    None,
-    None,
+from polymer_kb.runtime import (
+    PROFILES,
+    ProfileTarget,
+    build_runtime,
 )
+from polymer_kb.runtime import (
+    redact_secrets as _runtime_redact_secrets,
+)
+from polymer_kb.runtime import (
+    resolve_profile_target as _runtime_resolve_profile_target,
+)
+from polymer_kb.sync.milvus_store import MilvusIndexStore
 
-PROFILES = ("v1", "stress100")
+_DEFAULT_DASHSCOPE_CLIENT = DashScopeClient
+_DEFAULT_MILVUS_INDEX_STORE = MilvusIndexStore
+_DEFAULT_SERVICE_CLS = PolymerKBService
+
 _EXPERIMENTS = ("E0", "E1", "E2a", "E2b", "E3", "E4a", "E4b")
-_V1_COLLECTION = "polymer_knowledge_chunks"
-_STRESS_DB = "polymer_kb_stress100"
-_STRESS_COLLECTION = "polymer_knowledge_chunks_stress100"
-_BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
-_URL_USERINFO_RE = re.compile(r"://[^/\s:@]+:[^/\s@]*@")
 _HELP = """\
 Commands:
   /help                     show this help
   /profile                  show profile, database, and collection
-  /status                   show PostgreSQL, Milvus, and outbox readiness
+  /status                   show PostgreSQL, index, and outbox readiness
   /evidence <block_id>      show one in-scope source block
   /quit, /exit              leave the chat
 Any other non-empty line is a question.
 """
 
 
-@dataclass(frozen=True, slots=True)
-class ProfileTarget:
-    """Resolved read-only database and collection for one CLI invocation."""
-
-    profile: str
-    db_name: str
-    collection_name: str
-    database_url: str
-
-
 def _bind_api_classes() -> None:
-    """Import service models without requiring the Web UI module.
-
-    ``polymer_kb.api`` re-exports the FastAPI app. While that app imports a UI
-    module that is not importable yet, load ``schemas`` and ``service`` directly.
-    """
-
-    global AnswerRequest, AnswerResponse, EvidenceSourceResponse, PolymerKBService
-    if (
-        AnswerRequest is not None
-        and AnswerResponse is not None
-        and EvidenceSourceResponse is not None
-        and PolymerKBService is not None
-    ):
-        return
-    try:
-        from polymer_kb.api.schemas import AnswerRequest as request_cls
-        from polymer_kb.api.schemas import AnswerResponse as response_cls
-        from polymer_kb.api.schemas import EvidenceSourceResponse as evidence_cls
-        from polymer_kb.api.service import PolymerKBService as service_cls
-    except ModuleNotFoundError as exc:
-        if exc.name != "polymer_kb.api.ui":
-            raise
-        request_cls, response_cls, evidence_cls, service_cls = _load_api_without_ui()
-    if AnswerRequest is None:
-        AnswerRequest = request_cls
-    if AnswerResponse is None:
-        AnswerResponse = response_cls
-    if EvidenceSourceResponse is None:
-        EvidenceSourceResponse = evidence_cls
-    if PolymerKBService is None:
-        PolymerKBService = service_cls
-
-
-def _load_api_without_ui() -> tuple[Any, Any, Any, Any]:
-    import importlib.util
-    import types
-
-    api_dir = Path(__file__).resolve().parent / "api"
-    package_name = "polymer_kb.api"
-    package = sys.modules.get(package_name)
-    if package is None:
-        package = types.ModuleType(package_name)
-        package.__path__ = [str(api_dir)]  # type: ignore[attr-defined]
-        package.__package__ = package_name
-        sys.modules[package_name] = package
-
-    def load(name: str) -> Any:
-        qualified = f"{package_name}.{name}"
-        cached = sys.modules.get(qualified)
-        if cached is not None:
-            return cached
-        spec = importlib.util.spec_from_file_location(qualified, api_dir / f"{name}.py")
-        if spec is None or spec.loader is None:
-            raise ImportError(f"cannot load {qualified}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[qualified] = module
-        spec.loader.exec_module(module)
-        setattr(package, name, module)
-        return module
-
-    schemas = load("schemas")
-    service = load("service")
-    return (
-        schemas.AnswerRequest,
-        schemas.AnswerResponse,
-        schemas.EvidenceSourceResponse,
-        service.PolymerKBService,
-    )
+    """Compatibility no-op shim; API schemas and service are imported at top level."""
 
 
 def resolve_profile_target(
@@ -140,36 +66,16 @@ def resolve_profile_target(
     profile: str = "v1",
     db_name: str | None = None,
     collection: str | None = None,
+    database_url: str | None = None,
 ) -> ProfileTarget:
-    """Map a profile plus optional overrides onto a database URL and collection.
+    """Map a profile plus optional overrides onto a database URL and collection."""
 
-    ``v1`` uses ``settings.pg_database`` and ``polymer_knowledge_chunks``.
-    ``stress100`` uses ``polymer_kb_stress100`` and
-    ``polymer_knowledge_chunks_stress100``. ``db_name`` and ``collection``
-    replace those defaults when they are non-empty.
-    """
-
-    if profile not in PROFILES:
-        raise ValueError(f"unknown profile: {profile!r}")
-    settings = get_settings()
-    if profile == "stress100":
-        default_db = _STRESS_DB
-        default_collection = _STRESS_COLLECTION
-    else:
-        default_db = settings.pg_database
-        default_collection = _V1_COLLECTION
-    resolved_db = _override(db_name, default_db)
-    resolved_collection = _override(collection, default_collection)
-    user = quote_plus(settings.pg_user)
-    password = quote_plus(settings.pg_password)
-    database_url = (
-        f"postgresql://{user}:{password}@{settings.pg_host}:{settings.pg_port}/{resolved_db}"
-    )
-    return ProfileTarget(
+    return _runtime_resolve_profile_target(
         profile=profile,
-        db_name=resolved_db,
-        collection_name=resolved_collection,
+        db_name=db_name,
+        collection=collection,
         database_url=database_url,
+        settings=get_settings(),
     )
 
 
@@ -186,42 +92,20 @@ def build_cli_service(
     embedding, reranking, parsing, and Mode B synthesis.
     """
 
-    _bind_api_classes()
-    settings = get_settings()
-    client = DashScopeClient(
-        settings.llm_cache_dir,
-        api_key=settings.dashscope_api_key,
-        base_url=settings.dashscope_base_url,
-        trust_env=not direct,
+    handle = build_runtime(
+        target,
+        direct=direct,
+        enable_verification=enable_verification,
+        settings=get_settings(),
+        dashscope_client_cls=(
+            DashScopeClient if DashScopeClient is not _DEFAULT_DASHSCOPE_CLIENT else None
+        ),
+        index_store_cls=(
+            MilvusIndexStore if MilvusIndexStore is not _DEFAULT_MILVUS_INDEX_STORE else None
+        ),
+        service_cls=PolymerKBService if PolymerKBService is not _DEFAULT_SERVICE_CLS else None,
     )
-    store = MilvusIndexStore(settings.milvus_uri, collection_name=target.collection_name)
-    retriever = HybridRetriever(
-        index_store=store,
-        embed_fn=dashscope_embedder(client),
-        rerank_fn=dashscope_reranker(client),
-        database_url=target.database_url,
-        conn=None,
-        llm_parser=dashscope_structured_query_parser(client),
-    )
-    retriever._owned_dashscope_client = client
-    service = PolymerKBService(
-        database_url=target.database_url,
-        retriever=retriever,
-        enable_answer_verification=enable_verification,
-    )
-
-    def close_all() -> None:
-        pending: Exception | None = None
-        for closer in (service.close, client.close, store.close):
-            try:
-                closer()
-            except Exception as exc:  # noqa: BLE001 - still close the remaining resources
-                if pending is None:
-                    pending = exc
-        if pending is not None:
-            raise pending
-
-    return service, close_all
+    return handle.service, handle.close
 
 
 def format_answer_text(
@@ -232,12 +116,8 @@ def format_answer_text(
 ) -> str:
     """Render one grounded answer for the terminal."""
 
-    _bind_api_classes()
     triggers = ",".join(response.route.trigger_reasons) or "-"
-    if elapsed_ms is None:
-        elapsed = "-"
-    else:
-        elapsed = f"{elapsed_ms:.0f}ms"
+    elapsed = "-" if elapsed_ms is None else f"{elapsed_ms:.0f}ms"
     status = "abstained" if response.abstained else "answered"
     lines = [f"[Mode {response.route.mode}] {status} | triggers={triggers} | elapsed={elapsed}"]
     if response.abstained:
@@ -293,17 +173,13 @@ def format_evidence_text(evidence: EvidenceSourceResponse) -> str:
 
 
 def redact_secrets(text: str) -> str:
-    """Remove configured passwords, API keys, and URL userinfo."""
+    """Remove configured passwords, API keys, bearer tokens, and URL userinfo."""
 
-    redacted = _BEARER_RE.sub("Bearer [REDACTED]", text)
-    redacted = _URL_USERINFO_RE.sub("://[REDACTED]@", redacted)
     try:
-        settings = get_settings()
-    except Exception:  # noqa: BLE001 - still return the userinfo-scrubbed text
-        return redacted
-    for secret in (settings.pg_password, settings.dashscope_api_key, settings.mineru_api_key):
-        redacted = _replace_secret(redacted, secret)
-    return redacted
+        settings: Any = get_settings()
+    except Exception:  # noqa: BLE001 - sentinel prevents a second get_settings() call
+        settings = object()
+    return _runtime_redact_secrets(text, settings=settings)
 
 
 def create_app(
@@ -325,20 +201,54 @@ def create_app(
     )
 
 
+def create_mcp_server(service: PolymerKBService | None = None) -> Any:
+    """Build the FastMCP server bound to ``service`` (lazy import)."""
+
+    from polymer_kb.mcp.server import create_mcp_server as mcp_factory
+
+    return mcp_factory(service)
+
+
+def _configure_utf8_stdio() -> None:
+    """Reconfigure stdio streams to UTF-8 so Unicode survives Windows GBK pipes."""
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with suppress(OSError, ValueError, AttributeError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run ``ask``, ``chat``, ``serve``, or ``exp-*``. Return a process status code."""
+    """Run any ``polymer-kb`` subcommand. Return a process status code."""
+
+    _configure_utf8_stdio()
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+    if raw_argv:
+        head = raw_argv[0]
+        rest = raw_argv[1:]
+        try:
+            if head == "ingest":
+                return _dispatch_ingest(rest)
+            if head == "review":
+                return _dispatch_review(rest)
+            if head == "sync":
+                return _dispatch_sync(rest)
+        except ValueError as exc:
+            print(redact_secrets(str(exc)), file=sys.stderr)
+            return 2
+        except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
+            _print_error(exc)
+            return 1
 
     parser = _build_parser()
     try:
-        args = parser.parse_args(list(argv) if argv is not None else None)
+        args = parser.parse_args(raw_argv)
     except argparse.ArgumentError as exc:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 2
     except SystemExit as exc:
-        code = exc.code
-        if code is None or code == 0:
-            return 0
-        return code if isinstance(code, int) else 2
+        return _exit_code(exc)
     handler = getattr(args, "handler", None)
     if handler is None:
         parser.print_help(sys.stderr)
@@ -356,7 +266,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="polymer-kb",
-        description="Read-only polymer knowledge base CLI.",
+        description="Unified polymer knowledge base CLI.",
     )
     subparsers = parser.add_subparsers(dest="command")
 
@@ -378,6 +288,64 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8000)
     serve.set_defaults(handler=_cmd_serve)
 
+    status = subparsers.add_parser(
+        "status",
+        help="Check PostgreSQL, vector index, and outbox readiness.",
+    )
+    status.add_argument("--profile", choices=PROFILES, default="v1")
+    status.add_argument("--db-name", default=None)
+    status.add_argument("--collection", default=None)
+    status.add_argument(
+        "--direct",
+        action="store_true",
+        help="Ignore HTTP(S)_PROXY (trust_env=False) for domestic endpoints.",
+    )
+    status.add_argument("--json", action="store_true", help="Print ReadinessResponse JSON.")
+    status.set_defaults(handler=_cmd_status)
+
+    mcp_cmd = subparsers.add_parser("mcp", help="Run the FastMCP server (stdio or HTTP).")
+    _add_target_flags(mcp_cmd)
+    mcp_cmd.add_argument("--transport", choices=("stdio", "http"), default="stdio")
+    mcp_cmd.add_argument("--host", default="127.0.0.1")
+    mcp_cmd.add_argument("--port", type=int, default=8001)
+    mcp_cmd.add_argument("--path", default="/mcp")
+    mcp_cmd.set_defaults(handler=_cmd_mcp)
+
+    db_cmd = subparsers.add_parser("db", help="Database maintenance commands.")
+    db_sub = db_cmd.add_subparsers(dest="db_command")
+    db_migrate = db_sub.add_parser(
+        "migrate",
+        help="Apply pending SQL migrations in sql/ to the target database.",
+    )
+    db_migrate.add_argument("--profile", choices=PROFILES, default="v1")
+    db_migrate.add_argument("--db-name", default=None)
+    db_migrate.add_argument("--database-url", default=None)
+    db_migrate.set_defaults(handler=_cmd_db_migrate)
+    db_cmd.set_defaults(handler=lambda _args: _print_subparser_help(db_cmd))
+
+    # Forwarded subcommands (intercepted in main() so all underlying flags and --help work).
+    subparsers.add_parser(
+        "ingest",
+        help="Parse and ingest one PDF document (forwards to polymer_kb.ingestion.pipeline).",
+    )
+    subparsers.add_parser(
+        "review",
+        help="Inspect or decide review-queue items (forwards to polymer_kb.ingestion.review_cli).",
+    )
+    sync_cmd = subparsers.add_parser(
+        "sync",
+        help="Run outbox sync worker or index reconciliation.",
+    )
+    sync_sub = sync_cmd.add_subparsers(dest="sync_command")
+    sync_sub.add_parser(
+        "worker",
+        help="Fold milvus_sync_outbox into the hybrid index.",
+    )
+    sync_sub.add_parser(
+        "reconcile",
+        help="Compare PostgreSQL with the hybrid index and optionally repair it.",
+    )
+
     exp_tpl = subparsers.add_parser(
         "exp-template",
         help="Generate a 7-sheet experiment workbook template (.xlsx).",
@@ -397,6 +365,17 @@ def _build_parser() -> argparse.ArgumentParser:
     exp_imp.add_argument("input_path", help="Path to .xlsx, .json, or CSV directory.")
     exp_imp.add_argument("--profile", choices=PROFILES, default="v1")
     exp_imp.add_argument("--db-name", default=None)
+    exp_imp.add_argument("--collection", default=None)
+    exp_imp.add_argument(
+        "--direct",
+        action="store_true",
+        help="Ignore HTTP(S)_PROXY (trust_env=False) for domestic endpoints when syncing.",
+    )
+    exp_imp.add_argument(
+        "--sync",
+        action="store_true",
+        help="Drain pending milvus_sync_outbox items after import.",
+    )
     exp_imp.add_argument("--dry-run", action="store_true", help="Validate without writing to DB.")
     exp_imp.add_argument(
         "--no-outbox",
@@ -436,6 +415,20 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _build_sync_help_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="polymer-kb sync",
+        description="Run outbox sync worker or index reconciliation.",
+    )
+    sub = parser.add_subparsers(dest="sync_command")
+    sub.add_parser("worker", help="Fold milvus_sync_outbox into the hybrid index.")
+    sub.add_parser(
+        "reconcile",
+        help="Compare PostgreSQL with the hybrid index and optionally repair it.",
+    )
+    return parser
+
+
 def _add_target_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--profile", choices=PROFILES, default="v1")
     parser.add_argument("--db-name", default=None)
@@ -464,8 +457,8 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     if not query:
         print("query is required", file=sys.stderr)
         return 2
-    if args.top_k < 1:
-        print("top-k must be >= 1", file=sys.stderr)
+    if args.top_k < 1 or args.top_k > 50:
+        print("top-k must be between 1 and 50", file=sys.stderr)
         return 2
     try:
         target = resolve_profile_target(
@@ -499,8 +492,8 @@ def _cmd_ask(args: argparse.Namespace) -> int:
 
 
 def _cmd_chat(args: argparse.Namespace) -> int:
-    if args.top_k < 1:
-        print("top-k must be >= 1", file=sys.stderr)
+    if args.top_k < 1 or args.top_k > 50:
+        print("top-k must be between 1 and 50", file=sys.stderr)
         return 2
     try:
         target = resolve_profile_target(
@@ -562,6 +555,239 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         return 1
     finally:
         _close_quietly(close_all)
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    try:
+        target = resolve_profile_target(
+            profile=args.profile,
+            db_name=args.db_name,
+            collection=args.collection,
+        )
+    except ValueError as exc:
+        print(redact_secrets(str(exc)), file=sys.stderr)
+        return 2
+    close_all: Callable[[], None] | None = None
+    try:
+        service, close_all = build_cli_service(
+            target,
+            direct=bool(args.direct),
+        )
+        ready = service.readiness()
+        if args.json:
+            print(ready.model_dump_json(indent=2))
+        else:
+            _print_status_readiness(ready)
+        return 0 if ready.status == "ready" else 1
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
+        _print_error(exc)
+        return 1
+    finally:
+        _close_quietly(close_all)
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    try:
+        target = resolve_profile_target(
+            profile=args.profile,
+            db_name=args.db_name,
+            collection=args.collection,
+        )
+    except ValueError as exc:
+        print(redact_secrets(str(exc)), file=sys.stderr)
+        return 2
+    close_all: Callable[[], None] | None = None
+    try:
+        service, close_all = build_cli_service(
+            target,
+            direct=bool(args.direct),
+            enable_verification=not args.no_verify,
+        )
+        server = create_mcp_server(service)
+        if args.transport == "http":
+            server.run(
+                transport="streamable-http",
+                host=args.host,
+                port=args.port,
+                path=args.path,
+            )
+        else:
+            server.run(transport="stdio")
+        return 0
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
+        _print_error(exc)
+        return 1
+    finally:
+        _close_quietly(close_all)
+
+
+def _cmd_db_migrate(args: argparse.Namespace) -> int:
+    from polymer_kb.db import migrate as migrate_mod
+
+    explicit_url = _blank_or_none(args.database_url)
+    if explicit_url is not None:
+        url = explicit_url
+    else:
+        target = resolve_profile_target(profile=args.profile, db_name=args.db_name)
+        url = target.database_url
+    return _call_module_main(migrate_mod.main, ["--database-url", url])
+
+
+def _dispatch_ingest(rest: Sequence[str]) -> int:
+    from polymer_kb.ingestion import pipeline as pipeline_mod
+
+    forwarded = _prepare_forwarded_args(rest, allow_collection=False)
+    return _call_module_main(pipeline_mod.main, ["ingest", *forwarded])
+
+
+def _dispatch_review(rest: Sequence[str]) -> int:
+    from polymer_kb.ingestion import review_cli as review_mod
+
+    forwarded = _prepare_forwarded_args(rest, allow_collection=False)
+    return _call_module_main(review_mod.main, forwarded)
+
+
+def _dispatch_sync(rest: Sequence[str]) -> int:
+    if not rest:
+        _build_sync_help_parser().print_help(sys.stderr)
+        return 2
+    sub = rest[0]
+    sub_rest = rest[1:]
+    if sub in {"-h", "--help"}:
+        _build_sync_help_parser().print_help(sys.stdout)
+        return 0
+    if sub == "worker":
+        from polymer_kb.sync import worker as worker_mod
+
+        forwarded = _prepare_forwarded_args(sub_rest, allow_collection=True)
+        return _call_module_main(worker_mod.main, forwarded)
+    if sub == "reconcile":
+        from polymer_kb.sync import reconcile as reconcile_mod
+
+        forwarded = _prepare_forwarded_args(sub_rest, allow_collection=True)
+        return _call_module_main(reconcile_mod.main, forwarded)
+    print(f"unknown sync subcommand: {sub!r}", file=sys.stderr)
+    _build_sync_help_parser().print_help(sys.stderr)
+    return 2
+
+
+def _prepare_forwarded_args(
+    args: Sequence[str],
+    *,
+    allow_collection: bool,
+) -> list[str]:
+    profile, db_name, collection, forwarded = _extract_target_flags(
+        args,
+        allow_collection=allow_collection,
+    )
+    if _is_help_requested(forwarded):
+        return forwarded
+    has_db_url = _has_flag(forwarded, "--database-url")
+    has_col_name = _has_flag(forwarded, "--collection-name")
+    if profile is not None or db_name is not None or collection is not None:
+        target = resolve_profile_target(
+            profile=profile if profile is not None else "v1",
+            db_name=db_name,
+            collection=collection,
+        )
+        if not has_db_url and (profile is not None or db_name is not None):
+            forwarded.extend(["--database-url", target.database_url])
+        if allow_collection and not has_col_name and (profile is not None or collection is not None):
+            forwarded.extend(["--collection-name", target.collection_name])
+    return forwarded
+
+
+def _extract_target_flags(
+    args: Sequence[str],
+    *,
+    allow_collection: bool,
+) -> tuple[str | None, str | None, str | None, list[str]]:
+    profile: str | None = None
+    db_name: str | None = None
+    collection: str | None = None
+    forwarded: list[str] = []
+    idx = 0
+    raw = list(args)
+    while idx < len(raw):
+        token = raw[idx]
+        if token == "--":
+            forwarded.extend(raw[idx:])
+            break
+        if token == "--profile":
+            profile, idx = _take_flag_value(raw, idx, "--profile")
+            _validate_profile(profile)
+            continue
+        if token.startswith("--profile="):
+            profile = token.partition("=")[2]
+            _validate_profile(profile)
+            idx += 1
+            continue
+        if token == "--db-name":
+            db_name, idx = _take_flag_value(raw, idx, "--db-name")
+            continue
+        if token.startswith("--db-name="):
+            db_name = token.partition("=")[2]
+            idx += 1
+            continue
+        if allow_collection and token == "--collection":
+            collection, idx = _take_flag_value(raw, idx, "--collection")
+            continue
+        if allow_collection and token.startswith("--collection="):
+            collection = token.partition("=")[2]
+            idx += 1
+            continue
+        forwarded.append(token)
+        idx += 1
+    return profile, db_name, collection, forwarded
+
+
+def _take_flag_value(raw: Sequence[str], idx: int, flag: str) -> tuple[str, int]:
+    if idx + 1 >= len(raw):
+        raise ValueError(f"{flag} requires a value")
+    return raw[idx + 1], idx + 2
+
+
+def _validate_profile(profile: str) -> None:
+    if profile not in PROFILES:
+        raise ValueError(f"unknown profile: {profile!r}")
+
+
+def _has_flag(args: Sequence[str], flag: str) -> bool:
+    prefix = f"{flag}="
+    for token in args:
+        if token == "--":
+            break
+        if token == flag or token.startswith(prefix):
+            return True
+    return False
+
+
+def _is_help_requested(args: Sequence[str]) -> bool:
+    for token in args:
+        if token == "--":
+            break
+        if token in {"-h", "--help"}:
+            return True
+    return False
+
+
+def _call_module_main(fn: Callable[[list[str]], int], argv: list[str]) -> int:
+    try:
+        return int(fn(argv))
+    except SystemExit as exc:
+        return _exit_code(exc)
+
+
+def _exit_code(exc: SystemExit) -> int:
+    code = exc.code
+    if code is None or code == 0:
+        return 0
+    return code if isinstance(code, int) else 2
+
+
+def _print_subparser_help(parser: argparse.ArgumentParser) -> int:
+    parser.print_help(sys.stderr)
+    return 2
 
 
 def format_advise_text(result: Any) -> str:
@@ -628,9 +854,47 @@ def _cmd_exp_template(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sync_outbox_for_target(target: ProfileTarget, *, direct: bool = False) -> Any:
+    """Drain pending outbox items for ``target`` using ``MilvusSyncWorker``."""
+
+    from polymer_kb.sync import create_index_store
+    from polymer_kb.sync.worker import MilvusSyncWorker, dashscope_embedder
+
+    settings = get_settings()
+    client = DashScopeClient(
+        settings.llm_cache_dir,
+        api_key=settings.dashscope_api_key,
+        base_url=settings.dashscope_base_url,
+        trust_env=not direct,
+    )
+    store = create_index_store(
+        settings,
+        collection_name=target.collection_name,
+        database_url=target.database_url,
+    )
+    try:
+        worker = MilvusSyncWorker(
+            target.database_url,
+            store,
+            dashscope_embedder(client),
+        )
+        return worker.drain()
+    finally:
+        try:
+            closer = getattr(store, "close", None)
+            if callable(closer):
+                closer()
+        finally:
+            client.close()
+
+
 def _cmd_exp_import(args: argparse.Namespace) -> int:
     try:
-        target = resolve_profile_target(profile=args.profile, db_name=args.db_name)
+        target = resolve_profile_target(
+            profile=args.profile,
+            db_name=args.db_name,
+            collection=getattr(args, "collection", None),
+        )
     except ValueError as exc:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 2
@@ -653,8 +917,26 @@ def _cmd_exp_import(args: argparse.Namespace) -> int:
         dry_run=bool(args.dry_run),
         enqueue_outbox=not args.no_outbox,
     )
+    should_sync = (
+        bool(result.valid)
+        and bool(getattr(args, "sync", False))
+        and not args.dry_run
+        and not args.no_outbox
+    )
+    sync_summary: Any = None
+    if should_sync:
+        sync_summary = _sync_outbox_for_target(target, direct=bool(getattr(args, "direct", False)))
     if args.json:
-        print(result.model_dump_json(indent=2))
+        if sync_summary is not None:
+            payload = result.model_dump(mode="json")
+            payload["sync_summary"] = (
+                sync_summary.as_dict()
+                if hasattr(sync_summary, "as_dict")
+                else sync_summary
+            )
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(result.model_dump_json(indent=2))
     else:
         print(f"project_code: {result.project_code}")
         print(f"scope_tag: {result.scope_tag}")
@@ -676,7 +958,30 @@ def _cmd_exp_import(args: argparse.Namespace) -> int:
                 prefix = f"[{sev}]" + (f" {run_code}" if run_code else "")
                 loc = f" {field}:" if field else ""
                 print(f"  - {prefix}{loc} {msg}")
-    return 0 if result.valid else 1
+        if sync_summary is not None:
+            summary_data = (
+                sync_summary.as_dict()
+                if hasattr(sync_summary, "as_dict")
+                else sync_summary
+            )
+            print(f"sync_summary: {json.dumps(summary_data, ensure_ascii=False)}")
+        elif (
+            result.valid
+            and not args.dry_run
+            and not args.no_outbox
+            and result.outbox_enqueued > 0
+        ):
+            print(
+                f"Tip: {result.outbox_enqueued} outbox item(s) pending; "
+                "pass --sync or run 'python -m polymer_kb.sync.worker' to index them."
+            )
+    sync_failed = False
+    if sync_summary is not None:
+        if isinstance(sync_summary, dict):
+            sync_failed = int(sync_summary.get("failed_chunks", 0) or 0) > 0
+        else:
+            sync_failed = int(getattr(sync_summary, "failed_chunks", 0) or 0) > 0
+    return 0 if (result.valid and not sync_failed) else 1
 
 
 def _cmd_exp_advise(args: argparse.Namespace) -> int:
@@ -686,8 +991,8 @@ def _cmd_exp_advise(args: argparse.Namespace) -> int:
     if not query:
         print("query is required", file=sys.stderr)
         return 2
-    if args.top_k < 1:
-        print("top-k must be >= 1", file=sys.stderr)
+    if args.top_k < 1 or args.top_k > 20:
+        print("top-k must be between 1 and 20", file=sys.stderr)
         return 2
     try:
         scope = project_scope_tag(args.project_code)
@@ -700,7 +1005,6 @@ def _cmd_exp_advise(args: argparse.Namespace) -> int:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 2
 
-    _bind_api_classes()
     from polymer_kb.api.schemas import ExperimentAdviseRequest
 
     close_all: Callable[[], None] | None = None
@@ -799,7 +1103,10 @@ def _dispatch_chat_line(
 
 
 def _print_status(service: PolymerKBService) -> None:
-    ready = service.readiness()
+    _print_status_readiness(service.readiness())
+
+
+def _print_status_readiness(ready: Any) -> None:
     print(
         f"status={ready.status} postgres_ok={ready.postgres_ok} index_ok={ready.index_ok} "
         f"retrieval_backend={ready.retrieval_backend} documents_ready={ready.documents_ready} "
@@ -810,8 +1117,7 @@ def _print_status(service: PolymerKBService) -> None:
         print(f"detail={ready.detail}")
 
 
-def _answer_request(args: argparse.Namespace, query: str) -> Any:
-    _bind_api_classes()
+def _answer_request(args: argparse.Namespace, query: str) -> AnswerRequest:
     return AnswerRequest(
         query=query,
         caller_scope_filter=args.scope,
@@ -834,30 +1140,17 @@ def _print_error(exc: BaseException) -> None:
     print(redact_secrets(f"{type(exc).__name__}: {exc}"), file=sys.stderr)
 
 
-def _override(value: str | None, default: str) -> str:
+def _blank_or_none(value: str | None) -> str | None:
     if value is None:
-        return default
+        return None
     stripped = value.strip()
-    return stripped or default
+    return stripped or None
 
 
 def _show(value: object) -> str:
     if value is None or value == "":
         return "-"
     return str(value)
-
-
-def _replace_secret(text: str, secret: str) -> str:
-    if not secret:
-        return text
-    variants = [secret]
-    for encoded in (quote(secret, safe=""), quote_plus(secret)):
-        if encoded and encoded not in variants:
-            variants.append(encoded)
-    redacted = text
-    for item in variants:
-        redacted = redacted.replace(item, "[REDACTED]")
-    return redacted
 
 
 if __name__ == "__main__":

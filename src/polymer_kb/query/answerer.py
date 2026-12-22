@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -25,6 +27,9 @@ STRUCTURED_HEADER = "[Verified Structured Properties]"
 MECHANISM_HEADER = "[Literature Mechanism Context]"
 NO_MECHANISM_NOTE = "No grounded literature mechanism was available."
 _NO_MECHANISM_WARNING = "no_grounded_literature_mechanism"
+_VERIFICATION_FALLBACK_WARNING = "answer_verification_fallback"
+_VERIFICATION_CITATION_GUARD_WARNING = "answer_verification_citation_guard_fallback"
+logger = logging.getLogger(__name__)
 _WARNING_FLAGS = (
     "cross_document_synthesis_warning",
     "multi_condition_bucket_warning",
@@ -171,6 +176,7 @@ class _MechanismSynthesis:
     reason: str | None
     text: str | None
     citations: list[AnswerCitation]
+    warnings: tuple[str, ...] = ()
 
 
 def render_gated_facts_answer(
@@ -256,7 +262,10 @@ def dashscope_answer_verifier(
 ) -> VerifyAnswerFn:
     """Build a temperature-0 diff-based verifier cached by draft, passages, and query."""
 
+    fallback_local = threading.local()
+
     def verify(query: str, passages: Sequence[Mapping[str, Any]], draft: str) -> str:
+        fallback_local.used_fallback = False
         if not draft.strip() or draft.strip() == ABSTAIN_TEXT:
             return ABSTAIN_TEXT
         segments = segment_draft_for_verification(draft)
@@ -282,10 +291,21 @@ def dashscope_answer_verifier(
             raw_content = getattr(response, "content", "")
             if isinstance(raw_content, str) and ABSTAIN_TEXT in raw_content:
                 return ABSTAIN_TEXT
+            fallback_local.used_fallback = True
+            logger.warning(
+                "answer verifier returned unparseable payload; falling back to Stage-1 draft"
+            )
             return draft
         applied = apply_verification_diff(draft, segments, payload)
-        return draft if applied is None else applied
+        if applied is None:
+            fallback_local.used_fallback = True
+            logger.warning(
+                "answer verifier returned unrecognized verdict; falling back to Stage-1 draft"
+            )
+            return draft
+        return applied
 
+    verify._fallback_local = fallback_local  # type: ignore[attr-defined]
     return verify
 
 
@@ -487,7 +507,7 @@ def _mode_b(
         answer_text=mechanism.text or "",
         query_response=response,
         citations=mechanism.citations,
-        warnings=[],
+        warnings=list(mechanism.warnings),
         structured_answer_text=None,
         mechanism_answer_text=mechanism.text,
     )
@@ -509,6 +529,7 @@ def _mode_c(
         if not mechanism.abstained:
             mechanism_text = mechanism.text
             citations = [*citations, *mechanism.citations]
+            warnings = [*warnings, *mechanism.warnings]
             mechanism_missing = False
     if mechanism_missing:
         warnings = [*warnings, _NO_MECHANISM_WARNING]
@@ -562,14 +583,18 @@ def _synthesize_mechanism(
             text=raw_answer,
             citations=stage1_citations,
         )
-    repaired = _repair_answer(verify_fn, response.query, passages, raw_answer)
+    repaired, verifier_fallback = _repair_answer(
+        verify_fn, response.query, passages, raw_answer
+    )
     if repaired is None:
         return _MechanismSynthesis(
             abstained=False,
             reason=None,
             text=raw_answer,
             citations=stage1_citations,
+            warnings=(_VERIFICATION_FALLBACK_WARNING,),
         )
+    fallback_warnings = (_VERIFICATION_FALLBACK_WARNING,) if verifier_fallback else ()
     cleaned_repaired = _strip_trailing_abstain_disclaimer(repaired, response.mechanism_context)
     if cleaned_repaired is None or not cleaned_repaired.strip():
         return _MechanismSynthesis(
@@ -583,14 +608,19 @@ def _synthesize_mechanism(
     repaired_keeps_support = any(item.verified for item in verified_citations)
     # A verifier that strips every previously valid tag must not replace Stage 1.
     if repaired_keeps_support or not stage1_citations:
-        text, citations = repaired, verified_citations
-    else:
-        text, citations = raw_answer, stage1_citations
+        return _MechanismSynthesis(
+            abstained=False,
+            reason=None,
+            text=repaired,
+            citations=verified_citations,
+            warnings=fallback_warnings,
+        )
     return _MechanismSynthesis(
         abstained=False,
         reason=None,
-        text=text,
-        citations=citations,
+        text=raw_answer,
+        citations=stage1_citations,
+        warnings=(*fallback_warnings, _VERIFICATION_CITATION_GUARD_WARNING),
     )
 
 
@@ -620,16 +650,29 @@ def _repair_answer(
     query: str,
     passages: Sequence[Mapping[str, Any]],
     raw_answer: str,
-) -> str | None:
-    """Return repaired text, or ``None`` when the verifier itself fails."""
+) -> tuple[str | None, bool]:
+    """Return ``(repaired_text, used_fallback)``.
 
+    Returns ``(None, True)`` when the verifier itself fails with an exception.
+    Reports ``used_fallback=True`` when ``dashscope_answer_verifier`` falls
+    back to the Stage-1 draft via its thread-local marker.
+    """
+
+    fallback_local = getattr(verify_fn, "_fallback_local", None)
+    if fallback_local is not None:
+        fallback_local.used_fallback = False
     try:
         repaired = verify_fn(query, passages, raw_answer)
     except Exception:  # noqa: BLE001 - a verifier glitch must not fail the answer
-        return None
+        return None, True
+    used_fallback = (
+        bool(getattr(fallback_local, "used_fallback", False))
+        if fallback_local is not None
+        else False
+    )
     if not isinstance(repaired, str):
         repaired = str(repaired)
-    return repaired
+    return repaired, used_fallback
 
 
 def _verify_citations(raw_answer: str, items: Sequence[EvidenceItem]) -> list[AnswerCitation]:

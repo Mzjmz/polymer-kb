@@ -584,6 +584,16 @@ def _fetchone_safe(cursor: Any) -> Any:
     return None
 
 
+def _fetchall_safe(cursor: Any) -> list[Any]:
+    if cursor is None:
+        return []
+    fetchall = getattr(cursor, "fetchall", None)
+    if callable(fetchall):
+        rows = fetchall()
+        return list(rows) if rows is not None else []
+    return []
+
+
 def _execute_import(
     conn: Any,
     workbook: ExperimentWorkbook,
@@ -617,8 +627,16 @@ def _execute_import(
             title = EXCLUDED.title,
             polymer_family = EXCLUDED.polymer_family,
             status = EXCLUDED.status,
-            target_spec_json = EXCLUDED.target_spec_json,
-            constraints_json = EXCLUDED.constraints_json,
+            target_spec_json = CASE
+                WHEN jsonb_array_length(EXCLUDED.target_spec_json) > 0
+                    THEN EXCLUDED.target_spec_json
+                ELSE research_projects.target_spec_json
+            END,
+            constraints_json = CASE
+                WHEN EXCLUDED.constraints_json <> '{}'::jsonb
+                    THEN EXCLUDED.constraints_json
+                ELSE research_projects.constraints_json
+            END,
             notes = EXCLUDED.notes,
             updated_at = NOW()
         """,
@@ -878,13 +896,23 @@ def _execute_import(
             )
 
         # 7. Replace experiment_outcomes and outcome parsed_blocks idempotently
+        outcome_pattern = f"{doc_id}_outcome_%"
+        existing_outcome_block_ids: list[str] = []
+        existing_cur = conn.execute(
+            "SELECT block_id FROM parsed_blocks WHERE doc_id = %(doc_id)s AND block_id LIKE %(pattern)s",
+            {"doc_id": doc_id, "pattern": outcome_pattern},
+        )
+        for row in _fetchall_safe(existing_cur):
+            if row and row[0]:
+                existing_outcome_block_ids.append(str(row[0]))
+
         conn.execute(
             "DELETE FROM experiment_outcomes WHERE run_id = %(run_id)s",
             {"run_id": run_id},
         )
         conn.execute(
             "DELETE FROM parsed_blocks WHERE doc_id = %(doc_id)s AND block_id LIKE %(pattern)s",
-            {"doc_id": doc_id, "pattern": f"{doc_id}_outcome_%"},
+            {"doc_id": doc_id, "pattern": outcome_pattern},
         )
         outbox_block_ids: list[str] = [summary_block_id]
         for idx, outcome in enumerate(run.outcomes, start=1):
@@ -1066,8 +1094,28 @@ def _execute_import(
             )
             properties_imported += 1
 
-        # 9. Enqueue Milvus outbox UPSERT entries
+        # 9. Enqueue Milvus outbox DELETEs for orphan outcome blocks + UPSERT entries
         if enqueue_outbox:
+            new_outcome_block_id_set = set(outbox_block_ids[1:])
+            orphan_outcome_block_ids = sorted(
+                {bid for bid in existing_outcome_block_ids if bid not in new_outcome_block_id_set}
+            )
+            for chunk_id in orphan_outcome_block_ids:
+                conn.execute(
+                    """
+                    INSERT INTO milvus_sync_outbox (
+                        chunk_id, chunk_kind, doc_id, grade_id, op_type, status
+                    ) VALUES (
+                        %(chunk_id)s, 'parsed_chunk', %(doc_id)s, %(grade_id)s, 'DELETE', 'pending'
+                    )
+                    """,
+                    {
+                        "chunk_id": chunk_id,
+                        "doc_id": doc_id,
+                        "grade_id": grade_id,
+                    },
+                )
+                outbox_enqueued += 1
             for chunk_id in outbox_block_ids:
                 conn.execute(
                     """

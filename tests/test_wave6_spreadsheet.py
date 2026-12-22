@@ -66,7 +66,7 @@ def test_template_roundtrip_all_7_sheets_and_formulation_sum(tmp_path: Path) -> 
 
     # Failure outcome recorded for Run-02 with Chinese note
     outcomes_by_run = {row["run_code"]: row for row in tables[SHEET_OUTCOMES]}
-    assert outcomes_by_run["Run-02"]["outcome_type"] == "failure"
+    assert outcomes_by_run["Run-02"]["outcome_type"] == "failure_mode"
     assert outcomes_by_run["Run-02"]["severity"] == "blocker"
     assert outcomes_by_run["Run-02"]["failure_category"] == "brittle_fracture"
     assert "脆性断裂" in outcomes_by_run["Run-02"]["summary_text"]

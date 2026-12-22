@@ -34,7 +34,7 @@ FIELD_BYTE_LIMITS: dict[str, int] = {
     "polymer_family": 32,
     "canonical_grade": 128,
     "trust_level": 24,
-    "scope_tag": 32,
+    "scope_tag": 64,
 }
 
 _CONTENT_FIELDS = (
@@ -58,7 +58,7 @@ _IDENTITY_FIELDS = (
 )
 _CHUNK_KINDS = frozenset({"parsed_chunk", "property_card"})
 _BLOCK_TYPES = frozenset({"text", "table", "formula", "card"})
-_DOC_TYPES = frozenset({"TDS", "PAPER", "PATENT"})
+_DOC_TYPES = frozenset({"TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPORT"})
 _FAMILIES = POLYMER_FAMILIES
 _TRUST_LEVELS = frozenset({"model_extracted", "expert_verified", "raw_fact"})
 _CARD_ROLES = frozenset({"typical", "nominal"})

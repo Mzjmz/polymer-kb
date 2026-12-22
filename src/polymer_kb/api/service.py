@@ -8,7 +8,7 @@ on first use so importing the API does not open PostgreSQL or Milvus.
 from __future__ import annotations
 
 import json
-import re
+import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -73,13 +73,12 @@ from polymer_kb.query.retriever import (
     RetrievalConfig,
 )
 from polymer_kb.query.router import dashscope_structured_query_parser
+from polymer_kb.runtime import redact_secrets
 from polymer_kb.sync import MilvusIndexStore, create_index_store
 from polymer_kb.sync.worker import dashscope_embedder
 
 _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
-_BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
-_URL_PASSWORD_RE = re.compile(r"(://[^:\s/]+:)([^@\s/]+)@")
 _READINESS_SQL = """
 SELECT
     (SELECT COUNT(*)::int FROM raw_documents
@@ -149,7 +148,14 @@ class PolymerKBService:
         self._answer_client: DashScopeClient | None = None
         self._owned_clients: list[DashScopeClient] = []
         self._owned_retriever: HybridRetriever | None = None
+        self._init_lock = threading.RLock()
         self._closed = False
+
+    @property
+    def default_verify_answer(self) -> bool:
+        """Default Stage-2 answer verification flag for callers omitting an override."""
+
+        return bool(self._enable_answer_verification)
 
     def health(self) -> HealthResponse:
         """Return liveness without touching PostgreSQL or Milvus."""
@@ -173,26 +179,27 @@ class PolymerKBService:
     def close(self) -> None:
         """Close resources this service created. Caller-injected objects stay open."""
 
-        if self._closed:
-            return
-        self._closed = True
-        self._built_synthesize_fn = None
-        self._built_answer_verifier = None
-        self._built_experiment_advisor_fn = None
-        self._answer_client = None
-        retriever = self._owned_retriever
-        self._owned_retriever = None
+        with self._init_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._built_synthesize_fn = None
+            self._built_answer_verifier = None
+            self._built_experiment_advisor_fn = None
+            self._answer_client = None
+            retriever = self._owned_retriever
+            self._owned_retriever = None
+            if retriever is not None and self._retriever is retriever:
+                self._retriever = None
+            clients = list(self._owned_clients)
+            self._owned_clients = []
         try:
             if retriever is not None:
-                if self._retriever is retriever:
-                    self._retriever = None
                 store = getattr(retriever, "index_store", None)
                 closer = getattr(store, "close", None)
                 if callable(closer):
                     closer()
         finally:
-            clients = list(self._owned_clients)
-            self._owned_clients = []
             for client in clients:
                 client.close()
 
@@ -406,6 +413,8 @@ class PolymerKBService:
             block_id=block_id,
         )
         with self._connection() as conn:
+            effective_block_id = block_id
+            card_audit: dict[str, Any] | None = None
             row = _fetchone(
                 conn,
                 """
@@ -424,12 +433,67 @@ class PolymerKBService:
                 WHERE pb.block_id = %(block_id)s
                   AND rd.scope_tag = %(scope)s
                 """,
-                {"block_id": block_id, "scope": caller_scope_filter},
+                {"block_id": effective_block_id, "scope": caller_scope_filter},
             )
+            if row is None and block_id.startswith("card_"):
+                backing_sql = """
+                    SELECT pb.block_id
+                    FROM material_properties mp
+                    JOIN raw_documents rd ON mp.doc_id = rd.doc_id
+                    JOIN parsed_blocks pb ON mp.block_id = pb.block_id
+                    WHERE rd.scope_tag = %(scope)s
+                      AND mp.review_status IN ('auto_approved', 'approved')
+                      AND mp.is_latest_revision = TRUE
+                      AND mp.conflict_group_id IS NULL
+                      AND mp.value_role IN ('typical', 'nominal')
+                      AND pb.is_active_parse = TRUE
+                      AND (
+                        ('card_' || mp.grade_id || '_' || mp.doc_id) = %(card_id)s
+                        OR (
+                          LENGTH('card_' || mp.grade_id || '_' || mp.doc_id) > 110
+                          AND ('card_' || encode(sha256(('card_' || mp.grade_id || '_' || mp.doc_id)::bytea), 'hex')) = %(card_id)s
+                        )
+                      )
+                """
+                backing_params: dict[str, Any] = {
+                    "card_id": block_id,
+                    "scope": caller_scope_filter,
+                }
+                if prop_id:
+                    backing_sql += " AND mp.prop_id = %(prop_id)s"
+                    backing_params["prop_id"] = prop_id
+                backing_sql += " ORDER BY mp.prop_id ASC LIMIT 1"
+                backing = _fetchone(conn, backing_sql, backing_params)
+                if backing is not None and backing.get("block_id"):
+                    effective_block_id = str(backing["block_id"])
+                    card_audit = {
+                        "card_chunk_id": block_id,
+                        "backing_block_id": effective_block_id,
+                    }
+                    row = _fetchone(
+                        conn,
+                        """
+                        SELECT pb.block_id, pb.doc_id, pb.is_active_parse, pb.page_no,
+                               pb.page_span, pb.block_type, pb.section_path, pb.bbox,
+                               pb.content_text, pb.content_html, pb.content_latex,
+                               pb.table_grid_json, pb.linked_footnote_ids,
+                               pb.linked_footnote_text, pb.is_cross_page_merged,
+                               pb.merge_audit_json,
+                               rd.doc_revision, rd.is_latest_revision, rd.doc_type,
+                               rd.polymer_family, rd.manufacturer, rd.scope_tag,
+                               rd.file_name, rd.source_url, rd.parser_fingerprint,
+                               rd.parse_status
+                        FROM parsed_blocks pb
+                        JOIN raw_documents rd ON pb.doc_id = rd.doc_id
+                        WHERE pb.block_id = %(block_id)s
+                          AND rd.scope_tag = %(scope)s
+                        """,
+                        {"block_id": effective_block_id, "scope": caller_scope_filter},
+                    )
             if row is None:
                 return missing
             fact: GatedPropertyFact | None = None
-            audit: dict[str, Any] | None = None
+            audit: dict[str, Any] | None = card_audit
             if prop_id:
                 searchable = _fetchone(
                     conn,
@@ -442,7 +506,7 @@ class PolymerKBService:
                     """,
                     {
                         "prop_id": prop_id,
-                        "block_id": block_id,
+                        "block_id": effective_block_id,
                         "scope": caller_scope_filter,
                     },
                 )
@@ -463,12 +527,12 @@ class PolymerKBService:
                         """,
                         {
                             "prop_id": prop_id,
-                            "block_id": block_id,
+                            "block_id": effective_block_id,
                             "scope": caller_scope_filter,
                         },
                     )
                     if hidden is not None:
-                        audit = {
+                        hidden_audit = {
                             "prop_id": str(hidden["prop_id"]),
                             "review_status": str(hidden["review_status"]),
                             "trust_level": str(hidden["trust_level"]),
@@ -477,10 +541,14 @@ class PolymerKBService:
                             "doc_revision": str(hidden["doc_revision"]),
                             "value_role": str(hidden["value_role"]),
                         }
+                        if audit is not None:
+                            audit = {**audit, **hidden_audit}
+                        else:
+                            audit = hidden_audit
         return EvidenceSourceResponse(
             found=True,
             reason=None,
-            block_id=str(row["block_id"]),
+            block_id=block_id if card_audit is not None else str(row["block_id"]),
             doc_id=str(row["doc_id"]),
             doc_revision=str(row["doc_revision"]),
             is_latest_revision=bool(row["is_latest_revision"]),
@@ -689,7 +757,7 @@ class PolymerKBService:
                 return [
                     ExternalLiteratureRef(
                         doc_id=item.doc_id,
-                        block_id=item.block_id,
+                        block_id=item.block_id or item.chunk_id,
                         page_no=item.page_no,
                         file_name=file_names.get(item.doc_id),
                         excerpt=(item.body_text or "").strip()[:320],
@@ -708,12 +776,21 @@ class PolymerKBService:
         else:
 
             def _lazy_advisor(system_prompt: str, user_prompt: str) -> str:
+                if self._closed:
+                    raise RuntimeError("PolymerKBService is closed")
                 built = self._built_experiment_advisor_fn
                 if built is None:
-                    from polymer_kb.experiments.advisor import dashscope_experiment_advisor
+                    with self._init_lock:
+                        if self._closed:
+                            raise RuntimeError("PolymerKBService is closed")
+                        built = self._built_experiment_advisor_fn
+                        if built is None:
+                            from polymer_kb.experiments.advisor import (
+                                dashscope_experiment_advisor,
+                            )
 
-                    built = dashscope_experiment_advisor(self._get_answer_client())
-                    self._built_experiment_advisor_fn = built
+                            built = dashscope_experiment_advisor(self._get_answer_client())
+                            self._built_experiment_advisor_fn = built
                 return built(system_prompt, user_prompt)
 
             synthesize_fn = _lazy_advisor
@@ -728,29 +805,46 @@ class PolymerKBService:
         )
 
     def _require_retriever(self) -> HybridRetriever:
-        if self._retriever is not None:
-            return self._retriever
-        if self._retriever_factory is not None:
-            return self._remember_owned_retriever(self._retriever_factory())
-        return self._remember_owned_retriever(build_default_retriever(self._database_url))
+        if self._closed:
+            raise RuntimeError("PolymerKBService is closed")
+        retriever = self._retriever
+        if retriever is not None:
+            return retriever
+        with self._init_lock:
+            if self._closed:
+                raise RuntimeError("PolymerKBService is closed")
+            retriever = self._retriever
+            if retriever is not None:
+                return retriever
+            if self._retriever_factory is not None:
+                return self._remember_owned_retriever(self._retriever_factory())
+            return self._remember_owned_retriever(build_default_retriever(self._database_url))
 
     def _remember_owned_retriever(self, retriever: HybridRetriever) -> HybridRetriever:
-        self._retriever = retriever
-        self._owned_retriever = retriever
-        client = getattr(retriever, "_owned_dashscope_client", None)
-        if isinstance(client, DashScopeClient) and client not in self._owned_clients:
-            self._owned_clients.append(client)
-        return retriever
+        with self._init_lock:
+            self._retriever = retriever
+            self._owned_retriever = retriever
+            client = getattr(retriever, "_owned_dashscope_client", None)
+            if isinstance(client, DashScopeClient) and client not in self._owned_clients:
+                self._owned_clients.append(client)
+            return retriever
 
     def _answer_synthesize_fn(self) -> SynthesizeFn:
         if self._synthesize_fn is not None:
             return self._synthesize_fn
 
         def lazy(query: str, passages: Sequence[Mapping[str, Any]]) -> str:
+            if self._closed:
+                raise RuntimeError("PolymerKBService is closed")
             built = self._built_synthesize_fn
             if built is None:
-                built = self._build_answer_synthesizer()
-                self._built_synthesize_fn = built
+                with self._init_lock:
+                    if self._closed:
+                        raise RuntimeError("PolymerKBService is closed")
+                    built = self._built_synthesize_fn
+                    if built is None:
+                        built = self._build_answer_synthesizer()
+                        self._built_synthesize_fn = built
             return built(query, passages)
 
         return lazy
@@ -788,10 +882,17 @@ class PolymerKBService:
             return None
 
         def lazy(query: str, passages: Sequence[Mapping[str, Any]], draft: str) -> str:
+            if self._closed:
+                raise RuntimeError("PolymerKBService is closed")
             built = self._built_answer_verifier
             if built is None:
-                built = dashscope_answer_verifier(self._get_answer_client())
-                self._built_answer_verifier = built
+                with self._init_lock:
+                    if self._closed:
+                        raise RuntimeError("PolymerKBService is closed")
+                    built = self._built_answer_verifier
+                    if built is None:
+                        built = dashscope_answer_verifier(self._get_answer_client())
+                        self._built_answer_verifier = built
             return built(query, passages, draft)
 
         return lazy
@@ -807,14 +908,11 @@ class PolymerKBService:
         unique_ids = list(dict.fromkeys(doc_id for doc_id in doc_ids if doc_id))
         if not unique_ids:
             return {}
-        if (
-            self._conn is None
-            and not self._database_url
-            and not getattr(self._retriever, "database_url", None)
-        ):
+        db_url = self._database_url or getattr(self._retriever, "database_url", None)
+        if self._conn is None and not db_url:
             return {}
         try:
-            with self._connection() as conn:
+            with self._connection(db_url) as conn:
                 rows = _fetchall(
                     conn,
                     """
@@ -834,23 +932,31 @@ class PolymerKBService:
         }
 
     def _get_answer_client(self) -> DashScopeClient:
+        if self._closed:
+            raise RuntimeError("PolymerKBService is closed")
         cached = self._answer_client
         if cached is not None:
             return cached
-        if self._retriever is not None:
-            found = getattr(self._retriever, "_owned_dashscope_client", None)
-            if isinstance(found, DashScopeClient):
-                self._answer_client = found
-                return found
-        settings = get_settings()
-        client = DashScopeClient(
-            settings.llm_cache_dir,
-            api_key=settings.dashscope_api_key,
-            base_url=settings.dashscope_base_url,
-        )
-        self._owned_clients.append(client)
-        self._answer_client = client
-        return client
+        with self._init_lock:
+            if self._closed:
+                raise RuntimeError("PolymerKBService is closed")
+            cached = self._answer_client
+            if cached is not None:
+                return cached
+            if self._retriever is not None:
+                found = getattr(self._retriever, "_owned_dashscope_client", None)
+                if isinstance(found, DashScopeClient):
+                    self._answer_client = found
+                    return found
+            settings = get_settings()
+            client = DashScopeClient(
+                settings.llm_cache_dir,
+                api_key=settings.dashscope_api_key,
+                base_url=settings.dashscope_base_url,
+            )
+            self._owned_clients.append(client)
+            self._answer_client = client
+            return client
 
     def _readiness_checked(self) -> ReadinessResponse:
         backend = _retrieval_backend()
@@ -903,11 +1009,11 @@ class PolymerKBService:
         return _probe_milvus()
 
     @contextmanager
-    def _connection(self) -> Iterator[Any]:
+    def _connection(self, database_url: str | None = None) -> Iterator[Any]:
         if self._conn is not None:
             yield self._conn
             return
-        with connect(self._database_url) as conn:
+        with connect(database_url or self._database_url) as conn:
             yield conn
 
 
@@ -1183,20 +1289,11 @@ def _probe_milvus() -> tuple[bool, str | None]:
 
 
 def _redact_detail(text: str) -> str:
-    redacted = _BEARER_RE.sub("Bearer [REDACTED]", text)
-    redacted = _URL_PASSWORD_RE.sub(r"\1[REDACTED]@", redacted)
     try:
-        settings = get_settings()
+        settings: Any = get_settings()
     except Exception:  # noqa: BLE001 - redaction still returns the scrubbed text
-        return redacted
-    for secret in (
-        settings.dashscope_api_key,
-        settings.mineru_api_key,
-        settings.pg_password,
-    ):
-        if secret:
-            redacted = redacted.replace(secret, "[REDACTED]")
-    return redacted
+        return redact_secrets(text, settings=object())
+    return redact_secrets(text, settings=settings)
 
 
 def _blank_to_none(value: str | None) -> str | None:

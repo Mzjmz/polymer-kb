@@ -10,6 +10,7 @@ BM25 output fields are omitted on upsert; Milvus fills them from the functions.
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -32,6 +33,7 @@ from polymer_kb.sync.property_card import (
 )
 
 DENSE_DIM = 1024
+_DEFAULT_SCOPE_TAG_MAX_LENGTH = 64
 CHANNEL_DENSE = "dense"
 CHANNEL_BM25 = "bm25"
 CHANNEL_EXACT = "exact"
@@ -145,6 +147,8 @@ class MilvusIndexStore:
         self.dense_dim = dense_dim
         self._timeout = timeout
         self._ready = False
+        self._ready_lock = threading.RLock()
+        self._scope_tag_max_length: int = _DEFAULT_SCOPE_TAG_MAX_LENGTH
         self._client: MilvusClient | None = MilvusClient(uri=uri, timeout=timeout)
 
     @property
@@ -159,19 +163,25 @@ class MilvusIndexStore:
         A successful load is cached. ``force`` reloads after a not-ready error.
         """
 
-        if self._ready and not force:
-            return
-        client = self.client
-        if not client.has_collection(self.collection_name):
-            client.create_collection(
-                collection_name=self.collection_name,
-                schema=_collection_schema(),
-                index_params=_index_params(client),
-                consistency_level="Strong",
-                timeout=self._timeout,
-            )
-        client.load_collection(self.collection_name, timeout=self._timeout)
-        self._ready = True
+        with self._ready_lock:
+            if self._ready and not force:
+                return
+            client = self.client
+            if not client.has_collection(self.collection_name):
+                client.create_collection(
+                    collection_name=self.collection_name,
+                    schema=_collection_schema(),
+                    index_params=_index_params(client),
+                    consistency_level="Strong",
+                    timeout=self._timeout,
+                )
+                self._scope_tag_max_length = _DEFAULT_SCOPE_TAG_MAX_LENGTH
+            else:
+                self._scope_tag_max_length = _inspect_scope_tag_max_length(
+                    client, self.collection_name
+                )
+            client.load_collection(self.collection_name, timeout=self._timeout)
+            self._ready = True
 
     def _run_with_ready_retry(self, fn: Callable[[], Any]) -> Any:
         """Run ``fn`` after ``ensure_ready``, reloading once if the collection is stale."""
@@ -182,8 +192,9 @@ class MilvusIndexStore:
         except Exception as exc:
             if not _is_collection_not_ready(exc):
                 raise
-            self._ready = False
-            self.ensure_ready(force=True)
+            with self._ready_lock:
+                self._ready = False
+                self.ensure_ready(force=True)
             return fn()
 
     def upsert_chunks(self, chunks: Sequence[ChunkDocument]) -> None:
@@ -192,6 +203,18 @@ class MilvusIndexStore:
 
         def _run() -> None:
             rows = [_milvus_row(chunk, self.dense_dim) for chunk in chunks]
+            limit = self._scope_tag_max_length
+            for row in rows:
+                scope_tag = str(row["scope_tag"])
+                byte_len = len(scope_tag.encode("utf-8"))
+                if byte_len > limit:
+                    raise ValueError(
+                        f"scope_tag {scope_tag!r} is {byte_len} UTF-8 bytes, exceeding "
+                        f"existing Milvus collection {self.collection_name!r} "
+                        f"max_length={limit}; use a shorter project_code "
+                        f"(<= 24 ASCII chars) or recreate/re-sync the collection to "
+                        f"adopt the 64-byte schema"
+                    )
             client = self.client
             for start in range(0, len(rows), 128):
                 client.upsert(
@@ -398,9 +421,10 @@ class MilvusIndexStore:
         return _hits_from_results(raw, channels)
 
     def close(self) -> None:
-        self._ready = False
-        client = self._client
-        self._client = None
+        with self._ready_lock:
+            self._ready = False
+            client = self._client
+            self._client = None
         if client is not None:
             client.close()
 
@@ -408,6 +432,35 @@ class MilvusIndexStore:
 def _is_collection_not_ready(exc: BaseException) -> bool:
     text = str(exc).casefold()
     return any(marker in text for marker in _NOT_READY_MARKERS)
+
+
+def _inspect_scope_tag_max_length(client: Any, collection_name: str) -> int:
+    """Return the existing collection's ``scope_tag`` byte limit, or default 64."""
+
+    describe = getattr(client, "describe_collection", None)
+    if not callable(describe):
+        return _DEFAULT_SCOPE_TAG_MAX_LENGTH
+    desc = describe(collection_name)
+    if not isinstance(desc, Mapping):
+        return _DEFAULT_SCOPE_TAG_MAX_LENGTH
+    fields = desc.get("fields")
+    if not isinstance(fields, Sequence) or isinstance(fields, (str, bytes)):
+        return _DEFAULT_SCOPE_TAG_MAX_LENGTH
+    for field in fields:
+        if not isinstance(field, Mapping) or field.get("name") != "scope_tag":
+            continue
+        params = field.get("params")
+        raw_max = params.get("max_length") if isinstance(params, Mapping) else None
+        if raw_max is None:
+            raw_max = field.get("max_length")
+        if raw_max is None or isinstance(raw_max, bool):
+            return _DEFAULT_SCOPE_TAG_MAX_LENGTH
+        try:
+            parsed = int(raw_max)
+        except (TypeError, ValueError):
+            return _DEFAULT_SCOPE_TAG_MAX_LENGTH
+        return parsed if parsed > 0 else _DEFAULT_SCOPE_TAG_MAX_LENGTH
+    return _DEFAULT_SCOPE_TAG_MAX_LENGTH
 
 
 def _collection_schema() -> Any:
@@ -445,7 +498,7 @@ def _collection_schema() -> Any:
     schema.add_field("bbox_json", DataType.VARCHAR, max_length=2048)
     schema.add_field("trust_level", DataType.VARCHAR, max_length=24)
     schema.add_field("is_searchable", DataType.BOOL)
-    schema.add_field("scope_tag", DataType.VARCHAR, max_length=32)
+    schema.add_field("scope_tag", DataType.VARCHAR, max_length=_DEFAULT_SCOPE_TAG_MAX_LENGTH)
     schema.add_function(
         Function(
             name="bm25_searchable",

@@ -192,8 +192,40 @@ def _evaluate_target_gap(
         state_matched = [
             item for item in all_candidates if item[1].condition_state == spec.condition_state
         ]
-        if state_matched:
-            all_candidates = state_matched
+        if not state_matched:
+            available_states = sorted({item[1].condition_state for item in all_candidates})
+            info_pool = [
+                item for item in all_candidates if item[0].overall_status not in _FAILED_RUN_STATUSES
+            ] or all_candidates
+            info_run, info_prop = info_pool[0]
+            info_val: str | None
+            if prop_spec is not None and prop_spec.is_enum:
+                info_val = _prop_enum_value(info_prop)
+            else:
+                num = _prop_numeric_value(info_prop)
+                unit = info_prop.si_unit or si_unit
+                info_val = (
+                    (f"{_fmt_num(num)} {unit}".strip() if unit else _fmt_num(num))
+                    if num is not None
+                    else info_prop.raw_value_str
+                )
+            return TargetGapItem(
+                property_name_std=spec.property_name_std,
+                op=spec.op,
+                target_display=target_display,
+                priority=spec.priority,
+                best_run_code=info_run.run_code,
+                best_value_display=info_val,
+                met=False,
+                condition_mismatch=True,
+                gap_value=None,
+                gap_unit=None if (prop_spec is not None and prop_spec.is_enum) else si_unit,
+                status_note=(
+                    f"condition_state_mismatch: target requires {spec.condition_state}, "
+                    f"available only {available_states}"
+                ),
+            )
+        all_candidates = state_matched
 
     non_failed = [item for item in all_candidates if item[0].overall_status not in _FAILED_RUN_STATUSES]
     pool = non_failed if non_failed else all_candidates
@@ -244,28 +276,65 @@ def _evaluate_enum_gap(
             status_note="no_measured_data",
         )
 
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    best_rank, best_run_code, best_enum, best_run = scored[0]
-
-    if spec.op == "==":
-        met = best_enum == target_enum
+    if spec.op in ("==", ""):
+        exact = [item for item in scored if item[2] == target_enum]
+        if exact:
+            exact.sort(key=lambda item: item[1])
+            best_rank, best_run_code, best_enum, best_run = exact[0]
+            met = True
+        else:
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            best_rank, best_run_code, best_enum, best_run = scored[0]
+            met = False
     elif spec.op == ">=":
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        best_rank, best_run_code, best_enum, best_run = scored[0]
         met = best_rank >= target_rank
     elif spec.op == ">":
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        best_rank, best_run_code, best_enum, best_run = scored[0]
         met = best_rank > target_rank
     elif spec.op == "<=":
-        met = best_rank <= target_rank
+        compliant = [item for item in scored if item[0] <= target_rank]
+        if compliant:
+            compliant.sort(key=lambda item: (-item[0], item[1]))
+            best_rank, best_run_code, best_enum, best_run = compliant[0]
+            met = True
+        else:
+            scored.sort(key=lambda item: (item[0], item[1]))
+            best_rank, best_run_code, best_enum, best_run = scored[0]
+            met = False
     elif spec.op == "<":
-        met = best_rank < target_rank
+        compliant = [item for item in scored if item[0] < target_rank]
+        if compliant:
+            compliant.sort(key=lambda item: (-item[0], item[1]))
+            best_rank, best_run_code, best_enum, best_run = compliant[0]
+            met = True
+        else:
+            scored.sort(key=lambda item: (item[0], item[1]))
+            best_rank, best_run_code, best_enum, best_run = scored[0]
+            met = False
     else:
-        met = best_enum == target_enum
+        exact = [item for item in scored if item[2] == target_enum]
+        if exact:
+            exact.sort(key=lambda item: item[1])
+            best_rank, best_run_code, best_enum, best_run = exact[0]
+            met = True
+        else:
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            best_rank, best_run_code, best_enum, best_run = scored[0]
+            met = False
 
     if met:
         note = "met"
     else:
         note = f"mismatch: achieved {best_enum} vs target {target_enum}"
     if used_failed_only:
-        note = f"{note} (from {best_run.overall_status} run)"
+        if met:
+            met = False
+            note = "achieved_only_in_failed_run"
+        else:
+            note = f"{note} (from {best_run.overall_status} run)"
 
     return TargetGapItem(
         property_name_std=spec.property_name_std,
@@ -367,7 +436,11 @@ def _evaluate_numeric_gap(
         note = "met" if met else f"diff: {_fmt_signed(gap_value)}{unit_suffix}"
 
     if used_failed_only:
-        note = f"{note} (from {best_run.overall_status} run)"
+        if met:
+            met = False
+            note = "achieved_only_in_failed_run"
+        else:
+            note = f"{note} (from {best_run.overall_status} run)"
 
     display_unit = best_prop.si_unit or si_unit
     best_display = f"{_fmt_num(best_val)} {display_unit}".strip() if display_unit else _fmt_num(best_val)
@@ -397,6 +470,13 @@ def _diff_formulation(
     parent: Sequence[FormulationComponentInput],
     child: Sequence[FormulationComponentInput],
 ) -> list[str]:
+    p_units = {comp.amount_unit for comp in parent if comp.amount_unit}
+    c_units = {comp.amount_unit for comp in child if comp.amount_unit}
+    if p_units and c_units and p_units != c_units:
+        p_desc = "/".join(sorted(p_units))
+        c_desc = "/".join(sorted(c_units))
+        return [f"unit_system_changed: {p_desc} -> {c_desc} (direct delta not comparable)"]
+
     p_map: dict[tuple[str, str, str], float] = {}
     c_map: dict[tuple[str, str, str], float] = {}
     for comp in parent:
@@ -607,6 +687,96 @@ def list_projects_in_scope(
     ]
 
 
+def _compute_joint_feasibility(
+    target_spec: Sequence[TargetSpecItem],
+    target_gaps: Sequence[TargetGapItem],
+    runs: Sequence[RunSummary],
+) -> tuple[bool, str | None, int, int, str]:
+    must_indices = [idx for idx, spec in enumerate(target_spec) if spec.priority == "must"]
+    should_indices = [idx for idx, spec in enumerate(target_spec) if spec.priority == "should"]
+    must_total = len(must_indices)
+
+    non_failed = [
+        (idx, run)
+        for idx, run in enumerate(runs)
+        if run.overall_status not in _FAILED_RUN_STATUSES
+    ]
+
+    if must_total == 0:
+        return (False, None, 0, 0, "No 'must' targets defined.")
+
+    if not non_failed:
+        return (
+            False,
+            None,
+            0,
+            must_total,
+            f"No non-failed runs available; 0/{must_total} must targets met.",
+        )
+
+    best_score: tuple[int, int, str, int, str] | None = None
+    best_run: RunSummary | None = None
+    best_must_met = 0
+    best_missing_indices: list[int] = []
+
+    for run_idx, run in non_failed:
+        must_met = 0
+        missing_indices: list[int] = []
+        for idx in must_indices:
+            if _evaluate_target_gap(target_spec[idx], [run]).met:
+                must_met += 1
+            else:
+                missing_indices.append(idx)
+        should_met = sum(
+            1 for idx in should_indices if _evaluate_target_gap(target_spec[idx], [run]).met
+        )
+        score = (must_met, should_met, run.run_date or "", run_idx, run.run_code)
+        if best_score is None or score > best_score:
+            best_score = score
+            best_run = run
+            best_must_met = must_met
+            best_missing_indices = missing_indices
+
+    assert best_run is not None
+    joint_feasible = best_must_met == must_total
+    if joint_feasible:
+        summary = (
+            f"Feasible: {best_run.run_code} simultaneously meets all "
+            f"{must_total}/{must_total} must targets."
+        )
+        return (True, best_run.run_code, best_must_met, must_total, summary)
+
+    missing_props = [target_spec[idx].property_name_std for idx in best_missing_indices]
+    missing_list = ", ".join(missing_props)
+
+    individually_met_count = sum(
+        1 for idx in must_indices if idx < len(target_gaps) and target_gaps[idx].met
+    )
+    tradeoff_notes: list[str] = []
+    for idx in best_missing_indices:
+        if idx < len(target_gaps) and target_gaps[idx].met and target_gaps[idx].best_run_code:
+            tradeoff_notes.append(
+                f"{target_spec[idx].property_name_std} met in {target_gaps[idx].best_run_code}"
+            )
+
+    if individually_met_count == must_total:
+        detail = f" ({'; '.join(tradeoff_notes)})" if tradeoff_notes else ""
+        summary = (
+            f"Pareto trade-off: no single run meets all {must_total} must targets simultaneously; "
+            f"closest is {best_run.run_code} ({best_must_met}/{must_total} must met, "
+            f"missing: {missing_list}){detail}."
+        )
+    else:
+        conflict = f" Pareto conflict: {'; '.join(tradeoff_notes)}." if tradeoff_notes else ""
+        summary = (
+            f"Not jointly feasible: no single run meets all {must_total} must targets; "
+            f"closest is {best_run.run_code} ({best_must_met}/{must_total} must met, "
+            f"missing: {missing_list}).{conflict}"
+        )
+
+    return (False, best_run.run_code, best_must_met, must_total, summary)
+
+
 def compute_project_analysis(
     project: ProjectSpecInput,
     runs: Sequence[RunSummary],
@@ -637,6 +807,13 @@ def compute_project_analysis(
         )
 
     redlines = _build_redlines(run_list)
+    (
+        joint_feasible,
+        joint_best_run_code,
+        joint_must_met_count,
+        joint_must_total,
+        joint_summary,
+    ) = _compute_joint_feasibility(project.target_spec, target_gaps, run_list)
 
     return ProjectAnalysisSnapshot(
         project_id=project_id,
@@ -652,6 +829,11 @@ def compute_project_analysis(
         target_gaps=target_gaps,
         lineage_deltas=lineage_deltas,
         redlines=redlines,
+        joint_feasible=joint_feasible,
+        joint_best_run_code=joint_best_run_code,
+        joint_must_met_count=joint_must_met_count,
+        joint_must_total=joint_must_total,
+        joint_summary=joint_summary,
     )
 
 
@@ -818,22 +1000,23 @@ def load_project_snapshot(
         conn,
         """
         SELECT
-            prop_id,
-            doc_id,
-            property_name_std,
-            raw_value_str,
-            raw_unit,
-            si_lower,
-            si_upper,
-            si_unit,
-            enum_value_std,
-            condition_state,
-            test_standard_raw
-        FROM material_properties
-        WHERE doc_id = ANY(%(doc_ids)s)
-          AND review_status IN ('auto_approved', 'approved')
-          AND is_latest_revision = TRUE
-        ORDER BY prop_id ASC
+            mp.prop_id,
+            mp.doc_id,
+            mp.property_name_std,
+            mp.raw_value_str,
+            mp.raw_unit,
+            mp.si_lower,
+            mp.si_upper,
+            mp.si_unit,
+            mp.enum_value_std,
+            mp.condition_state,
+            mp.test_standard_raw
+        FROM material_properties mp
+        WHERE mp.doc_id = ANY(%(doc_ids)s)
+          AND mp.review_status IN ('auto_approved', 'approved')
+          AND mp.is_latest_revision = TRUE
+          AND mp.conflict_group_id IS NULL
+        ORDER BY mp.prop_id ASC
         """,
         {"doc_ids": doc_ids},
     ):

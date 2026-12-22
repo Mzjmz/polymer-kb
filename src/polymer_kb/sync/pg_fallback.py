@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS pg_fallback_chunks (
     bbox_json VARCHAR(2048) NOT NULL,
     trust_level VARCHAR(24) NOT NULL,
     is_searchable BOOLEAN NOT NULL,
-    scope_tag VARCHAR(32) NOT NULL,
+    scope_tag VARCHAR(64) NOT NULL,
     header_context VARCHAR(1024) NOT NULL,
     body_text VARCHAR(6144) NOT NULL,
     footnote_text VARCHAR(2048) NOT NULL,
@@ -56,6 +56,22 @@ CREATE TABLE IF NOT EXISTS pg_fallback_chunks (
     exact_tokens VARCHAR(2048) NOT NULL,
     dense_vector JSONB
 )
+"""
+_WIDEN_SCOPE_TAG = """
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'pg_fallback_chunks'
+          AND column_name = 'scope_tag'
+          AND character_maximum_length IS NOT NULL
+          AND character_maximum_length < 64
+    ) THEN
+        ALTER TABLE pg_fallback_chunks ALTER COLUMN scope_tag TYPE VARCHAR(64);
+    END IF;
+END $$;
 """
 _CREATE_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_pg_fallback_scope
@@ -119,6 +135,7 @@ class PgLocalFallbackStore:
     def ensure_ready(self) -> None:
         with connect(self._database_url) as conn:
             conn.execute(_CREATE_TABLE)
+            conn.execute(_WIDEN_SCOPE_TAG)
             conn.execute(_CREATE_INDEX)
             conn.commit()
         self._ready = True

@@ -478,6 +478,19 @@ def _validate_formulation(run: ExperimentRunInput, run_code: str, issues: list[V
                         ),
                     )
                 )
+    elif len(units) > 1:
+        sorted_units = ", ".join(sorted(units))
+        issues.append(
+            ValidationIssue(
+                severity="error",
+                run_code=run_code,
+                field="formulation",
+                message=(
+                    f"mixed formulation units ({sorted_units}) are not allowed in the same run; "
+                    "use a single unit system"
+                ),
+            )
+        )
 
 
 def _validate_test_results(run: ExperimentRunInput, run_code: str, issues: list[ValidationIssue]) -> None:
@@ -757,6 +770,7 @@ class TargetGapItem(BaseModel):
     best_run_code: str | None = None
     best_value_display: str | None = None
     met: bool = False
+    condition_mismatch: bool = False
     gap_value: float | None = None
     gap_unit: str | None = None
     status_note: str = ""
@@ -794,6 +808,11 @@ class ProjectAnalysisSnapshot(BaseModel):
     target_gaps: list[TargetGapItem] = Field(default_factory=list)
     lineage_deltas: list[RunDelta] = Field(default_factory=list)
     redlines: list[RedlineItem] = Field(default_factory=list)
+    joint_feasible: bool = False
+    joint_best_run_code: str | None = None
+    joint_must_met_count: int = 0
+    joint_must_total: int = 0
+    joint_summary: str = ""
 
 
 class ProposalGuardrailWarning(BaseModel):

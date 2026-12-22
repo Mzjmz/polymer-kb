@@ -95,7 +95,7 @@ class RouteDecisionPayload(BaseModel):
 class LiteratureSearchRequest(BaseModel):
     """Mode B literature search. Routing stays off for this body."""
 
-    query: str
+    query: str = Field(..., min_length=1, max_length=4000)
     caller_scope_filter: str = "public"
     polymer_family: str | None = None
     doc_type: DocTypeName | None = None
@@ -118,7 +118,7 @@ class LiteratureSearchResponse(BaseModel):
 class RoutedQueryRequest(BaseModel):
     """One routed question. Explicit overrides win over the experiment row."""
 
-    query: str
+    query: str = Field(..., min_length=1, max_length=4000)
     structured_query: MultiPropertyFilterQuery | None = None
     caller_scope_filter: str = "public"
     allow_cross_doc_join: bool = False
@@ -285,7 +285,7 @@ class ProjectListResponse(BaseModel):
 class ExperimentAdviseRequest(BaseModel):
     """Mode D request asking for the next experiment proposal."""
 
-    query: str
+    query: str = Field(..., min_length=1, max_length=4000)
     caller_scope_filter: str = "public"
     include_literature: bool = True
     top_k: int = Field(default=5, ge=1, le=20)

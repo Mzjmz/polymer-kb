@@ -259,15 +259,31 @@ _MECH_KEEP_RE = re.compile(
     re.IGNORECASE,
 )
 _AUTHOR_MARK_RE = re.compile(r"\$\^\{[0-9]+\*?\}?\$")
-_EN_BOILER_RE = re.compile(
-    r"^(?:Author\s+Contributions?|Funding|Conflicts?\s+of\s+Interest|"
+_BOILER_PREFIX_RE = re.compile(
+    r"^\s*(?:[■●▪◆►▸•\-*#]+\s*|\d+(?:\.\d+)*[.)、]?\s*)+",
+)
+_EN_BOILER_WORDS = (
+    r"Author\s+Contributions?|Funding|Conflicts?\s+of\s+Interest|"
     r"Competing\s+Interests?|Data\s+Availability(?:\s+Statement)?|"
     r"Institutional\s+Review\s+Board(?:\s+Statement)?|"
     r"Informed\s+Consent(?:\s+Statement)?|Acknowledgm?ents?|Acknowledgements?|"
     r"Supplementary\s+Materials?|Supporting\s+Information|Publisher'?s\s+Note|"
     r"Disclaimer|Abbreviations|Nomenclature|Graphical\s+Abstract|"
-    r"Table\s+of\s+Contents|Copyright\s*©|Check\s+for\s+updates\s+Received:)",
+    r"Table\s+of\s+Contents|Copyright\s*©|Check\s+for\s+updates\s+Received:"
+)
+_EN_BOILER_RE = re.compile(rf"^(?:{_EN_BOILER_WORDS})", re.IGNORECASE)
+_EN_BOILER_HEADER_LINE_RE = re.compile(
+    rf"^(?:{_EN_BOILER_WORDS})\s*(?:$|[:：])",
     re.IGNORECASE,
+)
+_MID_BLOCK_EN_BOILER_RE = re.compile(
+    r"(?:Check\s+for\s+updates\b.{0,120}\bReceived:\s*\d|"
+    r"\bReceived:\s*\d{1,2}\s+[A-Za-z]+\s+\d{4}.{0,120}\bAccepted:\s*\d|"
+    r"\b(?:Author\s+Contributions?|Data\s+Availability\s+Statement|"
+    r"Conflicts?\s+of\s+Interest|Competing\s+Interests?|"
+    r"Institutional\s+Review\s+Board\s+Statement|"
+    r"Informed\s+Consent\s+Statement)\s*[:：])",
+    re.IGNORECASE | re.DOTALL,
 )
 _RECEIVED_ACCEPTED_RE = re.compile(
     r"^\s*Received:\s*\d+.*Accepted:",
@@ -280,6 +296,36 @@ _ORCID_META_RE = re.compile(
 )
 _STANDALONE_CAPTION_RE = re.compile(
     r"^\s*(?:Figure|Fig\.?|Scheme)\s+\d+(?:\s*[:.\-—]|$)",
+    re.IGNORECASE,
+)
+_CAPTION_PREFIX_LABEL_RE = re.compile(
+    r"^\s*(?:"
+    r"\d+(?:\.\d+)*\.?(?:\s+[^\n。！？.]{1,60})?"
+    r"|[（(][a-zA-Z0-9][)）]\s*[^\n。！？.]{0,40}"
+    r"|[■●▪◆►▸•]\s*[^\n。！？.]{0,60}"
+    r")\s*$"
+)
+_CAPTION_PREFIX_PROSE_RE = re.compile(
+    r"(?:根据|由|结合|对比|通过|参见|在\s*[^\n。！？]{0,30}$|"
+    r"\b(?:results?\b|refer\b|comparing\b|as\s+|shown\b|see\b)|"
+    r"^\s*(?:在|见)|"
+    r"(?:^|\s)the\s+)",
+    re.IGNORECASE,
+)
+_PREFIXED_CAPTION_RE = re.compile(
+    r"(?:^|[\s)\]】》])(?:[Ff]igure|[Ff]ig\.?|[Ss]cheme|FIGURE|FIG\.?|SCHEME)\s+\d+[A-Za-z]?"
+    r"(?:\s*[:.\-—]|\s+(?!中的|中观察|中可见)[A-Z(（\u4e00-\u9fff])"
+)
+_CAPTION_PROSE_GUARD_RE = re.compile(
+    r"as\s+(?:shown|seen|illustrated|depicted)\s+in|"
+    r"\b(?:shows?|showed|showing|indicates?|indicated|demonstrates?|demonstrated|"
+    r"reveals?|revealed|suggests?|suggested|confirms?|confirmed|"
+    r"increases?|increased|decreases?|decreased|improves?|improved|"
+    r"enhances?|enhanced|reduces?|reduced|lowers?|lowered|raises?|raised|"
+    r"higher|lower|because|therefore|thus|whereas|however|although|"
+    r"measured|obtained|observed|consists?|was|were|results?\s+in|refer\s+to|comparing)\b|"
+    r"表明|可知|说明|如图|显示|提高|降低|增强|改善|增加|减少|促进|抑制|"
+    r"根据|在.{0,20}中|观察到|出现|测得|可见",
     re.IGNORECASE,
 )
 
@@ -330,22 +376,55 @@ def is_literature_noise_hit(hit: SearchHit) -> bool:
     return stripped == final and len(stripped) < 160
 
 
-def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> bool:
-    """Journal boilerplate and standalone captions on non-table paper chunks."""
+def _strip_boiler_prefix(text: str) -> str:
+    return _BOILER_PREFIX_RE.sub("", text).strip()
 
-    if hit.chunk_kind != "parsed_chunk" or hit.doc_type != "PAPER":
+
+def _is_prefixed_caption_noise(body: str) -> bool:
+    if not body or len(body) >= 320:
         return False
-    if hit.block_type == "table":
+    if _CAPTION_PROSE_GUARD_RE.search(body):
+        return False
+    match = _PREFIXED_CAPTION_RE.search(body)
+    if match is None or match.start() >= 120:
+        return False
+    prefix = body[: match.start()].strip()
+    if not prefix:
+        return False
+    if not _CAPTION_PREFIX_LABEL_RE.match(prefix):
+        return False
+    return _CAPTION_PREFIX_PROSE_RE.search(prefix) is None
+
+
+def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> bool:
+    """Journal boilerplate and standalone/prefixed captions on non-table paper chunks."""
+
+    if hit.chunk_kind != "parsed_chunk" or hit.block_type == "table":
+        return False
+    if hit.doc_type in {"PAPER", "PATENT"} and (
+        _STANDALONE_CAPTION_RE.match(body) is not None or _is_prefixed_caption_noise(body)
+    ):
+        return True
+    if hit.doc_type != "PAPER":
         return False
     section = str(getattr(hit, "section_path", None) or header or "")
     tail = section.split(">")[-1].strip() if section else ""
-    if tail and (_EN_BOILER_RE.match(tail) or _RECEIVED_ACCEPTED_RE.match(tail)):
+    tail_clean = _strip_boiler_prefix(tail) if tail else ""
+    if tail_clean and (_EN_BOILER_RE.match(tail_clean) or _RECEIVED_ACCEPTED_RE.match(tail_clean)):
         return True
-    if body and (_EN_BOILER_RE.match(body) or _RECEIVED_ACCEPTED_RE.match(body)):
+    body_clean = _strip_boiler_prefix(body) if body else ""
+    if body_clean and (
+        _EN_BOILER_RE.match(body_clean) or _RECEIVED_ACCEPTED_RE.match(body_clean)
+    ):
         return True
-    if len(body) <= 450 and _ORCID_META_RE.search(body):
+    if body and _MID_BLOCK_EN_BOILER_RE.search(body):
         return True
-    return _STANDALONE_CAPTION_RE.match(body) is not None
+    if body and len(body) <= 600:
+        for line in body.splitlines():
+            line_clean = _strip_boiler_prefix(line)
+            if line_clean and _EN_BOILER_HEADER_LINE_RE.match(line_clean):
+                return True
+    return len(body) <= 450 and _ORCID_META_RE.search(body) is not None
 
 
 def select_diverse_ranked_hits(
