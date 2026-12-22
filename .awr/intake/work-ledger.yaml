@@ -626,7 +626,7 @@ work_items:
   - api
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7B-01
   - W7B-02
@@ -638,7 +638,9 @@ work_items:
   acceptance:
   - 启用鉴权时完全由服务端 Token 决定允许访问的 scope_tags，拒绝伪造或越权 caller_scope_filter（返回 401/403/404），并支持按授权列举课题。
   - 新增 tests/test_wave7c_auth.py 与全量 pytest + ruff 通过，保持 /healthz 零 IO 与 FastMCP 4 工具，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Claim W7C-01 via AWR after Wave 7B; Helium High builds api/auth.py + integration + Helium XHigh security review."
+  next_action: "Implement W7C-01 authorized project discovery, scope hardening, and test_wave7c_auth.py; then Helium XHigh review & AWR closure."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w7c-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W7C-02
   goal: evolution-goal
@@ -648,7 +650,7 @@ work_items:
   - reliability
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7B-01
   - W7B-02
@@ -660,7 +662,9 @@ work_items:
   acceptance:
   - 实现线程安全的 PostgreSQL 连接池并在高并发压测中复用连接、零泄漏；按配置启用 CORS 与 LLM 限流保护。
   - 新增 tests/test_wave7c_pool_and_limits.py 与全量 pytest + ruff 通过，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Claim W7C-02 via AWR in parallel with W7C-01; Helium High implements connection pool & HTTP limits + Helium XHigh adversarial review."
+  next_action: "Implement W7C-02 thread-safe PostgreSQL connection pool, token-bucket LLM rate limiter, lock-free DashScope cache retry, and test_wave7c_pool_and_limits.py; then Helium XHigh review & AWR closure."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w7c-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W7C-03
   goal: evolution-goal
@@ -691,7 +695,7 @@ work_items:
   - ux
   priority: P2
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7B-01
   - W7B-02
@@ -703,7 +707,9 @@ work_items:
   acceptance:
   - SSE 接口实时推送阶段进度且前端体感响应 < 2s，故障自动降级回同步 /api/v1/answer。
   - Web 与 cli chat 支持多轮指代追问（不污染无状态直接 API 调用），新增 tests/test_wave7c_sse_and_multiturn.py 并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Claim W7C-04 via AWR in parallel with Wave 7C; Helium High implements SSE stream & multi-turn context + Helium XHigh adversarial review."
+  next_action: "Implement W7C-04 POST /api/v1/answer/stream SSE progress, deterministic multi-turn coreference resolver, Web/CLI integration, and test_wave7c_sse_and_multiturn.py; then Helium XHigh review & AWR closure."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w7c-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== 待开工队列：Wave 6D（课题实验高级研发闭环） ====================
 - id: W6D-01
