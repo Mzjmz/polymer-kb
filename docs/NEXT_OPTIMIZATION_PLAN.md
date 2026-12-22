@@ -1,8 +1,8 @@
 # Polymer-KB 下一阶段优化方案（Wave 5 / OPT-5 预案）
 
-> **状态**：待执行（已于 2026-12-16 基于 `stress100` 104 篇论文真库实测完成根因剖分与方案定稿）  
-> **基线 Commit**：`a4a8a97`（全量测试 `544 passed`，冻结 `v1` 账本 `1055 + 22 / total_diff=0`）  
-> **协作方式**：主代理负责审 Diff、跑回归与验收；代码修改按下方 **3 条互不冲突的 Track** 并发交给 `grok-build`（`--reasoning-effort medium`）执行。
+> **状态**：✅ **已完成并验收提交**（2026-12-22，commit `0134b9e`，`570 passed`，100 篇忠实度 `11/12` / 英文 `3/3`，`/api/v1/answer p95` 腰斩至 `15.98s`）。  
+> **最新总账与后续待办（Wave 7B / 7C / 6D）请统一查看**：[OPTIMIZATION_CHANGELOG.md](./OPTIMIZATION_CHANGELOG.md)  
+> **原基线 Commit**：`a4a8a97`（全量测试 `544 passed`，冻结 `v1` 账本 `1055 + 22 / total_diff=0`）
 
 ---
 

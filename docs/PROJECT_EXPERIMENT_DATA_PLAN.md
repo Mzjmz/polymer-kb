@@ -1,8 +1,8 @@
 # 课题全量实验数据接入与实验方案辅助决策规划（Wave 6 / Roadmap）
 
 > **提出背景（2026-12-18）**：当前 `polymer-kb` 仅覆盖 `TDS`（厂商物性表）、`PAPER`（学术论文）、`PATENT`（专利）三类外部静态文献资料。但在真实高分子材料研发中，还存在第四类核心资产——**某一具体课题（Project / Topic）下的全量内部实验数据**。沉淀这类数据的根本目标不是“归档查旧账”，而是**让历史试错记录反哺并指导后期实验方案（Next-Experiment Proposal）**。  
-> **状态**：架构规划与问题记录（待 Wave 5 性能/体验优化完成后按阶段推进）  
-> **基线 Commit**：`84479e6`（`sql/001_init_schema.sql` 校验和锁定，新增库表必须通过 `sql/003_*.sql` 迁移）
+> **状态**：✅ **Wave 6A + 6B + 6C 与 Wave 7A 对抗加固已完成并验收提交**（2026-12-22，commits `869bb2b`、`508080a`，全量 `681 passed`）；剩余 `Wave 6D` 高级闭环与 `Wave 7B/7C` 详见统一总账 [OPTIMIZATION_CHANGELOG.md](./OPTIMIZATION_CHANGELOG.md)。  
+> **原基线 Commit**：`84479e6`（`sql/001_init_schema.sql` 校验和锁定，新增库表通过 `sql/003_project_experiment_schema.sql` 完成迁移）
 
 ---
 
