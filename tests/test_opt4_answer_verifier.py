@@ -176,7 +176,15 @@ def test_dashscope_answer_verifier_caches_draft_passages_and_query(tmp_path: Any
         body = request.read().decode("utf-8")
         bodies.append(body)
         assert '"temperature":0' in body or '"temperature": 0' in body
-        return _chat(_REPAIRED)
+        assert '"response_format"' in body
+        return _chat(
+            json.dumps(
+                {
+                    "verdict": "patch",
+                    "edits": [{"id": "S1", "action": "replace", "text": _REPAIRED}],
+                }
+            )
+        )
 
     client = DashScopeClient(
         tmp_path,
@@ -214,7 +222,7 @@ def test_dashscope_answer_verifier_caches_draft_passages_and_query(tmp_path: Any
     cache_files = list((tmp_path / "extraction").glob("*.json"))
     assert len(cache_files) == 2
     versions = {json.loads(path.read_text(encoding="utf-8"))["prompt_version"] for path in cache_files}
-    assert versions == {"answer-verify-v1"}
+    assert versions == {"answer-verify-v5"}
     temperatures = {json.loads(path.read_text(encoding="utf-8"))["temperature"] for path in cache_files}
     assert temperatures == {0}
 

@@ -335,9 +335,14 @@ class PolymerKBService:
         grounded = synthesize_grounded_answer(
             response,
             synthesize_fn=self._answer_synthesize_fn(),
-            verify_fn=self._resolve_answer_verifier(),
+            verify_fn=self._resolve_answer_verifier(verify_override=request.verify_answer),
         )
-        return _answer_response(grounded)
+        doc_ids = [item.doc_id for item in grounded.citations if item.doc_id]
+        doc_file_names = self._lookup_doc_file_names(
+            doc_ids,
+            caller_scope_filter=request.caller_scope_filter,
+        )
+        return _answer_response(grounded, doc_file_names=doc_file_names)
 
     def search_literature_evidence(
         self,
@@ -622,18 +627,31 @@ class PolymerKBService:
     def _build_answer_synthesizer(self) -> SynthesizeFn:
         return dashscope_answer_synthesizer(self._get_answer_client())
 
-    def _resolve_answer_verifier(self) -> VerifyAnswerFn | None:
+    def _resolve_answer_verifier(
+        self,
+        *,
+        verify_override: bool | None = None,
+    ) -> VerifyAnswerFn | None:
         """Pick the claim verifier without surprising offline synthesizer stubs.
 
-        An injected ``answer_verifier`` always wins. Verification stays off when
-        the flag is false, and when a test injected ``synthesize_fn`` without a
-        verifier, so that stub never opens a live DashScope client. The default
-        service path builds ``dashscope_answer_verifier`` on first use.
+        ``verify_override=False`` always skips Stage-2 verification (fast mode),
+        even when an explicit ``answer_verifier`` or default flag is enabled.
+        An injected ``answer_verifier`` wins otherwise. When a test injected
+        ``synthesize_fn`` without a verifier, verification stays off so that
+        stub never opens a live DashScope client. The default service path
+        builds ``dashscope_answer_verifier`` on first use.
         """
 
+        if verify_override is False:
+            return None
         if self._answer_verifier is not None:
             return self._answer_verifier
-        if not self._enable_answer_verification:
+        enabled = (
+            self._enable_answer_verification
+            if verify_override is None
+            else bool(verify_override)
+        )
+        if not enabled:
             return None
         if self._synthesize_fn is not None:
             return None
@@ -646,6 +664,43 @@ class PolymerKBService:
             return built(query, passages, draft)
 
         return lazy
+
+    def _lookup_doc_file_names(
+        self,
+        doc_ids: Sequence[str],
+        *,
+        caller_scope_filter: str = "public",
+    ) -> dict[str, str]:
+        """Batch-resolve ``raw_documents.file_name`` for citations without N+1 queries."""
+
+        unique_ids = list(dict.fromkeys(doc_id for doc_id in doc_ids if doc_id))
+        if not unique_ids:
+            return {}
+        if (
+            self._conn is None
+            and not self._database_url
+            and not getattr(self._retriever, "database_url", None)
+        ):
+            return {}
+        try:
+            with self._connection() as conn:
+                rows = _fetchall(
+                    conn,
+                    """
+                    SELECT doc_id, file_name
+                    FROM raw_documents
+                    WHERE doc_id = ANY(%(doc_ids)s)
+                      AND scope_tag = %(scope)s
+                    """,
+                    {"doc_ids": unique_ids, "scope": caller_scope_filter},
+                )
+        except Exception:  # noqa: BLE001 - filename enrichment is optional metadata
+            return {}
+        return {
+            str(row["doc_id"]): str(row["file_name"])
+            for row in rows
+            if row.get("doc_id") and row.get("file_name")
+        }
 
     def _get_answer_client(self) -> DashScopeClient:
         cached = self._answer_client
@@ -751,7 +806,12 @@ def _retrieval_config(
     return replace(config, **changes)
 
 
-def _answer_response(grounded: GroundedAnswer) -> AnswerResponse:
+def _answer_response(
+    grounded: GroundedAnswer,
+    *,
+    doc_file_names: Mapping[str, str] | None = None,
+) -> AnswerResponse:
+    names = doc_file_names or {}
     routed = _routed_response(grounded.query_response)
     return AnswerResponse(
         query=grounded.query,
@@ -768,6 +828,7 @@ def _answer_response(grounded: GroundedAnswer) -> AnswerResponse:
                 page_no=item.page_no,
                 evidence_role=item.evidence_role,
                 verified=item.verified,
+                file_name=names.get(item.doc_id),
             )
             for item in grounded.citations
         ],

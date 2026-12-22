@@ -509,7 +509,7 @@ def test_literature_noise_drops_boilerplate_and_keeps_prose() -> None:
 
 def test_answer_prompt_is_answer_v3_and_forbids_extrapolation() -> None:
     assert inspect.signature(dashscope_answer_synthesizer).parameters["prompt_version"].default == (
-        "answer-v3"
+        "answer-v5"
     )
     assert "explicitly written in the passages" in _SYSTEM_PROMPT
     assert "low shrinkage" in _SYSTEM_PROMPT
@@ -524,5 +524,5 @@ def test_answer_prompt_is_answer_v3_and_forbids_extrapolation() -> None:
             return SimpleNamespace(content="cited")
 
     dashscope_answer_synthesizer(_Client())("为什么？", [])  # type: ignore[arg-type]
-    assert captured["args"][3] == "answer-v3"
-    assert captured["args"][4] == "answer-v3"
+    assert captured["args"][3] == "answer-v5"
+    assert captured["args"][4] == "answer-v5"

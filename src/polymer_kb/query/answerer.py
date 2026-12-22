@@ -33,10 +33,19 @@ _WARNING_FLAGS = (
 _CITATION_RE = re.compile(r"\[([^\[\]|]+)\|([^\[\]|]+)\|p\.(\d+)\]")
 _SYSTEM_PROMPT = (
     "You are a grounded polymer knowledge assistant. "
-    "Write a concise answer in the same language as the question. "
+    "Write a concise, high-signal answer in the same language as the question. "
+    "Prefer 3-5 concise bullet points (~180-350 Chinese characters or ~120-220 "
+    "English words when sufficient), staying close to the passage wording "
+    "rather than expanding into textbook phrasing, avoiding repeated points, "
+    "and avoiding decorative markdown bloat. "
     "State ONLY facts, mechanisms, relationships, and qualifiers explicitly "
     "written in the passages. Never add external textbook chemistry or physics "
     "explanations that are not present in the passages. "
+    "Never add unstated chemical formulas or bond structures (e.g., bond "
+    "equations or functional group formulas not present in the passage), "
+    "unstated numeric thresholds or illustrative examples (e.g., '>=300 rad/min'), "
+    "or unstated contrastive/concessive comparisons (e.g., 'despite ...', "
+    "'whereas ...'). "
     "Preserve the exact causal direction, scope, and qualifiers. Never strengthen "
     "low shrinkage to no shrinkage, or decreased to significantly decreased, and "
     "never claim an improvement over a baseline unless the passage makes that "
@@ -50,35 +59,70 @@ _SYSTEM_PROMPT = (
     "[doc_id|block_id|p.N]. Do not add an uncited summary or concluding paragraph. "
     "Copy the exact 3-part coordinate tag [doc_id|block_id|p.N] printed at the "
     "start of each passage; never omit doc_id. "
-    f"When the passages do not address the topic, material, or mechanism at all, "
-    f"reply with exactly this text and nothing else: {ABSTAIN_TEXT}. "
+    f"ONLY output {ABSTAIN_TEXT} as the entire standalone response when NONE of "
+    "the passages address the topic, material, or mechanism at all. NEVER append "
+    f"{ABSTAIN_TEXT} or a 'no passage describes / missing details' disclaimer "
+    "bullet to an answer that already has supported points. "
     "Never invent facts, numbers, grades, or citations. "
     "Never promote numbers from a raw_table_context passage as verified structured facts. "
     "Use only the passages provided."
 )
-_VERIFIER_SYSTEM_PROMPT = (
-    "You audit a Draft Answer sentence by sentence against Passages only. "
-    "The Question sets the output language. "
-    "Verify every causal direction (increase versus decrease, screw speed versus "
-    "feed rate, positive versus negative correlation) against the exact passage "
-    "wording. Fix or delete any inverted or unstated causal link. "
-    "Verify every comparative ranking, superlative, or degree qualifier "
-    "(primarily, most, second, smallest, no shrinkage, significantly, superior) "
-    "is explicitly written in the passage. Remove or tone down any unstated "
-    "ranking or qualifier. "
-    "Attribute every mechanism or property ONLY to the exact material, parameter, "
-    "or regime stated in the passage. Never extend a mechanism from one material "
-    "to another. Never turn a standalone property value such as Td5% into an "
-    "unstated interfacial mechanism. "
-    "Remove any sentence, bullet, or clause that is not directly supported by "
-    "Passages, and remove any uncited summary or concluding sentence. "
-    "Preserve every valid inline 3-part citation tag [doc_id|block_id|p.N] "
-    "exactly as printed on Passages. Never invent a new tag. "
-    "Output ONLY the verified or corrected answer text. No audit commentary and "
-    "no markdown wrapper. "
-    "If no factual claim remains supported, output exactly this text and nothing "
-    f"else: {ABSTAIN_TEXT}."
+_DIFF_VERIFIER_SYSTEM_PROMPT = (
+    "You audit numbered Draft Answer segments (S1, S2, ...) against Passages only. "
+    "The Question sets the output language for any replacement text. "
+    "First inspect EVERY segment S1..Sn carefully against Passages and list any "
+    'actual factual defects in "issues" (empty [] if none). '
+    'Keep EACH string in "issues" ultra-brief (at most 12 English words or 20 '
+    "Chinese characters, e.g., 'S2: inverted feed rate'); NEVER write "
+    'multi-sentence explanations in "issues", and NEVER nitpick harmless synonym '
+    "wording (e.g., '良好尺寸稳定性' vs '能很好地保持尺寸稳定性'). "
+    "Check specifically for these defects: "
+    "(i) causal direction inversions (增大 vs 减小, 加料量 vs 转速, screw speed "
+    "versus feed rate, increase versus decrease, positive versus negative correlation); "
+    "(ii) degree or scope upgrades (e.g., 良好 upgraded to 最优, >90% plus oligomers "
+    "upgraded to 完全转化为单体, ordinary step upgraded to 关键步骤, 'primarily' when "
+    "passage does not say primarily, most, second, smallest, no shrinkage, "
+    "significantly, superior); "
+    "(iii) unstated chemical formulas or bond structures, or unstated numeric "
+    "thresholds or parenthetical illustrative examples; "
+    "(iv) overstating or extending a mechanism or property change to a component, "
+    "material, or regime whose passage does not specify it (e.g., claiming 'both "
+    "materials increase X' or '均增大' when passage only states A > B, or turning "
+    "a standalone property value such as Td5% into an unstated interfacial mechanism); "
+    "(v) unstated contrastive/concessive clauses ('despite', 'whereas'), uncited "
+    "summary/concluding lines, or 'No passage describes...' / missing-details "
+    "disclaimers (drop them). "
+    "STRICT NO STYLISTIC REWRITES: DO NOT rephrase, polish, reorder, or copyedit "
+    "segments that are already factually supported by Passages and validly cited. "
+    'ONLY emit "edits" for segments with a real defect listed in "issues". '
+    "Leave every defect-free segment untouched. "
+    "STRICT NO AUDIT META-COMMENTARY: NEVER include audit commentary, explanations, "
+    "or notes such as '原文未明确指出...' or 'the passage does not state...' "
+    'inside "edits[].text". Put brief audit notes ONLY inside "issues", and keep '
+    '"edits[].text" clean final answer prose only (delete unsupported clauses or '
+    "drop the segment). "
+    "Drop a pure heading segment if all bullets under it are dropped. "
+    "Every replacement text MUST preserve valid inline 3-part citation tags "
+    "[doc_id|block_id|p.N] exactly as printed on Passages. Never invent a tag. "
+    "Output compact JSON ONLY with issues-first key order: "
+    'if every segment is faithfully supported, return {"issues":[],"verdict":"pass","edits":[]}; '
+    "if real factual defects exist, return "
+    '{"issues":["S2: concise defect"],"verdict":"patch","edits":[{"id":"S2","action":"replace","text":"..."},'
+    '{"id":"S4","action":"drop"}]}; '
+    'if no factual claim remains supported, return {"issues":["no supported claims"],"verdict":"abstain","edits":[]}.'
 )
+_VERIFIER_SYSTEM_PROMPT = _DIFF_VERIFIER_SYSTEM_PROMPT
+_LINE_PREFIX_RE = re.compile(r"^[ \t]*(?:[-*+•][ \t]+|\d+[.)][ \t]+)")
+_BULLET_MARKER_RE = re.compile(r"(?:[-*+•][ \t]+|\d+[.)][ \t]+)$")
+_TRAILING_TAGS_RE = re.compile(r"(?:[ \t]*\[[^\[\]|]+\|[^\[\]|]+\|p\.\d+\])+")
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?[ \t]*\r?\n(.*?)\r?\n```$", re.DOTALL | re.IGNORECASE)
+_ABBREV_RE = re.compile(
+    r"(?:^|[\s(\[])(?:p|e\.g|i\.e|fig|tab|eq|vs|wt|vol|ca|al|dr|mr|ms|no|st|ref)\.$",
+    re.IGNORECASE,
+)
+_ZH_SENT_END = frozenset("。！？；")
+_EN_SENT_END = frozenset(".!?")
+_ZH_CLOSERS = frozenset("”」』’）】》)")
 
 SynthesizeFn = Callable[[str, Sequence[Mapping[str, Any]]], str]
 VerifyAnswerFn = Callable[[str, Sequence[Mapping[str, Any]], str], str]
@@ -109,6 +153,16 @@ class GroundedAnswer:
     warnings: list[str]
     structured_answer_text: str | None = None
     mechanism_answer_text: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _DraftSegment:
+    """One addressable sentence/line unit inside a draft for diff verification."""
+
+    seg_id: str
+    leading: str
+    text: str
+    trailing: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +225,7 @@ def dashscope_answer_synthesizer(
     client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "answer-v3",
+    prompt_version: str = "answer-v5",
 ) -> SynthesizeFn:
     """Build a temperature-0 synthesizer cached by the query and passages."""
 
@@ -198,15 +252,20 @@ def dashscope_answer_verifier(
     client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "answer-verify-v1",
+    prompt_version: str = "answer-verify-v5",
 ) -> VerifyAnswerFn:
-    """Build a temperature-0 verifier cached by the draft, passages, and query."""
+    """Build a temperature-0 diff-based verifier cached by draft, passages, and query."""
 
     def verify(query: str, passages: Sequence[Mapping[str, Any]], draft: str) -> str:
+        if not draft.strip() or draft.strip() == ABSTAIN_TEXT:
+            return ABSTAIN_TEXT
+        segments = segment_draft_for_verification(draft)
+        if not segments:
+            return ABSTAIN_TEXT
         content_hash = _verifier_content_hash(query, passages, draft)
         messages = (
-            {"role": "system", "content": _VERIFIER_SYSTEM_PROMPT},
-            {"role": "user", "content": _verifier_user_prompt(query, passages, draft)},
+            {"role": "system", "content": _DIFF_VERIFIER_SYSTEM_PROMPT},
+            {"role": "user", "content": _verifier_user_prompt(query, passages, draft, segments)},
         )
         response = client.extract_structured(
             content_hash,
@@ -215,10 +274,158 @@ def dashscope_answer_verifier(
             prompt_version,
             prompt_version,
             temperature=0.0,
+            response_format={"type": "json_object"},
+            max_tokens=1024,
         )
-        return response.content
+        payload = _parse_verifier_payload(response)
+        if payload is None:
+            raw_content = getattr(response, "content", "")
+            if isinstance(raw_content, str) and ABSTAIN_TEXT in raw_content:
+                return ABSTAIN_TEXT
+            return draft
+        applied = apply_verification_diff(draft, segments, payload)
+        return draft if applied is None else applied
 
     return verify
+
+
+def segment_draft_for_verification(draft: str) -> list[_DraftSegment]:
+    """Split ``draft`` into numbered units with lossless roundtrip separators."""
+
+    if not draft:
+        return []
+    segments: list[_DraftSegment] = []
+    pending_leading = ""
+    for raw_line in draft.splitlines(keepends=True):
+        body, newline = _split_newline(raw_line)
+        if not body.strip():
+            if segments:
+                last = segments[-1]
+                segments[-1] = _DraftSegment(
+                    seg_id=last.seg_id,
+                    leading=last.leading,
+                    text=last.text,
+                    trailing=last.trailing + raw_line,
+                )
+            else:
+                pending_leading += raw_line
+            continue
+        prefix_match = _LINE_PREFIX_RE.match(body)
+        if prefix_match is not None:
+            line_leading = prefix_match.group(0)
+            content = body[prefix_match.end() :]
+        else:
+            lead_len = len(body) - len(body.lstrip(" \t"))
+            line_leading = body[:lead_len]
+            content = body[lead_len:]
+        if not content.strip():
+            if segments:
+                last = segments[-1]
+                segments[-1] = _DraftSegment(
+                    seg_id=last.seg_id,
+                    leading=last.leading,
+                    text=last.text,
+                    trailing=last.trailing + raw_line,
+                )
+            else:
+                pending_leading += raw_line
+            continue
+        pieces = _split_sentences_lossless(content)
+        for idx, (seg_text, seg_trail) in enumerate(pieces):
+            leading = (pending_leading + line_leading) if idx == 0 else ""
+            pending_leading = ""
+            trailing = seg_trail + (newline if idx == len(pieces) - 1 else "")
+            segments.append(
+                _DraftSegment(
+                    seg_id=f"S{len(segments) + 1}",
+                    leading=leading,
+                    text=seg_text,
+                    trailing=trailing,
+                )
+            )
+    return segments
+
+
+def apply_verification_diff(
+    draft: str,
+    segments: Sequence[_DraftSegment],
+    payload: Mapping[str, Any],
+) -> str | None:
+    """Apply a diff verifier JSON payload to ``segments``.
+
+    Returns ``None`` when the verdict is unrecognized or invalid so callers can
+    conservatively fall back to ``draft``.
+    """
+
+    verdict = payload.get("verdict")
+    if not isinstance(verdict, str):
+        return None
+    verdict = verdict.strip().lower()
+    if verdict == "pass":
+        return draft
+    if verdict == "abstain":
+        return ABSTAIN_TEXT
+    if verdict != "patch":
+        return None
+    raw_edits = payload.get("edits")
+    if not isinstance(raw_edits, list):
+        return draft
+    known_ids = {seg.seg_id for seg in segments}
+    actions: dict[str, tuple[str, str | None]] = {}
+    for entry in raw_edits:
+        if not isinstance(entry, Mapping):
+            continue
+        seg_id = entry.get("id")
+        action = entry.get("action")
+        if not isinstance(seg_id, str) or seg_id not in known_ids:
+            continue
+        if not isinstance(action, str):
+            continue
+        normalized_action = action.strip().lower()
+        if normalized_action == "drop":
+            actions[seg_id] = ("drop", None)
+        elif normalized_action == "replace":
+            text = entry.get("text")
+            if isinstance(text, str) and text.strip():
+                actions[seg_id] = ("replace", text.strip())
+    if not actions:
+        return draft
+    parts: list[str] = []
+    carry_prefix = ""
+    carry_newline = False
+    for seg in segments:
+        op = actions.get(seg.seg_id)
+        if op is not None and op[0] == "drop":
+            if "\n" in seg.trailing or "\r" in seg.trailing:
+                carry_prefix = ""
+                carry_newline = True
+            elif _BULLET_MARKER_RE.search(seg.leading):
+                carry_prefix = seg.leading
+            continue
+        leading = seg.leading
+        if carry_prefix:
+            if not leading:
+                leading = carry_prefix
+            carry_prefix = ""
+        if carry_newline:
+            if (
+                parts
+                and not parts[-1].endswith(("\n", "\r"))
+                and not leading.startswith(("\n", "\r"))
+            ):
+                parts.append("\n")
+            carry_newline = False
+        if op is not None and op[0] == "replace" and op[1] is not None:
+            replacement = _strip_duplicate_bullet(leading, op[1])
+            parts.append(f"{leading}{replacement}{seg.trailing}")
+        else:
+            parts.append(f"{leading}{seg.text}{seg.trailing}")
+    patched = "".join(parts)
+    patched = re.sub(r"(?:\r?\n){3,}", "\n\n", patched)
+    patched = "\n".join(line.rstrip(" \t") for line in patched.splitlines()).strip()
+    if not patched:
+        return ABSTAIN_TEXT
+    return patched
 
 
 def synthesize_grounded_answer(
@@ -331,13 +538,15 @@ def _synthesize_mechanism(
     raw_answer = synthesize_fn(response.query, passages)
     if not isinstance(raw_answer, str):
         raw_answer = str(raw_answer)
-    if ABSTAIN_TEXT in raw_answer or not raw_answer.strip():
+    cleaned_raw = _strip_trailing_abstain_disclaimer(raw_answer, response.mechanism_context)
+    if cleaned_raw is None or not cleaned_raw.strip():
         return _MechanismSynthesis(
             abstained=True,
             reason="insufficient_evidence",
             text=None,
             citations=[],
         )
+    raw_answer = cleaned_raw
     stage1_citations = _verify_citations(raw_answer, response.mechanism_context)
     if stage1_citations and not any(item.verified for item in stage1_citations):
         return _MechanismSynthesis(
@@ -361,13 +570,15 @@ def _synthesize_mechanism(
             text=raw_answer,
             citations=stage1_citations,
         )
-    if ABSTAIN_TEXT in repaired or not repaired.strip():
+    cleaned_repaired = _strip_trailing_abstain_disclaimer(repaired, response.mechanism_context)
+    if cleaned_repaired is None or not cleaned_repaired.strip():
         return _MechanismSynthesis(
             abstained=True,
             reason="insufficient_evidence",
             text=None,
             citations=[],
         )
+    repaired = cleaned_repaired
     verified_citations = _verify_citations(repaired, response.mechanism_context)
     repaired_keeps_support = any(item.verified for item in verified_citations)
     # A verifier that strips every previously valid tag must not replace Stage 1.
@@ -381,6 +592,27 @@ def _synthesize_mechanism(
         text=text,
         citations=citations,
     )
+
+
+def _strip_trailing_abstain_disclaimer(
+    text: str,
+    items: Sequence[EvidenceItem],
+) -> str | None:
+    """Drop disclaimer lines containing ``ABSTAIN_TEXT`` when valid cited lines remain."""
+
+    stripped = text.strip()
+    if stripped == ABSTAIN_TEXT:
+        return None
+    if ABSTAIN_TEXT not in text:
+        return text
+    kept_lines = [line for line in text.splitlines() if ABSTAIN_TEXT not in line]
+    remaining = re.sub(r"(?:\r?\n){3,}", "\n\n", "\n".join(kept_lines)).strip()
+    if not remaining:
+        return None
+    citations = _verify_citations(remaining, items)
+    if not any(item.verified for item in citations):
+        return None
+    return remaining
 
 
 def _repair_answer(
@@ -573,8 +805,112 @@ def _verifier_user_prompt(
     query: str,
     passages: Sequence[Mapping[str, Any]],
     draft: str,
+    segments: Sequence[_DraftSegment] | None = None,
 ) -> str:
-    return f"{_user_prompt(query, passages)}\n\nDraft Answer:\n{draft}"
+    if segments:
+        numbered = "\n".join(f"{seg.seg_id}: {seg.text}" for seg in segments)
+    else:
+        numbered = draft
+    return f"{_user_prompt(query, passages)}\n\nDraft Answer:\n{numbered}"
+
+
+def _parse_verifier_payload(response: Any) -> Mapping[str, Any] | None:
+    parsed = getattr(response, "parsed_json", None)
+    if isinstance(parsed, Mapping):
+        return parsed
+    content = getattr(response, "content", None)
+    if not isinstance(content, str):
+        return None
+    stripped = content.strip()
+    if not stripped:
+        return None
+    fence_match = _CODE_FENCE_RE.match(stripped)
+    if fence_match is not None:
+        stripped = fence_match.group(1).strip()
+    try:
+        loaded = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    return loaded if isinstance(loaded, Mapping) else None
+
+
+def _split_newline(raw_line: str) -> tuple[str, str]:
+    if raw_line.endswith("\r\n"):
+        return raw_line[:-2], "\r\n"
+    if raw_line.endswith(("\n", "\r")):
+        return raw_line[:-1], raw_line[-1]
+    return raw_line, ""
+
+
+def _split_sentences_lossless(content: str) -> list[tuple[str, str]]:
+    """Split a single line's content into ``(text, trailing_ws)`` pairs."""
+
+    pieces: list[tuple[str, str]] = []
+    n = len(content)
+    start = 0
+    bracket_depth = 0
+    i = 0
+    while i < n:
+        ch = content[i]
+        if ch == "[":
+            bracket_depth += 1
+            i += 1
+            continue
+        if ch == "]":
+            if bracket_depth > 0:
+                bracket_depth -= 1
+            i += 1
+            continue
+        if bracket_depth == 0:
+            end_idx: int | None = None
+            if ch in _ZH_SENT_END:
+                end_idx = i + 1
+                while end_idx < n and content[end_idx] in _ZH_CLOSERS:
+                    end_idx += 1
+            elif ch in _EN_SENT_END:
+                next_idx = i + 1
+                while next_idx < n and content[next_idx] in _ZH_CLOSERS:
+                    next_idx += 1
+                if next_idx < n and content[next_idx] in " \t":
+                    prefix = content[start : i + 1]
+                    if ch != "." or not _ABBREV_RE.search(prefix):
+                        end_idx = next_idx
+            if end_idx is not None:
+                tag_match = _TRAILING_TAGS_RE.match(content, end_idx)
+                if tag_match is not None:
+                    end_idx = tag_match.end()
+                ws_end = end_idx
+                while ws_end < n and content[ws_end] in " \t":
+                    ws_end += 1
+                if ws_end < n:
+                    pieces.append((content[start:end_idx], content[end_idx:ws_end]))
+                    start = ws_end
+                    i = ws_end
+                    continue
+                tail_start = len(content.rstrip(" \t"))
+                pieces.append((content[start:tail_start], content[tail_start:]))
+                return pieces
+        i += 1
+    if start < n:
+        tail_start = len(content.rstrip(" \t"))
+        if tail_start > start:
+            pieces.append((content[start:tail_start], content[tail_start:]))
+        elif pieces:
+            prev_text, prev_ws = pieces[-1]
+            pieces[-1] = (prev_text, prev_ws + content[start:])
+        else:
+            pieces.append((content[start:], ""))
+    return pieces
+
+
+def _strip_duplicate_bullet(leading: str, replacement: str) -> str:
+    if not _BULLET_MARKER_RE.search(leading):
+        return replacement
+    match = _LINE_PREFIX_RE.match(replacement)
+    if match is None:
+        return replacement
+    stripped = replacement[match.end() :].lstrip()
+    return stripped if stripped else replacement
 
 
 def _verifier_content_hash(
@@ -661,8 +997,10 @@ __all__ = [
     "GroundedAnswer",
     "SynthesizeFn",
     "VerifyAnswerFn",
+    "apply_verification_diff",
     "dashscope_answer_synthesizer",
     "dashscope_answer_verifier",
     "render_gated_facts_answer",
+    "segment_draft_for_verification",
     "synthesize_grounded_answer",
 ]

@@ -238,10 +238,13 @@ class AnswerCitationPayload(BaseModel):
     page_no: int
     evidence_role: str
     verified: bool = True
+    file_name: str | None = None
 
 
 class AnswerRequest(RoutedQueryRequest):
     """Routed question whose answer is synthesized from the retrieval result."""
+
+    verify_answer: bool | None = None
 
 
 class AnswerResponse(BaseModel):

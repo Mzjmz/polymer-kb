@@ -155,6 +155,8 @@ class RetrievalConfig:
     fetch_mode_a_supplementary_context: bool = True
     experiment_id: str | None = None
     filter_literature_noise: bool = True
+    max_chunks_per_doc: int | None = 2
+    diversity_min_score_ratio: float = 0.55
 
     @classmethod
     def for_experiment(cls, experiment_id: ExperimentId) -> RetrievalConfig:
@@ -182,6 +184,8 @@ class RetrievalConfig:
             fetch_mode_a_supplementary_context=True,
             experiment_id=experiment_id,
             filter_literature_noise=experiment_id != "E0",
+            max_chunks_per_doc=2 if experiment_id == "E4b" else None,
+            diversity_min_score_ratio=0.55,
         )
 
 
@@ -342,6 +346,65 @@ def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> boo
     if len(body) <= 450 and _ORCID_META_RE.search(body):
         return True
     return _STANDALONE_CAPTION_RE.match(body) is not None
+
+
+def select_diverse_ranked_hits(
+    ranked: Sequence[tuple[SearchHit, float]],
+    *,
+    top_k: int,
+    max_chunks_per_doc: int | None,
+    min_relevance_score: float = 0.25,
+    min_score_ratio: float = 0.55,
+) -> list[tuple[SearchHit, float]]:
+    """Select up to ``top_k`` reranked hits with a per-document diversity cap.
+
+    Pass 1 prefers up to ``max_chunks_per_doc`` chunks per document whose score
+    meets ``diversity_floor = max(min_relevance_score, best_score * min_score_ratio)``
+    (always allowing the top-ranked hit so downstream abstention sees ``best``).
+    Pass 2 gracefully backfills remaining slots from deferred hits in original
+    descending rerank order so strong extra chunks from the lead paper beat
+    low-relevance noise from unrelated papers. The final list is ordered by
+    descending score with original rank index as stable tie-breaker.
+    """
+
+    if not ranked or top_k <= 0:
+        return []
+    if max_chunks_per_doc is None or max_chunks_per_doc <= 0 or top_k <= max_chunks_per_doc:
+        return list(ranked[:top_k])
+
+    best_score = ranked[0][1]
+    diversity_floor = (
+        max(min_relevance_score, best_score * min_score_ratio)
+        if best_score > 0
+        else min_relevance_score
+    )
+
+    doc_counts: dict[str, int] = {}
+    selected: list[tuple[int, SearchHit, float]] = []
+    deferred: list[tuple[int, SearchHit, float]] = []
+
+    for idx, (hit, score) in enumerate(ranked):
+        if len(selected) >= top_k:
+            break
+        if idx == 0:
+            selected.append((idx, hit, score))
+            doc_counts[hit.doc_id] = doc_counts.get(hit.doc_id, 0) + 1
+            continue
+        count = doc_counts.get(hit.doc_id, 0)
+        if count < max_chunks_per_doc and score >= diversity_floor:
+            selected.append((idx, hit, score))
+            doc_counts[hit.doc_id] = count + 1
+        else:
+            deferred.append((idx, hit, score))
+
+    if len(selected) < top_k:
+        for item in deferred:
+            selected.append(item)
+            if len(selected) >= top_k:
+                break
+
+    selected.sort(key=lambda item: (-item[2], item[0]))
+    return [(hit, score) for _idx, hit, score in selected]
 
 
 def _item_dict(item: EvidenceItem) -> dict[str, Any]:
@@ -569,12 +632,27 @@ class HybridRetriever:
             )
         if self.rerank_fn is None:
             raise RuntimeError(_RERANK_REQUIRED)
-        ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=cfg.top_k)
+        diversity_active = (
+            cfg.max_chunks_per_doc is not None
+            and cfg.max_chunks_per_doc > 0
+            and cfg.top_k > cfg.max_chunks_per_doc
+            and canonical_grade is None
+        )
+        rerank_top_k = len(hits) if diversity_active else cfg.top_k
+        ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=rerank_top_k)
         if not ranked:
             return LiteratureSearchResult(
                 items=[],
                 abstained=True,
                 abstention_reason="no_evidence",
+            )
+        if diversity_active:
+            ranked = select_diverse_ranked_hits(
+                ranked,
+                top_k=cfg.top_k,
+                max_chunks_per_doc=cfg.max_chunks_per_doc,
+                min_relevance_score=cfg.min_relevance_score,
+                min_score_ratio=cfg.diversity_min_score_ratio,
             )
         best = ranked[0][1]
         if best < cfg.min_relevance_score:
@@ -871,4 +949,5 @@ __all__ = [
     "RetrievalConfig",
     "classify_evidence_role",
     "is_literature_noise_hit",
+    "select_diverse_ranked_hits",
 ]

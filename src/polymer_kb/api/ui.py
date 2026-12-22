@@ -35,6 +35,7 @@ _PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cpolygon%20points%3D%2216%2C2%2028%2C9%2028%2C23%2016%2C30%204%2C23%204%2C9%22%20fill%3D%22%230f6e6b%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%225%22%20fill%3D%22%23e7f4f3%22%2F%3E%3C%2Fsvg%3E">
 <title>%%TITLE%%</title>
 <style>
 :root {
@@ -244,6 +245,9 @@ th { font-size: 0.75rem; letter-spacing: 0.01em; color: var(--muted); background
 .cite-pill.verified { border-color: #b7d7c4; background: #f1faf4; color: #14643a; }
 .cite-pill:disabled { opacity: 0.55; cursor: default; }
 #mechanism-body p, #abstain-text p { margin: 0.35rem 0; }
+#mechanism-body ul, #abstain-text ul { margin: 0.45rem 0 0.55rem; padding-left: 1.35rem; }
+#mechanism-body li, #abstain-text li { margin: 0.25rem 0; }
+#mechanism-body strong, #abstain-text strong { font-weight: 680; color: var(--ink); }
 .history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
 .history-item {
   width: 100%;
@@ -364,6 +368,9 @@ pre, .evidence-text {
             <label class="field check" for="allow-cross">allow_cross_doc_join
               <input id="allow-cross" type="checkbox">
             </label>
+            <label class="field check" for="verifyAnswer">二阶段忠实度核验（关闭进入快速模式）
+              <input id="verifyAnswer" type="checkbox" checked>
+            </label>
           </div>
         </details>
       </section>
@@ -375,6 +382,7 @@ pre, .evidence-text {
           <div class="answer-head">
             <span id="mode-pill" class="mode-pill">Mode</span>
             <span id="elapsed" class="meta"></span>
+            <span id="fast-mode-badge" class="tag" hidden>快速模式</span>
             <span id="abstain-badge" class="abstain-badge" hidden></span>
           </div>
           <div id="trigger-reasons" class="tag-row" hidden></div>
@@ -539,45 +547,117 @@ pre, .evidence-text {
     }
   }
 
-  function citationButton(docId, blockId, pageNo, propId, extraClass) {
+  function shortFileName(fileName) {
+    if (fileName == null) return "";
+    var cleaned = String(fileName).replace(/\.pdf$/i, "").replace(/\s+/g, " ").trim();
+    if (cleaned.length > 24) return cleaned.slice(0, 23) + "…";
+    return cleaned;
+  }
+
+  function buildFileNameMap(payload) {
+    var map = Object.create(null);
+    var citations = payload && Array.isArray(payload.citations) ? payload.citations : [];
+    for (var i = 0; i < citations.length; i += 1) {
+      var item = citations[i];
+      if (item && item.doc_id && item.file_name) {
+        map[String(item.doc_id)] = String(item.file_name);
+      }
+    }
+    var facts = payload && payload.query_response
+      && payload.query_response.gated_structured_facts
+      && payload.query_response.gated_structured_facts.rows;
+    if (Array.isArray(facts)) {
+      for (var j = 0; j < facts.length; j += 1) {
+        var row = facts[j] || {};
+        var docId = (row.citation && row.citation.doc_id) || row.doc_id;
+        var rowFile = (row.citation && row.citation.file_name) || row.file_name;
+        if (docId && rowFile && !map[String(docId)]) {
+          map[String(docId)] = String(rowFile);
+        }
+      }
+    }
+    return map;
+  }
+
+  function citationButton(docId, blockId, pageNo, propId, extraClass, fileNames, directFileName) {
     var button = document.createElement("button");
     button.type = "button";
     button.className = extraClass ? "cite-pill " + extraClass : "cite-pill";
-    button.textContent = String(blockId) + " · p." + String(pageNo);
-    button.title = String(docId || "");
-    button.disabled = !blockId;
-    button.addEventListener("click", function () { openEvidence(blockId, propId); });
+    var docKey = docId == null ? "" : String(docId);
+    var blockKey = blockId == null ? "" : String(blockId);
+    var fileName = directFileName || (fileNames && docKey && fileNames[docKey]) || "";
+    var pageText = pageNo != null && pageNo !== "" ? "p." + String(pageNo) : "";
+    if (fileName) {
+      var shortName = shortFileName(fileName);
+      button.textContent = pageText ? shortName + " · " + pageText : shortName;
+      button.title = String(fileName) + " [" + docKey + "|" + blockKey + "|" + (pageText || "p.?") + "]";
+    } else {
+      button.textContent = blockKey ? (pageText ? blockKey + " · " + pageText : blockKey) : "引用";
+      button.title = docKey;
+    }
+    button.disabled = !blockKey;
+    button.addEventListener("click", function () { openEvidence(blockKey, propId); });
     return button;
   }
 
-  function appendWithCitations(parent, text) {
+  function appendWithCitations(parent, text, fileNames) {
     var pattern = /\[([^\[\]|\r\n]+)\|([^\[\]|\r\n]+)\|p\.(\d+)\]/g;
     var source = String(text == null ? "" : text);
     var last = 0;
     var match = pattern.exec(source);
     while (match) {
       if (match.index > last) parent.appendChild(document.createTextNode(source.slice(last, match.index)));
-      parent.appendChild(citationButton(match[1], match[2], match[3], null, ""));
+      parent.appendChild(citationButton(match[1], match[2], match[3], null, "", fileNames, ""));
       last = match.index + match[0].length;
       match = pattern.exec(source);
     }
     if (last < source.length) parent.appendChild(document.createTextNode(source.slice(last)));
   }
 
-  function renderProse(container, text) {
+  function appendFormattedText(parent, text, fileNames) {
+    var boldPattern = /\*\*([^\r\n]+?)\*\*/g;
+    var source = String(text == null ? "" : text);
+    var last = 0;
+    var match = boldPattern.exec(source);
+    while (match) {
+      if (match.index > last) appendWithCitations(parent, source.slice(last, match.index), fileNames);
+      var strong = document.createElement("strong");
+      appendWithCitations(strong, match[1], fileNames);
+      parent.appendChild(strong);
+      last = match.index + match[0].length;
+      match = boldPattern.exec(source);
+    }
+    if (last < source.length) appendWithCitations(parent, source.slice(last), fileNames);
+  }
+
+  function renderProse(container, text, fileNames) {
     clearNode(container);
-    var blocks = String(text == null ? "" : text).split(/\n{2,}/);
+    var lines = String(text == null ? "" : text).split(/\r?\n/);
+    var currentList = null;
     var written = false;
-    for (var i = 0; i < blocks.length; i += 1) {
-      if (!String(blocks[i]).trim()) continue;
-      var paragraph = document.createElement("p");
-      var lines = String(blocks[i]).split(/\n/);
-      for (var line = 0; line < lines.length; line += 1) {
-        if (line > 0) paragraph.appendChild(document.createElement("br"));
-        appendWithCitations(paragraph, lines[line]);
+    for (var i = 0; i < lines.length; i += 1) {
+      var trimmed = String(lines[i]).trim();
+      if (!trimmed) {
+        currentList = null;
+        continue;
       }
-      container.appendChild(paragraph);
-      written = true;
+      var bulletMatch = /^[-*•]\s+(.*)$/.exec(trimmed);
+      if (bulletMatch) {
+        if (!currentList) {
+          currentList = document.createElement("ul");
+          container.appendChild(currentList);
+        }
+        var li = document.createElement("li");
+        appendFormattedText(li, bulletMatch[1], fileNames);
+        currentList.appendChild(li);
+        written = true;
+      } else {
+        currentList = null;
+        var paragraph = document.createElement("p");
+        appendFormattedText(paragraph, trimmed, fileNames);
+        container.appendChild(paragraph);
+        written = true;
+      }
     }
     if (!written) {
       var empty = document.createElement("p");
@@ -646,7 +726,7 @@ pre, .evidence-text {
     return parts.join(" · ");
   }
 
-  function appendFactRow(body, row) {
+  function appendFactRow(body, row, fileNames) {
     var tr = document.createElement("tr");
     var values = [
       row.canonical_grade,
@@ -668,14 +748,8 @@ pre, .evidence-text {
     var blockId = citation.block_id || row.block_id || "";
     var docId = citation.doc_id || row.doc_id || "";
     var pageNo = citation.evidence_page;
-    var button = document.createElement("button");
-    button.type = "button";
-    button.className = "cite-pill";
-    button.textContent = blockId ? (pageNo != null ? blockId + " · p." + pageNo : blockId) : "引用";
-    button.title = docId;
-    button.disabled = !blockId;
-    button.addEventListener("click", function () { openEvidence(blockId, row.prop_id || null); });
-    source.appendChild(button);
+    var rowFileName = citation.file_name || row.file_name || "";
+    source.appendChild(citationButton(docId, blockId, pageNo, row.prop_id || null, "", fileNames, rowFileName));
     tr.appendChild(source);
     body.appendChild(tr);
   }
@@ -711,18 +785,21 @@ pre, .evidence-text {
     return unique;
   }
 
-  function footerCitationButton(citation) {
+  function footerCitationButton(citation, fileNames) {
     var verified = !!citation.verified;
     return citationButton(
       citation.doc_id,
       citation.block_id || "",
       citation.page_no == null ? "?" : citation.page_no,
       null,
-      verified ? "verified" : "unverified"
+      verified ? "verified" : "unverified",
+      fileNames,
+      citation.file_name || ""
     );
   }
 
-  function renderSuccess(payload, elapsedMs) {
+  function renderSuccess(payload, elapsedMs, verifyAnswer) {
+    var fileNames = buildFileNameMap(payload);
     document.getElementById("answer-empty").hidden = true;
     document.getElementById("answer-error").hidden = true;
     document.getElementById("answer-result").hidden = false;
@@ -733,6 +810,7 @@ pre, .evidence-text {
     if (mode === "A" || mode === "B" || mode === "C") pill.classList.add("mode-" + mode);
     pill.textContent = mode ? "Mode " + mode : "Mode";
     document.getElementById("elapsed").textContent = Math.max(0, Math.round(elapsedMs)) + " ms";
+    document.getElementById("fast-mode-badge").hidden = verifyAnswer !== false;
     var badge = document.getElementById("abstain-badge");
     if (payload.abstained) {
       badge.hidden = false;
@@ -749,7 +827,7 @@ pre, .evidence-text {
       document.getElementById("abstain-reason").textContent = payload.abstention_reason
         ? String(payload.abstention_reason)
         : "—";
-      renderProse(document.getElementById("abstain-text"), payload.answer_text || "");
+      renderProse(document.getElementById("abstain-text"), payload.answer_text || "", fileNames);
     } else {
       card.hidden = true;
       clearNode(document.getElementById("abstain-text"));
@@ -761,14 +839,14 @@ pre, .evidence-text {
     clearNode(factsBody);
     if (Array.isArray(facts) && facts.length) {
       document.getElementById("facts-section").hidden = false;
-      for (var i = 0; i < facts.length; i += 1) appendFactRow(factsBody, facts[i] || {});
+      for (var i = 0; i < facts.length; i += 1) appendFactRow(factsBody, facts[i] || {}, fileNames);
     } else {
       document.getElementById("facts-section").hidden = true;
     }
     var mechanism = mechanismSource(payload);
     if (mechanism) {
       document.getElementById("mechanism-section").hidden = false;
-      renderProse(document.getElementById("mechanism-body"), mechanism);
+      renderProse(document.getElementById("mechanism-body"), mechanism, fileNames);
     } else {
       document.getElementById("mechanism-section").hidden = true;
       clearNode(document.getElementById("mechanism-body"));
@@ -785,7 +863,7 @@ pre, .evidence-text {
         mark.className = "meta";
         mark.textContent = item.verified ? "已核验 " : "未核验 ";
         wrap.appendChild(mark);
-        wrap.appendChild(footerCitationButton(item));
+        wrap.appendChild(footerCitationButton(item, fileNames));
         citationList.appendChild(wrap);
       }
     } else {
@@ -821,10 +899,12 @@ pre, .evidence-text {
     if (!Number.isFinite(topK)) topK = 5;
     topK = Math.min(20, Math.max(1, Math.round(topK)));
     document.getElementById("top-k").value = String(topK);
+    var verifyAnswerEl = document.getElementById("verifyAnswer");
     return {
       scope: currentScope(),
       experimentId: document.getElementById("experiment-id").value || "E4b",
       allowCross: document.getElementById("allow-cross").checked,
+      verifyAnswer: Boolean(verifyAnswerEl.checked),
       topK: topK
     };
   }
@@ -858,8 +938,9 @@ pre, .evidence-text {
     document.getElementById("caller-scope").value = item.scope;
     document.getElementById("top-k").value = String(item.topK);
     document.getElementById("allow-cross").checked = !!item.allowCross;
+    document.getElementById("verifyAnswer").checked = item.verifyAnswer !== false;
     renderHistory();
-    renderSuccess(item.payload, item.elapsedMs);
+    renderSuccess(item.payload, item.elapsedMs, item.verifyAnswer);
   }
 
   function runQuery() {
@@ -872,6 +953,7 @@ pre, .evidence-text {
       experiment_id: options.experimentId,
       caller_scope_filter: options.scope,
       allow_cross_doc_join: options.allowCross,
+      verify_answer: options.verifyAnswer,
       top_k: options.topK
     };
     busy = true;
@@ -902,12 +984,13 @@ pre, .evidence-text {
           scope: options.scope,
           experimentId: options.experimentId,
           topK: options.topK,
-          allowCross: options.allowCross
+          allowCross: options.allowCross,
+          verifyAnswer: options.verifyAnswer
         });
         if (sessionHistory.length > 20) sessionHistory.pop();
         selectedHistory = 0;
         renderHistory();
-        renderSuccess(result.data, now - started);
+        renderSuccess(result.data, now - started, options.verifyAnswer);
       })
       .catch(function () { showError("无法连接问答接口。"); })
       .then(function () {
