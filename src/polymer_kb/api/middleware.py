@@ -1,0 +1,651 @@
+"""Pure-ASGI governance middleware for the polymer-kb gateway.
+
+Implements request-ID propagation, CORS handling, security headers, API-key
+authentication, scope enforcement, heavy-endpoint concurrency limiting,
+redacted error envelopes, and structured JSON audit logging without
+``BaseHTTPMiddleware`` so SSE/Streamable HTTP transports remain intact.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import logging
+import re
+import threading
+import time
+import uuid
+import weakref
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import parse_qs
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from polymer_kb.api.auth import (
+    CURRENT_PRINCIPAL,
+    CURRENT_REQUEST_ID,
+    AuthPolicy,
+    AuthPrincipal,
+    GatewayAuthError,
+    LazyAuthPolicy,
+    is_auth_exempt_path,
+)
+from polymer_kb.config import get_settings
+from polymer_kb.runtime import redact_secrets
+
+AUDIT_LOGGER_NAME = "polymer_kb.gateway.audit"
+
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_MAX_BODY_INSPECT_BYTES = 2 * 1024 * 1024
+_HEAVY_EXACT_POST_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/v1/answer",
+        "/api/v1/query",
+        "/api/v1/search/literature",
+        "/v1/chat/completions",
+    }
+)
+_POST_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/v1/query/properties",
+        "/api/v1/query",
+        "/api/v1/answer",
+        "/api/v1/search/literature",
+        "/v1/chat/completions",
+    }
+)
+_CORS_ALLOW_METHODS = "GET, POST, OPTIONS"
+_CORS_ALLOW_HEADERS = "Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id"
+_CORS_EXPOSE_HEADERS = "X-Request-ID, Mcp-Session-Id"
+_EMPTY_SETTINGS = object()
+
+_audit_logger = logging.getLogger(AUDIT_LOGGER_NAME)
+
+
+def error_envelope(
+    *,
+    status_code: int,
+    code: str,
+    message: str,
+    detail: str | None = None,
+    request_id: str | None = None,
+) -> JSONResponse:
+    """Build a unified, secret-redacted JSON error response."""
+
+    try:
+        safe_message = redact_secrets(message)
+    except Exception:  # noqa: BLE001 - error formatting must never crash
+        safe_message = redact_secrets(message, settings=_EMPTY_SETTINGS)
+
+    body = {
+        "detail": detail if detail is not None else code.lower(),
+        "error": {
+            "code": code,
+            "message": safe_message,
+            "request_id": request_id,
+        },
+    }
+    headers = {"X-Request-ID": request_id} if request_id is not None else None
+    return JSONResponse(status_code=status_code, content=body, headers=headers)
+
+
+def is_heavy_llm_path(path: str, method: str) -> bool:
+    """Return True for POST endpoints guarded by the LLM concurrency limiter."""
+
+    if method.upper() != "POST":
+        return False
+    if path in _HEAVY_EXACT_POST_PATHS:
+        return True
+    return path.startswith("/api/v1/projects/") and path.endswith("/advise")
+
+
+def _is_get_scope_bearing_path(path: str) -> bool:
+    if path.startswith("/api/v1/evidence/"):
+        return True
+    if path.startswith("/api/v1/documents/") and path.endswith("/revisions"):
+        return True
+    if path == "/api/v1/projects":
+        return True
+    return path.startswith("/api/v1/projects/") and path.endswith("/snapshot")
+
+
+def _is_post_scope_bearing_path(path: str) -> bool:
+    if path in _POST_SCOPE_EXACT_PATHS:
+        return True
+    return path.startswith("/api/v1/projects/") and path.endswith("/advise")
+
+
+def _classify_protocol(path: str) -> str:
+    if path == "/mcp" or path.startswith("/mcp/"):
+        return "mcp"
+    if path.startswith("/v1/"):
+        return "openai"
+    if path.startswith("/api/"):
+        return "rest"
+    if path in {"/healthz", "/readyz"}:
+        return "probe"
+    return "web"
+
+
+def _resolve_request_id(headers: dict[str, str]) -> str:
+    incoming = headers.get("x-request-id", "").strip()
+    if incoming and _SAFE_REQUEST_ID_RE.fullmatch(incoming):
+        return incoming
+    return f"req_{uuid.uuid4().hex[:16]}"
+
+
+def _decode_headers(raw_headers: Any) -> dict[str, str]:
+    decoded: dict[str, str] = {}
+    for name_bytes, value_bytes in raw_headers or ():
+        name = name_bytes.decode("latin-1").lower()
+        value = value_bytes.decode("latin-1")
+        decoded[name] = value
+    return decoded
+
+
+def _is_json_media_type(media_type: str) -> bool:
+    maintype, sep, subtype = media_type.partition("/")
+    return sep == "/" and maintype == "application" and (
+        subtype == "json" or subtype.endswith("+json")
+    )
+
+
+def _extract_and_validate_content_type(raw_headers: Any) -> str:
+    first_media_type: str | None = None
+    for name_bytes, value_bytes in raw_headers or ():
+        if name_bytes.decode("latin-1").lower() != "content-type":
+            continue
+        raw_value = value_bytes.decode("latin-1")
+        media_type = raw_value.split(";", 1)[0].strip().lower()
+        if first_media_type is None:
+            first_media_type = media_type
+        elif media_type != first_media_type:
+            raise GatewayAuthError(400, "BAD_REQUEST", "Conflicting Content-Type headers.")
+    return first_media_type or ""
+
+
+def _normalize_auth_headers(raw_headers: Any) -> dict[str, str]:
+    normalized: dict[str, str] = {}
+    auth_raw_first_blank: str | None = None
+    bearer_token: str | None = None
+    raw_non_bearer_auth: str | None = None
+    api_key_token: str | None = None
+
+    for name_bytes, value_bytes in raw_headers or ():
+        name = name_bytes.decode("latin-1").lower()
+        raw_value = value_bytes.decode("latin-1")
+        if name == "authorization":
+            stripped = raw_value.strip()
+            if not stripped:
+                if auth_raw_first_blank is None:
+                    auth_raw_first_blank = raw_value
+                continue
+            parts = stripped.split(None, 1)
+            if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+                candidate = parts[1].strip()
+                if raw_non_bearer_auth is not None or (
+                    bearer_token is not None
+                    and not hmac.compare_digest(
+                        bearer_token.encode("utf-8"), candidate.encode("utf-8")
+                    )
+                ):
+                    raise GatewayAuthError(401, "UNAUTHORIZED", "Conflicting API key headers.")
+                bearer_token = candidate
+            else:
+                if bearer_token is not None or (
+                    raw_non_bearer_auth is not None
+                    and not hmac.compare_digest(
+                        raw_non_bearer_auth.encode("utf-8"), stripped.encode("utf-8")
+                    )
+                ):
+                    raise GatewayAuthError(401, "UNAUTHORIZED", "Conflicting API key headers.")
+                raw_non_bearer_auth = stripped
+        elif name == "x-api-key":
+            candidate = raw_value.strip()
+            if not candidate:
+                continue
+            if api_key_token is not None and not hmac.compare_digest(
+                api_key_token.encode("utf-8"), candidate.encode("utf-8")
+            ):
+                raise GatewayAuthError(401, "UNAUTHORIZED", "Conflicting API key headers.")
+            api_key_token = candidate
+
+    if bearer_token is not None:
+        normalized["authorization"] = f"Bearer {bearer_token}"
+    elif raw_non_bearer_auth is not None:
+        normalized["authorization"] = raw_non_bearer_auth
+    elif auth_raw_first_blank is not None:
+        normalized["authorization"] = auth_raw_first_blank
+
+    if api_key_token is not None:
+        normalized["x-api-key"] = api_key_token
+
+    return normalized
+
+
+def _append_vary_origin(headers: MutableHeaders) -> None:
+    existing = headers.get("vary")
+    if not existing:
+        headers["Vary"] = "Origin"
+        return
+    parts = [item.strip() for item in existing.split(",") if item.strip()]
+    if any(item.lower() == "origin" for item in parts):
+        return
+    parts.append("Origin")
+    headers["Vary"] = ", ".join(parts)
+
+
+class GatewayGovernanceMiddleware:
+    """Pure-ASGI governance middleware with lazy zero-IO construction."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy] | None = None,
+        cors_origins: Sequence[str] | None = None,
+        max_concurrent_llm: int | None = None,
+        audit_log_enabled: bool | None = None,
+        acquire_timeout_s: float = 0.05,
+    ) -> None:
+        self.app = app
+        self._explicit_auth_policy = auth_policy
+        self._explicit_cors_origins = tuple(cors_origins) if cors_origins is not None else None
+        self._explicit_max_concurrent_llm = max_concurrent_llm
+        self._explicit_audit_log_enabled = audit_log_enabled
+        self._acquire_timeout_s = acquire_timeout_s
+
+        self._lock = threading.RLock()
+        self._settings_loaded = False
+        self._settings_cache: Any = None
+        self._auth_policy_cache: AuthPolicy | None = (
+            auth_policy if isinstance(auth_policy, AuthPolicy) else None
+        )
+        self._cors_origins_cache: tuple[str, ...] | None = self._explicit_cors_origins
+        self._max_concurrent_llm_cache: int | None = max_concurrent_llm
+        self._audit_log_enabled_cache: bool | None = audit_log_enabled
+        self._semaphores: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Semaphore
+        ] = weakref.WeakKeyDictionary()
+
+    def _get_settings_lazy(self) -> Any:
+        with self._lock:
+            if not self._settings_loaded:
+                self._settings_cache = get_settings()
+                self._settings_loaded = True
+            return self._settings_cache
+
+    def _get_auth_policy(self) -> AuthPolicy:
+        with self._lock:
+            if self._auth_policy_cache is not None:
+                return self._auth_policy_cache
+            if self._explicit_auth_policy is not None and callable(self._explicit_auth_policy):
+                return self._explicit_auth_policy()
+            self._auth_policy_cache = AuthPolicy.from_settings(self._get_settings_lazy())
+            return self._auth_policy_cache
+
+    def _get_cors_origins(self) -> tuple[str, ...]:
+        with self._lock:
+            if self._cors_origins_cache is None:
+                self._cors_origins_cache = tuple(self._get_settings_lazy().cors_origins_list)
+            return self._cors_origins_cache
+
+    def _get_max_concurrent_llm(self) -> int:
+        with self._lock:
+            if self._max_concurrent_llm_cache is None:
+                self._max_concurrent_llm_cache = int(
+                    self._get_settings_lazy().gateway_max_concurrent_llm
+                )
+            return self._max_concurrent_llm_cache
+
+    def _is_audit_log_enabled(self, *, exempt_request: bool) -> bool:
+        with self._lock:
+            if self._audit_log_enabled_cache is not None:
+                return self._audit_log_enabled_cache
+            if exempt_request and not self._settings_loaded:
+                return True
+            self._audit_log_enabled_cache = bool(
+                self._get_settings_lazy().gateway_audit_log_enabled
+            )
+            return self._audit_log_enabled_cache
+
+    def _get_semaphore(self, limit: int) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            sem = self._semaphores.get(loop)
+            if sem is None:
+                sem = asyncio.Semaphore(limit)
+                self._semaphores[loop] = sem
+            return sem
+
+    def _redact_for_log(self, text: str) -> str:
+        with self._lock:
+            settings_for_redaction = (
+                self._settings_cache if self._settings_loaded else _EMPTY_SETTINGS
+            )
+        return redact_secrets(text, settings=settings_for_redaction)
+
+    def _emit_audit(
+        self,
+        *,
+        exempt_request: bool,
+        request_id: str,
+        principal: AuthPrincipal | None,
+        method: str,
+        path: str,
+        status_code: int,
+        started_at: float,
+    ) -> None:
+        if not self._is_audit_log_enabled(exempt_request=exempt_request):
+            return
+        record = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "request_id": request_id,
+            "caller_id": principal.caller_id if principal is not None else None,
+            "role": principal.role if principal is not None else None,
+            "protocol": _classify_protocol(path),
+            "method": method,
+            "path": path,
+            "status_code": status_code,
+            "latency_ms": round((time.perf_counter() - started_at) * 1000.0, 2),
+        }
+        payload = self._redact_for_log(json.dumps(record, ensure_ascii=False))
+        _audit_logger.info(payload)
+
+    async def _buffer_and_check_json_scope(
+        self,
+        *,
+        receive: Receive,
+        policy: AuthPolicy,
+        principal: AuthPrincipal,
+        path: str,
+    ) -> tuple[Receive, bool]:
+        chunks: list[bytes] = []
+        total = 0
+        disconnected = False
+        received_messages: list[Message] = []
+
+        while True:
+            message = await receive()
+            received_messages.append(message)
+            msg_type = message.get("type")
+            if msg_type == "http.disconnect":
+                disconnected = True
+                break
+            if msg_type == "http.request":
+                body = message.get("body", b"")
+                total += len(body)
+                if total > _MAX_BODY_INSPECT_BYTES:
+                    raise GatewayAuthError(
+                        413,
+                        "PAYLOAD_TOO_LARGE",
+                        "Request body exceeds maximum inspection size.",
+                    )
+                chunks.append(body)
+                if not message.get("more_body", False):
+                    break
+
+        if not disconnected:
+            raw_body = b"".join(chunks)
+            if raw_body.strip():
+                try:
+                    parsed = json.loads(raw_body)
+                except (ValueError, UnicodeDecodeError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    if "caller_scope_filter" in parsed:
+                        val = parsed["caller_scope_filter"]
+                        policy.enforce_scope(principal, val if isinstance(val, str) else "")
+                    elif _is_post_scope_bearing_path(path):
+                        policy.enforce_scope(principal, "public")
+                    nested = parsed.get("structured_query")
+                    if isinstance(nested, dict) and "caller_scope_filter" in nested:
+                        nested_val = nested["caller_scope_filter"]
+                        policy.enforce_scope(
+                            principal, nested_val if isinstance(nested_val, str) else ""
+                        )
+                elif _is_post_scope_bearing_path(path):
+                    policy.enforce_scope(principal, "public")
+            elif _is_post_scope_bearing_path(path):
+                policy.enforce_scope(principal, "public")
+
+        replay_index = 0
+
+        async def replay_receive() -> Message:
+            nonlocal replay_index
+            if replay_index < len(received_messages):
+                msg = received_messages[replay_index]
+                replay_index += 1
+                return msg
+            return await receive()
+
+        return replay_receive, disconnected
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started_at = time.perf_counter()
+        method = str(scope.get("method", "GET")).upper()
+        path = str(scope.get("path", "/"))
+        raw_headers = scope.get("headers", ())
+        headers = _decode_headers(raw_headers)
+        request_id = _resolve_request_id(headers)
+        exempt_request = is_auth_exempt_path(path, method)
+
+        origin = headers.get("origin")
+        allowed_origins: tuple[str, ...] = ()
+        origin_allowed = False
+        vary_on_origin = False
+        if origin:
+            allowed_origins = self._get_cors_origins()
+            origin_allowed = "*" in allowed_origins or origin in allowed_origins
+            vary_on_origin = bool(allowed_origins) and "*" not in allowed_origins
+        else:
+            with self._lock:
+                cached_origins = self._cors_origins_cache
+            if cached_origins and "*" not in cached_origins:
+                vary_on_origin = True
+
+        status_code = 500
+        response_started = False
+        principal: AuthPrincipal | None = None
+
+        request_id_token = CURRENT_REQUEST_ID.set(request_id)
+        principal_token = CURRENT_PRINCIPAL.set(None)
+
+        def _apply_common_headers(target_headers: MutableHeaders) -> None:
+            target_headers["X-Request-ID"] = request_id
+            target_headers.setdefault("X-Content-Type-Options", "nosniff")
+            target_headers.setdefault("X-Frame-Options", "DENY")
+            target_headers.setdefault("Referrer-Policy", "same-origin")
+            if origin_allowed and origin is not None:
+                target_headers["Access-Control-Allow-Origin"] = (
+                    "*" if "*" in allowed_origins else origin
+                )
+                target_headers["Access-Control-Expose-Headers"] = _CORS_EXPOSE_HEADERS
+                _append_vary_origin(target_headers)
+            elif vary_on_origin:
+                _append_vary_origin(target_headers)
+
+        async def send_with_headers(message: Message) -> None:
+            nonlocal response_started, status_code
+            if message["type"] == "http.response.start":
+                response_started = True
+                status_code = int(message["status"])
+                mutable = MutableHeaders(scope=message)
+                _apply_common_headers(mutable)
+            await send(message)
+
+        try:
+            if method == "OPTIONS" and "access-control-request-method" in headers:
+                preflight_headers: dict[str, str] = {}
+                if origin_allowed and origin is not None:
+                    preflight_headers["Access-Control-Allow-Origin"] = (
+                        "*" if "*" in allowed_origins else origin
+                    )
+                    preflight_headers["Access-Control-Allow-Methods"] = _CORS_ALLOW_METHODS
+                    preflight_headers["Access-Control-Allow-Headers"] = _CORS_ALLOW_HEADERS
+                    preflight_headers["Access-Control-Expose-Headers"] = _CORS_EXPOSE_HEADERS
+                    preflight_headers["Vary"] = "Origin"
+                mutable_preflight = MutableHeaders(raw=[])
+                for key, value in preflight_headers.items():
+                    mutable_preflight[key] = value
+                _apply_common_headers(mutable_preflight)
+                status_code = 204
+                response_started = True
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 204,
+                        "headers": mutable_preflight.raw,
+                    }
+                )
+                await send({"type": "http.response.body", "body": b""})
+                return
+
+            receive_to_use = receive
+            if not exempt_request:
+                policy = self._get_auth_policy()
+                auth_headers = (
+                    _normalize_auth_headers(raw_headers) if policy.mode == "api_key" else headers
+                )
+                principal = policy.authenticate_headers(auth_headers)
+                CURRENT_PRINCIPAL.set(principal)
+
+                if policy.mode == "api_key":
+                    raw_query = scope.get("query_string", b"")
+                    query_str = raw_query.decode("latin-1") if raw_query else ""
+                    qs_params = parse_qs(query_str, keep_blank_values=True)
+                    if "caller_scope_filter" in qs_params:
+                        for scope_value in qs_params["caller_scope_filter"]:
+                            policy.enforce_scope(principal, scope_value)
+                    elif method == "GET" and _is_get_scope_bearing_path(path):
+                        policy.enforce_scope(principal, "public")
+
+                    is_mcp = path == "/mcp" or path.startswith("/mcp/")
+                    if (
+                        method == "POST"
+                        and not is_mcp
+                        and path.startswith(("/api/", "/v1/"))
+                    ):
+                        media_type = _extract_and_validate_content_type(raw_headers)
+                        if _is_json_media_type(media_type):
+                            receive_to_use, disconnected = await self._buffer_and_check_json_scope(
+                                receive=receive,
+                                policy=policy,
+                                principal=principal,
+                                path=path,
+                            )
+                            if disconnected:
+                                status_code = 499
+                                return
+                        elif _is_post_scope_bearing_path(path) and (
+                            "caller_scope_filter" not in qs_params
+                        ):
+                            policy.enforce_scope(principal, "public")
+
+            semaphore: asyncio.Semaphore | None = None
+            acquired = False
+            try:
+                if is_heavy_llm_path(path, method):
+                    limit = self._get_max_concurrent_llm()
+                    if limit > 0:
+                        semaphore = self._get_semaphore(limit)
+                        try:
+                            await asyncio.wait_for(
+                                semaphore.acquire(),
+                                timeout=self._acquire_timeout_s,
+                            )
+                            acquired = True
+                        except TimeoutError:
+                            response = error_envelope(
+                                status_code=429,
+                                code="TOO_MANY_REQUESTS",
+                                message="Concurrent request limit reached. Please retry shortly.",
+                                request_id=request_id,
+                            )
+                            await response(scope, receive_to_use, send_with_headers)
+                            return
+
+                await self.app(scope, receive_to_use, send_with_headers)
+            finally:
+                if semaphore is not None and acquired:
+                    semaphore.release()
+
+        except GatewayAuthError as exc:
+            if response_started:
+                raise
+            response = error_envelope(
+                status_code=exc.status_code,
+                code=exc.code,
+                message=exc.message,
+                request_id=request_id,
+            )
+            await response(scope, receive, send_with_headers)
+        except Exception as exc:
+            _audit_logger.error(
+                "Unhandled gateway error request_id=%s method=%s path=%s error=%s",
+                request_id,
+                method,
+                path,
+                self._redact_for_log(f"{type(exc).__name__}: {exc}"),
+            )
+            if response_started:
+                raise
+            response = error_envelope(
+                status_code=500,
+                code="INTERNAL_ERROR",
+                message="Internal server error.",
+                request_id=request_id,
+            )
+            await response(scope, receive, send_with_headers)
+        finally:
+            self._emit_audit(
+                exempt_request=exempt_request,
+                request_id=request_id,
+                principal=principal,
+                method=method,
+                path=path,
+                status_code=status_code,
+                started_at=started_at,
+            )
+            CURRENT_PRINCIPAL.reset(principal_token)
+            CURRENT_REQUEST_ID.reset(request_id_token)
+
+
+def install_gateway_middleware(
+    app: FastAPI,
+    *,
+    auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy] | None = None,
+    cors_origins: Sequence[str] | None = None,
+    max_concurrent_llm: int | None = None,
+    audit_log_enabled: bool | None = None,
+    acquire_timeout_s: float = 0.05,
+) -> None:
+    """Attach :class:`GatewayGovernanceMiddleware` to a FastAPI app."""
+
+    app.add_middleware(
+        GatewayGovernanceMiddleware,
+        auth_policy=auth_policy,
+        cors_origins=cors_origins,
+        max_concurrent_llm=max_concurrent_llm,
+        audit_log_enabled=audit_log_enabled,
+        acquire_timeout_s=acquire_timeout_s,
+    )
+
+
+__all__ = [
+    "AUDIT_LOGGER_NAME",
+    "GatewayGovernanceMiddleware",
+    "error_envelope",
+    "install_gateway_middleware",
+    "is_heavy_llm_path",
+]

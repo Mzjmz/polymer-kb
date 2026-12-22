@@ -138,6 +138,7 @@ def test_cli_mcp_stdio_and_http_and_closes_on_error(
             "http",
             "--host",
             "0.0.0.0",
+            "--allow-insecure-public",
             "--port",
             "8009",
             "--path",

@@ -14,6 +14,7 @@ to the frozen ``v1`` database unless ``--allow-v1-write`` is passed explicitly.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import sys
 import time
@@ -188,6 +189,12 @@ def create_app(
     ui_profile: str | None = None,
     ui_db_name: str | None = None,
     ui_collection_name: str | None = None,
+    auth_policy: Any | None = None,
+    enable_mcp_http: bool = True,
+    cors_origins: Sequence[str] | None = None,
+    max_concurrent_llm: int | None = None,
+    audit_log_enabled: bool | None = None,
+    mcp_stateless_http: bool = False,
 ) -> Any:
     """Build the FastAPI app from Track A's factory, including UI profile hints."""
 
@@ -198,14 +205,26 @@ def create_app(
         ui_profile=ui_profile,
         ui_db_name=ui_db_name,
         ui_collection_name=ui_collection_name,
+        auth_policy=auth_policy,
+        enable_mcp_http=enable_mcp_http,
+        cors_origins=cors_origins,
+        max_concurrent_llm=max_concurrent_llm,
+        audit_log_enabled=audit_log_enabled,
+        mcp_stateless_http=mcp_stateless_http,
     )
 
 
-def create_mcp_server(service: PolymerKBService | None = None) -> Any:
+def create_mcp_server(
+    service: PolymerKBService | None = None,
+    *,
+    auth_policy: Any | None = None,
+) -> Any:
     """Build the FastMCP server bound to ``service`` (lazy import)."""
 
     from polymer_kb.mcp.server import create_mcp_server as mcp_factory
 
+    if auth_policy is not None:
+        return mcp_factory(service, auth_policy=auth_policy)
     return mcp_factory(service)
 
 
@@ -286,6 +305,22 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_target_flags(serve)
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument(
+        "--auth-mode",
+        choices=("none", "api_key"),
+        default=None,
+        help="Gateway auth mode (defaults to GATEWAY_AUTH_MODE).",
+    )
+    serve.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help="Disable the Streamable HTTP /mcp mount.",
+    )
+    serve.add_argument(
+        "--allow-insecure-public",
+        action="store_true",
+        help="Allow non-loopback bind with auth_mode=none.",
+    )
     serve.set_defaults(handler=_cmd_serve)
 
     status = subparsers.add_parser(
@@ -309,6 +344,17 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_cmd.add_argument("--host", default="127.0.0.1")
     mcp_cmd.add_argument("--port", type=int, default=8001)
     mcp_cmd.add_argument("--path", default="/mcp")
+    mcp_cmd.add_argument(
+        "--auth-mode",
+        choices=("none", "api_key"),
+        default=None,
+        help="Gateway auth mode for HTTP transport (defaults to GATEWAY_AUTH_MODE).",
+    )
+    mcp_cmd.add_argument(
+        "--allow-insecure-public",
+        action="store_true",
+        help="Allow non-loopback HTTP bind with auth_mode=none.",
+    )
     mcp_cmd.set_defaults(handler=_cmd_mcp)
 
     db_cmd = subparsers.add_parser("db", help="Database maintenance commands.")
@@ -521,6 +567,8 @@ def _cmd_chat(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    from polymer_kb.api.auth import AuthPolicy, validate_public_bind_policy
+
     try:
         target = resolve_profile_target(
             profile=args.profile,
@@ -530,6 +578,25 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 2
+
+    settings = get_settings()
+    auth_mode = args.auth_mode or settings.gateway_auth_mode
+    allow_insecure = bool(
+        args.allow_insecure_public or settings.gateway_allow_insecure_public_bind
+    )
+    enable_mcp = (not args.no_mcp) and bool(settings.gateway_enable_mcp_http)
+
+    try:
+        validate_public_bind_policy(
+            host=args.host,
+            auth_mode=auth_mode,
+            allow_insecure_public_bind=allow_insecure,
+        )
+        auth_policy = AuthPolicy.from_settings(settings, auth_mode=auth_mode)
+    except ValueError as exc:
+        print(redact_secrets(str(exc)), file=sys.stderr)
+        return 2
+
     close_all: Callable[[], None] | None = None
     try:
         service, close_all = build_cli_service(
@@ -537,16 +604,33 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             direct=bool(args.direct),
             enable_verification=not args.no_verify,
         )
-        app = create_app(
-            service,
-            ui_profile=target.profile,
-            ui_db_name=target.db_name,
-            ui_collection_name=target.collection_name,
+        app_kwargs: dict[str, Any] = {
+            "ui_profile": target.profile,
+            "ui_db_name": target.db_name,
+            "ui_collection_name": target.collection_name,
+        }
+        gateway_kwargs: dict[str, Any] = {
+            "auth_policy": auth_policy,
+            "enable_mcp_http": enable_mcp,
+            "cors_origins": settings.cors_origins_list,
+            "max_concurrent_llm": settings.gateway_max_concurrent_llm,
+            "audit_log_enabled": settings.gateway_audit_log_enabled,
+        }
+        params = inspect.signature(create_app).parameters
+        has_var_kw = any(
+            param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
         )
+        for key, value in gateway_kwargs.items():
+            if has_var_kw or key in params:
+                app_kwargs[key] = value
+        app = create_app(service, **app_kwargs)
         host = args.host
         port = args.port
         print(f"Web UI: http://{host}:{port}/")
         print(f"Swagger: http://{host}:{port}/docs")
+        if enable_mcp:
+            print(f"MCP HTTP: http://{host}:{port}/mcp")
+        print(f"Auth: {auth_mode}")
         print(f"Profile: {target.profile} db={target.db_name} collection={target.collection_name}")
         uvicorn.run(app, host=host, port=port)
         return 0
@@ -587,6 +671,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
+    from polymer_kb.api.auth import AuthPolicy, validate_public_bind_policy
+
     try:
         target = resolve_profile_target(
             profile=args.profile,
@@ -596,6 +682,27 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 2
+
+    auth_policy: AuthPolicy | None = None
+    settings: Any = None
+    if args.transport == "http":
+        settings = get_settings()
+        effective_auth_mode = args.auth_mode or getattr(settings, "gateway_auth_mode", "none")
+        allow_insecure = bool(
+            args.allow_insecure_public
+            or getattr(settings, "gateway_allow_insecure_public_bind", False)
+        )
+        try:
+            validate_public_bind_policy(
+                host=args.host,
+                auth_mode=effective_auth_mode,
+                allow_insecure_public_bind=allow_insecure,
+            )
+            auth_policy = AuthPolicy.from_settings(settings, auth_mode=effective_auth_mode)
+        except ValueError as exc:
+            print(redact_secrets(str(exc)), file=sys.stderr)
+            return 2
+
     close_all: Callable[[], None] | None = None
     try:
         service, close_all = build_cli_service(
@@ -603,14 +710,34 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             direct=bool(args.direct),
             enable_verification=not args.no_verify,
         )
-        server = create_mcp_server(service)
+        server_params = inspect.signature(create_mcp_server).parameters
+        accepts_auth = "auth_policy" in server_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in server_params.values()
+        )
+        if accepts_auth and auth_policy is not None:
+            server = create_mcp_server(service, auth_policy=auth_policy)
+        else:
+            server = create_mcp_server(service)
         if args.transport == "http":
-            server.run(
-                transport="streamable-http",
-                host=args.host,
-                port=args.port,
-                path=args.path,
-            )
+            if auth_policy is not None and auth_policy.mode == "api_key":
+                from polymer_kb.api.middleware import GatewayGovernanceMiddleware
+
+                http_app = server.http_app(path=args.path, transport="streamable-http")
+                http_app.add_middleware(
+                    GatewayGovernanceMiddleware,
+                    auth_policy=auth_policy,
+                    cors_origins=settings.cors_origins_list,
+                    max_concurrent_llm=settings.gateway_max_concurrent_llm,
+                    audit_log_enabled=settings.gateway_audit_log_enabled,
+                )
+                uvicorn.run(http_app, host=args.host, port=args.port)
+            else:
+                server.run(
+                    transport="streamable-http",
+                    host=args.host,
+                    port=args.port,
+                    path=args.path,
+                )
         else:
             server.run(transport="stdio")
         return 0

@@ -6,12 +6,22 @@ Milvus. The default service builds a retriever on the first retrieval call.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI, Query, Response
+from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from polymer_kb.api.auth import (
+    AuthPolicy,
+    GatewayAuthError,
+    LazyAuthPolicy,
+    enforce_current_scope,
+    get_current_principal,
+    get_current_request_id,
+)
+from polymer_kb.api.middleware import error_envelope, install_gateway_middleware
 from polymer_kb.api.schemas import (
     AnswerRequest,
     AnswerResponse,
@@ -42,38 +52,119 @@ def _ui_database_name() -> str:
     return get_settings().pg_database
 
 
+class _McpPathNormalizeMiddleware:
+    """Pure ASGI middleware rewriting exact ``/mcp`` to ``/mcp/`` to avoid 307 redirects."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("path") == "/mcp":
+            updated = dict(scope)
+            updated["path"] = "/mcp/"
+            raw_path = scope.get("raw_path")
+            if isinstance(raw_path, (bytes, bytearray)):
+                raw_bytes = bytes(raw_path)
+                if raw_bytes == b"/mcp":
+                    updated["raw_path"] = b"/mcp/"
+                elif raw_bytes.startswith(b"/mcp?"):
+                    updated["raw_path"] = b"/mcp/?" + raw_bytes[5:]
+            scope = updated
+        await self.app(scope, receive, send)
+
+
 def create_app(
     service: PolymerKBService | None = None,
     *,
     ui_profile: str | None = None,
     ui_db_name: str | None = None,
     ui_collection_name: str | None = None,
+    auth_policy: AuthPolicy | None = None,
+    enable_mcp_http: bool = True,
+    cors_origins: Sequence[str] | None = None,
+    max_concurrent_llm: int | None = None,
+    audit_log_enabled: bool | None = None,
+    mcp_stateless_http: bool = False,
 ) -> FastAPI:
-    """Build the REST app. Pass ``service`` to inject fakes or a live stack.
+    """Build the REST app (and optional ``/mcp`` Streamable HTTP mount).
 
     A service created here is closed on shutdown. An injected service is not.
-    UI labels are display-only and do not open PostgreSQL or Milvus.
+    UI labels are display-only and this factory never calls ``get_settings()``
+    or opens PostgreSQL or Milvus.
     """
 
     owns_service = service is None
     resolved = service if service is not None else PolymerKBService()
+    policy_provider = LazyAuthPolicy(auth_policy)
+    mcp_http_app: Any | None = None
+
+    if enable_mcp_http:
+        from polymer_kb.mcp.server import create_mcp_http_app
+
+        mcp_http_app = create_mcp_http_app(
+            resolved,
+            auth_policy=policy_provider,
+            stateless_http=mcp_stateless_http,
+        )
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        yield
-        if owns_service:
-            resolved.close()
+    async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        async with AsyncExitStack() as stack:
+            if mcp_http_app is not None:
+                await stack.enter_async_context(mcp_http_app.lifespan(fastapi_app))
+            try:
+                yield
+            finally:
+                if owns_service:
+                    resolved.close()
 
     app = FastAPI(title="polymer-kb", version="0.1.0", lifespan=lifespan)
     app.state.service = resolved
+    app.state.auth_policy_provider = policy_provider
+    if auth_policy is not None:
+        app.state.auth_policy = auth_policy
+    app.state.mcp_http_enabled = bool(enable_mcp_http)
+    app.state.ui_profile = ui_profile or "v1"
+    app.state.ui_db_name = ui_db_name
+    app.state.ui_collection_name = ui_collection_name or "polymer_knowledge_chunks"
 
-    @app.middleware("http")
-    async def _security_headers(request, call_next):  # type: ignore[no-untyped-def]
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "same-origin")
-        return response
+    @app.exception_handler(GatewayAuthError)
+    async def _gateway_auth_error_handler(
+        _request: Request,
+        exc: GatewayAuthError,
+    ) -> JSONResponse:
+        return error_envelope(
+            status_code=exc.status_code,
+            code=exc.code,
+            message=exc.message,
+            request_id=get_current_request_id(),
+        )
+
+    def _require_authenticated() -> None:
+        policy = policy_provider.get()
+        if policy.mode == "none":
+            return
+        principal = get_current_principal()
+        if principal is None or not principal.authenticated:
+            raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
+
+    def _enforce_scope(scope: str) -> str:
+        policy = policy_provider.get()
+        if policy.mode == "none":
+            return scope
+        return enforce_current_scope(policy, scope)
+
+    if mcp_http_app is not None:
+        app.mount("/mcp", mcp_http_app)
+        app.add_middleware(_McpPathNormalizeMiddleware)
+
+    install_gateway_middleware(
+        app,
+        auth_policy=policy_provider,
+        cors_origins=cors_origins,
+        max_concurrent_llm=max_concurrent_llm,
+        audit_log_enabled=audit_log_enabled,
+    )
 
     @app.get("/healthz", response_model=HealthResponse)
     def healthz() -> HealthResponse:
@@ -81,6 +172,7 @@ def create_app(
 
     @app.get("/readyz", response_model=ReadinessResponse)
     def readyz(response: Response) -> ReadinessResponse:
+        _require_authenticated()
         body = resolved.readiness()
         if body.status != "ready":
             response.status_code = 503
@@ -93,6 +185,7 @@ def create_app(
         manufacturer: str | None = None,
         limit: int = Query(default=10, ge=1, le=100),
     ) -> ResolveEntityResponse:
+        _require_authenticated()
         return resolved.resolve_material_entity(
             query,
             polymer_family=polymer_family,
@@ -102,18 +195,48 @@ def create_app(
 
     @app.post("/api/v1/query/properties", response_model=GatedQueryResult)
     def query_properties(body: MultiPropertyFilterQuery) -> GatedQueryResult:
+        effective_scope = _enforce_scope(body.caller_scope_filter)
+        if effective_scope != body.caller_scope_filter:
+            body = body.model_copy(update={"caller_scope_filter": effective_scope})
         return resolved.query_structured_properties(body)
 
     @app.post("/api/v1/query", response_model=RoutedQueryResponse)
     def routed_query(body: RoutedQueryRequest) -> RoutedQueryResponse:
+        effective_scope = _enforce_scope(body.caller_scope_filter)
+        updates: dict[str, Any] = {}
+        if effective_scope != body.caller_scope_filter:
+            updates["caller_scope_filter"] = effective_scope
+        if body.structured_query is not None:
+            nested_scope = _enforce_scope(body.structured_query.caller_scope_filter)
+            if nested_scope != body.structured_query.caller_scope_filter:
+                updates["structured_query"] = body.structured_query.model_copy(
+                    update={"caller_scope_filter": nested_scope}
+                )
+        if updates:
+            body = body.model_copy(update=updates)
         return resolved.routed_query(body)
 
     @app.post("/api/v1/answer", response_model=AnswerResponse)
     def answer(body: AnswerRequest) -> AnswerResponse:
+        effective_scope = _enforce_scope(body.caller_scope_filter)
+        updates: dict[str, Any] = {}
+        if effective_scope != body.caller_scope_filter:
+            updates["caller_scope_filter"] = effective_scope
+        if body.structured_query is not None:
+            nested_scope = _enforce_scope(body.structured_query.caller_scope_filter)
+            if nested_scope != body.structured_query.caller_scope_filter:
+                updates["structured_query"] = body.structured_query.model_copy(
+                    update={"caller_scope_filter": nested_scope}
+                )
+        if updates:
+            body = body.model_copy(update=updates)
         return resolved.answer_query(body)
 
     @app.post("/api/v1/search/literature", response_model=LiteratureSearchResponse)
     def search_literature(body: LiteratureSearchRequest) -> LiteratureSearchResponse:
+        effective_scope = _enforce_scope(body.caller_scope_filter)
+        if effective_scope != body.caller_scope_filter:
+            body = body.model_copy(update={"caller_scope_filter": effective_scope})
         return resolved.search_literature_evidence(body)
 
     @app.get("/api/v1/evidence/{block_id}", response_model=EvidenceSourceResponse)
@@ -122,10 +245,11 @@ def create_app(
         prop_id: str | None = None,
         caller_scope_filter: str = "public",
     ) -> EvidenceSourceResponse | JSONResponse:
+        effective_scope = _enforce_scope(caller_scope_filter)
         found = resolved.get_evidence_source(
             block_id,
             prop_id=prop_id,
-            caller_scope_filter=caller_scope_filter,
+            caller_scope_filter=effective_scope,
         )
         if not found.found:
             return JSONResponse(status_code=404, content=found.model_dump(mode="json"))
@@ -139,9 +263,10 @@ def create_app(
         doc_id: str,
         caller_scope_filter: str = "public",
     ) -> DocumentRevisionsResponse | JSONResponse:
+        effective_scope = _enforce_scope(caller_scope_filter)
         found = resolved.get_document_revisions(
             doc_id,
-            caller_scope_filter=caller_scope_filter,
+            caller_scope_filter=effective_scope,
         )
         if found is None:
             return JSONResponse(
@@ -152,7 +277,8 @@ def create_app(
 
     @app.get("/api/v1/projects", response_model=ProjectListResponse)
     def list_projects(caller_scope_filter: str = "public") -> ProjectListResponse:
-        return resolved.list_projects(caller_scope_filter=caller_scope_filter)
+        effective_scope = _enforce_scope(caller_scope_filter)
+        return resolved.list_projects(caller_scope_filter=effective_scope)
 
     @app.get(
         "/api/v1/projects/{project_code}/snapshot",
@@ -162,9 +288,10 @@ def create_app(
         project_code: str,
         caller_scope_filter: str = "public",
     ) -> ProjectAnalysisSnapshot | JSONResponse:
+        effective_scope = _enforce_scope(caller_scope_filter)
         found = resolved.get_project_snapshot(
             project_code,
-            caller_scope_filter=caller_scope_filter,
+            caller_scope_filter=effective_scope,
         )
         if found is None:
             return JSONResponse(
@@ -181,6 +308,9 @@ def create_app(
         project_code: str,
         body: ExperimentAdviseRequest,
     ) -> ExperimentAdviseResult | JSONResponse:
+        effective_scope = _enforce_scope(body.caller_scope_filter)
+        if effective_scope != body.caller_scope_filter:
+            body = body.model_copy(update={"caller_scope_filter": effective_scope})
         found = resolved.advise_next_experiment(project_code, body)
         if found is None:
             return JSONResponse(

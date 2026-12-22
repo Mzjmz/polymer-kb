@@ -9,12 +9,22 @@ streamable HTTP when ``--transport http`` is supplied.
 from __future__ import annotations
 
 import argparse
+import inspect
 import sys
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
 
+import uvicorn
 from fastmcp import FastMCP
 
+from polymer_kb.api.auth import (
+    AuthPolicy,
+    GatewayAuthError,
+    LazyAuthPolicy,
+    enforce_current_scope,
+    get_current_principal,
+    validate_public_bind_policy,
+)
 from polymer_kb.api.schemas import (
     EvidenceSourceResponse,
     LiteratureSearchRequest,
@@ -22,6 +32,7 @@ from polymer_kb.api.schemas import (
     ResolveEntityResponse,
 )
 from polymer_kb.api.service import PolymerKBService
+from polymer_kb.config import get_settings
 from polymer_kb.query.models import (
     GatedQueryResult,
     MultiPropertyFilterQuery,
@@ -38,8 +49,17 @@ DocTypeName = Literal["TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPOR
 TrustLevelName = Literal["model_extracted", "expert_verified"]
 
 
-def create_mcp_server(service: PolymerKBService | None = None) -> FastMCP:
-    """Register the four PRD tools. Pass ``service`` in tests."""
+def create_mcp_server(
+    service: PolymerKBService | None = None,
+    *,
+    auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy | None] | None = None,
+) -> FastMCP:
+    """Register the four PRD tools. Pass ``service`` in tests.
+
+    When ``auth_policy`` is provided and its mode is not ``"none"``, tool
+    invocations enforce authentication context and caller scope as defense in
+    depth before delegating to ``PolymerKBService``.
+    """
 
     resolved = service if service is not None else PolymerKBService()
     mcp = FastMCP(
@@ -50,6 +70,32 @@ def create_mcp_server(service: PolymerKBService | None = None) -> FastMCP:
         ),
     )
 
+    def _resolve_policy() -> AuthPolicy | None:
+        if auth_policy is None:
+            return None
+        if isinstance(auth_policy, LazyAuthPolicy):
+            return auth_policy.get()
+        if callable(auth_policy):
+            return auth_policy()
+        return auth_policy
+
+    def _require_principal() -> None:
+        policy = _resolve_policy()
+        if policy is None or policy.mode == "none":
+            return
+        principal = get_current_principal()
+        if principal is None or not principal.authenticated:
+            raise PermissionError("Missing authentication context.")
+
+    def _enforce_scope(scope: str) -> str:
+        policy = _resolve_policy()
+        if policy is None or policy.mode == "none":
+            return scope
+        try:
+            return enforce_current_scope(policy, scope)
+        except GatewayAuthError as exc:
+            raise PermissionError(exc.message) from exc
+
     @mcp.tool
     def resolve_material_entity(
         query: str,
@@ -59,6 +105,7 @@ def create_mcp_server(service: PolymerKBService | None = None) -> FastMCP:
     ) -> ResolveEntityResponse:
         """Resolve a grade by canonical name, approved alias, or exact token."""
 
+        _require_principal()
         return resolved.resolve_material_entity(
             query,
             polymer_family=polymer_family,
@@ -78,13 +125,14 @@ def create_mcp_server(service: PolymerKBService | None = None) -> FastMCP:
     ) -> GatedQueryResult:
         """Query gated properties. The body is one MultiPropertyFilterQuery."""
 
+        effective_scope = _enforce_scope(caller_scope_filter)
         structured = MultiPropertyFilterQuery(
             predicates=predicates,
             grade=grade,
             polymer_family=polymer_family,
             manufacturer=manufacturer,
             allow_cross_doc_join=allow_cross_doc_join,
-            caller_scope_filter=caller_scope_filter,
+            caller_scope_filter=effective_scope,
             min_trust_level=min_trust_level,
         )
         return resolved.query_structured_properties(structured)
@@ -101,9 +149,10 @@ def create_mcp_server(service: PolymerKBService | None = None) -> FastMCP:
     ) -> LiteratureSearchResponse:
         """Search Mode B literature. Raw table numbers stay unverified."""
 
+        effective_scope = _enforce_scope(caller_scope_filter)
         request = LiteratureSearchRequest(
             query=query,
-            caller_scope_filter=caller_scope_filter,
+            caller_scope_filter=effective_scope,
             polymer_family=polymer_family,
             doc_type=doc_type,
             grade=grade,
@@ -120,13 +169,31 @@ def create_mcp_server(service: PolymerKBService | None = None) -> FastMCP:
     ) -> EvidenceSourceResponse:
         """Open one block in the caller scope, with a fact or an audit row."""
 
+        effective_scope = _enforce_scope(caller_scope_filter)
         return resolved.get_evidence_source(
             block_id,
             prop_id=prop_id,
-            caller_scope_filter=caller_scope_filter,
+            caller_scope_filter=effective_scope,
         )
 
     return mcp
+
+
+def create_mcp_http_app(
+    service: PolymerKBService,
+    *,
+    auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy | None] | None = None,
+    stateless_http: bool = False,
+    path: str = "/",
+) -> Any:
+    """Build a mountable Streamable HTTP Starlette app for the four MCP tools."""
+
+    server = create_mcp_server(service, auth_policy=auth_policy)
+    return server.http_app(
+        path=path,
+        transport="streamable-http",
+        stateless_http=stateless_http,
+    )
 
 
 mcp = create_mcp_server()
@@ -141,6 +208,17 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8001)
     parser.add_argument("--path", default="/mcp")
+    parser.add_argument(
+        "--auth-mode",
+        choices=("none", "api_key"),
+        default=None,
+        help="Gateway auth mode for HTTP transport (defaults to GATEWAY_AUTH_MODE).",
+    )
+    parser.add_argument(
+        "--allow-insecure-public",
+        action="store_true",
+        help="Allow non-loopback HTTP bind with auth_mode=none.",
+    )
     parser.add_argument("--profile", choices=PROFILES, default="v1")
     parser.add_argument("--db-name", default=None)
     parser.add_argument("--collection", default=None)
@@ -179,6 +257,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         and args.collection is None
         and not args.direct
         and not args.no_verify
+        and args.auth_mode is None
+        and not args.allow_insecure_public
     )
     if is_default_stdio:
         try:
@@ -198,6 +278,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 2
 
+    auth_policy: AuthPolicy | None = None
+    settings: Any = None
+    if args.transport == "http":
+        settings = get_settings()
+        effective_auth_mode = args.auth_mode or getattr(settings, "gateway_auth_mode", "none")
+        allow_insecure = bool(
+            args.allow_insecure_public
+            or getattr(settings, "gateway_allow_insecure_public_bind", False)
+        )
+        try:
+            validate_public_bind_policy(
+                host=args.host,
+                auth_mode=effective_auth_mode,
+                allow_insecure_public_bind=allow_insecure,
+            )
+            auth_policy = AuthPolicy.from_settings(settings, auth_mode=effective_auth_mode)
+        except ValueError as exc:
+            print(redact_secrets(str(exc)), file=sys.stderr)
+            return 2
+
     handle = None
     try:
         handle = build_runtime(
@@ -205,14 +305,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             direct=bool(args.direct),
             enable_verification=not args.no_verify,
         )
-        server = create_mcp_server(handle.service)
+        server_params = inspect.signature(create_mcp_server).parameters
+        accepts_auth = "auth_policy" in server_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in server_params.values()
+        )
+        if accepts_auth and auth_policy is not None:
+            server = create_mcp_server(handle.service, auth_policy=auth_policy)
+        else:
+            server = create_mcp_server(handle.service)
         if args.transport == "http":
-            server.run(
-                transport="streamable-http",
-                host=args.host,
-                port=args.port,
-                path=args.path,
-            )
+            if auth_policy is not None and auth_policy.mode == "api_key":
+                from polymer_kb.api.middleware import GatewayGovernanceMiddleware
+
+                http_app = server.http_app(path=args.path, transport="streamable-http")
+                http_app.add_middleware(
+                    GatewayGovernanceMiddleware,
+                    auth_policy=auth_policy,
+                    cors_origins=settings.cors_origins_list,
+                    max_concurrent_llm=settings.gateway_max_concurrent_llm,
+                    audit_log_enabled=settings.gateway_audit_log_enabled,
+                )
+                uvicorn.run(http_app, host=args.host, port=args.port)
+            else:
+                server.run(
+                    transport="streamable-http",
+                    host=args.host,
+                    port=args.port,
+                    path=args.path,
+                )
         else:
             server.run(transport="stdio")
         return 0
@@ -231,4 +351,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["create_mcp_server", "main", "mcp"]
+__all__ = ["create_mcp_http_app", "create_mcp_server", "main", "mcp"]
