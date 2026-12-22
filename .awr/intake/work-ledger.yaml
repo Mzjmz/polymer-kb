@@ -674,7 +674,7 @@ work_items:
   - experiments
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7C-01
   title: Wave 7C.3：Web 端 .xlsx 上传导入、课题下拉选择器与 pending_review 在线审核工作台
@@ -684,7 +684,9 @@ work_items:
   acceptance:
   - Web 端支持下载模板、拖拽上传 .xlsx 预检并确认入库、下拉切换授权课题，以及在线浏览并裁决 pending_review 队列。
   - 新增 tests/test_wave7c_web_workflows.py，node --check 与 0 innerHTML / 0 CDN 断言通过，通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Claim W7C-03 via AWR after W7C-01; Helium High implements upload/review endpoints & pure-DOM Web UI + Helium XHigh adversarial review."
+  next_action: "Implement template download, .xlsx/.json import dry-run/confirm API, project dropdown, and pending_review online review workbench; then Helium XHigh review & AWR closure."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w7c-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W7C-04
   goal: evolution-goal

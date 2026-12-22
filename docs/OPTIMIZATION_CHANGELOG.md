@@ -4,11 +4,11 @@
 > 1. **AWR 全流程闭环强制令**：无论是每一次的**版本优化、性能优化、Bug 修复还是前端建设**，全部必须通过 **AWR**（`.awr/intake/work-ledger.yaml` 建单 → `awr work prepare/claim` 认领 → 实施与实测 → 落盘 `.awr/artifacts/*-report.json` 验收证据 → `awr work prepare-completion` / `awr work complete` 关单）进行全生命周期闭环管理，同时严守 `src/polymer_kb/` 与 `eval/` **零 `import awr`** 的物理隔离红线。
 > 2. **三层协作开发模式铁律**：严格执行 **「`Neon (XHigh)` 做大脑 + `Helium (High)` 并发开发 + `Helium (XHigh)` 挑刺复审」**（疑难架构决策交 `Neon (XHigh)` 拍板），每次大改必须全量 `ruff` + `pytest` + 冻结 `v1` 对账 `total_diff=0` 后提交。
 > 3. **双账同步**：每次验收提交前，必须同步更新本文档与 `.awr/intake/work-ledger.yaml`（对应工作项 ID：`W7B-01..03`、`W7C-01..04`、`W6D-01`）。
-> 4. **当前最新基线**：`main @ fb1181d`（`2026-12-22`，全量单测 **`889 passed, 1 skipped`**、`ruff` 0 告警、冻结 `v1` 账本 `1055 + 22 / total_diff=0`、`stress100` 账本 `19384 + 174 / total_diff=0`）。
+> 4. **当前最新基线**：`main @ 72f1c5b`（`2026-12-22`，全量单测 **`915 passed, 1 skipped`**、`ruff` 0 告警、冻结 `v1` 账本 `1055 + 22 / total_diff=0`、`stress100` 账本 `19384 + 174 / total_diff=0`）。
 
 ---
 
-## 一、历次重大改动与验收台账（Wave 1 → Wave 7C Phase 1）
+## 一、历次重大改动与验收台账（Wave 1 → Wave 7C 全部完成）
 
 ### 全景进度总览
 
@@ -23,7 +23,8 @@
 | **Wave 6** (`6A/6B/6C`) | `869bb2b` | 2026-12-22 | **第四类数据源：课题全量实验数据 & Mode D 双源实验方案指导**——L5 增量迁移（`sql/003`）、纯标准库 7-Sheet `.xlsx`/CSV/JSON 模板读写与幂等入库、确定性 Gap/Delta/Redline 分析、Mode D 引擎与 4 道护栏、3 个 `/api/v1/projects/*` 端点、CLI `exp-template/import/advise`、Web Mode D 看板页签 | `614 passed` | 强课题作用域隔离（`public` 零泄漏）、9 步真库端到端联调全通、`stress100` 召回 5 篇真实公开文献 |
 | **Wave 7A**（对抗修复包） | `508080a` | 2026-12-22 | 挑刺甲方全面审计后首轮止血（经 `Helium XHigh` 独立复审并清零全部 9 项必修缺陷）：修复 `LAB_EXPERIMENT` 同步崩溃与 64 字节 `scope_tag`、入库删旧块 `DELETE` outbox 与目标保护、Mode D 帕累托联合达标与 UL94/干湿态/失败批次门控、结构化红线与护栏重构、前端 4 段式引用 + 表格内引用切分 + 全量纯 DOM Markdown + 计时/取消、服务/Milvus 线程锁 + Windows 缓存重试 + 安全响应头 + 核验回退告警 + 非行首图表噪声精过滤 | `681 passed` | `exp-import --sync` 实入 Milvus **6/6 成功（0 失败）**、帕累托精准识破 `2/3`、5/5 证据点击 `200 found=True`、冻结 `v1` `1055+22 / diff=0` |
 | **Wave 7B**（`W7B-01/02/03`，学术召回率跃迁包） | `c328de6` | 2026-12-22 | **3 路 `Helium High` 并发 + `Helium XHigh` 挑刺复审（拦截并清零 4 项 M1–M4 阻断项）**：(1) 新增幂等迁移 `sql/004_support_plus_minus_values.sql` 与 `PAPER` 专用 `mean ± sd` 安全区间 `[mean-sd, mean+sd]` 解析/核验/冲突门控（默认关闭 100% 兼容 PRD v2.5，严禁 `TDS/PATENT/LAB_EXPERIMENT`）；(2) 放宽学术对比表表头识别 + 多标记/邻近脚注挂接 + `MD/TD/Control/Blank/NR/CD` 非牌号方向占位词过滤；(3) `eval/stress100.py` 补齐 Mode C 4 用例复合压测 + 修复 `router.py` 17 族漏 `MULTI` 与动词误判牌号 + 清理 `stress100` 13 张孤儿物性卡 | `801 passed` | `stress100` 活跃 `auto_approved` **`219→580`（`22.3%→54.7%`，2.45×）**、`PAPER` `auto_approved` **`154→503`（+226.6%）**、**331 条 `plus_minus` 自动通过**、有效表头 `246→302`（`52.3%→64.3%`）、脚注键 `5→9`（+80%）/ 绑定 `132→269`（+104%）、活跃 `MD/TD=0`、`property_cards` `90→174` 且 `total_diff=0`；TDS `false_admissions=0` & `21/21` 精确；Mode B `Doc Hit@5=12/12`、`Faithfulness=11/12`（英文 `3/3`）、`Abstention=6/6`、引用 `57/57 (100%)`；Mode C `4/4` 路由与牌号全中、`/api/v1/answer p95=7.00s`、8 线程并发 `16/16` (`p95=0.74s`)；冻结 `v1` `total_diff=0` |
-| **Wave 7C Phase 1**（`W7C-01/02/04`，生产加固 + 连接池 + SSE 流式与多轮记忆） | `fb1181d` | 2026-12-22 | **3 路 `Helium High` 并发 + `Helium XHigh` 两轮挑刺复审终审 `APPROVE`（清零 7 项 P1 必修 MF-1~MF-7 + R-1/R-2 回归 + 6 项顺手加固）**：(1) `W7C-01` 复用并加固 `api/auth.py`（拒绝 NUL 与通配符 `project:*` 走私、跨课题 `/snapshot`&`/advise` `403` 门控），新增 `list_projects_for_scopes` 与 `GET /api/v1/projects`（含 `?discover=true`）按授权自动发现课题；(2) `W7C-02` 零额外依赖实现每 DSN 线程安全 LIFO PostgreSQL 连接池（无锁 IO、归还无条件 `SET search_path TO public`、`>30s` 探活、关闭竞态防泄漏），`api/middleware.py` 新增有界内存 `TokenBucketRateLimiter`（`429 + Retry-After`）与 SSE 断连信号量托管，`clients/dashscope.py` 缓存退避移出 `_CACHE_IO_LOCK` 且 `BaseException` 清理 `.tmp`；(3) `W7C-04` 新增 `POST /api/v1/answer/stream` SSE 阶段进度流（`routing→retrieving→reranking→synthesizing→verifying→done`、脱敏日志 + 泛化错误帧、保活心跳）、零 LLM 确定性多轮指代解析器 `query/multiturn.py`（防未支持族/泛化问句/`其它`/哑 `it` 污染，精确解析 `前者`/`后者`/比较符继承/UL94）、纯 DOM Web 实时进度条 + CRLF 拆块安全解析 + 自动降级同步 + CLI `chat` `/reset` 多轮记忆 | **`889 passed`** | `stress100` 活库 16 线程 64 次查询 **`132.1ms`**（`created=16, reused=48, active=0, search_path={'public'}`）；活库鉴权发现 `pk-pub→0` / `pk-pa66→['pa66_fr_demo']` / 跨课题与通配符走私均 **`403`**；活库 SSE 首包 **`TTFT=3.6ms`**（目标 `<2000ms`）且多轮准确改写 `'那它在湿态下呢？'→'Zytel 70G33L 的湿态拉伸强度是多少？'`；`/healthz` 零 IO、FastMCP 严格 4 工具、15 路径 OpenAPI 与 `GW-04` 零冲突、冻结 `v1` `total_diff=0` |
+| **Wave 7C Phase 1**（`W7C-01/02/04`，生产加固 + 连接池 + SSE 流式与多轮记忆） | `fb1181d` | 2026-12-22 | **3 路 `Helium High` 并发 + `Helium XHigh` 两轮挑刺复审终审 `APPROVE`（清零 7 项 P1 必修 MF-1~MF-7 + R-1/R-2 回归 + 6 项顺手加固）**：(1) `W7C-01` 复用并加固 `api/auth.py`（拒绝 NUL 与通配符 `project:*` 走私、跨课题 `/snapshot`&`/advise` `403` 门控），新增 `list_projects_for_scopes` 与 `GET /api/v1/projects`（含 `?discover=true`）按授权自动发现课题；(2) `W7C-02` 零额外依赖实现每 DSN 线程安全 LIFO PostgreSQL 连接池（无锁 IO、归还无条件 `SET search_path TO public`、`>30s` 探活、关闭竞态防泄漏），`api/middleware.py` 新增有界内存 `TokenBucketRateLimiter`（`429 + Retry-After`）与 SSE 断连信号量托管，`clients/dashscope.py` 缓存退避移出 `_CACHE_IO_LOCK` 且 `BaseException` 清理 `.tmp`；(3) `W7C-04` 新增 `POST /api/v1/answer/stream` SSE 阶段进度流（`routing→retrieving→reranking→synthesizing→verifying→done`、脱敏日志 + 泛化错误帧、保活心跳）、零 LLM 确定性多轮指代解析器 `query/multiturn.py`（防未支持族/泛化问句/`其它`/哑 `it` 污染，精确解析 `前者`/`后者`/比较符继承/UL94）、纯 DOM Web 实时进度条 + CRLF 拆块安全解析 + 自动降级同步 + CLI `chat` `/reset` 多轮记忆 | `889 passed` | `stress100` 活库 16 线程 64 次查询 **`132.1ms`**（`created=16, reused=48, active=0, search_path={'public'}`）；活库鉴权发现 `pk-pub→0` / `pk-pa66→['pa66_fr_demo']` / 跨课题与通配符走私均 **`403`**；活库 SSE 首包 **`TTFT=3.6ms`**（目标 `<2000ms`）且多轮准确改写 `'那它在湿态下呢？'→'Zytel 70G33L 的湿态拉伸强度是多少？'`；`/healthz` 零 IO、FastMCP 严格 4 工具、15 路径 OpenAPI 与 `GW-04` 零冲突、冻结 `v1` `total_diff=0` |
+| **Wave 7C Phase 2**（`W7C-03`，Web 模板/上传导入 & 人工审核工作台） | `72f1c5b` | 2026-12-22 | **2 路 `Helium High` 并发 + `Helium XHigh` 两轮挑刺复审终审 `APPROVE`（拦截并清零全部 3 项 P0 + 7 项 P1 必修缺陷与 P2 细节）**：(1) 新增零 IO `api/workflows.py` 暴露 4 个工作流接口（`include_in_schema=False` 严守 15 路径 OpenAPI）：`GET /api/v1/projects/template.xlsx`（示例/空白模板下载）、`POST /api/v1/projects/import`（`.xlsx`/`.json` 分块限流 10 MiB、30 MiB Zip-Bomb + 路径穿越 + UTF-8/UTF-16 DTD/ENTITY 拦截 + 迭代 XML 解析 + NUL 检查 + 前置 RBAC + `psycopg.conninfo` 冻结 `v1` 写保护与 admin 覆盖 + `run_in_threadpool` 异步卸载 + 按导入 `doc_ids` 精确 drain outbox）、`GET /api/v1/review/queue`（作用域隔离分页筛选）、`POST /api/v1/review/{review_id}/decision`（复用 `review_cli` 事务与 Defense B、拦截 `supersede_existing` 跨作用域 IDOR 与外域冲突 ID 泄露、`dismiss` 仅限非物性行）；(2) 升级纯 DOM `api/ui.py` 新增内存 API Key 透传、Mode D 授权课题下拉选择器、模板一键下载、拖拽上传两步预检入库与第 3 页签「人工审核工作台」（0 `innerHTML` / 0 CDN / 0 `localStorage` / `node --check` 0 错） | **`915 passed`** | `stress100` 活库实测：模板下载 `9269B`/`5486B`、`.xlsx` 预检 `valid=True`、开放审核队列实时读取 **`total=1090`**、`reader→403`、跨课题 IDOR `→404`、冻结 `v1` 写入 `→409 FROZEN_V1_WRITE_BLOCKED`；15 路径 OpenAPI 与 `GW-04` 零冲突、冻结 `v1` `total_diff=0` |
 
 > 注：Wave 1–4 详尽基准与消融表见 [TEST_AND_OPTIMIZATION_REPORT.md](./TEST_AND_OPTIMIZATION_REPORT.md)；Wave 6 架构设计背景见 [PROJECT_EXPERIMENT_DATA_PLAN.md](./PROJECT_EXPERIMENT_DATA_PLAN.md)。
 
@@ -37,21 +38,16 @@
 
 ---
 
-### 优先级 2（进行中：`W7C-01/02/04` ✅ 已闭环 @ `fb1181d`，现已解锁 **`W7C-03`**）：Wave 7C — 企业级生产加固与全流程 Web 交互包
+### ~~优先级 2：Wave 7C — 企业级生产加固与全流程 Web 交互包~~（✅ 全部 4 项 `W7C-01/02/03/04` 已闭环验收！现已解锁 **`W6D-01`**）
 
-- ~~**Track 7C-1 (`W7C-01`)**~~ ✅ **已完成 @ `fb1181d`**（与 `GW-02` 对齐加固，落地通配符防走私、跨课题 403 守卫、`GET /api/v1/projects` 授权课题自动发现与 `?discover=true`，通过 `Helium XHigh` 复审与 AWR 归档）。
-- ~~**Track 7C-2 (`W7C-02`)**~~ ✅ **已完成 @ `fb1181d`**（落地零额外依赖线程安全 PG 连接池、`TokenBucketRateLimiter`、SSE 断连信号量托管、`dashscope.py` 无锁缓存退避，活库 16 线程 64 查询 `132.1ms` 复用 `48/64`，通过 `Helium XHigh` 复审与 AWR 归档）。
-- ~~**Track 7C-4 (`W7C-04`)**~~ ✅ **已完成 @ `fb1181d`**（落地 `POST /api/v1/answer/stream` SSE 阶段进度流、`query/multiturn.py` 确定性多轮指代解析、纯 DOM Web 进度条 + 自动降级与 CLI `chat` `/reset` 多轮记忆，活库 `TTFT=3.6ms`，通过 `Helium XHigh` 复审与 AWR 归档）。
-- **Track 7C-3 (`W7C-03`，现已解锁可认领！)：Web 端 `.xlsx` 拖拽上传导入 + 课题下拉列表 + `pending_review` 在线审核工作台**
-  - **涉及文件**：`src/polymer_kb/api/app.py`、`src/polymer_kb/api/service.py`、`src/polymer_kb/api/ui.py`、`tests/test_wave7c_web_workflows.py`（注：开工前同步核对并行窗口 `GW-04` `web/` 前端进展）。
-  - **设计要点**：
-    1. 新增 `POST /api/v1/projects/import`（接受 `.xlsx`/`.json` 上传，先 `--dry-run` 预检展示校验报告，确认后落库并可选触发同步）；
-    2. Mode D 页签增加课题下拉列表（直连 `W7C-01` 已落地的 `GET /api/v1/projects?discover=true`）+ 一键下载空白/示例 `.xlsx` 模板按钮（`GET /api/v1/projects/template.xlsx`）；
-    3. 新增轻量只读/审核端点 `GET /api/v1/review/queue` + `POST /api/v1/review/{review_id}/decision`（把 `review_cli.py` 能力搬上 Web，解决 `pending_review` 只能命令行审核的痛点）。
+- ~~**Track 7C-1 (`W7C-01`)**~~ ✅ **已完成 @ `fb1181d`**
+- ~~**Track 7C-2 (`W7C-02`)**~~ ✅ **已完成 @ `fb1181d`**
+- ~~**Track 7C-4 (`W7C-04`)**~~ ✅ **已完成 @ `fb1181d`**
+- ~~**Track 7C-3 (`W7C-03`)**~~ ✅ **已完成 @ `72f1c5b`**（落地 `GET /api/v1/projects/template.xlsx`、`POST /api/v1/projects/import`、`GET /api/v1/review/queue`、`POST /api/v1/review/{review_id}/decision` 与纯 DOM Web 课题下拉/拖拽上传/人工审核第 3 页签，经 `Helium XHigh` 两轮复审清零 10/10 P0/P1 并完成 AWR 证据归档）。
 
 ---
 
-### 优先级 3：Wave 6D — 课题实验高级研发闭环（中长期）
+### 优先级 3（现最高优先级，`W6D-01` 已解锁可认领）：Wave 6D — 课题实验高级研发闭环（中长期）
 
 - **Web 端“复制历史批次微调”表单**：基于 `Run-03` 一键克隆新批次，自动填入 `parent_run_id` 与变动变量 `diff`，不用每次打开 Excel。
 - **非标 Word / PDF 实验周报半自动抽取**：复用 `DashScopeClient`（temperature 0 + 缓存）抽取候选 `RunDraft`，强制人工确认后再落正式课题表。
@@ -82,7 +78,7 @@
 cd D:\codeSpace\BigModel\polymer-kb
 $env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; $env:MKL_NUM_THREADS='1'
 
-# 全量静态检查 + 回归 + 冻结基线核对（基线 889 passed）
+# 全量静态检查 + 回归 + 冻结基线核对（基线 915 passed）
 .\.venv\Scripts\python.exe -m ruff check src tests eval
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m polymer_kb.sync.reconcile --check
