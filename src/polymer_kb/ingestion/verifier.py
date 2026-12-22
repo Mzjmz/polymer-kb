@@ -47,6 +47,7 @@ ValueRelation = Literal[
     "lte",
     "approx",
     "enum",
+    "plus_minus",
     "plus_minus_unsupported",
     "bounded_open_unsupported",
 ]
@@ -107,7 +108,7 @@ _COND_RE = re.compile(
 )
 _DRY_STATES = frozenset({"dry", "dam", "干态", "干燥"})
 _COND_STATES = frozenset({"conditioned", "cond", "cond.", "wet", "湿态", "调湿"})
-_PLUS_MINUS_RE = re.compile(r"±|\\pm|\+/-|\+/\s*-")
+_PLUS_MINUS_RE = re.compile(r"±|\\pm|\+\s*/\s*-")
 _OUTER_MATH_RE = re.compile(r"^\$([^$]+)\$$")
 _BRACKET_INTERVAL_RE = re.compile(r"[\[\(]\s*[^,\[\]]+,\s*[^,\[\]]+[\]\)]")
 _NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])([+\-−])?(\d+(?:\.\d+)?)(?!\d)")
@@ -204,6 +205,8 @@ class _Norm:
     property_category: str | None
     test_standard_family: str | None
     specimen_code: str | None
+    si_mean: float | None = None
+    si_sd: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,11 +223,15 @@ def verify_extracted_candidate(
     grade_store: GradeStore,
     *,
     allow_auto_approve_min_max: bool = False,
+    allow_paper_plus_minus: bool = False,
+    doc_type: str | None = None,
 ) -> VerifiedPropertyDraft:
     """Run checks 1A, 1B, 2, and 3 on one candidate.
 
     A headerless table is a safe deferral and is not auto-approved. ``min`` and
     ``max`` stay in ``pending_review`` unless ``allow_auto_approve_min_max``.
+    ``mean ± sd`` stays ``plus_minus_unsupported`` unless
+    ``allow_paper_plus_minus=True`` and the document is an academic ``PAPER``.
     """
 
     if _is_headerless_table(block):
@@ -235,6 +242,8 @@ def verify_extracted_candidate(
         doc_context,
         grade_store,
         allow_auto_approve_min_max=allow_auto_approve_min_max,
+        allow_paper_plus_minus=allow_paper_plus_minus,
+        doc_type=doc_type,
     )
 
 
@@ -245,6 +254,8 @@ def verify_block_extraction(
     grade_store: GradeStore,
     *,
     allow_auto_approve_min_max: bool = False,
+    allow_paper_plus_minus: bool = False,
+    doc_type: str | None = None,
 ) -> list[VerifiedPropertyDraft]:
     """Verify every candidate. An empty headerless extraction yields one deferral."""
 
@@ -259,6 +270,8 @@ def verify_block_extraction(
             doc_context,
             grade_store,
             allow_auto_approve_min_max=allow_auto_approve_min_max,
+            allow_paper_plus_minus=allow_paper_plus_minus,
+            doc_type=doc_type,
         )
         if extraction.extraction_meta_json:
             draft = draft.model_copy(
@@ -268,6 +281,21 @@ def verify_block_extraction(
     return drafts
 
 
+def _effective_allow_plus_minus(
+    doc_context: DocumentGradeContext,
+    *,
+    allow_paper_plus_minus: bool,
+    doc_type: str | None,
+) -> bool:
+    """Never enable ``mean ± sd`` admission for commercial TDS documents."""
+
+    if not allow_paper_plus_minus:
+        return False
+    if doc_type is not None:
+        return doc_type.strip().upper() == "PAPER"
+    return bool(doc_context.allow_sample_codes)
+
+
 def _verify_loaded(
     candidate: ExtractedPropertyCandidate,
     block: ParsedBlockDraft,
@@ -275,6 +303,8 @@ def _verify_loaded(
     grade_store: GradeStore,
     *,
     allow_auto_approve_min_max: bool,
+    allow_paper_plus_minus: bool,
+    doc_type: str | None,
 ) -> VerifiedPropertyDraft:
     grid = block.table_grid_json or {}
     cell, coordinate_reasons = _locate_cell(candidate, block, grid)
@@ -316,7 +346,12 @@ def _verify_loaded(
         grid,
         block,
     )
-    norm, norm_reasons = _normalize(candidate)
+    effective_plus_minus = _effective_allow_plus_minus(
+        doc_context,
+        allow_paper_plus_minus=allow_paper_plus_minus,
+        doc_type=doc_type,
+    )
+    norm, norm_reasons = _normalize(candidate, allow_plus_minus=effective_plus_minus)
     mandatory_reasons = _mandatory(candidate)
     check_1a = _dedupe(
         [*coordinate_reasons, *value_reasons, *role_reasons, *state_reasons, *grade.reasons]
@@ -346,6 +381,7 @@ def _verify_loaded(
             "2": {"ok": not check_2, "reasons": check_2},
             "3": {"ok": not check_3, "reasons": check_3},
             "allow_auto_approve_min_max": allow_auto_approve_min_max,
+            "allow_paper_plus_minus": effective_plus_minus,
         },
     )
     quote = cell_text if cell is not None and str(block.block_type).lower() == "table" else None
@@ -489,14 +525,16 @@ def _value_in_cell(raw: str, cell_text: str) -> bool:
 
 
 def _match_text(text: str) -> str:
-    """Normalize dashes, LaTeX ``\\pm``, and one outer ``$...$`` wrapper."""
+    """Normalize dashes, LaTeX ``\\pm``, ``+/-``, and whitespace around ``±``."""
 
     cleaned = text.replace("−", "-").replace("–", "-").replace("—", "-").replace("～", "~")
     cleaned = cleaned.replace("\\pm", "±")
+    cleaned = re.sub(r"\+\s*/\s*-", "±", cleaned)
     wrapped = _OUTER_MATH_RE.fullmatch(cleaned.strip())
     if wrapped is not None:
         cleaned = wrapped.group(1)
-    return " ".join(cleaned.split())
+    cleaned = " ".join(cleaned.split())
+    return re.sub(r"\s*±\s*", "±", cleaned)
 
 
 def _bounded_contains(needle: str, haystack: str) -> bool:
@@ -971,7 +1009,11 @@ def _close(left: float, right: float) -> bool:
     return abs(left - right) <= 1e-6 * scale + 1e-9
 
 
-def _normalize(candidate: ExtractedPropertyCandidate) -> tuple[_Norm, list[str]]:
+def _normalize(
+    candidate: ExtractedPropertyCandidate,
+    *,
+    allow_plus_minus: bool = False,
+) -> tuple[_Norm, list[str]]:
     standard = normalize_test_standard(candidate.test_standard_raw)
     family = standard.family
     specimen = standard.specimen_code
@@ -985,11 +1027,15 @@ def _normalize(candidate: ExtractedPropertyCandidate) -> tuple[_Norm, list[str]]
             candidate.property_name_std,
             candidate.raw_value_str,
             candidate.raw_unit,
+            allow_plus_minus=allow_plus_minus,
         )
     except UnknownPropertyError:
         return _empty_norm(family, specimen), ["unknown_property"]
     except UnsupportedUnitError as exc:
-        relation = _relation_or_exact(candidate.raw_value_str)
+        relation = _relation_or_exact(
+            candidate.raw_value_str,
+            allow_plus_minus=allow_plus_minus,
+        )
         return (
             _null_norm(relation, family, specimen, category),
             [_unit_reason(exc)],
@@ -1014,9 +1060,18 @@ def _unit_reason(exc: UnsupportedUnitError) -> str:
     return "unsupported_unit"
 
 
-def _relation_or_exact(raw_value_str: str) -> ValueRelation:
+def _relation_or_exact(
+    raw_value_str: str,
+    *,
+    allow_plus_minus: bool = False,
+) -> ValueRelation:
     try:
-        return _as_relation(parse_value_expression(raw_value_str).value_relation)
+        return _as_relation(
+            parse_value_expression(
+                raw_value_str,
+                allow_plus_minus=allow_plus_minus,
+            ).value_relation
+        )
     except InvalidIntervalError:
         return "exact"
 
@@ -1031,6 +1086,7 @@ def _as_relation(value: str) -> ValueRelation:
         "lte",
         "approx",
         "enum",
+        "plus_minus",
         "plus_minus_unsupported",
         "bounded_open_unsupported",
     }
@@ -1106,6 +1162,8 @@ def _from_result(
         property_category=category,
         test_standard_family=family,
         specimen_code=specimen,
+        si_mean=result.si_mean,
+        si_sd=result.si_sd,
     )
 
 
@@ -1143,6 +1201,14 @@ def _searchable(norm: _Norm) -> bool:
         return (
             lower is not None
             and upper is not None
+            and norm.si_lower_inclusive
+            and norm.si_upper_inclusive
+        )
+    if relation == "plus_minus":
+        return (
+            lower is not None
+            and upper is not None
+            and lower <= upper
             and norm.si_lower_inclusive
             and norm.si_upper_inclusive
         )
@@ -1187,6 +1253,16 @@ def _draft_from_parts(
     markers: list[str],
     report: VerifierReport,
 ) -> VerifiedPropertyDraft:
+    condition_extra = dict(candidate.condition_extra_json)
+    if (
+        norm.value_relation == "plus_minus"
+        and norm.si_mean is not None
+        and norm.si_sd is not None
+    ):
+        condition_extra.setdefault("stat_mean_si", norm.si_mean)
+        condition_extra.setdefault("stat_sd_si", norm.si_sd)
+        condition_extra.setdefault("stat_unit", norm.si_unit)
+        condition_extra.setdefault("stat_basis", "mean_plus_minus_sd")
     return VerifiedPropertyDraft(
         doc_id=block.doc_id,
         block_id=block.block_id,
@@ -1215,7 +1291,7 @@ def _draft_from_parts(
         condition_frequency_hz=candidate.condition_frequency_hz,
         condition_thickness_mm=candidate.condition_thickness_mm,
         condition_load_mpa=candidate.condition_load_mpa,
-        condition_extra_json=dict(candidate.condition_extra_json),
+        condition_extra_json=condition_extra,
         source_row_idx=candidate.source_row_idx,
         source_col_idx=candidate.source_col_idx,
         bound_col_header=bound_col_header,

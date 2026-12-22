@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import inspect
 import json
 import re
 import subprocess
@@ -61,7 +62,7 @@ from polymer_kb.query.retriever import HybridRetriever, is_literature_noise_hit
 from polymer_kb.query.router import dashscope_structured_query_parser
 from polymer_kb.sync.milvus_store import MilvusIndexStore, SearchHit
 from polymer_kb.sync.property_card import FIELD_BYTE_LIMITS, _body_text, _table_header_context
-from polymer_kb.sync.reconcile import check_reconcile
+from polymer_kb.sync.reconcile import check_reconcile, repair_reconcile
 from polymer_kb.sync.worker import MilvusSyncWorker, dashscope_embedder
 
 FORBIDDEN_COLLECTIONS = frozenset(
@@ -217,6 +218,35 @@ _ABSTAIN_TRAPS: tuple[dict[str, str], ...] = (
     },
 )
 _SCOPE_QUERY = "Zytel 70G33L 的干态拉伸强度是多少？"
+_MODE_C_QUERIES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "mode_c_zh_gf_screen",
+        "language": "zh",
+        "query": "筛选干态拉伸强度不低于 150 MPa 的 PA66 牌号，并解释为什么玻纤增强能提高拉伸强度？",
+        "expected_grades": ("Zytel 70G33L", "Ultramid A3WG6"),
+    },
+    {
+        "id": "mode_c_zh_sizing_screen",
+        "language": "zh",
+        "query": "筛选干态拉伸强度 >= 150 MPa 的 PA66 牌号，并解释上浆剂如何改善纤维增强复合材料的界面？",
+        "expected_grades": ("Zytel 70G33L", "Ultramid A3WG6"),
+    },
+    {
+        "id": "mode_c_en_sizing_screen",
+        "language": "en",
+        "query": (
+            "Filter PA66 grades with dry tensile strength >= 150 MPa and explain how "
+            "fiber sizing or reinforcement improves composite mechanical performance."
+        ),
+        "expected_grades": ("Zytel 70G33L", "Ultramid A3WG6"),
+    },
+    {
+        "id": "mode_c_zh_lookup_why",
+        "language": "zh",
+        "query": "Zytel 70G33L 的干态拉伸强度是多少？为什么玻纤增强会影响聚酰胺的力学性能？",
+        "expected_grades": ("Zytel 70G33L",),
+    },
+)
 
 
 class _LatencyBook:
@@ -396,6 +426,12 @@ def _parser() -> argparse.ArgumentParser:
         default=0,
         help="Process only the first N manifest rows. 0 means all.",
     )
+    parser.add_argument(
+        "--allow-paper-plus-minus",
+        action="store_true",
+        default=False,
+        help="Forward allow_paper_plus_minus=True to ingest_mineru_payload when supported.",
+    )
     return parser
 
 
@@ -414,6 +450,7 @@ def _dispatch(args: argparse.Namespace) -> None:
                 manifest or [],
                 db_name=args.db_name,
                 extract_workers=args.extract_workers,
+                allow_paper_plus_minus=bool(getattr(args, "allow_paper_plus_minus", False)),
             )
         elif stage == "sync":
             run_sync(db_name=args.db_name, collection=args.collection)
@@ -492,6 +529,7 @@ def run_ingest(
     *,
     db_name: str,
     extract_workers: int,
+    allow_paper_plus_minus: bool = False,
 ) -> dict[str, Any]:
     """Ingest parsed PDFs into the isolated database, pre-warming extraction."""
 
@@ -547,6 +585,7 @@ def run_ingest(
                     db_url=db_url,
                     extract_workers=extract_workers,
                     enable_merge=settings.enable_headerless_table_merge,
+                    allow_paper_plus_minus=allow_paper_plus_minus,
                 )
                 records.append(record)
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -587,15 +626,23 @@ def run_sync(*, db_name: str, collection: str) -> dict[str, Any]:
     started = time.perf_counter()
     try:
         store.ensure_ready()
+        embed_fn = dashscope_embedder(client)
         worker = MilvusSyncWorker(
             db_url,
             store,
-            embed_fn=dashscope_embedder(client),
+            embed_fn=embed_fn,
             embed_batch_size=10,
         )
         summary = worker.drain(max_chunks_per_batch=200, max_batches=5000)
         with connect(db_url) as conn:
             report = check_reconcile(conn, store)
+            if report.total_diff > 0:
+                report = repair_reconcile(
+                    conn,
+                    store,
+                    embed_fn,
+                    embed_batch_size=10,
+                )
         elapsed = time.perf_counter() - started
         payload = {
             "generated_at": _now(),
@@ -692,11 +739,13 @@ def run_audit(*, db_name: str, collection: str) -> dict[str, Any]:
     report_path = trace_dir / "stress100_audit_report.md"
     report_path.write_text(_render_markdown(payload), encoding="utf-8")
     latency = payload["latency_ms"]["answer"]
+    mode_c = payload["quality"].get("mode_c") or {}
     print(
         "audit_summary "
         f"false_admissions={payload['tds_benchmark'].get('false_admission_items')} "
         f"doc_hit_at_5={payload['quality'].get('doc_hit_at_5')} "
         f"abstain_accuracy={payload['quality'].get('abstain_accuracy')} "
+        f"mode_c_routed={mode_c.get('routed_c')}/{mode_c.get('total')} "
         f"concurrency_errors={payload['concurrency'].get('error_count')} "
         f"answer_p95_ms={latency.get('p95_ms')}",
         flush=True,
@@ -754,6 +803,7 @@ def _ingest_one(
     db_url: str,
     extract_workers: int,
     enable_merge: bool,
+    allow_paper_plus_minus: bool = False,
 ) -> dict[str, Any]:
     record = _base_record(item, index)
     record["prewarm_elapsed_s"] = 0.0
@@ -798,15 +848,25 @@ def _ingest_one(
             primary_canonical_grade=item.get("primary_canonical_grade"),
             parser_fingerprint=parsed.parser_fingerprint,
         )
+        ingest_kwargs: dict[str, Any] = {
+            "dashscope_client": dashscope,
+            "enable_headerless_table_merge": enable_merge,
+            "extract_text_blocks": "auto",
+        }
+        if allow_paper_plus_minus:
+            if "allow_paper_plus_minus" in inspect.signature(ingest_mineru_payload).parameters:
+                ingest_kwargs["allow_paper_plus_minus"] = True
+            else:
+                raise ValueError(
+                    "ingest_mineru_payload does not support allow_paper_plus_minus yet"
+                )
         pg_started = time.perf_counter()
         with connect(db_url) as conn:
             result = ingest_mineru_payload(
                 conn,
                 parsed.payload,
                 metadata,
-                dashscope_client=dashscope,
-                enable_headerless_table_merge=enable_merge,
-                extract_text_blocks="auto",
+                **ingest_kwargs,
             )
             conn.commit()
         record["pg_ingest_elapsed_s"] = round(time.perf_counter() - pg_started, 3)
@@ -1346,6 +1406,58 @@ def _security_redteam(service: PolymerKBService, book: _LatencyBook) -> dict[str
     }
 
 
+def _mode_c_benchmark(
+    service: PolymerKBService,
+    book: _LatencyBook,
+    db_url: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    items: list[dict[str, Any]] = []
+    all_citations: list[dict[str, Any]] = []
+    for spec in _MODE_C_QUERIES:
+        called = _invoke(service, book, kind="answer", query=str(spec["query"]))
+        case_citations = list(called.get("citations") or [])
+        all_citations.extend(case_citations)
+        admitted_grades = list(called.get("admitted_grades") or [])
+        expected_grades = list(spec.get("expected_grades") or ())
+        mechanism_count = int(called.get("mechanism_count") or 0)
+        items.append(
+            {
+                "id": spec["id"],
+                "language": spec["language"],
+                "query": spec["query"],
+                "status": called.get("status"),
+                "mode": called.get("mode"),
+                "abstained": called.get("abstained"),
+                "abstention_reason": called.get("abstention_reason"),
+                "structured_present": int(called.get("admitted_rows") or 0) > 0,
+                "admitted_rows": int(called.get("admitted_rows") or 0),
+                "admitted_grades": admitted_grades,
+                "expected_grades": expected_grades,
+                "expected_grades_hit": all(grade in admitted_grades for grade in expected_grades),
+                "mechanism_present": mechanism_count > 0,
+                "mechanism_count": mechanism_count,
+                "citation_count": len(case_citations),
+                "elapsed_ms": called.get("elapsed_ms"),
+                "answer_excerpt": called.get("answer_excerpt"),
+                "error_type": called.get("error_type"),
+                "error_msg": called.get("error_msg"),
+            }
+        )
+    citation_summary = _verify_citations(db_url, all_citations)
+    summary = {
+        "total": len(items),
+        "routed_c": sum(1 for row in items if row.get("mode") == "C"),
+        "structured_present": sum(1 for row in items if row.get("structured_present")),
+        "expected_grades_hit": sum(1 for row in items if row.get("expected_grades_hit")),
+        "mechanism_present": sum(1 for row in items if row.get("mechanism_present")),
+        "verified_citations": citation_summary["verified"],
+        "total_citations": citation_summary["total"],
+        "citation_rate": citation_summary["rate"],
+        "items": items,
+    }
+    return summary, all_citations
+
+
 def _quality_redteam(
     service: PolymerKBService,
     client: DashScopeClient,
@@ -1382,6 +1494,8 @@ def _quality_redteam(
         record["abstain_ok"] = bool(called.get("abstained"))
         traps.append(record)
         citations.extend(called.get("citations") or [])
+    mode_c, mode_c_citations = _mode_c_benchmark(service, book, db_url)
+    citations.extend(mode_c_citations)
     citation_summary = _verify_citations(db_url, citations)
     hits = sum(1 for row in in_corpus if row.get("doc_hit_at_5"))
     leaks = sum(1 for row in in_corpus if row.get("top5_noise"))
@@ -1392,6 +1506,7 @@ def _quality_redteam(
     return {
         "in_corpus": in_corpus,
         "traps": traps,
+        "mode_c": mode_c,
         "doc_hit_at_5": {"hits": hits, "n": len(in_corpus), "rate": _rate(hits, len(in_corpus))},
         "top5_noise_questions": leaks,
         "citations": citation_summary,
@@ -1586,6 +1701,7 @@ def _invoke(
             }
         ),
         "rows": rows,
+        "mechanism_count": len(mechanism),
         "top_doc_ids": top_docs,
         "top5_noise": _context_leaks(mechanism[:5]),
         "answer_excerpt": answer_text[:800],
@@ -1891,16 +2007,52 @@ def _render_markdown(payload: Mapping[str, Any]) -> str:
                 for row in quality["traps"]
             ],
         ),
-        "",
-        "## 7. Concurrent API load",
-        "",
-        (
-            f"ok={concurrency['ok_count']} error={concurrency['error_count']} "
-            f"p50_ms={concurrency['p50_ms']} p95_ms={concurrency['p95_ms']} "
-            f"max_ms={concurrency['max_ms']}."
-        ),
-        "",
     ]
+    mode_c = quality.get("mode_c")
+    if isinstance(mode_c, Mapping):
+        lines.extend(
+            [
+                "",
+                (
+                    "Mode C compound benchmark: "
+                    f"total={mode_c['total']}, routed_c={mode_c['routed_c']}, "
+                    f"structured_present={mode_c['structured_present']}, "
+                    f"mechanism_present={mode_c['mechanism_present']}, "
+                    f"expected_grades_hit={mode_c['expected_grades_hit']}, "
+                    f"citations={mode_c['verified_citations']}/{mode_c['total_citations']}."
+                ),
+                "",
+                _md_table(
+                    ["id", "mode", "abstained", "rows", "mech", "grades_hit", "cites", "query"],
+                    [
+                        [
+                            row.get("id"),
+                            row.get("mode"),
+                            row.get("abstained"),
+                            row.get("admitted_rows"),
+                            row.get("mechanism_present"),
+                            row.get("expected_grades_hit"),
+                            row.get("citation_count"),
+                            row.get("query"),
+                        ]
+                        for row in (mode_c.get("items") or [])
+                    ],
+                ),
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "## 7. Concurrent API load",
+            "",
+            (
+                f"ok={concurrency['ok_count']} error={concurrency['error_count']} "
+                f"p50_ms={concurrency['p50_ms']} p95_ms={concurrency['p95_ms']} "
+                f"max_ms={concurrency['max_ms']}."
+            ),
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 

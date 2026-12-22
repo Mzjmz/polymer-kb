@@ -708,6 +708,14 @@ def searchable_value_valid(row: Any) -> bool:
         )
     if relation == "range_closed":
         return lower is not None and upper is not None and lower_inc and upper_inc
+    if relation == "plus_minus":
+        return (
+            lower is not None
+            and upper is not None
+            and lower <= upper
+            and lower_inc
+            and upper_inc
+        )
     if relation == "gt":
         return lower is not None and not lower_inc and upper is None
     if relation == "gte":

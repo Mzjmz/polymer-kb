@@ -19,6 +19,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.domain.properties import (
     PROPERTY_VOCABULARY,
@@ -94,11 +95,13 @@ _MECH_CN = (
     "原因",
     "原理",
     "趋势",
+    "解释",
+    "阐明",
 )
 _MECH_EN = re.compile(
     r"\bwhy\b|\bmechanism\b|\bexplain\w*\b|"
     r"\bhow\s+(?:do|does|can|did|is|are)\b|"
-    r"\breason\b|\bcause\b|\beffect\s+of\b|\brole\s+of\b",
+    r"\breason\b|\bcauses?\b|\beffect\s+of\b|\brole\s+of\b",
     re.IGNORECASE,
 )
 _SCREEN_CN = re.compile(r"(?:筛选|推荐|找出|列出)[\s\S]{0,80}?(?:牌号|材料)")
@@ -108,7 +111,10 @@ _SCREEN_EN = re.compile(
 )
 _LOOKUP_RE = re.compile(r"是多少|多少|数值|物性|参数|\bwhat\s+is\b|\bvalue\s+of\b", re.IGNORECASE)
 _CLAUSE_SPLIT = re.compile(
-    r"，并解释|,并解释|并解释|，并|,并|并且|且|；|;|\band\b",
+    r"，并解释|,并解释|并解释|"
+    r"，(?:并|解释|阐明|为什么|为何)|,(?:并|解释|阐明|为什么|为何)|"
+    r"\s*,\s*(?=(?:explain|why|how)\b)|"
+    r"并且|且|；|;|？|\?|\band\b",
     re.IGNORECASE,
 )
 # Optional hyphenated prefixes stay inside the brand, so ``e2e-Zytel 70G33L``
@@ -178,6 +184,8 @@ _BRAND_DENY = frozenset(
         "most",
         "under",
         "over",
+        "does",
+        "exceeds",
         "per",
         "via",
         "using",
@@ -1456,6 +1464,7 @@ def _parse_deterministic(
 
 
 def _query_parser_system_prompt() -> str:
+    family_list = ", ".join(sorted(POLYMER_FAMILIES))
     lines = [
         "Convert one polymer materials question into a MultiPropertyFilterQuery JSON object.",
         "Allowed properties and their SI units:",
@@ -1470,11 +1479,9 @@ def _query_parser_system_prompt() -> str:
             "If the query asks for a property that is not in this 17-item vocabulary",
             "(for example LOI, limiting oxygen index, MFR, char yield, or flexural strain),",
             "or the question cannot be mapped unambiguously, return {\"unparseable\": true}.",
-            (
-                "If the query filters by a polymer family outside "
-                "{PA66, PC, EPOXY, PA6, PLA, PEEK, TPU, PU, PSU, PBAT, PET, PE, PP, PI, PDMS, PVDF}"
-            ),
+            f"If the query filters by a polymer family outside {{{family_list}}}",
             "and does not name a specific grade, return {\"unparseable\": true}.",
+            "Note that MULTI is a corpus/document-level family tag rather than a single-resin filter.",
             "Never invent numbers, units, or grades that are not written in the query.",
             "Return JSON only.",
         ]

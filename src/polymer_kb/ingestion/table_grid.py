@@ -13,12 +13,13 @@ multiplication, not a footnote marker.
 from __future__ import annotations
 
 import html
+import itertools
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
 
-_EN_HEADERS = frozenset(
+_EN_META_HEADERS = frozenset(
     {
         "property",
         "properties",
@@ -52,29 +53,99 @@ _EN_HEADERS = frozenset(
         "materials",
         "sample",
         "samples",
+        "sample id",
+        "sample code",
         "specimen",
         "specimens",
+        "code",
+        "id",
+        "polymer",
+        "matrix",
+        "resin",
+        "composite",
+        "system",
         "formulation",
         "formulations",
         "grade",
         "grades",
         "composition",
+        "component",
+        "components",
+        "ingredient",
+        "additive",
+        "filler",
+        "content",
+        "loading",
+        "ratio",
+        "wt%",
+        "phr",
+        "condition",
+        "conditions",
+        "temperature",
+        "time",
+        "thickness",
+        "test",
+        "result",
+        "results",
         "rating",
+        "remarks",
+        "notes",
+        "ref",
+        "reference",
+        "layer/component",
+        "fragment type",
+        "material composition",
+    }
+)
+# Specific property/metric column titles are valid Row-0 headers, but they are
+# NOT excluded from _is_property_like so pure data rows like
+# "Tensile Strength | 185 | MPa" or "拉伸强度 | 185 | MPa" remain data rows.
+_EN_PROPERTY_HEADERS = frozenset(
+    {
         "ul-94",
         "ul94",
         "ul.94",
         "ul-94 rating",
         "ul94 rating",
         "loi",
-        "layer/component",
-        "fragment type",
-        "material composition",
+        "tensile strength",
+        "tensile modulus",
+        "young's modulus",
+        "flexural strength",
+        "flexural modulus",
+        "elongation at break",
+        "impact strength",
+        "notched impact",
+        "izod",
+        "charpy",
+        "hdt",
+        "tg",
+        "tm",
+        "tc",
+        "td5%",
+        "t5%",
+        "t10%",
+        "tmax",
+        "char yield",
+        "char residue",
+        "phrr",
+        "thr",
+        "density",
+        "viscosity",
+        "mfr",
+        "mfi",
+        "conductivity",
     }
 )
-_ZH_HEADERS = frozenset(
+_EN_HEADERS = _EN_META_HEADERS | _EN_PROPERTY_HEADERS
+_ZH_META_HEADERS = frozenset(
     {
         "属性",
         "性能",
+        "力学性能",
+        "热性能",
+        "阻燃性能",
+        "电性能",
         "项目",
         "测试方法",
         "标准",
@@ -82,21 +153,61 @@ _ZH_HEADERS = frozenset(
         "典型值",
         "数值",
         "条件",
+        "工艺",
+        "工艺参数",
+        "参数",
         "干态",
         "湿态",
         "名称",
         "样品",
         "试样",
+        "编号",
+        "样品编号",
+        "试样编号",
         "配方",
+        "组分",
+        "组成",
+        "成分",
+        "含量",
+        "添加量",
+        "配比",
+        "比例",
+        "质量分数",
+        "温度",
+        "时间",
+        "厚度",
         "牌号",
         "材料",
         "等级",
-        "阻燃等级",
         "测试项目",
         "指标",
         "体系",
+        "备注",
+        "说明",
+        "来源",
+        "文献",
     }
 )
+_ZH_PROPERTY_HEADERS = frozenset(
+    {
+        "拉伸强度",
+        "弯曲强度",
+        "弯曲模量",
+        "拉伸模量",
+        "断裂伸长率",
+        "冲击强度",
+        "缺口冲击强度",
+        "热变形温度",
+        "玻璃化转变温度",
+        "熔点",
+        "残炭率",
+        "极限氧指数",
+        "阻燃等级",
+        "密度",
+        "熔体质量流动速率",
+    }
+)
+_ZH_HEADERS = _ZH_META_HEADERS | _ZH_PROPERTY_HEADERS
 _STUB_LABELS = frozenset(
     {
         "property",
@@ -201,6 +312,12 @@ _UNIT_KEYS = frozenset(
         "v",
         "kv",
         "g/10min",
+        "h",
+        "min",
+        "sec",
+        "s",
+        "phr",
+        "k",
     }
 )
 _STANDARD_RE = re.compile(
@@ -209,23 +326,64 @@ _STANDARD_RE = re.compile(
 _GRADE_CORE_RE = re.compile(
     r"(?i)^(?:[A-Z]{0,6}\d{2,}[A-Z][A-Z0-9]{0,12}|\d{2,}[A-Z][A-Z0-9]{1,12})$"
 )
+_GRADE_NUM_UNIT_RE = re.compile(
+    r"(?i)^\d+(?:[.,]\d+)?\s*(?:"
+    r"mpa|gpa|kpa|pa|psi|"
+    r"hz|khz|mhz|ghz|"
+    r"kj/m2|kj/m²|j/m|j/m2|j/m²|g/cm3|g/cm³|kg/m3|kg/m³|g/10\s*min|"
+    r"kw/m2|kw/m²|mj/m2|mj/m²|s/m|s/cm|ohm\*cm|ohm·cm|ω·cm|"
+    r"mm|cm|um|μm|nm|mg|kg|ml|"
+    r"sec|min|hr|h|phr|"
+    r"wt%|wt\.%|vol%|vol\.%|mol%|%|"
+    r"degc|°c|℃|rpm|kv|mv|kn|kj"
+    r")$"
+)
+_NUM_TOKEN = r"[+-]?\d+(?:[.,]\d+)?(?:\s*\*\s*10\s*\^?\s*[+-]?\d+)?"
+_NUM_TAIL = (
+    rf"(?:\s*(?:±|\\pm|\+/-)\s*\d+(?:[.,]\d+)?(?:\s*\*\s*10\s*\^?\s*[+-]?\d+)?|"
+    rf"\s*[-–~]\s*{_NUM_TOKEN})?"
+)
 _NUMBER_RE = re.compile(
-    r"(?i)^\s*[<>≤≥~≈]?\s*[+-]?\d+(?:[.,]\d+)?(?:\s*\*\s*10\s*\^?\s*[+-]?\d+)?\s*$"
+    rf"(?i)^\s*\$?\s*[<>≤≥~≈]?\s*{_NUM_TOKEN}{_NUM_TAIL}\s*\$?\s*$"
 )
 _NUMBER_UNIT_RE = re.compile(
-    r"(?i)^\s*[<>≤≥~≈]?\s*[+-]?\d+(?:[.,]\d+)?"
-    r"(?:\s*\*\s*10\s*\^?\s*[+-]?\d+)?\s*"
+    rf"(?i)^\s*\$?\s*[<>≤≥~≈]?\s*{_NUM_TOKEN}{_NUM_TAIL}\s*\$?\s*"
     r"([%°℃A-Za-zμΩ][%°℃A-Za-z0-9μΩ*/.\-^]*)\s*$"
 )
 # A star with an operand on both sides is multiplication or a unit product.
 _PRODUCT_STAR_RE = re.compile(r"(?<=[0-9A-Za-z)\]])[ \t]*\*[ \t]*(?=[0-9A-Za-z(^\[\\])")
 _CELL_MARKER_RE = re.compile(
-    r"\[(\d{1,3}|[A-Za-z])\]|(?<![A-Za-z0-9])(\d{1,2}|[A-Za-z])\)|([†‡])|(\*)"
+    r"\[(\d{1,3}|[A-Za-z])\]|(?<![A-Za-z0-9])(\d{1,2}|[A-Za-z])\)|(\*{1,3})|([†‡§])|(#{1,2}(?!\d))"
+)
+_NOTE_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:notes?|footnotes?)\s*[:：]|注\s*[:：])\s*",
+    re.IGNORECASE,
 )
 _LEADING_MARKER_RE = re.compile(
-    r"^\s*(?:<sup>\s*([^<]+?)\s*</sup>|\[(\d{1,3}|[A-Za-z])\]|"
-    r"(\d{1,2}|[A-Za-z])\)|(\d{1,2})\.|([*†‡]))"
+    r"^\s*(?:<sup>\s*([^<]+?)\s*</sup>|"
+    r"\[(\d{1,3}|[A-Za-z])\]|"
+    r"[\(（](\d{1,2}|[A-Za-z])[\)）]|"
+    r"(\d{1,2}|[A-Za-z])[\)）]|"
+    r"(\d{1,2})[.:](?=\s|$)|"
+    r"([A-Za-z]):(?=\s|$)|"
+    r"([a-z])\.(?=\s|$)|"
+    r"(\*{1,3}|#{1,2}(?!\d)|[†‡§]))"
 )
+_COMMA_LETTER_MARKERS_RE = re.compile(
+    r"^([a-z](?:\s*[,，、]\s*[a-z])+)\s+(?=[A-Z0-9\u4e00-\u9fff℃°])"
+)
+_COMMA_LETTER_MARKERS_ANY_RE = re.compile(
+    r"^([a-z](?:\s*[,，、]\s*[a-z])+)\s+(?=\S)"
+)
+_BARE_LETTER_MARKER_RE = re.compile(r"^([a-z])\s+(?=[A-Z0-9\u4e00-\u9fff℃°])")
+_INLINE_SYMBOL_SPLIT_RE = re.compile(
+    r"(?<=\s)(?=(?:\*{2,3}(?!\*)|#{1,2}(?![#\d])|[†‡§])(?:\s|\S))"
+)
+_INLINE_PAREN_SPLIT_RE = {
+    "bracket": re.compile(r"(?<=\s)(?=\[(\d{1,3}|[A-Za-z])\])"),
+    "wrapped": re.compile(r"(?<=\s)(?=[\(（](\d{1,2}|[A-Za-z])[\)）])"),
+    "paren": re.compile(r"(?<=\s)(?=(\d{1,2}|[A-Za-z])[\)）](?=\s|\S))"),
+}
 _Y_EPS = 1.0
 _LABEL_UNIT_PAREN_RE = re.compile(
     r"^(?P<label>.+?)\s*[\(（]\s*(?P<unit>[^()（）]+)\s*[\)）]\s*$"
@@ -233,11 +391,12 @@ _LABEL_UNIT_PAREN_RE = re.compile(
 _HEADER_UNIT_BODIES = frozenset(
     {
         "%",
-        "％",
         "s",
         "sec",
         "min",
         "h",
+        "hr",
+        "k",
         "mpa",
         "gpa",
         "kpa",
@@ -251,6 +410,7 @@ _HEADER_UNIT_BODIES = frozenset(
         "hz",
         "khz",
         "mhz",
+        "ghz",
         "n",
         "kn",
         "j",
@@ -262,7 +422,52 @@ _HEADER_UNIT_BODIES = frozenset(
         "c",
         "phr",
         "wt%",
+        "vol%",
+        "mol%",
         "ohm",
+        "ω",
+        "rpm",
+        "kj/m2",
+        "j/m",
+        "j/m2",
+        "g/cm3",
+        "kg/m3",
+        "g/10min",
+        "s/m",
+        "s/cm",
+        "ohm·cm",
+        "ohm*cm",
+        "ω·cm",
+        "ω*cm",
+        "kw/m2",
+        "mj/m2",
+        "pa·s",
+        "mpa·s",
+        "pa*s",
+        "mpa*s",
+        "mm/min",
+        "m/s",
+        "k/min",
+        "degc/min",
+        "c/min",
+        "w/mk",
+        "w/m·k",
+        "w/(m·k)",
+        "kv/mm",
+        "n/mm",
+        "n/mm2",
+        "kn/m",
+        "g/mol",
+        "kg/mol",
+        "ppm/k",
+        "ppm/degc",
+        "ppm/c",
+        "%rh",
+        "v",
+        "kv",
+        "mv",
+        "mg/g",
+        "ml/g",
     }
 )
 
@@ -659,6 +864,19 @@ def _header_row_count(rows: list[_PlacedRow], *, thead_mode: bool) -> int:
         texts = [cell.text for cell in row.cells]
         if _is_pure_data_row(texts):
             break
+        if (
+            count >= 1
+            and not thead_mode
+            and not _is_th_row(row)
+            and any(
+                cell.strip()
+                and _cell_has_measurement(cell)
+                and not _is_unit_cell(cell)
+                and not _is_label_unit_header(cell)
+                for cell in texts
+            )
+        ):
+            break
         if thead_mode:
             if not row.from_thead:
                 break
@@ -685,11 +903,20 @@ def _is_pure_data_row(texts: list[str]) -> bool:
 
     Header words and grade tokens do not count as the property name, so
     ``Property | Standard | Value | Unit`` stays a header while
-    ``Tensile Strength | ISO 527 | 185 | MPa`` does not.
+    ``Tensile Strength | ISO 527 | 185 | MPa`` and ``tensile modulus | 9.5 GPa``
+    do not.
     """
 
     cells = [cell for cell in (_collapse(text) for text in texts) if cell]
-    if len(cells) < 3:
+    if len(cells) < 2:
+        return False
+    if len(cells) == 2:
+        for index, anchor in enumerate(cells):
+            if not (_is_standard_cell(anchor) or _is_property_like(anchor)):
+                continue
+            other = cells[1 - index]
+            if _cell_has_measurement(other) and _cell_has_unit(other):
+                return True
         return False
     has_anchor = False
     has_measure = False
@@ -748,21 +975,29 @@ def _looks_like_unit_segment(segment: str) -> bool:
     if not raw:
         return False
     folded = raw.casefold()
-    if "\\" in raw or "·" in raw or "⋅" in raw or "⁻" in raw or "²" in raw:
-        if any(token in folded for token in ("kj", "mpa", "gpa", "ohm", "deg", "°", "%")):
-            return True
-        if "\\cdot" in folded or "·" in raw or "⋅" in raw:
-            return any(token in folded for token in ("kj", "j", "m", "g"))
-        return False
     body = (
         folded.replace(" ", "")
         .replace("℃", "degc")
         .replace("°c", "degc")
         .replace("ºc", "degc")
+        .replace("μ", "u")
+        .replace("µ", "u")
+        .replace("²", "2")
+        .replace("³", "3")
+        .replace("⋅", "·")
+        .replace("wt.%", "wt%")
+        .replace("vol.%", "vol%")
+        .replace("％", "%")
     )
     if body in _HEADER_UNIT_BODIES:
         return True
-    return body.replace("wt.%", "wt%") in _HEADER_UNIT_BODIES
+    if "\\" in raw or "·" in raw or "⋅" in raw or "⁻" in raw or "²" in raw or "³" in raw:
+        if any(token in folded for token in ("kj", "mpa", "gpa", "ohm", "ω", "deg", "°", "%")):
+            return True
+        if "\\cdot" in folded or "·" in raw or "⋅" in raw:
+            return any(token in folded for token in ("kj", "j", "m", "g", "pa", "w"))
+        return False
+    return False
 
 
 def _has_letter(text: str) -> bool:
@@ -773,7 +1008,7 @@ def _is_property_like(text: str) -> bool:
     collapsed = _collapse(text)
     if len(collapsed) < 2 or len(collapsed) > 80:
         return False
-    if collapsed in _ZH_HEADERS or collapsed.casefold().rstrip(".") in _EN_HEADERS:
+    if collapsed in _ZH_META_HEADERS or collapsed.casefold().rstrip(".") in _EN_META_HEADERS:
         return False
     if _is_label_unit_header(collapsed):
         return False
@@ -792,8 +1027,13 @@ def _is_grade_header(text: str) -> bool:
     cleaned = _collapse(text.replace("®", "").replace("™", "").replace("©", ""))
     if not cleaned or len(cleaned) > 48 or _is_standard_cell(cleaned):
         return False
+    if _GRADE_NUM_UNIT_RE.fullmatch(cleaned.replace(" ", "")):
+        return False
     tokens = [token for token in re.split(r"[\s/]+", cleaned) if token]
-    return any(_GRADE_CORE_RE.fullmatch(token) is not None for token in tokens)
+    return any(
+        not _GRADE_NUM_UNIT_RE.fullmatch(token) and _GRADE_CORE_RE.fullmatch(token) is not None
+        for token in tokens
+    )
 
 
 def _is_unit_cell(text: str) -> bool:
@@ -974,47 +1214,169 @@ def _markers_from_superscript(raw: str) -> list[str]:
         token = piece.strip().strip("[]()（）")
         if not token:
             continue
-        if token in {"*", "†", "‡"}:
+        if token in {"*", "**", "***", "†", "‡", "§", "#", "##"}:
             found.append(token)
             continue
         if re.fullmatch(r"\d{1,3}", token) or re.fullmatch(r"[A-Za-z]", token):
             found.append(token)
             continue
         found.extend(extract_footnote_markers(token))
-    return found
+    return _dedupe(found)
+
+
+def _strip_note_prefix(text: str) -> tuple[str, bool]:
+    stripped = text.strip()
+    match = _NOTE_PREFIX_RE.match(stripped)
+    if match is None:
+        return stripped, False
+    return stripped[match.end() :].strip(), True
+
+
+def _markers_and_style(text: str, *, allow_bare_letter: bool) -> tuple[list[str], str] | None:
+    stripped = text.strip()
+    match = _LEADING_MARKER_RE.match(stripped)
+    if match is not None:
+        sup, bracket, wrapped, paren, num_punct, alpha_colon, alpha_dot, symbol = match.groups()
+        if sup is not None:
+            markers = _markers_from_superscript(sup)
+            return (markers, "sup") if markers else None
+        if bracket is not None:
+            return [bracket], "bracket"
+        if wrapped is not None:
+            return [wrapped], "wrapped"
+        if paren is not None:
+            return [paren], "paren"
+        if num_punct is not None:
+            return [num_punct], "num_punct"
+        if alpha_colon is not None:
+            return [alpha_colon], "alpha_colon"
+        if alpha_dot is not None:
+            return [alpha_dot], "alpha_dot"
+        if symbol is not None:
+            return [symbol], "symbol"
+    comma_re = _COMMA_LETTER_MARKERS_ANY_RE if allow_bare_letter else _COMMA_LETTER_MARKERS_RE
+    comma = comma_re.match(stripped)
+    if comma is not None:
+        letters = _dedupe([m.strip() for m in re.split(r"[,，、\s]+", comma.group(1)) if m.strip()])
+        if len(letters) >= 2:
+            return letters, "comma_letters"
+    if allow_bare_letter:
+        bare = _BARE_LETTER_MARKER_RE.match(stripped)
+        if bare is not None:
+            return [bare.group(1)], "bare_letter"
+    return None
 
 
 def _leading_marker(text: str) -> str | None:
-    match = _LEADING_MARKER_RE.match(text.strip())
-    if match is None:
-        return None
-    sup, bracket, paren, dotted, symbol = match.groups()
-    if sup is not None:
-        markers = _markers_from_superscript(sup)
-        return markers[0] if markers else None
-    if bracket is not None:
-        return bracket
-    if paren is not None:
-        return paren
-    if dotted is not None:
-        return dotted
-    return symbol
+    body, had_prefix = _strip_note_prefix(text)
+    found = _markers_and_style(body, allow_bare_letter=had_prefix)
+    if found is not None:
+        return found[0][0]
+    parts = [part.strip() for part in re.split(r"[\r\n;；]+", body) if part.strip()]
+    if len(parts) > 1:
+        first = _markers_and_style(parts[0], allow_bare_letter=True)
+        second = _markers_and_style(parts[1], allow_bare_letter=True)
+        if first is not None and second is not None:
+            return first[0][0]
+    return None
+
+
+def _split_inline_markers(segment: str, style: str) -> list[str]:
+    pieces = [segment]
+    splitter = _INLINE_PAREN_SPLIT_RE.get(style)
+    if splitter is not None:
+        expanded: list[str] = []
+        for piece in pieces:
+            starts = [match.start() for match in splitter.finditer(piece)]
+            if not starts:
+                expanded.append(piece)
+                continue
+            cuts = [0, *starts, len(piece)]
+            for start, end in itertools.pairwise(cuts):
+                chunk = piece[start:end].strip()
+                if chunk:
+                    expanded.append(chunk)
+        pieces = expanded
+    result: list[str] = []
+    for piece in pieces:
+        starts = [match.start() for match in _INLINE_SYMBOL_SPLIT_RE.finditer(piece)]
+        if not starts:
+            result.append(piece)
+            continue
+        cuts = [0, *starts, len(piece)]
+        for start, end in itertools.pairwise(cuts):
+            chunk = piece[start:end].strip()
+            if chunk:
+                result.append(chunk)
+    return result
+
+
+def _extract_footnote_segments(text: str) -> list[tuple[str, str]]:
+    """Extract all ``(marker, segment_text)`` pairs from a footnote block."""
+
+    body, had_prefix = _strip_note_prefix(text)
+    if not body:
+        return []
+    raw_parts = [part.strip() for part in re.split(r"[\r\n;；]+", body) if part.strip()]
+    if not raw_parts:
+        return []
+    allow_bare = had_prefix
+    if not allow_bare and len(raw_parts) > 1:
+        matched_bare = sum(
+            1 for part in raw_parts if _markers_and_style(part, allow_bare_letter=True) is not None
+        )
+        allow_bare = matched_bare >= 2
+    grouped: list[tuple[list[str], str, str]] = []
+    for part in raw_parts:
+        found = _markers_and_style(part, allow_bare_letter=allow_bare)
+        if found is None:
+            if grouped:
+                prev_markers, prev_style, prev_text = grouped[-1]
+                grouped[-1] = (prev_markers, prev_style, f"{prev_text}; {part}")
+            continue
+        markers, style = found
+        grouped.append((markers, style, part))
+    if not grouped:
+        return []
+    segments: list[tuple[str, str]] = []
+    for markers, style, seg_text in grouped:
+        sub_parts = _split_inline_markers(seg_text, style)
+        if len(sub_parts) <= 1:
+            for marker in markers:
+                segments.append((marker, seg_text))
+            continue
+        for sub in sub_parts:
+            sub_found = _markers_and_style(sub, allow_bare_letter=allow_bare)
+            if sub_found is not None:
+                for marker in sub_found[0]:
+                    segments.append((marker, sub))
+            elif segments:
+                prev_m, prev_t = segments[-1]
+                segments[-1] = (prev_m, f"{prev_t} {sub}")
+    return segments
 
 
 def _try_link(table: Any, note: Any) -> None:
     grid = getattr(table, "table_grid_json", None)
     if not isinstance(grid, dict):
         return
-    marker = _leading_marker(str(getattr(note, "content_text", None) or ""))
-    if marker is None:
+    note_text = str(getattr(note, "content_text", None) or "").strip()
+    segments = _extract_footnote_segments(note_text)
+    if not segments:
         return
     present = grid_markers(grid)
-    canonical = _canonical_marker(marker, present)
-    if canonical is None:
+    if not present:
+        return
+    matched: list[tuple[str, str]] = []
+    for marker, seg_text in segments:
+        canonical = _canonical_marker(marker, present)
+        if canonical is not None:
+            matched.append((canonical, seg_text))
+    if not matched:
         return
     footnote_map = grid.setdefault("footnote_map", {})
-    note_text = str(note.content_text).strip()
-    footnote_map.setdefault(canonical, note_text)
+    for canonical, seg_text in matched:
+        footnote_map.setdefault(canonical, seg_text)
     link_key = _note_key(note)
     links = table.linked_footnote_ids
     if link_key and link_key not in links:

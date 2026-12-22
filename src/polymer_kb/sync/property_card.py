@@ -192,7 +192,7 @@ def format_si_bounds(row: Any) -> str:
     if relation == "approx":
         rendered = _fmt_num(lower)
         return rendered if rendered == "N/A" else f"~{rendered}"
-    if relation == "range_closed":
+    if relation in {"range_closed", "plus_minus"}:
         left = _fmt_num(lower)
         right = _fmt_num(upper)
         if left == "N/A" or right == "N/A":

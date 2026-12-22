@@ -260,6 +260,7 @@ def ingest_mineru_payload(
     model_id: str = "qwen-plus",
     prompt_version: str = "ext-v1",
     schema_version: str = "mp-v1",
+    allow_paper_plus_minus: bool = False,
 ) -> IngestionResult:
     """Run L1 through the outbox for one MinerU payload. Does not commit."""
 
@@ -295,6 +296,7 @@ def ingest_mineru_payload(
         model_id=model_id,
         prompt_version=prompt_version,
         schema_version=schema_version,
+        allow_paper_plus_minus=allow_paper_plus_minus,
     )
     with _atomic(conn):
         return _ingest_mineru_payload(
@@ -327,6 +329,7 @@ def ingest_pdf_file(
     model_id: str = "qwen-plus",
     prompt_version: str = "ext-v1",
     schema_version: str = "mp-v1",
+    allow_paper_plus_minus: bool = False,
 ) -> IngestionResult:
     """Parse one PDF, or an offline MinerU package, then ingest the payload."""
 
@@ -376,6 +379,7 @@ def ingest_pdf_file(
             model_id=model_id,
             prompt_version=prompt_version,
             schema_version=schema_version,
+            allow_paper_plus_minus=allow_paper_plus_minus,
         )
     finally:
         if owned_mineru:
@@ -506,6 +510,7 @@ def _extract_documents_blocks(
     model_id: str,
     prompt_version: str,
     schema_version: str,
+    allow_paper_plus_minus: bool = False,
 ) -> tuple[list[VerifiedPropertyDraft], int, int]:
     drafts: list[VerifiedPropertyDraft] = []
     extracted = 0
@@ -538,7 +543,14 @@ def _extract_documents_blocks(
                 extraction_meta_json={"error": type(exc).__name__},
             )
         if extraction.deferral_reason == "extraction_failed_deferred":
-            verified = verify_block_extraction(extraction, block, context, store)
+            verified = verify_block_extraction(
+                extraction,
+                block,
+                context,
+                store,
+                allow_paper_plus_minus=allow_paper_plus_minus,
+                doc_type=metadata.doc_type,
+            )
             drafts.extend(
                 item.model_copy(
                     update={
@@ -552,7 +564,14 @@ def _extract_documents_blocks(
             continue
         candidates += len(extraction.candidates)
         drafts.extend(
-            verify_block_extraction(extraction, block, context, store)
+            verify_block_extraction(
+                extraction,
+                block,
+                context,
+                store,
+                allow_paper_plus_minus=allow_paper_plus_minus,
+                doc_type=metadata.doc_type,
+            )
         )
     return drafts, extracted, candidates
 
@@ -1117,6 +1136,7 @@ def _parser() -> argparse.ArgumentParser:
     ingest.add_argument("--model-id", default="qwen-plus")
     ingest.add_argument("--offline-zip", default=None)
     ingest.add_argument("--database-url", default=None)
+    ingest.add_argument("--allow-paper-plus-minus", action="store_true", default=False)
     ingest.add_argument("--json", action="store_true")
     return parser
 
@@ -1140,6 +1160,7 @@ def _run_ingest(args: argparse.Namespace) -> int:
             offline_zip_path=args.offline_zip,
             extract_text_blocks=args.extract_text,
             model_id=args.model_id,
+            allow_paper_plus_minus=bool(args.allow_paper_plus_minus),
         )
     payload = result.as_dict()
     if args.json:

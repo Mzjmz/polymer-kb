@@ -113,6 +113,8 @@ class PropertyNormalizationResult:
     ok: bool
     failure_reason: str | None = None
     failure_code: str | None = None
+    si_mean: float | None = None
+    si_sd: float | None = None
 
     def raise_for_status(self) -> None:
         """Raise when the value is not admissible.
@@ -443,27 +445,43 @@ def normalize_property_value(
     property_name_std: str,
     raw_value_str: str,
     raw_unit: str | None = None,
+    *,
+    allow_plus_minus: bool = False,
 ) -> PropertyNormalizationResult:
     """Convert one raw value into SI bounds, an enum, or a marked rejection.
 
     Unknown source units raise ``UnsupportedUnitError`` (including ``J/m`` on
     ``notched_impact_kj_m2``, area units on ``notched_impact_j_m``, and a CTE
-    unit that omits its scale factor). ``±`` and bounded open intervals return
-    null SI bounds. Endpoints outside the physical window come back with
-    ``ok=False`` and ``failure_reason`` set; they are not admitted quietly.
+    unit that omits its scale factor). By default ``±`` and bounded open
+    intervals return null SI bounds. When ``allow_plus_minus=True``, valid
+    ``mean ± sd`` values are converted to closed SI intervals and also expose
+    affine-safe ``si_mean`` and ``si_sd``. Endpoints outside the physical window
+    come back with ``ok=False`` and ``failure_reason`` set; they are not
+    admitted quietly.
     """
 
     spec = get_property_spec(property_name_std)
     if spec.is_enum:
         return _normalize_enum(spec, raw_value_str, raw_unit)
 
-    parsed = parse_value_expression(raw_value_str)
+    parsed = parse_value_expression(raw_value_str, allow_plus_minus=allow_plus_minus)
     if parsed.value_relation in {"plus_minus_unsupported", "bounded_open_unsupported"}:
         return _rejected_expression(spec, raw_value_str, raw_unit, parsed.value_relation)
 
     converter = _resolve_converter(spec.property_name_std, raw_unit)
     si_lower = None if parsed.raw_lower is None else converter(parsed.raw_lower)
     si_upper = None if parsed.raw_upper is None else converter(parsed.raw_upper)
+    si_mean: float | None = None
+    si_sd: float | None = None
+    if (
+        parsed.value_relation == "plus_minus"
+        and si_lower is not None
+        and si_upper is not None
+    ):
+        # Compute mean and sd from converted endpoints so affine units (degF, K)
+        # scale sd without applying an additive offset.
+        si_mean = (si_lower + si_upper) / 2.0
+        si_sd = (si_upper - si_lower) / 2.0
     bounds_error = _bounds_error(spec, si_lower, si_upper)
     if bounds_error is not None:
         return PropertyNormalizationResult(
@@ -481,6 +499,8 @@ def normalize_property_value(
             ok=False,
             failure_reason=str(bounds_error),
             failure_code="out_of_physical_bounds",
+            si_mean=si_mean,
+            si_sd=si_sd,
         )
     return PropertyNormalizationResult(
         property_name_std=spec.property_name_std,
@@ -495,6 +515,8 @@ def normalize_property_value(
         is_approximate=parsed.is_approximate,
         enum_value_std=None,
         ok=True,
+        si_mean=si_mean,
+        si_sd=si_sd,
     )
 
 

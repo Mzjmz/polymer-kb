@@ -7,6 +7,7 @@ conflict scan can skip those rows before calling in.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Literal
@@ -26,6 +27,7 @@ _INEQUALITY_RELATIONS = frozenset(
         "range_closed",
         "approx",
         "enum",
+        "plus_minus",
         "plus_minus_unsupported",
         "bounded_open_unsupported",
     }
@@ -44,7 +46,8 @@ _SUPERSCRIPT_DIGITS = {
     "⁻": "-",
     "⁺": "+",
 }
-_PLUS_MINUS_RE = re.compile(r"±|\\pm|\+/-|\+/\s*-")
+_PLUS_MINUS_RE = re.compile(r"±|\\pm|\+\s*/\s*-")
+_PLUS_MINUS_SPLIT_RE = re.compile(r"±|\+\s*/\s*-")
 _OUTER_MATH_RE = re.compile(r"^\$([^$]+)\$$")
 _BRACKET_RE = re.compile(r"^\s*([\[\(])\s*(.*?)\s*,\s*(.*?)\s*([\]\)])\s*$")
 _COMPARATOR_RE = re.compile(r"^\s*(>=|<=|≥|≤|>|<)\s*(.+?)\s*$")
@@ -117,6 +120,8 @@ class ParsedValueExpression:
     lower_inc: bool = False
     upper_inc: bool = False
     is_approximate: bool = False
+    mean_raw: float | None = None
+    sd_raw: float | None = None
 
 
 def compute_tol(
@@ -216,20 +221,28 @@ def interval_satisfies(
     )
 
 
-def parse_value_expression(raw_value_str: str) -> ParsedValueExpression:
+def parse_value_expression(
+    raw_value_str: str,
+    *,
+    allow_plus_minus: bool = False,
+) -> ParsedValueExpression:
     """Parse a raw property value. Never silently closes an open interval.
 
     ``185 ± 5``, LaTeX ``$13.7 \\pm 0.5$``, and bounded half-open or fully
-    open intervals are explicit rejections. A reversed range such as
-    ``200-100`` raises ``InvalidIntervalError`` instead of swapping the
-    endpoints.
+    open intervals are explicit rejections by default. When
+    ``allow_plus_minus=True``, unambiguous ``mean ± sd`` expressions with
+    ``sd >= 0`` become closed intervals ``[mean - sd, mean + sd]`` with
+    ``value_relation="plus_minus"``. A reversed range such as ``200-100``
+    raises ``InvalidIntervalError`` instead of swapping the endpoints.
     """
 
     if raw_value_str is None or not str(raw_value_str).strip():
         raise InvalidIntervalError("empty value expression")
     raw = _prepare_expression(str(raw_value_str))
     if _PLUS_MINUS_RE.search(raw):
-        return ParsedValueExpression("plus_minus_unsupported")
+        if not allow_plus_minus:
+            return ParsedValueExpression("plus_minus_unsupported")
+        return _parse_plus_minus(raw)
 
     bracket = _BRACKET_RE.fullmatch(raw)
     if bracket is not None:
@@ -280,6 +293,38 @@ def parse_value_expression(raw_value_str: str) -> ParsedValueExpression:
             upper_inc=True,
         )
     raise InvalidIntervalError(f"unrecognized value expression: {raw!r}")
+
+
+def _parse_plus_minus(raw: str) -> ParsedValueExpression:
+    """Parse ``mean ± sd`` into a closed interval when unambiguous and valid."""
+
+    parts = _PLUS_MINUS_SPLIT_RE.split(raw)
+    if len(parts) != 2:
+        return ParsedValueExpression("plus_minus_unsupported")
+    mean_text, sd_text = parts[0].strip(), parts[1].strip()
+    if not mean_text or not sd_text:
+        return ParsedValueExpression("plus_minus_unsupported")
+    try:
+        mean = _parse_number(mean_text)
+        sd = _parse_number(sd_text)
+    except InvalidIntervalError:
+        return ParsedValueExpression("plus_minus_unsupported")
+    if not math.isfinite(mean) or not math.isfinite(sd) or sd < 0:
+        return ParsedValueExpression("plus_minus_unsupported")
+    low = mean if sd == 0 else mean - sd
+    high = mean if sd == 0 else mean + sd
+    if not math.isfinite(low) or not math.isfinite(high) or low > high:
+        return ParsedValueExpression("plus_minus_unsupported")
+    return ParsedValueExpression(
+        "plus_minus",
+        raw_lower=low,
+        raw_upper=high,
+        lower_inc=True,
+        upper_inc=True,
+        is_approximate=False,
+        mean_raw=mean,
+        sd_raw=sd,
+    )
 
 
 def _prepare_expression(raw: str) -> str:

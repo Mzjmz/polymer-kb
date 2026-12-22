@@ -88,9 +88,78 @@ _GENERIC_SERIES_RE = re.compile(r"^[A-Za-z]{1,2}-?\d{1,2}$")
 _GENERIC_RESIN_RE = re.compile(
     r"(?i)^(?:(?:neat|pure|virgin|unfilled)\s+)?"
     r"(?:PA66|PEEK|PBAT|PVDF|PDMS|PLA|TPU|PSU|PET|ABS|PVC|PA6|"
-    r"PC|PE|PP|PS|PU|PI|PA|EP|CA|GG|MD)$"
+    r"PC|PE|PP|PS|PU|PI|PA|EP|CA|GG)$"
+)
+_NON_GRADE_DIRECTION_OR_PLACEHOLDER = frozenset(
+    {
+        # Test directions
+        "md",
+        "td",
+        "ld",
+        "wd",
+        "cd",
+        "zd",
+        "nd",
+        "rd",
+        "ed",
+        "md/td",
+        "md-td",
+        "machine direction",
+        "transverse direction",
+        "longitudinal",
+        "transverse",
+        "parallel",
+        "perpendicular",
+        "flow",
+        "cross-flow",
+        "cross flow",
+        "normal",
+        "in-plane",
+        "out-of-plane",
+        "纵向",
+        "横向",
+        "平行",
+        "垂直",
+        "流动方向",
+        "垂直流动方向",
+        # Generic placeholders / statistical labels
+        "control",
+        "blank",
+        "reference",
+        "ref",
+        "baseline",
+        "average",
+        "mean",
+        "avg",
+        "std",
+        "sd",
+        "cv",
+        "rsd",
+        "total",
+        "overall",
+        "n/a",
+        "na",
+        "n/d",
+        "tbd",
+        "nr",
+        "nc",
+        "nf",
+        "ns",
+        "none",
+        "unknown",
+        "unspecified",
+        "对照",
+        "对照组",
+        "空白",
+        "空白组",
+        "参比",
+        "平均值",
+        "标准差",
+        "未指定",
+    }
 )
 _PURE_NUMBER_RE = re.compile(r"^\d+(?:[.,]\d+)?$")
+_BARE_ANGLE_RE = re.compile(r"^[±+\-]?\d+(?:\.\d+)?\s*°$")
 _ONE_LETTER_RE = re.compile(r"^[A-Za-z]$")
 _STANDARD_BODIES = frozenset({"iso", "astm", "iec", "ul", "din", "en", "jis", "gb"})
 _ACADEMIC_HEADER_KEYS = frozenset(
@@ -765,13 +834,24 @@ def _register_academic_sample(
 
 def _is_non_grade_header(cleaned: str) -> bool:
     compact = cleaned.strip()
-    if _PURE_NUMBER_RE.fullmatch(compact) or _ONE_LETTER_RE.fullmatch(compact):
+    if (
+        _PURE_NUMBER_RE.fullmatch(compact)
+        or _BARE_ANGLE_RE.fullmatch(compact)
+        or _ONE_LETTER_RE.fullmatch(compact)
+    ):
+        return True
+    if _is_direction_or_placeholder(compact):
         return True
     if _is_academic_header(cleaned) or _is_label_only_phrase(cleaned):
         return True
     if _is_standard_label(cleaned) or _is_label_unit_text(cleaned):
         return True
     return _looks_like_unit_segment(cleaned)
+
+
+def _is_direction_or_placeholder(cleaned: str) -> bool:
+    key = cleaned.casefold().rstrip(".")
+    return key in _NON_GRADE_DIRECTION_OR_PLACEHOLDER or cleaned in _NON_GRADE_DIRECTION_OR_PLACEHOLDER
 
 
 def _is_academic_header(cleaned: str) -> bool:
