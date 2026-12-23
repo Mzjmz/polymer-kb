@@ -18,7 +18,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-from polymer_kb.api.schemas import AnswerRequest
+from polymer_kb.api.schemas import (
+    AnswerCitationPayload,
+    AnswerRequest,
+    RouteDecisionPayload,
+)
+from polymer_kb.query.answerer import render_gated_facts_answer
 from polymer_kb.runtime import redact_secrets
 
 _audit_logger = logging.getLogger("polymer_kb.gateway.audit")
@@ -40,14 +45,18 @@ def format_sse_event(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {json_str}\n\n"
 
 
-def _accepts_on_stage(fn: Callable[..., Any]) -> bool:
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    if "on_stage" in params:
+    if name in params:
         return True
     return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def _accepts_on_stage(fn: Callable[..., Any]) -> bool:
+    return _accepts_kwarg(fn, "on_stage")
 
 
 def _apply_scope(
@@ -86,6 +95,11 @@ def create_streaming_router(
         scoped_body = _apply_scope(body, enforce_scope)
         answer_fn = service.answer_query
         supports_stage_callback = _accepts_on_stage(answer_fn)
+        supports_structured_callback = _accepts_kwarg(answer_fn, "on_structured")
+        supports_evidence_callback = _accepts_kwarg(answer_fn, "on_evidence")
+        supports_token_callback = _accepts_kwarg(answer_fn, "on_token")
+        supports_cancel_event = _accepts_kwarg(answer_fn, "cancel_event")
+        lookup_names_fn = getattr(service, "_lookup_doc_file_names", None)
 
         async def event_stream() -> AsyncIterator[str]:
             started_at = time.perf_counter()
@@ -109,14 +123,75 @@ def create_streaming_router(
                     return
                 _push("stage", (stage, dict(detail) if isinstance(detail, dict) else {}))
 
+            def _emit_structured(route: Any, gated: Any) -> None:
+                if cancel_event.is_set():
+                    return
+                structured_text, raw_citations, warnings = render_gated_facts_answer(gated)
+                doc_names: dict[str, str] = {}
+                if callable(lookup_names_fn):
+                    doc_ids = [c.doc_id for c in raw_citations if getattr(c, "doc_id", None)]
+                    with suppress(Exception):
+                        doc_names = dict(
+                            lookup_names_fn(
+                                doc_ids,
+                                caller_scope_filter=scoped_body.caller_scope_filter,
+                            )
+                        )
+                route_payload = RouteDecisionPayload(
+                    mode=route.mode,
+                    triggered_mode_a=bool(route.triggered_mode_a),
+                    trigger_reasons=list(route.trigger_reasons),
+                    has_mechanism_intent=bool(route.has_mechanism_intent),
+                    routing_enabled=bool(route.routing_enabled),
+                )
+                citations_payload = [
+                    AnswerCitationPayload(
+                        doc_id=c.doc_id,
+                        block_id=c.block_id,
+                        page_no=int(c.page_no),
+                        evidence_role=c.evidence_role,
+                        verified=bool(c.verified),
+                        file_name=doc_names.get(c.doc_id),
+                    ).model_dump(mode="json")
+                    for c in raw_citations
+                ]
+                _push(
+                    "structured",
+                    {
+                        "route": route_payload.model_dump(mode="json"),
+                        "gated_structured_facts": gated.model_dump(mode="json"),
+                        "structured_answer_text": structured_text,
+                        "citations": citations_payload,
+                        "warnings": list(warnings),
+                    },
+                )
+
+            def _emit_evidence(highlights: list[dict[str, Any]]) -> None:
+                if cancel_event.is_set() or not highlights:
+                    return
+                _push("evidence", {"highlights": list(highlights)})
+
+            def _emit_token(delta: str) -> None:
+                if cancel_event.is_set() or not delta:
+                    return
+                _push("token", {"delta": delta, "stage": "synthesizing"})
+
             def _worker() -> None:
                 try:
                     if cancel_event.is_set():
                         return
+                    call_kwargs: dict[str, Any] = {}
                     if supports_stage_callback:
-                        result = answer_fn(scoped_body, on_stage=_emit)
-                    else:
-                        result = answer_fn(scoped_body)
+                        call_kwargs["on_stage"] = _emit
+                    if supports_structured_callback:
+                        call_kwargs["on_structured"] = _emit_structured
+                    if supports_evidence_callback:
+                        call_kwargs["on_evidence"] = _emit_evidence
+                    if supports_token_callback:
+                        call_kwargs["on_token"] = _emit_token
+                    if supports_cancel_event:
+                        call_kwargs["cancel_event"] = cancel_event
+                    result = answer_fn(scoped_body, **call_kwargs)
                     if cancel_event.is_set():
                         return
                     _push("done", result)
@@ -185,6 +260,21 @@ def create_streaming_router(
                                 "detail": detail,
                                 "elapsed_ms": _elapsed_ms(),
                             },
+                        )
+                    elif kind == "structured":
+                        yield format_sse_event(
+                            "structured",
+                            {**payload, "elapsed_ms": _elapsed_ms()},
+                        )
+                    elif kind == "evidence":
+                        yield format_sse_event(
+                            "evidence",
+                            {**payload, "elapsed_ms": _elapsed_ms()},
+                        )
+                    elif kind == "token":
+                        yield format_sse_event(
+                            "token",
+                            {**payload, "elapsed_ms": _elapsed_ms()},
                         )
                     elif kind == "done":
                         yield format_sse_event("done", payload)

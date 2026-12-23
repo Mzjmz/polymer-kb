@@ -70,8 +70,10 @@ from polymer_kb.query.answerer import (
     GroundedAnswer,
     SynthesizeFn,
     VerifyAnswerFn,
+    dashscope_answer_stream_synthesizer,
     dashscope_answer_synthesizer,
     dashscope_answer_verifier,
+    extract_evidence_highlights,
     synthesize_grounded_answer,
 )
 from polymer_kb.query.models import (
@@ -196,6 +198,7 @@ class PolymerKBService:
         self._answer_cache: OrderedDict[str, AnswerResponse] = OrderedDict()
         self._answer_cache_lock = threading.Lock()
         self._built_synthesize_fn: SynthesizeFn | None = None
+        self._built_stream_synthesize_fn: Callable[..., str] | None = None
         self._built_answer_verifier: VerifyAnswerFn | None = None
         self._built_experiment_advisor_fn: Callable[[str, str], str] | None = None
         self._answer_client: DashScopeClient | None = None
@@ -237,6 +240,7 @@ class PolymerKBService:
                 return
             self._closed = True
             self._built_synthesize_fn = None
+            self._built_stream_synthesize_fn = None
             self._built_answer_verifier = None
             self._built_experiment_advisor_fn = None
             self._answer_client = None
@@ -399,6 +403,9 @@ class PolymerKBService:
         *,
         on_stage: StageCallback | None = None,
         on_structured: Any = None,
+        on_evidence: Callable[[list[dict[str, Any]]], None] | None = None,
+        on_token: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> AnswerResponse:
         """Route one question and synthesize a grounded answer."""
 
@@ -446,6 +453,36 @@ class PolymerKBService:
                         )
                         with suppress(Exception):
                             on_structured(route_obj, gated_copy)
+                    if (
+                        on_evidence is not None
+                        and cached.query_response.mechanism_context
+                        and cached.mechanism_answer_text
+                        and not cached.abstained
+                    ):
+                        cached_names = {
+                            c.doc_id: c.file_name
+                            for c in cached.citations
+                            if c.doc_id and c.file_name
+                        }
+                        highlights = extract_evidence_highlights(
+                            cached.query_response.mechanism_context,  # type: ignore[arg-type]
+                            effective_query,
+                            doc_file_names=cached_names,
+                        )
+                        if highlights:
+                            with suppress(Exception):
+                                on_evidence(highlights)
+                    if (
+                        on_token is not None
+                        and cached.mechanism_answer_text
+                        and not cached.abstained
+                    ):
+                        text = cached.mechanism_answer_text
+                        for start in range(0, len(text), 48):
+                            if cancel_event is not None and cancel_event.is_set():
+                                break
+                            with suppress(Exception):
+                                on_token(text[start : start + 48])
                     return cached
 
         config = _retrieval_config(
@@ -468,25 +505,61 @@ class PolymerKBService:
         if on_structured is not None and _accepts_kwarg(retriever.query, "on_structured"):
             query_kwargs["on_structured"] = on_structured
         response = retriever.query(effective_query, **query_kwargs)
+
+        mech_doc_names: dict[str, str] = {}
+        if (
+            on_evidence is not None
+            and not response.abstained
+            and response.mechanism_context
+            and (cancel_event is None or not cancel_event.is_set())
+        ):
+            mech_doc_ids = [item.doc_id for item in response.mechanism_context if item.doc_id]
+            mech_doc_names = self._lookup_doc_file_names(
+                mech_doc_ids,
+                caller_scope_filter=request.caller_scope_filter,
+            )
+            highlights = extract_evidence_highlights(
+                response.mechanism_context,
+                effective_query,
+                doc_file_names=mech_doc_names,
+            )
+            if highlights:
+                with suppress(Exception):
+                    on_evidence(highlights)
+
+        synth_fn = (
+            self._answer_stream_synthesize_fn()
+            if on_token is not None
+            else self._answer_synthesize_fn()
+        )
         grounded = synthesize_grounded_answer(
             response,
-            synthesize_fn=self._answer_synthesize_fn(),
+            synthesize_fn=synth_fn,
             verify_fn=self._resolve_answer_verifier(verify_override=request.verify_answer),
             on_stage=on_stage,
+            on_token=on_token,
+            cancel_event=cancel_event,
         )
         doc_ids = [item.doc_id for item in grounded.citations if item.doc_id]
-        doc_file_names = self._lookup_doc_file_names(
-            doc_ids,
-            caller_scope_filter=request.caller_scope_filter,
-        )
+        missing_doc_ids = [doc_id for doc_id in doc_ids if doc_id not in mech_doc_names]
+        doc_file_names = dict(mech_doc_names)
+        if missing_doc_ids:
+            doc_file_names.update(
+                self._lookup_doc_file_names(
+                    missing_doc_ids,
+                    caller_scope_filter=request.caller_scope_filter,
+                )
+            )
         response_obj = _answer_response(
             grounded,
             doc_file_names=doc_file_names,
             display_query=request.query,
             resolved_query=resolved_query,
         )
+        cancelled = cancel_event is not None and cancel_event.is_set()
         if (
             cache_key is not None
+            and not cancelled
             and not response_obj.abstained
             and not _ANSWER_CACHE_SKIP_WARNINGS.intersection(response_obj.warnings)
         ):
@@ -1404,6 +1477,37 @@ class PolymerKBService:
     def _build_answer_synthesizer(self) -> SynthesizeFn:
         return dashscope_answer_synthesizer(self._get_answer_client())
 
+    def _answer_stream_synthesize_fn(self) -> Callable[..., str]:
+        if self._synthesize_fn is not None:
+            return self._synthesize_fn
+
+        def lazy(
+            query: str,
+            passages: Sequence[Mapping[str, Any]],
+            *,
+            on_token: Callable[[str], None] | None = None,
+            cancel_event: threading.Event | None = None,
+        ) -> str:
+            if self._closed:
+                raise RuntimeError("PolymerKBService is closed")
+            built = self._built_stream_synthesize_fn
+            if built is None:
+                with self._init_lock:
+                    if self._closed:
+                        raise RuntimeError("PolymerKBService is closed")
+                    built = self._built_stream_synthesize_fn
+                    if built is None:
+                        built = dashscope_answer_stream_synthesizer(self._get_answer_client())
+                        self._built_stream_synthesize_fn = built
+            return built(
+                query,
+                passages,
+                on_token=on_token,
+                cancel_event=cancel_event,
+            )
+
+        return lazy
+
     def _resolve_answer_verifier(
         self,
         *,
@@ -1748,6 +1852,8 @@ def _answer_response(
         ],
         warnings=list(grounded.warnings),
         query_response=routed,
+        verification_status=grounded.verification_status,  # type: ignore[arg-type]
+        verification_patch_count=int(grounded.verification_patch_count),
     )
 
 

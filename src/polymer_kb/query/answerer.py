@@ -8,6 +8,7 @@ Mode C keeps the two sections in separate fields and in the rendered text.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -162,9 +163,77 @@ _REPEATED_ZH_PUNCT_RE = re.compile(r"([。！？；])[ \t]*\1+")
 _ZH_SENT_END = frozenset("。！？；")
 _EN_SENT_END = frozenset(".!?")
 _ZH_CLOSERS = frozenset("”」』’）】》)")
+_LINT_NUM_UNIT_RE = re.compile(
+    r"(?<![A-Za-z0-9.,])((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
+    r"(?:\s*(?:[-–—~～至]|\bto\b)\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?))?"
+    r"\s*(?:MPa|GPa|kJ/m(?:²|2)?|J/m|rad/min|rpm|kg/h|wt%|°C|℃|mm|μm|um|nm|GHz|Hz|%)",
+    re.IGNORECASE,
+)
+_LINT_EXAMPLE_PAREN_RE = re.compile(
+    r"[（(]\s*(?:如|例如|比如|e\.g\.|for\s+example)[^）)]{0,32}[）)]",
+    re.IGNORECASE,
+)
+_LINT_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![A-Za-z0-9.])"
+)
+_LINT_FORMULA_RE = re.compile(
+    r"(?<![A-Za-z])(?:Si-O-Si|C=O|C-O-C|C=C|P-O-C|N-H|O-H|-COOH|-NH2|-OH)(?![A-Za-z0-9])"
+)
+_LINT_DEGREE_ZH = ("最优", "最佳", "完全转化为", "彻底杜绝", "无收缩")
+_LINT_DEGREE_EN_RE = re.compile(
+    r"\b(?:significantly|completely|primarily|superior)\b",
+    re.IGNORECASE,
+)
+_LINT_MAX_ALERTS = 5
+_QUERY_ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+")
+_QUERY_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_QUERY_EN_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "are",
+        "was",
+        "were",
+        "with",
+        "from",
+        "that",
+        "this",
+        "how",
+        "what",
+        "why",
+        "when",
+        "where",
+        "who",
+        "does",
+        "did",
+        "can",
+        "will",
+        "has",
+        "have",
+        "not",
+        "but",
+        "into",
+        "onto",
+        "about",
+        "over",
+        "under",
+        "between",
+    }
+)
+_QUERY_ZH_STOPWORDS = frozenset(
+    {"如何", "什么", "为什么", "哪些", "是否", "以及", "可以", "一个", "怎样", "怎么"}
+)
+_CAVEAT_START_RE = re.compile(
+    r"^(?:但是|然而|不过|但|相反|需要注意的是|当.*?(?:过大|过高|过小|超过)|"
+    r"however|although|whereas|but|conversely|except|above|excess|too\s+(?:high|low))",
+    re.IGNORECASE,
+)
+_HIGHLIGHT_MAX_CHARS = 320
 
 SynthesizeFn = Callable[[str, Sequence[Mapping[str, Any]]], str]
 VerifyAnswerFn = Callable[[str, Sequence[Mapping[str, Any]], str], str]
+TokenCallback = Callable[[str], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +261,8 @@ class GroundedAnswer:
     warnings: list[str]
     structured_answer_text: str | None = None
     mechanism_answer_text: str | None = None
+    verification_status: str | None = None
+    verification_patch_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +282,8 @@ class _MechanismSynthesis:
     text: str | None
     citations: list[AnswerCitation]
     warnings: tuple[str, ...] = ()
+    verification_status: str | None = None
+    verification_patch_count: int = 0
 
 
 def render_gated_facts_answer(
@@ -288,6 +361,199 @@ def dashscope_answer_synthesizer(
     return synthesize
 
 
+def dashscope_answer_stream_synthesizer(
+    client: DashScopeClient,
+    *,
+    model_id: str = "qwen-plus",
+    prompt_version: str = "answer-v6",
+) -> Callable[..., str]:
+    """Build a temperature-0 streaming synthesizer sharing the Stage-1 cache."""
+
+    def synthesize(
+        query: str,
+        passages: Sequence[Mapping[str, Any]],
+        *,
+        on_token: TokenCallback | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> str:
+        content_hash = _answer_content_hash(query, passages)
+        messages = (
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": _user_prompt(query, passages)},
+        )
+        response = client.stream_chat(
+            content_hash,
+            messages,
+            model_id,
+            prompt_version,
+            prompt_version,
+            temperature=0.0,
+            on_token=on_token,
+            cancel_event=cancel_event,
+        )
+        return response.content
+
+    return synthesize
+
+
+def lint_draft_against_passages(
+    draft: str,
+    passages: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Fast deterministic symbolic pre-guard linting a draft against passages."""
+
+    if not draft or not draft.strip():
+        return []
+    segments = segment_draft_for_verification(draft)
+    if not segments:
+        return []
+
+    passage_by_coord: dict[tuple[str, str, int], tuple[str, set[str]]] = {}
+    all_texts: list[str] = []
+    for passage in passages:
+        text = "\n".join(
+            str(passage.get(key) or "")
+            for key in ("header_context", "body_text", "footnote_text")
+        )
+        lower = text.lower()
+        nums = _extract_normalized_numbers(text)
+        all_texts.append(text)
+        doc_id = passage.get("doc_id")
+        page_no = passage.get("page_no")
+        block_id = passage.get("block_id")
+        chunk_id = passage.get("chunk_id")
+        if (
+            isinstance(doc_id, str)
+            and doc_id
+            and isinstance(page_no, int)
+            and not isinstance(page_no, bool)
+        ):
+            if isinstance(block_id, str) and block_id:
+                passage_by_coord[(doc_id, block_id, page_no)] = (lower, nums)
+            if isinstance(chunk_id, str) and chunk_id and chunk_id != block_id:
+                passage_by_coord[(doc_id, chunk_id, page_no)] = (lower, nums)
+
+    all_text = "\n".join(all_texts)
+    all_lower = all_text.lower()
+    all_nums = _extract_normalized_numbers(all_text)
+
+    alerts: list[str] = []
+    seen: set[str] = set()
+
+    def _emit(alert: str) -> bool:
+        if alert not in seen:
+            seen.add(alert)
+            alerts.append(alert)
+        return len(alerts) >= _LINT_MAX_ALERTS
+
+    for seg in segments:
+        matched_lower_parts: list[str] = []
+        matched_nums: set[str] = set()
+        for match in _CITATION_RE.finditer(seg.text):
+            doc_id, block_id, page_str = match.groups()
+            entry = passage_by_coord.get((doc_id, block_id, int(page_str)))
+            if entry is not None:
+                matched_lower_parts.append(entry[0])
+                matched_nums.update(entry[1])
+        if matched_lower_parts:
+            target_lower = "\n".join(matched_lower_parts)
+            target_nums = matched_nums
+        else:
+            target_lower = all_lower
+            target_nums = all_nums
+
+        clean_seg = _CITATION_RE.sub(" ", seg.text)
+
+        # 1a. Novel numeric values paired with scientific units.
+        for match in _LINT_NUM_UNIT_RE.finditer(clean_seg):
+            for group_val in (match.group(1), match.group(2)):
+                if group_val is None:
+                    continue
+                if _normalize_number_token(group_val) not in target_nums and _emit(
+                    f"{seg.seg_id}: novel number '{group_val}' absent from cited passage"
+                ):
+                    return alerts
+
+        # 1b. Novel numeric literals inside parenthetical examples.
+        for paren_match in _LINT_EXAMPLE_PAREN_RE.finditer(clean_seg):
+            span = paren_match.group(0)
+            for num_match in _LINT_NUM_RE.finditer(span):
+                num = num_match.group(0)
+                if _normalize_number_token(num) not in target_nums and _emit(
+                    f"{seg.seg_id}: novel number '{num}' absent from cited passage"
+                ):
+                    return alerts
+
+        # 2. Novel chemical / bond formulas.
+        for formula_match in _LINT_FORMULA_RE.finditer(clean_seg):
+            tok = formula_match.group(0)
+            if tok.lower() not in target_lower and _emit(
+                f"{seg.seg_id}: unstated formula '{tok}' absent from cited passage"
+            ):
+                return alerts
+
+        # 3. Degree / scope upgrade phrases.
+        for tok in _LINT_DEGREE_ZH:
+            if tok in clean_seg and tok not in target_lower and _emit(
+                f"{seg.seg_id}: possible degree upgrade '{tok}' absent from cited passage"
+            ):
+                return alerts
+        for en_match in _LINT_DEGREE_EN_RE.finditer(clean_seg):
+            tok = en_match.group(0)
+            if tok.lower() not in target_lower and _emit(
+                f"{seg.seg_id}: possible degree upgrade '{tok}' absent from cited passage"
+            ):
+                return alerts
+
+    return alerts
+
+
+def extract_evidence_highlights(
+    items: Sequence[EvidenceItem],
+    query: str,
+    *,
+    doc_file_names: Mapping[str, str] | None = None,
+    max_items: int = 5,
+) -> list[dict[str, Any]]:
+    """Extract zero-LLM verbatim sentence-window highlights with caveat protection."""
+
+    if max_items <= 0 or not items:
+        return []
+    query_tokens = _query_overlap_tokens(query)
+    highlights: list[dict[str, Any]] = []
+    for item in items[:max_items]:
+        sentences = _split_highlight_sentences(item.body_text or "")
+        if not sentences:
+            excerpt = ""
+        else:
+            best_idx = 0
+            best_score = -1
+            for idx, sent in enumerate(sentences):
+                score = _score_highlight_sentence(sent, query_tokens)
+                if score > best_score:
+                    best_score = score
+                    best_idx = idx
+            excerpt = sentences[best_idx]
+            if best_idx + 1 < len(sentences):
+                next_sent = sentences[best_idx + 1]
+                if _CAVEAT_START_RE.search(next_sent.lstrip()):
+                    sep = "" if excerpt and excerpt[-1] in "。！？；" else " "
+                    excerpt = f"{excerpt}{sep}{next_sent}"
+            excerpt = _trim_highlight_excerpt(excerpt, _HIGHLIGHT_MAX_CHARS)
+        file_name = str(doc_file_names.get(item.doc_id) or "") if doc_file_names else ""
+        highlights.append(
+            {
+                "doc_id": item.doc_id,
+                "block_id": item.block_id or item.chunk_id,
+                "page_no": int(item.page_no),
+                "file_name": file_name,
+                "evidence_role": item.evidence_role,
+                "excerpt": excerpt,
+            }
+        )
+    return highlights
+
+
 def dashscope_answer_verifier(
     client: DashScopeClient,
     *,
@@ -297,18 +563,27 @@ def dashscope_answer_verifier(
     """Build a temperature-0 diff-based verifier cached by draft, passages, and query."""
 
     fallback_local = threading.local()
+    outcome_local = threading.local()
 
     def verify(query: str, passages: Sequence[Mapping[str, Any]], draft: str) -> str:
         fallback_local.used_fallback = False
+        outcome_local.status = "verified_pass"
+        outcome_local.patch_count = 0
         if not draft.strip() or draft.strip() == ABSTAIN_TEXT:
             return ABSTAIN_TEXT
         segments = segment_draft_for_verification(draft)
         if not segments:
             return ABSTAIN_TEXT
-        content_hash = _verifier_content_hash(query, passages, draft)
+        lint_hints = lint_draft_against_passages(draft, passages)
+        content_hash = _verifier_content_hash(query, passages, draft, lint_hints=lint_hints)
         messages = (
             {"role": "system", "content": _DIFF_VERIFIER_SYSTEM_PROMPT},
-            {"role": "user", "content": _verifier_user_prompt(query, passages, draft, segments)},
+            {
+                "role": "user",
+                "content": _verifier_user_prompt(
+                    query, passages, draft, segments, lint_hints=lint_hints
+                ),
+            },
         )
         response = client.extract_structured(
             content_hash,
@@ -324,8 +599,12 @@ def dashscope_answer_verifier(
         if payload is None:
             raw_content = getattr(response, "content", "")
             if isinstance(raw_content, str) and ABSTAIN_TEXT in raw_content:
+                outcome_local.status = "verified_patched"
+                outcome_local.patch_count = len(segments)
                 return ABSTAIN_TEXT
             fallback_local.used_fallback = True
+            outcome_local.status = "fallback"
+            outcome_local.patch_count = 0
             logger.warning(
                 "answer verifier returned unparseable payload; falling back to Stage-1 draft"
             )
@@ -333,13 +612,31 @@ def dashscope_answer_verifier(
         applied = apply_verification_diff(draft, segments, payload)
         if applied is None:
             fallback_local.used_fallback = True
+            outcome_local.status = "fallback"
+            outcome_local.patch_count = 0
             logger.warning(
                 "answer verifier returned unrecognized verdict; falling back to Stage-1 draft"
             )
             return draft
+        verdict = str(payload.get("verdict") or "").strip().lower()
+        if verdict == "pass":
+            outcome_local.status = "verified_pass"
+            outcome_local.patch_count = 0
+        elif verdict == "abstain":
+            outcome_local.status = "verified_patched"
+            outcome_local.patch_count = len(segments)
+        elif verdict == "patch":
+            n_edits = _count_valid_diff_edits(segments, payload)
+            if applied != draft:
+                outcome_local.status = "verified_patched"
+                outcome_local.patch_count = max(1, n_edits)
+            else:
+                outcome_local.status = "verified_pass"
+                outcome_local.patch_count = 0
         return applied
 
     verify._fallback_local = fallback_local  # type: ignore[attr-defined]
+    verify._outcome_local = outcome_local  # type: ignore[attr-defined]
     return verify
 
 
@@ -486,6 +783,8 @@ def synthesize_grounded_answer(
     synthesize_fn: SynthesizeFn | None = None,
     verify_fn: VerifyAnswerFn | None = None,
     on_stage: StageCallback | None = None,
+    on_token: TokenCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> GroundedAnswer:
     """Synthesize Mode A, B, or C. A failed gate never calls ``synthesize_fn``.
 
@@ -497,9 +796,23 @@ def synthesize_grounded_answer(
     if mode == "A":
         return _mode_a(response)
     if mode == "B":
-        return _mode_b(response, synthesize_fn, verify_fn, on_stage=on_stage)
+        return _mode_b(
+            response,
+            synthesize_fn,
+            verify_fn,
+            on_stage=on_stage,
+            on_token=on_token,
+            cancel_event=cancel_event,
+        )
     if mode == "C":
-        return _mode_c(response, synthesize_fn, verify_fn, on_stage=on_stage)
+        return _mode_c(
+            response,
+            synthesize_fn,
+            verify_fn,
+            on_stage=on_stage,
+            on_token=on_token,
+            cancel_event=cancel_event,
+        )
     raise ValueError(f"unsupported route mode: {mode!r}")
 
 
@@ -519,6 +832,8 @@ def _mode_a(response: QueryResponse) -> GroundedAnswer:
         warnings=warnings,
         structured_answer_text=text,
         mechanism_answer_text=None,
+        verification_status=None,
+        verification_patch_count=0,
     )
 
 
@@ -528,12 +843,27 @@ def _mode_b(
     verify_fn: VerifyAnswerFn | None = None,
     *,
     on_stage: StageCallback | None = None,
+    on_token: TokenCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> GroundedAnswer:
     if response.abstained or not response.mechanism_context:
         return _abstained(response, reason=_abstain_reason(response))
-    mechanism = _synthesize_mechanism(response, synthesize_fn, verify_fn, on_stage=on_stage)
+    mechanism = _synthesize_mechanism(
+        response,
+        synthesize_fn,
+        verify_fn,
+        on_stage=on_stage,
+        on_token=on_token,
+        cancel_event=cancel_event,
+    )
     if mechanism.abstained:
-        return _abstained(response, reason=mechanism.reason, citations=mechanism.citations)
+        return _abstained(
+            response,
+            reason=mechanism.reason,
+            citations=mechanism.citations,
+            verification_status=mechanism.verification_status,
+            verification_patch_count=mechanism.verification_patch_count,
+        )
     return GroundedAnswer(
         query=response.query,
         route=response.route,
@@ -545,6 +875,8 @@ def _mode_b(
         warnings=list(mechanism.warnings),
         structured_answer_text=None,
         mechanism_answer_text=mechanism.text,
+        verification_status=mechanism.verification_status,
+        verification_patch_count=mechanism.verification_patch_count,
     )
 
 
@@ -554,6 +886,8 @@ def _mode_c(
     verify_fn: VerifyAnswerFn | None = None,
     *,
     on_stage: StageCallback | None = None,
+    on_token: TokenCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> GroundedAnswer:
     gated = response.gated_structured_facts
     if response.abstained or gated is None or gated.abstained:
@@ -561,8 +895,19 @@ def _mode_c(
     structured, citations, warnings = render_gated_facts_answer(gated)
     mechanism_text: str | None = None
     mechanism_missing = True
+    verification_status: str | None = None
+    verification_patch_count = 0
     if response.mechanism_context and synthesize_fn is not None:
-        mechanism = _synthesize_mechanism(response, synthesize_fn, verify_fn, on_stage=on_stage)
+        mechanism = _synthesize_mechanism(
+            response,
+            synthesize_fn,
+            verify_fn,
+            on_stage=on_stage,
+            on_token=on_token,
+            cancel_event=cancel_event,
+        )
+        verification_status = mechanism.verification_status
+        verification_patch_count = mechanism.verification_patch_count
         if not mechanism.abstained:
             mechanism_text = mechanism.text
             citations = [*citations, *mechanism.citations]
@@ -582,6 +927,8 @@ def _mode_c(
         warnings=warnings,
         structured_answer_text=structured,
         mechanism_answer_text=mechanism_text,
+        verification_status=verification_status,
+        verification_patch_count=verification_patch_count,
     )
 
 
@@ -591,18 +938,38 @@ def _synthesize_mechanism(
     verify_fn: VerifyAnswerFn | None = None,
     *,
     on_stage: StageCallback | None = None,
+    on_token: TokenCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> _MechanismSynthesis:
     if synthesize_fn is None:
         raise RuntimeError("synthesize_fn is required for Mode B/C grounded answers")
+    if cancel_event is not None and cancel_event.is_set():
+        return _MechanismSynthesis(
+            abstained=True,
+            reason="cancelled",
+            text=None,
+            citations=[],
+        )
     passages = [_passage(item) for item in response.mechanism_context]
     _emit_stage(
         on_stage,
         "synthesizing",
         {"passages": len(passages), "mode": response.route.mode},
     )
-    raw_answer = synthesize_fn(response.query, passages)
-    if not isinstance(raw_answer, str):
-        raw_answer = str(raw_answer)
+    raw_answer = _call_synthesizer(
+        synthesize_fn,
+        response.query,
+        passages,
+        on_token=on_token,
+        cancel_event=cancel_event,
+    )
+    if cancel_event is not None and cancel_event.is_set():
+        return _MechanismSynthesis(
+            abstained=True,
+            reason="cancelled",
+            text=None,
+            citations=[],
+        )
     cleaned_raw = _strip_trailing_abstain_disclaimer(raw_answer, response.mechanism_context)
     if cleaned_raw is None or not cleaned_raw.strip():
         return _MechanismSynthesis(
@@ -626,9 +993,11 @@ def _synthesize_mechanism(
             reason=None,
             text=raw_answer,
             citations=stage1_citations,
+            verification_status="skipped",
+            verification_patch_count=0,
         )
     _emit_stage(on_stage, "verifying", {"passages": len(passages)})
-    repaired, verifier_fallback = _repair_answer(
+    repaired, verifier_fallback, status, patch_count = _repair_answer(
         verify_fn, response.query, passages, raw_answer
     )
     if repaired is None:
@@ -638,6 +1007,8 @@ def _synthesize_mechanism(
             text=raw_answer,
             citations=stage1_citations,
             warnings=(_VERIFICATION_FALLBACK_WARNING,),
+            verification_status="fallback",
+            verification_patch_count=0,
         )
     fallback_warnings = (_VERIFICATION_FALLBACK_WARNING,) if verifier_fallback else ()
     cleaned_repaired = _strip_trailing_abstain_disclaimer(repaired, response.mechanism_context)
@@ -647,6 +1018,8 @@ def _synthesize_mechanism(
             reason="insufficient_evidence",
             text=None,
             citations=[],
+            verification_status=status,
+            verification_patch_count=patch_count,
         )
     repaired = cleaned_repaired
     verified_citations = _verify_citations(repaired, response.mechanism_context)
@@ -659,6 +1032,8 @@ def _synthesize_mechanism(
             text=repaired,
             citations=verified_citations,
             warnings=fallback_warnings,
+            verification_status=status,
+            verification_patch_count=patch_count,
         )
     return _MechanismSynthesis(
         abstained=False,
@@ -666,7 +1041,34 @@ def _synthesize_mechanism(
         text=raw_answer,
         citations=stage1_citations,
         warnings=(*fallback_warnings, _VERIFICATION_CITATION_GUARD_WARNING),
+        verification_status="fallback",
+        verification_patch_count=0,
     )
+
+
+def _call_synthesizer(
+    synthesize_fn: SynthesizeFn,
+    query: str,
+    passages: Sequence[Mapping[str, Any]],
+    *,
+    on_token: TokenCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> str:
+    kwargs: dict[str, Any] = {}
+    if on_token is not None or cancel_event is not None:
+        try:
+            params = inspect.signature(synthesize_fn).parameters
+            accepts_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if on_token is not None and (accepts_var_kw or "on_token" in params):
+                kwargs["on_token"] = on_token
+            if cancel_event is not None and (accepts_var_kw or "cancel_event" in params):
+                kwargs["cancel_event"] = cancel_event
+        except (TypeError, ValueError):
+            pass
+    raw_answer = synthesize_fn(query, passages, **kwargs)
+    return raw_answer if isinstance(raw_answer, str) else str(raw_answer)
 
 
 def _strip_trailing_abstain_disclaimer(
@@ -695,21 +1097,26 @@ def _repair_answer(
     query: str,
     passages: Sequence[Mapping[str, Any]],
     raw_answer: str,
-) -> tuple[str | None, bool]:
-    """Return ``(repaired_text, used_fallback)``.
+) -> tuple[str | None, bool, str, int]:
+    """Return ``(repaired_text, used_fallback, status, patch_count)``.
 
-    Returns ``(None, True)`` when the verifier itself fails with an exception.
-    Reports ``used_fallback=True`` when ``dashscope_answer_verifier`` falls
-    back to the Stage-1 draft via its thread-local marker.
+    Returns ``(None, True, "fallback", 0)`` when the verifier itself fails with
+    an exception. Reports ``used_fallback=True`` when
+    ``dashscope_answer_verifier`` falls back to the Stage-1 draft via its
+    thread-local marker.
     """
 
     fallback_local = getattr(verify_fn, "_fallback_local", None)
+    outcome_local = getattr(verify_fn, "_outcome_local", None)
     if fallback_local is not None:
         fallback_local.used_fallback = False
+    if outcome_local is not None:
+        outcome_local.status = None
+        outcome_local.patch_count = 0
     try:
         repaired = verify_fn(query, passages, raw_answer)
     except Exception:  # noqa: BLE001 - a verifier glitch must not fail the answer
-        return None, True
+        return None, True, "fallback", 0
     used_fallback = (
         bool(getattr(fallback_local, "used_fallback", False))
         if fallback_local is not None
@@ -717,7 +1124,16 @@ def _repair_answer(
     )
     if not isinstance(repaired, str):
         repaired = str(repaired)
-    return repaired, used_fallback
+    if used_fallback:
+        return repaired, True, "fallback", 0
+    if outcome_local is not None:
+        recorded_status = getattr(outcome_local, "status", None)
+        if isinstance(recorded_status, str) and recorded_status:
+            recorded_count = int(getattr(outcome_local, "patch_count", 0) or 0)
+            return repaired, False, recorded_status, recorded_count
+    if repaired.strip() != raw_answer.strip():
+        return repaired, False, "verified_patched", 1
+    return repaired, False, "verified_pass", 0
 
 
 def _verify_citations(raw_answer: str, items: Sequence[EvidenceItem]) -> list[AnswerCitation]:
@@ -794,6 +1210,8 @@ def _abstained(
     *,
     reason: str | None,
     citations: list[AnswerCitation] | None = None,
+    verification_status: str | None = None,
+    verification_patch_count: int = 0,
 ) -> GroundedAnswer:
     return GroundedAnswer(
         query=response.query,
@@ -806,6 +1224,8 @@ def _abstained(
         warnings=[],
         structured_answer_text=None,
         mechanism_answer_text=None,
+        verification_status=verification_status,
+        verification_patch_count=verification_patch_count,
     )
 
 
@@ -894,12 +1314,18 @@ def _verifier_user_prompt(
     passages: Sequence[Mapping[str, Any]],
     draft: str,
     segments: Sequence[_DraftSegment] | None = None,
+    *,
+    lint_hints: Sequence[str] | None = None,
 ) -> str:
     if segments:
         numbered = "\n".join(f"{seg.seg_id}: {seg.text}" for seg in segments)
     else:
         numbered = draft
-    return f"{_user_prompt(query, passages)}\n\nDraft Answer:\n{numbered}"
+    prompt = f"{_user_prompt(query, passages)}\n\nDraft Answer:\n{numbered}"
+    if lint_hints:
+        hints_block = "\n".join(f"- {hint}" for hint in lint_hints)
+        prompt += f"\n\nPre-check Alerts (verify carefully against Passages):\n{hints_block}"
+    return prompt
 
 
 def _parse_verifier_payload(response: Any) -> Mapping[str, Any] | None:
@@ -1039,13 +1465,18 @@ def _verifier_content_hash(
     query: str,
     passages: Sequence[Mapping[str, Any]],
     draft: str,
+    *,
+    lint_hints: Sequence[str] | None = None,
 ) -> str:
+    body: dict[str, Any] = {
+        "draft": draft,
+        "passages": [dict(item) for item in passages],
+        "query": query,
+    }
+    if lint_hints:
+        body["lint_hints"] = list(lint_hints)
     payload = json.dumps(
-        {
-            "draft": draft,
-            "passages": [dict(item) for item in passages],
-            "query": query,
-        },
+        body,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -1053,6 +1484,101 @@ def _verifier_content_hash(
         allow_nan=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _count_valid_diff_edits(
+    segments: Sequence[_DraftSegment],
+    payload: Mapping[str, Any],
+) -> int:
+    raw_edits = payload.get("edits")
+    if not isinstance(raw_edits, list):
+        return 0
+    known_ids = {seg.seg_id for seg in segments}
+    valid_ids: set[str] = set()
+    for entry in raw_edits:
+        if not isinstance(entry, Mapping):
+            continue
+        seg_id = entry.get("id")
+        action = entry.get("action")
+        if not isinstance(seg_id, str) or seg_id not in known_ids:
+            continue
+        if not isinstance(action, str):
+            continue
+        normalized_action = action.strip().lower()
+        if normalized_action == "drop":
+            valid_ids.add(seg_id)
+        elif normalized_action == "replace":
+            text = entry.get("text")
+            if isinstance(text, str) and text.strip():
+                valid_ids.add(seg_id)
+    return len(valid_ids)
+
+
+def _normalize_number_token(raw: str) -> str:
+    stripped = raw.strip().replace(",", "")
+    if "." in stripped:
+        int_part, frac_part = stripped.split(".", 1)
+        int_part = int_part.lstrip("0") or "0"
+        frac_part = frac_part.rstrip("0")
+        return f"{int_part}.{frac_part}" if frac_part else int_part
+    return stripped.lstrip("0") or "0"
+
+
+def _extract_normalized_numbers(text: str) -> set[str]:
+    return {_normalize_number_token(m.group(0)) for m in _LINT_NUM_RE.finditer(text)}
+
+
+def _query_overlap_tokens(query: str) -> set[str]:
+    tokens: set[str] = set()
+    for word in _QUERY_ASCII_WORD_RE.findall(query or ""):
+        lowered = word.lower()
+        if len(lowered) >= 2 and lowered not in _QUERY_EN_STOPWORDS:
+            tokens.add(lowered)
+    for run in _QUERY_CJK_RUN_RE.findall(query or ""):
+        for idx in range(len(run) - 1):
+            bigram = run[idx : idx + 2]
+            if bigram not in _QUERY_ZH_STOPWORDS:
+                tokens.add(bigram)
+    return tokens
+
+
+def _split_highlight_sentences(text: str) -> list[str]:
+    sentences: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        for piece, _ws in _split_sentences_lossless(line):
+            cleaned = piece.strip()
+            if cleaned:
+                sentences.append(cleaned)
+    return sentences
+
+
+def _score_highlight_sentence(sentence: str, query_tokens: set[str]) -> int:
+    if not query_tokens:
+        return 0
+    lowered = sentence.lower()
+    ascii_words = {w.lower() for w in _QUERY_ASCII_WORD_RE.findall(lowered) if len(w) >= 2}
+    score = 0
+    for tok in query_tokens:
+        if tok.isascii():
+            if tok in ascii_words:
+                score += 1
+        elif tok in sentence:
+            score += 1
+    return score
+
+
+def _trim_highlight_excerpt(excerpt: str, max_chars: int) -> str:
+    if len(excerpt) <= max_chars:
+        return excerpt
+    window = excerpt[: max_chars - 1]
+    for sep in ("。", "；", ";", "，", ",", " "):
+        pos = window.rfind(sep)
+        if pos >= max_chars // 2:
+            return window[:pos].rstrip(" ，,;；") + "…"
+    return window.rstrip() + "…"
 
 
 def _render_passage(passage: Mapping[str, Any]) -> str:
@@ -1118,10 +1644,14 @@ __all__ = [
     "AnswerCitation",
     "GroundedAnswer",
     "SynthesizeFn",
+    "TokenCallback",
     "VerifyAnswerFn",
     "apply_verification_diff",
+    "dashscope_answer_stream_synthesizer",
     "dashscope_answer_synthesizer",
     "dashscope_answer_verifier",
+    "extract_evidence_highlights",
+    "lint_draft_against_passages",
     "render_gated_facts_answer",
     "segment_draft_for_verification",
     "synthesize_grounded_answer",

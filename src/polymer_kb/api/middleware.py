@@ -109,7 +109,7 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
     if path in _HEAVY_EXACT_POST_PATHS:
         return True
     return path.startswith("/api/v1/projects/") and path.endswith(
-        ("/advise", "/report-drafts/extract")
+        ("/advise", "/advise/stream", "/report-drafts/extract")
     )
 
 

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
+import threading
 from collections.abc import Callable, Sequence
+from contextlib import suppress
+from typing import Any
 
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.experiments.analytics import _evaluate_target_gap
@@ -239,6 +243,79 @@ def dashscope_experiment_advisor(
             max_tokens=2048,
         )
         return response.content
+
+    return _synthesize
+
+
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def dashscope_experiment_stream_advisor(
+    client: DashScopeClient,
+    *,
+    model_id: str = "qwen-plus",
+    prompt_version: str = "exp-advisor-v1",
+) -> Callable[..., str]:
+    """Build a streaming temperature-0 cached DashScope synthesis callable for Mode D.
+
+    Uses ``client.stream_chat`` when available, otherwise falls back gracefully to
+    ``client.extract_structured`` and emits the full response once via ``on_token``.
+    """
+
+    def _synthesize(
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        on_token: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> str:
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        canonical = json.dumps(
+            [system_prompt, user_prompt],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        content_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        stream_chat_fn = getattr(client, "stream_chat", None)
+        if callable(stream_chat_fn):
+            response = stream_chat_fn(
+                content_hash,
+                messages,
+                model_id,
+                prompt_version,
+                prompt_version,
+                temperature=0.0,
+                max_tokens=2048,
+                on_token=on_token,
+                cancel_event=cancel_event,
+            )
+            if isinstance(response, str):
+                return response
+            return response.content
+        response = client.extract_structured(
+            content_hash,
+            messages,
+            model_id,
+            prompt_version,
+            prompt_version,
+            temperature=0.0,
+            max_tokens=2048,
+        )
+        content = response.content
+        if on_token is not None and content and (cancel_event is None or not cancel_event.is_set()):
+            with suppress(Exception):
+                on_token(content)
+        return content
 
     return _synthesize
 
@@ -1212,6 +1289,10 @@ def advise_next_experiment(
     *,
     literature_search_fn: LiteratureSearchFn | None = None,
     synthesize_fn: AdvisorSynthesizeFn | None = None,
+    on_snapshot: Callable[[ProjectAnalysisSnapshot, DoeRecommendation], None] | None = None,
+    on_literature: Callable[[list[ExternalLiteratureRef]], None] | None = None,
+    on_token: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ExperimentAdviseResult:
     """Run Mode D dual-source experiment guidance with deterministic guardrails."""
 
@@ -1226,6 +1307,23 @@ def advise_next_experiment(
             snapshot=snapshot,
         )
 
+    doe = generate_doe_recommendation(snapshot)
+    if on_snapshot is not None:
+        with suppress(Exception):
+            on_snapshot(snapshot, doe)
+
+    if cancel_event is not None and cancel_event.is_set():
+        return ExperimentAdviseResult(
+            project_code=snapshot.project_code,
+            query=query,
+            mode="D",
+            abstained=True,
+            abstention_reason="cancelled",
+            proposal_text="ABSTAIN: request cancelled.",
+            snapshot=snapshot,
+            doe_recommendation=doe,
+        )
+
     refs: list[ExternalLiteratureRef] = []
     if literature_search_fn is not None:
         search_query = build_external_literature_query(snapshot, query)
@@ -1234,8 +1332,32 @@ def advise_next_experiment(
         except Exception:  # noqa: BLE001 - degrade gracefully if external literature search fails
             refs = []
 
-    doe = generate_doe_recommendation(snapshot)
+    if on_literature is not None:
+        with suppress(Exception):
+            on_literature(refs)
+
+    if cancel_event is not None and cancel_event.is_set():
+        return ExperimentAdviseResult(
+            project_code=snapshot.project_code,
+            query=query,
+            mode="D",
+            abstained=True,
+            abstention_reason="cancelled",
+            proposal_text="ABSTAIN: request cancelled.",
+            snapshot=snapshot,
+            literature_refs=refs,
+            doe_recommendation=doe,
+        )
+
     brief = render_deterministic_snapshot_brief(snapshot, refs, doe_recommendation=doe)
+
+    def _emit_token(delta: str) -> None:
+        if not delta or on_token is None:
+            return
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        with suppress(Exception):
+            on_token(delta)
 
     if synthesize_fn is not None:
         user_prompt = (
@@ -1243,9 +1365,30 @@ def advise_next_experiment(
             f"请基于以下课题内部实验快照与外部公开文献片段生成下一轮对照实验建议。\n\n"
             f"{brief}"
         )
-        proposal_text = synthesize_fn(_MODE_D_SYSTEM_PROMPT, user_prompt)
+        synth_kwargs: dict[str, Any] = {}
+        accepts_token = _accepts_kwarg(synthesize_fn, "on_token")
+        if accepts_token and on_token is not None:
+            synth_kwargs["on_token"] = _emit_token
+        if _accepts_kwarg(synthesize_fn, "cancel_event") and cancel_event is not None:
+            synth_kwargs["cancel_event"] = cancel_event
+        proposal_text = synthesize_fn(_MODE_D_SYSTEM_PROMPT, user_prompt, **synth_kwargs)
+        if cancel_event is not None and cancel_event.is_set():
+            return ExperimentAdviseResult(
+                project_code=snapshot.project_code,
+                query=query,
+                mode="D",
+                abstained=True,
+                abstention_reason="cancelled",
+                proposal_text="ABSTAIN: request cancelled.",
+                snapshot=snapshot,
+                literature_refs=refs,
+                doe_recommendation=doe,
+            )
+        if not accepts_token:
+            _emit_token(proposal_text)
     else:
         proposal_text = brief
+        _emit_token(proposal_text)
 
     warnings = audit_proposal_guardrails(proposal_text, snapshot)
 

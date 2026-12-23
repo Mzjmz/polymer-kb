@@ -7,19 +7,28 @@ This module performs zero IO on import and never calls ``get_settings()``.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
+import logging
+import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import suppress
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from polymer_kb.api.schemas import AnswerRequest, AnswerResponse
 from polymer_kb.api.service import PolymerKBService
+from polymer_kb.query.answerer import render_gated_facts_answer
 from polymer_kb.query.retriever import ExperimentId
+from polymer_kb.runtime import redact_secrets
+
+_audit_logger = logging.getLogger("polymer_kb.gateway.audit")
 
 _DEFAULT_MODEL_CREATED = 1700000000
 _MAX_USER_QUERY_CHARS = 4000
@@ -146,6 +155,58 @@ def format_openai_answer_markdown(answer: AnswerResponse) -> str:
     return "\n\n".join(sections)
 
 
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def _format_openai_footer(answer: AnswerResponse) -> str:
+    sections: list[str] = []
+    if answer.warnings:
+        warning_lines = "\n".join(f"- {warning}" for warning in answer.warnings)
+        sections.append(f"### Warnings\n{warning_lines}")
+    if answer.citations:
+        citation_lines: list[str] = []
+        for citation in answer.citations:
+            label = "verified" if citation.verified else "unverified"
+            name_part = f" {citation.file_name}" if citation.file_name else ""
+            citation_lines.append(
+                f"- [{citation.doc_id}|{citation.block_id}|p.{citation.page_no}]"
+                f"{name_part} ({label})"
+            )
+        sections.append("### Citations\n" + "\n".join(citation_lines))
+    return "\n\n".join(sections)
+
+
+def _sse_chunk(
+    *,
+    completion_id: str,
+    created: int,
+    model: str,
+    delta: dict[str, Any],
+    finish_reason: str | None,
+) -> str:
+    payload = {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason,
+            }
+        ],
+    }
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
 def _iter_completion_sse(
     *,
     completion_id: str,
@@ -153,27 +214,273 @@ def _iter_completion_sse(
     model: str,
     content: str,
 ) -> Iterator[str]:
-    def _chunk(delta: dict[str, Any], finish_reason: str | None) -> str:
-        payload = {
-            "id": completion_id,
-            "object": "chat.completion.chunk",
-            "created": created,
-            "model": model,
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": delta,
-                    "finish_reason": finish_reason,
-                }
-            ],
-        }
-        return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
-    yield _chunk({"role": "assistant", "content": ""}, None)
+    yield _sse_chunk(
+        completion_id=completion_id,
+        created=created,
+        model=model,
+        delta={"role": "assistant", "content": ""},
+        finish_reason=None,
+    )
     for start in range(0, len(content), _STREAM_CHUNK_SIZE):
-        yield _chunk({"content": content[start : start + _STREAM_CHUNK_SIZE]}, None)
-    yield _chunk({}, "stop")
+        yield _sse_chunk(
+            completion_id=completion_id,
+            created=created,
+            model=model,
+            delta={"content": content[start : start + _STREAM_CHUNK_SIZE]},
+            finish_reason=None,
+        )
+    yield _sse_chunk(
+        completion_id=completion_id,
+        created=created,
+        model=model,
+        delta={},
+        finish_reason="stop",
+    )
     yield "data: [DONE]\n\n"
+
+
+def _stream_live_completion(
+    *,
+    service: PolymerKBService,
+    answer_request: AnswerRequest,
+    request: Request,
+    completion_id: str,
+    created: int,
+    model: str,
+    keepalive_interval_s: float = 10.0,
+) -> AsyncIterator[str]:
+    async def _gen() -> AsyncIterator[str]:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+        cancel_event = threading.Event()
+        release_llm_slot: Callable[[], None] | None = None
+        answer_fn = service.answer_query
+        supports_stage = _accepts_kwarg(answer_fn, "on_stage")
+        supports_structured = _accepts_kwarg(answer_fn, "on_structured")
+        supports_token = _accepts_kwarg(answer_fn, "on_token")
+        supports_cancel = _accepts_kwarg(answer_fn, "cancel_event")
+
+        def _push(kind: str, payload: Any) -> None:
+            if cancel_event.is_set():
+                return
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
+
+        def _on_stage(stage: str, detail: dict[str, Any] | None = None) -> None:
+            if cancel_event.is_set() or not isinstance(detail, dict):
+                return
+            mode_val = detail.get("mode")
+            if isinstance(mode_val, str) and mode_val in ("A", "B", "C"):
+                _push("mode", mode_val)
+
+        def _on_structured(route: Any, gated: Any) -> None:
+            if cancel_event.is_set():
+                return
+            structured_text, _cits, _warns = render_gated_facts_answer(gated)
+            _push("structured", (str(route.mode), structured_text.strip()))
+
+        def _on_token(delta: str) -> None:
+            if cancel_event.is_set() or not delta:
+                return
+            _push("token", delta)
+
+        def _worker() -> None:
+            try:
+                if cancel_event.is_set():
+                    return
+                kwargs: dict[str, Any] = {}
+                if supports_stage:
+                    kwargs["on_stage"] = _on_stage
+                if supports_structured:
+                    kwargs["on_structured"] = _on_structured
+                if supports_token:
+                    kwargs["on_token"] = _on_token
+                if supports_cancel:
+                    kwargs["cancel_event"] = cancel_event
+                result = answer_fn(answer_request, **kwargs)
+                if cancel_event.is_set():
+                    return
+                _push("done", result)
+            except Exception as exc:  # noqa: BLE001 - stream fails safely without secret leak
+                _audit_logger.error(
+                    "Unhandled OpenAI streaming error error=%s",
+                    redact_secrets(f"{type(exc).__name__}: {exc}"),
+                )
+                _push("error", "Internal server error.")
+            finally:
+                if release_llm_slot is not None:
+                    release_llm_slot()
+
+        yield _sse_chunk(
+            completion_id=completion_id,
+            created=created,
+            model=model,
+            delta={"role": "assistant", "content": ""},
+            finish_reason=None,
+        )
+
+        worker = threading.Thread(
+            target=_worker,
+            name="polymer-kb-openai-sse",
+            daemon=True,
+        )
+        claim_fn = request.scope.get("_polymer_kb_claim_llm_slot")
+        if callable(claim_fn):
+            release_llm_slot = claim_fn()
+        try:
+            worker.start()
+        except BaseException:
+            if release_llm_slot is not None:
+                release_llm_slot()
+            raise
+
+        detected_mode: str | None = None
+        emitted_header = False
+        emitted_structured = False
+        emitted_mech_header = False
+        streamed_tokens: list[str] = []
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=keepalive_interval_s)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if item is None:
+                    break
+                kind, payload = item
+                if kind == "mode":
+                    detected_mode = str(payload)
+                elif kind == "structured":
+                    mode_label, structured_text = payload
+                    detected_mode = str(mode_label)
+                    if structured_text and not emitted_structured:
+                        prefix = (
+                            f"[Mode {mode_label}]\n\n### Structured Facts\n{structured_text}"
+                            if not emitted_header
+                            else f"\n\n### Structured Facts\n{structured_text}"
+                        )
+                        emitted_header = True
+                        emitted_structured = True
+                        yield _sse_chunk(
+                            completion_id=completion_id,
+                            created=created,
+                            model=model,
+                            delta={"content": prefix},
+                            finish_reason=None,
+                        )
+                elif kind == "token":
+                    if not emitted_mech_header:
+                        emitted_mech_header = True
+                        if emitted_header:
+                            lead = "\n\n"
+                        elif detected_mode is not None:
+                            lead = f"[Mode {detected_mode}]\n\n"
+                            emitted_header = True
+                        else:
+                            lead = ""
+                        intro = lead + (
+                            "### Mechanism & Literature Context\n"
+                            "> Note: Figures cited from literature context are unverified "
+                            "and are not promoted as verified facts.\n\n"
+                        )
+                        yield _sse_chunk(
+                            completion_id=completion_id,
+                            created=created,
+                            model=model,
+                            delta={"content": intro},
+                            finish_reason=None,
+                        )
+                    streamed_tokens.append(payload)
+                    yield _sse_chunk(
+                        completion_id=completion_id,
+                        created=created,
+                        model=model,
+                        delta={"content": payload},
+                        finish_reason=None,
+                    )
+                elif kind == "done":
+                    answer: AnswerResponse = payload
+                    if not emitted_header and not emitted_mech_header:
+                        full_md = format_openai_answer_markdown(answer)
+                        for start in range(0, len(full_md), _STREAM_CHUNK_SIZE):
+                            yield _sse_chunk(
+                                completion_id=completion_id,
+                                created=created,
+                                model=model,
+                                delta={"content": full_md[start : start + _STREAM_CHUNK_SIZE]},
+                                finish_reason=None,
+                            )
+                    else:
+                        tail_parts: list[str] = []
+                        if not emitted_header:
+                            tail_parts.append(f"[Mode {answer.route.mode}]")
+                            emitted_header = True
+                        if answer.abstained:
+                            reason = answer.abstention_reason or "unspecified"
+                            streamed_text = "".join(streamed_tokens).strip()
+                            if streamed_text == answer.answer_text.strip():
+                                tail_parts.append(f"[Abstained: {reason}]")
+                            else:
+                                tail_parts.append(f"[Abstained: {reason}]\n{answer.answer_text}")
+                        else:
+                            final_struct = (answer.structured_answer_text or "").strip()
+                            if final_struct and not emitted_structured:
+                                tail_parts.append(f"### Structured Facts\n{final_struct}")
+                                emitted_structured = True
+                            streamed_text = "".join(streamed_tokens).strip()
+                            final_mech = (answer.mechanism_answer_text or "").strip()
+                            if not streamed_tokens and final_mech:
+                                tail_parts.append(
+                                    "### Mechanism & Literature Context\n"
+                                    "> Note: Figures cited from literature context are unverified "
+                                    "and are not promoted as verified facts.\n\n"
+                                    f"{final_mech}"
+                                )
+                            elif (
+                                answer.verification_status == "verified_patched"
+                                and final_mech
+                                and final_mech != streamed_text
+                            ):
+                                tail_parts.append(
+                                    f"### Verified Revision (Stage-2 Fact Check)\n{final_mech}"
+                                )
+                        footer = _format_openai_footer(answer)
+                        if footer:
+                            tail_parts.append(footer)
+                        if tail_parts:
+                            tail_text = "\n\n" + "\n\n".join(tail_parts)
+                            for start in range(0, len(tail_text), _STREAM_CHUNK_SIZE):
+                                yield _sse_chunk(
+                                    completion_id=completion_id,
+                                    created=created,
+                                    model=model,
+                                    delta={"content": tail_text[start : start + _STREAM_CHUNK_SIZE]},
+                                    finish_reason=None,
+                                )
+                    yield _sse_chunk(
+                        completion_id=completion_id,
+                        created=created,
+                        model=model,
+                        delta={},
+                        finish_reason="stop",
+                    )
+                    yield "data: [DONE]\n\n"
+                    break
+                elif kind == "error":
+                    yield _sse_chunk(
+                        completion_id=completion_id,
+                        created=created,
+                        model=model,
+                        delta={"content": f"\n\n[Error: {payload}]"},
+                        finish_reason="stop",
+                    )
+                    yield "data: [DONE]\n\n"
+                    break
+        finally:
+            cancel_event.set()
+
+    return _gen()
 
 
 def create_openai_compat_router(
@@ -203,25 +510,37 @@ def create_openai_compat_router(
         }
 
     @router.post("/v1/chat/completions", include_in_schema=False)
-    def chat_completions(body: OpenAIChatCompletionRequest) -> Any:
+    def chat_completions(body: OpenAIChatCompletionRequest, request: Request) -> Any:
         scope = enforce_scope(body.caller_scope_filter)
         query = extract_user_query(body.messages)
-        answer = service.answer_query(
-            AnswerRequest(
-                query=query,
-                caller_scope_filter=scope,
-                experiment_id=body.experiment_id,
-                top_k=body.top_k,
-                allow_cross_doc_join=body.allow_cross_doc_join,
-                verify_answer=body.verify_answer,
-            )
+        answer_request = AnswerRequest(
+            query=query,
+            caller_scope_filter=scope,
+            experiment_id=body.experiment_id,
+            top_k=body.top_k,
+            allow_cross_doc_join=body.allow_cross_doc_join,
+            verify_answer=body.verify_answer,
         )
-        content = format_openai_answer_markdown(answer)
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created = int(time.time())
         resolved_model = body.model or model_id
 
         if body.stream:
+            if _accepts_kwarg(service.answer_query, "on_token"):
+                return StreamingResponse(
+                    _stream_live_completion(
+                        service=service,
+                        answer_request=answer_request,
+                        request=request,
+                        completion_id=completion_id,
+                        created=created,
+                        model=resolved_model,
+                    ),
+                    media_type="text/event-stream",
+                    headers=dict(_STREAM_HEADERS),
+                )
+            answer = service.answer_query(answer_request)
+            content = format_openai_answer_markdown(answer)
             return StreamingResponse(
                 _iter_completion_sse(
                     completion_id=completion_id,
@@ -233,6 +552,8 @@ def create_openai_compat_router(
                 headers=dict(_STREAM_HEADERS),
             )
 
+        answer = service.answer_query(answer_request)
+        content = format_openai_answer_markdown(answer)
         return {
             "id": completion_id,
             "object": "chat.completion",

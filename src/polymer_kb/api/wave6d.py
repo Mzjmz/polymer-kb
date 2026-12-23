@@ -7,25 +7,32 @@ performs no disk, database, or network IO.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import threading
+import time
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, Query, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from polymer_kb.api.auth import (
     AuthPolicy,
+    GatewayAuthError,
     LazyAuthPolicy,
     enforce_project_code_scope,
     get_current_principal,
     get_current_request_id,
 )
 from polymer_kb.api.middleware import error_envelope
+from polymer_kb.api.schemas import ExperimentAdviseRequest, LiteratureSearchRequest
+from polymer_kb.api.streaming import format_sse_event
 from polymer_kb.api.workflows import (
     _contains_nul,
     _frozen_db_names,
@@ -39,6 +46,8 @@ from polymer_kb.api.workflows import (
     _service_connection,
 )
 from polymer_kb.config import get_settings
+from polymer_kb.experiments.advisor import advise_next_experiment as run_experiment_advisor
+from polymer_kb.experiments.advisor import dashscope_experiment_stream_advisor
 from polymer_kb.experiments.clone_and_draft import (
     MAX_REPORT_BYTES,
     CloneRunRequest,
@@ -53,9 +62,14 @@ from polymer_kb.experiments.clone_and_draft import (
 from polymer_kb.experiments.doe import generate_doe_recommendation
 from polymer_kb.experiments.models import (
     DoeRecommendation,
+    ExternalLiteratureRef,
+    ProjectAnalysisSnapshot,
     deterministic_exp_doc_id,
+    normalize_project_code,
     project_scope_tag,
 )
+
+_audit_logger = logging.getLogger("polymer_kb.gateway.audit")
 
 _NOT_FOUND = "not_found_or_out_of_scope"
 _REPORT_CHUNK_BYTES = 64 * 1024
@@ -204,6 +218,7 @@ def create_wave6d_router(
     policy_provider: LazyAuthPolicy | Callable[[], AuthPolicy],
     require_authenticated: Callable[[], None],
     enforce_scope: Callable[[str], str],
+    keepalive_interval_s: float = 10.0,
 ) -> APIRouter:
     """Build an APIRouter exposing Wave 6D DoE, clone-run, and report-draft endpoints."""
 
@@ -536,5 +551,276 @@ def create_wave6d_router(
         if body.sync and res.valid and body.enqueue_outbox and res.outbox_enqueued > 0:
             res = _drain_scoped_sync(service, project_code, res)
         return res
+
+    @router.post(
+        "/api/v1/projects/{project_code}/advise/stream",
+        response_model=None,
+        include_in_schema=False,
+    )
+    async def advise_project_stream(
+        project_code: str,
+        body: ExperimentAdviseRequest,
+        request: Request,
+    ) -> StreamingResponse | JSONResponse:
+        """Progressive SSE stream for Mode D experiment advisory."""
+        require_authenticated()
+        try:
+            norm_code = normalize_project_code(project_code)
+        except ValueError as exc:
+            return error_envelope(
+                status_code=422,
+                code="INVALID_PROJECT_CODE",
+                message=_safe_redact(str(exc)),
+                request_id=get_current_request_id(),
+            )
+
+        if _contains_nul(body.model_dump()):
+            return error_envelope(
+                status_code=422,
+                code="INVALID_ADVISE_REQUEST",
+                message="Advise request must not contain NUL bytes.",
+                request_id=get_current_request_id(),
+            )
+
+        policy = _resolve_policy(policy_provider)
+        expected_scope = project_scope_tag(norm_code)
+        effective_scope = enforce_scope(expected_scope)
+        requested_scope = body.caller_scope_filter.strip()
+        if policy.mode == "none":
+            if requested_scope != expected_scope:
+                return JSONResponse(status_code=404, content={"detail": _NOT_FOUND})
+        elif requested_scope not in {"public", expected_scope}:
+            return JSONResponse(status_code=404, content={"detail": _NOT_FOUND})
+
+        snapshot = await run_in_threadpool(
+            service.get_project_snapshot,
+            norm_code,
+            caller_scope_filter=effective_scope,
+        )
+        if snapshot is None:
+            return JSONResponse(status_code=404, content={"detail": _NOT_FOUND})
+
+        allow_public_literature = bool(body.include_literature)
+        if allow_public_literature and policy.mode == "api_key":
+            try:
+                enforce_scope("public")
+            except GatewayAuthError:
+                allow_public_literature = False
+
+        literature_search_fn: Callable[[str], list[ExternalLiteratureRef]] | None = None
+        if allow_public_literature and callable(
+            getattr(service, "search_literature_evidence", None)
+        ):
+
+            def _search_public_literature(lit_q: str) -> list[ExternalLiteratureRef]:
+                lit_resp = service.search_literature_evidence(
+                    LiteratureSearchRequest(
+                        query=lit_q,
+                        caller_scope_filter="public",
+                        top_k=body.top_k,
+                        experiment_id="E4b",
+                    )
+                )
+                doc_ids = [item.doc_id for item in lit_resp.results if item.doc_id]
+                lookup_fn = getattr(service, "_lookup_doc_file_names", None)
+                file_names = (
+                    lookup_fn(doc_ids, caller_scope_filter="public")
+                    if callable(lookup_fn)
+                    else {}
+                )
+                return [
+                    ExternalLiteratureRef(
+                        doc_id=item.doc_id,
+                        block_id=item.block_id or item.chunk_id,
+                        page_no=item.page_no,
+                        file_name=file_names.get(item.doc_id),
+                        excerpt=(item.body_text or "").strip()[:320],
+                    )
+                    for item in lit_resp.results
+                ]
+
+            literature_search_fn = _search_public_literature
+
+        synthesize_fn: Callable[..., str] | None
+        injected_advisor = getattr(service, "_experiment_advisor_fn", None)
+        if injected_advisor is not None:
+            synthesize_fn = injected_advisor
+        elif getattr(service, "_synthesize_fn", None) is not None:
+            # Pure-offline stub safety: never open live DashScope when only synthesize_fn is set.
+            synthesize_fn = None
+        elif callable(getattr(service, "_get_answer_client", None)):
+
+            def _stream_advisor(
+                system_prompt: str,
+                user_prompt: str,
+                *,
+                on_token: Callable[[str], None] | None = None,
+                cancel_event: threading.Event | None = None,
+            ) -> str:
+                if getattr(service, "_closed", False):
+                    raise RuntimeError("PolymerKBService is closed")
+                client = service._get_answer_client()
+                stream_fn = dashscope_experiment_stream_advisor(client)
+                return stream_fn(
+                    system_prompt,
+                    user_prompt,
+                    on_token=on_token,
+                    cancel_event=cancel_event,
+                )
+
+            synthesize_fn = _stream_advisor
+        else:
+            synthesize_fn = None
+
+        async def event_stream() -> AsyncIterator[str]:
+            started_at = time.perf_counter()
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+            cancel_event = threading.Event()
+            release_llm_slot: Callable[[], None] | None = None
+
+            def _elapsed_ms() -> float:
+                return round((time.perf_counter() - started_at) * 1000.0, 1)
+
+            def _push(kind: str, payload: Any) -> None:
+                if cancel_event.is_set():
+                    return
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
+
+            def _on_snapshot(
+                snap: ProjectAnalysisSnapshot,
+                doe: DoeRecommendation,
+            ) -> None:
+                _push(
+                    "snapshot",
+                    {
+                        "snapshot": snap.model_dump(mode="json"),
+                        "doe_recommendation": doe.model_dump(mode="json"),
+                    },
+                )
+
+            def _on_literature(refs: list[ExternalLiteratureRef]) -> None:
+                _push(
+                    "literature",
+                    {
+                        "literature_refs": [ref.model_dump(mode="json") for ref in refs],
+                    },
+                )
+
+            def _on_token(delta: str) -> None:
+                if delta:
+                    _push("token", delta)
+
+            def _worker() -> None:
+                try:
+                    if cancel_event.is_set():
+                        return
+                    result = run_experiment_advisor(
+                        snapshot,
+                        body.query,
+                        literature_search_fn=literature_search_fn,
+                        synthesize_fn=synthesize_fn,
+                        on_snapshot=_on_snapshot,
+                        on_literature=_on_literature,
+                        on_token=_on_token,
+                        cancel_event=cancel_event,
+                    )
+                    if cancel_event.is_set():
+                        return
+                    _push("done", result)
+                except Exception as exc:  # noqa: BLE001 - report error over SSE cleanly
+                    _audit_logger.error(
+                        "Unhandled Mode D streaming error error=%s",
+                        _safe_redact(f"{type(exc).__name__}: {exc}"),
+                    )
+                    _push(
+                        "error",
+                        {"code": "INTERNAL_ERROR", "message": "Internal server error."},
+                    )
+                finally:
+                    if release_llm_slot is not None:
+                        release_llm_slot()
+
+            yield format_sse_event(
+                "stage",
+                {
+                    "stage": "snapshot",
+                    "label": "正在分析课题快照与确定性 DoE...",
+                    "elapsed_ms": _elapsed_ms(),
+                },
+            )
+
+            worker = threading.Thread(
+                target=_worker,
+                name="polymer-kb-sse-advise",
+                daemon=True,
+            )
+            claim_fn = request.scope.get("_polymer_kb_claim_llm_slot")
+            if callable(claim_fn):
+                release_llm_slot = claim_fn()
+            try:
+                worker.start()
+            except BaseException:
+                if release_llm_slot is not None:
+                    release_llm_slot()
+                raise
+
+            sent_synthesizing = False
+            try:
+                while True:
+                    try:
+                        item = await asyncio.wait_for(
+                            queue.get(),
+                            timeout=keepalive_interval_s,
+                        )
+                    except TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    if item is None:
+                        break
+                    kind, payload = item
+                    if kind == "snapshot":
+                        yield format_sse_event(
+                            "snapshot",
+                            {**payload, "elapsed_ms": _elapsed_ms()},
+                        )
+                    elif kind == "literature":
+                        yield format_sse_event(
+                            "literature",
+                            {**payload, "elapsed_ms": _elapsed_ms()},
+                        )
+                    elif kind == "token":
+                        if not sent_synthesizing:
+                            sent_synthesizing = True
+                            yield format_sse_event(
+                                "stage",
+                                {
+                                    "stage": "synthesizing",
+                                    "label": "正在生成下一轮对照实验建议...",
+                                    "elapsed_ms": _elapsed_ms(),
+                                },
+                            )
+                        yield format_sse_event(
+                            "token",
+                            {"delta": payload, "elapsed_ms": _elapsed_ms()},
+                        )
+                    elif kind == "done":
+                        yield format_sse_event("done", payload)
+                        break
+                    elif kind == "error":
+                        yield format_sse_event("error", payload)
+                        break
+            finally:
+                cancel_event.set()
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     return router

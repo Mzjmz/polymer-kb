@@ -737,6 +737,270 @@ class DashScopeClient:
         )
         return _extraction_from_record(stored, from_cache=False)
 
+    def stream_chat(
+        self,
+        content_hash: str,
+        messages: Sequence[Mapping[str, Any]],
+        model_id: str,
+        prompt_version: str,
+        schema_version: str,
+        temperature: float = 0.0,
+        extra_body: Mapping[str, Any] | None = None,
+        max_tokens: int | None = None,
+        *,
+        on_token: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ExtractionResponse:
+        """Stream chat completion tokens at temperature 0 with extraction-cache parity.
+
+        On a disk-cache hit, replays the cached text to ``on_token`` in ~48-char
+        chunks with zero HTTP. On an online miss, streams SSE chunks from
+        ``{base_url}/chat/completions`` (falling back cleanly to non-stream JSON
+        if the server ignores ``stream=True``). Retries transient failures only
+        before the first token has been emitted, and writes to disk cache only
+        when the stream completes cleanly without cancellation.
+        """
+
+        _require_zero_temperature(temperature)
+        extra = dict(extra_body) if extra_body is not None else {}
+        if "temperature" in extra:
+            _require_zero_temperature(extra["temperature"])
+        cache_key = compute_extraction_cache_key(
+            content_hash,
+            model_id,
+            prompt_version,
+            schema_version,
+        )
+        cached = self._load(_EXTRACTION_NS, cache_key)
+        if cached is not None:
+            self._require_extraction_meta(
+                cached,
+                model_id=model_id,
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+            )
+            result = _extraction_from_record(cached, from_cache=True)
+            if on_token is not None and result.content:
+                for idx in range(0, len(result.content), 48):
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    with suppress(Exception):
+                        on_token(result.content[idx : idx + 48])
+            return result
+
+        self._ensure_live("extraction")
+        if cancel_event is not None and cancel_event.is_set():
+            return ExtractionResponse(
+                cache_key=cache_key,
+                model_id=model_id,
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+                content="",
+                parsed_json=None,
+                usage=None,
+                from_cache=False,
+            )
+
+        body = _chat_body(model_id, messages, None, extra)
+        body["stream"] = True
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        try:
+            encoded = json.dumps(dict(body), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            raise DashScopeError("DashScope request body is not JSON serializable") from None
+        payload_bytes = encoded.encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        url = self._url("chat/completions")
+
+        chunks: list[str] = []
+        emitted_any_token = False
+        stream_done = False
+        cancelled = False
+        finish_reason: str | None = None
+        usage: dict[str, Any] | None = None
+
+        attempt = 0
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
+            try:
+                with self._client.stream(
+                    "POST", url, content=payload_bytes, headers=headers
+                ) as response:
+                    if response.status_code >= 400:
+                        response.read()
+                        if (
+                            response.status_code in _RETRYABLE_STATUS
+                            and attempt < self._max_retries
+                            and not emitted_any_token
+                        ):
+                            self._sleep_before_retry(attempt, response)
+                            attempt += 1
+                            continue
+                        self._raise_http(response)
+
+                    content_type = (response.headers.get("content-type") or "").lower()
+                    if (
+                        "application/json" in content_type
+                        and "text/event-stream" not in content_type
+                    ):
+                        response.read()
+                        try:
+                            payload = response.json()
+                        except json.JSONDecodeError:
+                            raise DashScopeError("DashScope response was not JSON") from None
+                        if not isinstance(payload, dict):
+                            raise DashScopeError("DashScope response was not a JSON object")
+                        if payload.get("error"):
+                            self._raise_payload_error(payload["error"])
+                        choices = payload.get("choices")
+                        if (
+                            isinstance(choices, list)
+                            and choices
+                            and isinstance(choices[0], dict)
+                        ):
+                            raw_finish = choices[0].get("finish_reason")
+                            if isinstance(raw_finish, str) and raw_finish:
+                                finish_reason = raw_finish
+                        content_text, _ = _chat_message(payload)
+                        usage = _usage(payload)
+                        if content_text:
+                            chunks.append(content_text)
+                            emitted_any_token = True
+                            if on_token is not None:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    cancelled = True
+                                else:
+                                    with suppress(Exception):
+                                        on_token(content_text)
+                        if cancel_event is not None and cancel_event.is_set():
+                            cancelled = True
+                        else:
+                            stream_done = True
+                        break
+
+                    for raw_line in response.iter_lines():
+                        if cancel_event is not None and cancel_event.is_set():
+                            cancelled = True
+                            break
+                        line = raw_line.rstrip("\r")
+                        if not line or line.startswith(":"):
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        payload_str = line[5:].strip()
+                        if not payload_str:
+                            continue
+                        if payload_str == "[DONE]":
+                            stream_done = True
+                            break
+                        try:
+                            chunk_obj = json.loads(payload_str)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(chunk_obj, dict):
+                            continue
+                        if chunk_obj.get("error"):
+                            self._raise_payload_error(chunk_obj["error"])
+                        chunk_usage = chunk_obj.get("usage")
+                        if isinstance(chunk_usage, dict):
+                            usage = dict(chunk_usage)
+                        choices = chunk_obj.get("choices")
+                        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                            choice = choices[0]
+                            raw_finish = choice.get("finish_reason")
+                            if isinstance(raw_finish, str) and raw_finish:
+                                finish_reason = raw_finish
+                            delta = choice.get("delta")
+                            piece: Any = None
+                            if isinstance(delta, dict):
+                                piece = delta.get("content")
+                            elif isinstance(choice.get("message"), dict):
+                                piece = choice["message"].get("content")
+                            if isinstance(piece, str) and piece:
+                                chunks.append(piece)
+                                emitted_any_token = True
+                                if on_token is not None:
+                                    with suppress(Exception):
+                                        on_token(piece)
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                    if not cancelled and not stream_done and finish_reason is None:
+                        if not emitted_any_token and attempt < self._max_retries:
+                            self._sleep_before_retry(attempt, response)
+                            attempt += 1
+                            continue
+                        raise DashScopeError(
+                            "DashScope stream ended unexpectedly before completion"
+                        )
+                    break
+            except httpx.TransportError as exc:
+                if (
+                    not emitted_any_token
+                    and attempt < self._max_retries
+                    and not (cancel_event is not None and cancel_event.is_set())
+                ):
+                    self._sleep_before_retry(attempt, None)
+                    attempt += 1
+                    continue
+                raise DashScopeError(
+                    f"DashScope stream request failed ({type(exc).__name__})"
+                ) from None
+            except httpx.HTTPError as exc:
+                raise DashScopeError(
+                    f"DashScope stream request failed ({type(exc).__name__})"
+                ) from None
+
+        content = "".join(chunks)
+        parsed = _parse_json_text(content)
+        if (
+            not cancelled
+            and (stream_done or finish_reason is not None)
+            and bool(content.strip())
+            and finish_reason not in {"length", "content_filter"}
+        ):
+            stored = self._store(
+                _EXTRACTION_NS,
+                _record(
+                    cache_key=cache_key,
+                    model_id=model_id,
+                    prompt_version=prompt_version,
+                    schema_version=schema_version,
+                    payload={"content": content, "parsed_json": parsed},
+                    usage=usage,
+                ),
+            )
+            return _extraction_from_record(stored, from_cache=False)
+        return ExtractionResponse(
+            cache_key=cache_key,
+            model_id=model_id,
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+            content=content,
+            parsed_json=parsed,
+            usage=usage,
+            from_cache=False,
+        )
+
+    def _raise_payload_error(self, error_obj: Any) -> None:
+        if isinstance(error_obj, Mapping):
+            raw_detail = error_obj.get("message") or error_obj.get("code") or str(error_obj)
+        else:
+            raw_detail = str(error_obj)
+        detail = _redact_text(str(raw_detail), self._api_key).strip()
+        if len(detail) > 500:
+            detail = detail[:500]
+        message = f"DashScope error: {detail}" if detail else "DashScope error"
+        if self._api_key and self._api_key in message:
+            message = "DashScope error"
+        raise DashScopeError(message)
+
     def clear_embed_lru(self) -> None:
         """Clear the bounded in-RAM embedding LRU cache."""
 
