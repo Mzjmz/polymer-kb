@@ -1073,3 +1073,35 @@ work_items:
   "evidence": [".awr/artifacts/w7f-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
 
+# ==================== 统一公共入口体验精修二期：GW-07（全站高级感与排版统一精修包） ====================
+- id: GW-07
+  goal: evolution-goal
+  tags:
+  - gateway
+  - frontend
+  - ui
+  - ux
+  - answerer
+  - polish
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - GW-06
+  - W7E-03
+  - W7F-01
+  title: 统一公共入口 Step 7：全站高级感与排版统一精修包（Mode C 机理子问句防泄漏、学术角标引用体系、流式防叠影、WCAG AA 对比度与全页对齐）
+  summary: |-
+    基于用户实机红框反馈及 Helium XHigh 全站静态与实机对抗找茬，彻底修复 4 项红框痛点与 14 项全站视觉/对比度/交互瑕疵：
+    (1) 后端 answerer.py/retriever.py：Mode C 机理合成与核验改用剥离后的机理子问句（保留材料家族上下文），系统与核验提示词严禁泄露 Passages/role=/can_promote_numbers 等内部词及“Passages中未给出…”类元声明句，补充确定性清洗并升级缓存提示词版本；
+    (2) 问答页排版与引用体系重构：取消 Mode B 正文 78ch 右侧大留白以与上方物性表等宽对齐；正文内引用升级为紧凑有序角标 [1][2]（绿门控/紫文献、悬停全名、点击开原文抽屉、与尾随句号绑定防孤立）；底部升级为完整可读文件名+可点页码芯片+状态徽章的有序参考文献清单；修复 W7E-03 流式预览与旧回答叠影及双核验圈冲突；修复 safeMarkdown 粗体引文/标题/多级列表、ABSTAIN 英文裸露与 8 个触发原因/2 个告警本地化、Top-K 输入回弹及门控原始回显降噪；
+    (3) 全站精致度、WCAG AA 与对齐修缮：提亮浅色主题 --ink-3/--sem-warn/--sem-ok/--accent 与 .metric-idx 至 WCAG AA >=4.5:1、修补碳纤暗黑边框/原生 option/暗黑代码块滚动条、统一内联控件高度、修复 FourElementCallout dd 默认 40px 缩进与 .hl-cell hover 覆盖、放宽 RevisionModal 并取消 doc_id 全大写、修正 4 处失衡网格与 EvidenceDrawer kv 间距、修复 MCP 手风琴箭头与移动端 DOM 顺序、清除硬编码 BASF-Bench 预设、统一自然中文文案与弹窗滚动锁定。
+  acceptance:
+  - 后端 Mode C 机理合成改用抽取后的机理子问句并加强系统提示词与元声明清洗，彻底消除“Passages中未给出…”等提示词与缺失数据元声明泄漏，新增回归单测且不破坏既有 Mode A/B/C 契约。
+  - 前端问答页升级全宽机理排版、紧凑角标引用 [1][2]（悬停显全名、点击开抽屉、防孤立标点）与底部有序参考文献清单，修复 W7E-03 流式防叠影、safeMarkdown 粗体引文/标题/缩进列表、缺失状态码与 ABSTAIN 本地化、Top-K 编辑及门控原始回显降噪。
+  - 全站修复 WCAG AA 对比度（三套零科技蓝主题）、4 处失衡网格与弹窗/抽屉宽度对齐、控件等高、暗黑代码块滚动条与 MCP 手风琴箭头、筛选条件残留与自然中文文案，通过 tsc/vitest/vite build、全量 pytest + ruff、冻结 v1 对账 total_diff=0、Helium XHigh 代码复审清零 P0/P1 及毒舌甲方实机全站验收打分达标并完成 AWR 归档。
+  next_action: "Complete GW-07 with verified evidence report .awr/artifacts/gw-07-report.json"
+  "evidence": [".awr/artifacts/gw-07-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+
