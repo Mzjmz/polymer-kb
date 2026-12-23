@@ -1,10 +1,11 @@
 # FastAPI 与 FastMCP 超详细实战使用手册
 
-> **文档导航（三份手册，按需跳转）**
+> **文档导航（按需跳转）**
 >
 > - 📘 **半专业完整技术手册**：[`../README.md`](../README.md)
 > - 📗 **零基础大白话完整版**：[`README_PLAIN.md`](README_PLAIN.md)
 > - 🚀 **FastAPI & FastMCP 超详细实战使用手册（当前文档）**：[`USAGE_GUIDE.md`](USAGE_GUIDE.md)
+> - 🌐 **统一公共入口交付与接入指南（单端口 Web + REST + `/mcp` + 鉴权/部署）**：[`GATEWAY_GUIDE.md`](GATEWAY_GUIDE.md)
 
 ## 目录
 
@@ -49,6 +50,8 @@
 ---
 
 ## 第 1 章：文档定位、FastAPI vs FastMCP 一眼看懂
+
+> **统一公共入口（Unified Knowledge Gateway）更新说明**：当前推荐通过 `polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000` 启动单端口统一网关，在同一端口同时提供现代 Web 门户（`/`、`/explorer`、`/catalog`、`/integrations`；缺失 `web/dist` 时自动回退内联控制台）、REST API（`/api/v1/*`，含 `/api/v1/catalog/*`）、Streamable HTTP MCP（`/mcp`，严格保留 4 个原子工具）以及可选的 OpenAI 兼容端点（`/v1/*`，默认关闭，需 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` 开启）。认证、作用域隔离、容器编排与反向代理配置详见 [`GATEWAY_GUIDE.md`](./GATEWAY_GUIDE.md)。
 
 `polymer-kb` 对外只有两套调用方式，底层是同一个 `PolymerKBService`（`src/polymer_kb/api/service.py`）。路由函数和 MCP 工具都不写 SQL。
 
@@ -105,7 +108,7 @@ docker compose ps
 
 期望四个容器都是 `Up (healthy)`：`polymer-kb-postgres`、`polymer-kb-etcd`、`polymer-kb-minio`、`polymer-kb-milvus`。Milvus 默认把容器端口 `19530` 映射到宿主机 `19530`。若宿主机 `19530` 已被占用，在 `.env` 里把 `MILVUS_PORT` 与 `MILVUS_URI` 改成同一个端口（例如 `19531`），再启动 API。只改其中一个时，进程能起来，文献检索会连不上向量库。
 
-2. **`.env` 已从 `.env.example` 复制并填好密钥。** 模板有 20 个变量：`PG_HOST`、`PG_PORT`、`PG_DATABASE`、`PG_USER`、`PG_PASSWORD`、`MILVUS_URI`、`MILVUS_COLLECTION_NAME`、`MILVUS_PORT`、`MILVUS_METRICS_PORT`、`RETRIEVAL_BACKEND`、`MINERU_API_BASE_URL`、`MINERU_API_KEY`、`DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL`、`ENABLE_HEADERLESS_TABLE_MERGE`、`PROJECT_ROOT`、`DATA_DIR`、`PARSED_CACHE_DIR`、`LLM_CACHE_DIR`、`EVAL_DIR`。只查已经入库的数据时，MinerU 密钥可以空着；一旦缓存未命中，百炼密钥必须有效。本文不抄任何真实密钥。
+2. **`.env` 已从 `.env.example` 复制并填好密钥。** 模板除基础数据库/向量库/百炼/MinerU 20 个变量外，还包含 `GATEWAY_*` 统一网关治理配置（完整说明见 [`GATEWAY_GUIDE.md`](GATEWAY_GUIDE.md)）。只查已经入库的数据时，MinerU 密钥可以空着；一旦缓存未命中，百炼密钥必须有效。本文不抄任何真实密钥。
 
 3. **必要时对账。** 入库并 `worker --drain` 之后，确认 PostgreSQL 与 Milvus 没有差集：
 
@@ -130,7 +133,7 @@ cd D:\codeSpace\BigModel\polymer-kb
 .\.venv\Scripts\uvicorn.exe polymer_kb.api.app:app --host 127.0.0.1 --port 8080
 ```
 
-给局域网其他机器调用（没有鉴权，只建议在可信网络）：
+给局域网其他机器调用（推荐统一使用 `polymer-kb serve --host 0.0.0.0 --port 8000 --auth-mode api_key` 触发内置 Fail-Closed 安全护栏；直接用 `uvicorn` 暴露 `0.0.0.0` 会跳过 CLI 绑定检查，务必先开启 `GATEWAY_AUTH_MODE=api_key`）：
 
 ```powershell
 .\.venv\Scripts\uvicorn.exe polymer_kb.api.app:app --host 0.0.0.0 --port 8000
@@ -146,7 +149,7 @@ cd D:\codeSpace\BigModel\polymer-kb
 
 | 地址 | 作用 |
 | :--- | :--- |
-| `http://127.0.0.1:8000` | 服务根。没有单独的欢迎页业务数据 |
+| `http://127.0.0.1:8000` | 统一 Web 门户入口（已构建 `web/dist` 时托管 React+TS SPA，未构建时自动回退内置控制台） |
 | `http://127.0.0.1:8000/docs` | Swagger UI |
 | `http://127.0.0.1:8000/redoc` | ReDoc |
 | `http://127.0.0.1:8000/openapi.json` | OpenAPI 3 机器可读契约 |
@@ -164,6 +167,11 @@ cd D:\codeSpace\BigModel\polymer-kb
 页面最下方的 **Example Value / Schema** 会写满 `"string"` 和 `0`。那是静态模板，不是你的查询结果。
 
 ### 2.4 FastMCP 为什么没有 HTTP URL
+
+> **补充说明**：本地 `stdio` 模式（`polymer-kb mcp --profile v1` 或 `python -m polymer_kb.mcp.server`）仍完全保留且无需监听端口；同时现在也支持两种 HTTP 接入方式：
+> 1. 通过统一网关 `polymer-kb serve` 在同一端口挂载 Streamable HTTP `/mcp`（可用 `--no-mcp` 关闭）；
+> 2. 通过 `polymer-kb mcp --transport http` 或 `python -m polymer_kb.mcp.server --transport http` 独立启动（默认 `127.0.0.1:8001/mcp`）。
+> 鉴权、Cursor/Claude HTTP JSON 配置与 `StreamableHttpTransport` 示例见 [`GATEWAY_GUIDE.md`](./GATEWAY_GUIDE.md)。
 
 `python -m polymer_kb.mcp.server` 调用的是 `mcp.run(transport="stdio")`。进程不执行 `bind`，没有 `http://127.0.0.1:某个端口/mcp`。Cursor 或 Claude 按下面的 JSON 自己启动这个解释器，把工具调用写进子进程的 stdin，再从 stdout 读结果。stderr 上会看到 FastMCP 3.x/4.x 的启动横幅，那不是错误。
 

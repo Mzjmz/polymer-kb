@@ -1,0 +1,69 @@
+# Gateway overlay for the local polymer-kb Docker Compose stack.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
+#
+# Security (fail-closed by default):
+#   The container binds 0.0.0.0:8000 inside its network namespace, and the host
+#   port is published on 127.0.0.1 only by default. On startup, the gateway
+#   refuses to bind publicly with auth disabled unless you explicitly choose one:
+#     - Shared/LAN/production: set GATEWAY_AUTH_MODE=api_key with
+#       GATEWAY_API_KEYS_JSON or GATEWAY_API_KEYS_FILE.
+#     - Local loopback-only dev: set GATEWAY_ALLOW_INSECURE_PUBLIC_BIND=true.
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: polymer-kb-gateway
+    mem_limit: "1g"
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8000}:8000"
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DATABASE: ${PG_DATABASE:-polymer_kb}
+      PG_USER: ${PG_USER:-polymer}
+      PG_PASSWORD: ${PG_PASSWORD:-polymer_local_dev}
+      MILVUS_URI: http://milvus-standalone:19530
+      MILVUS_COLLECTION_NAME: ${MILVUS_COLLECTION_NAME:-polymer_knowledge_chunks}
+      RETRIEVAL_BACKEND: ${RETRIEVAL_BACKEND:-milvus}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      MINERU_API_BASE_URL: ${MINERU_API_BASE_URL:-https://mineru.net/api/v4}
+      MINERU_API_KEY: ${MINERU_API_KEY:-}
+      GATEWAY_AUTH_MODE: ${GATEWAY_AUTH_MODE:-none}
+      GATEWAY_API_KEYS_JSON: ${GATEWAY_API_KEYS_JSON:-}
+      GATEWAY_API_KEYS_FILE: ${GATEWAY_API_KEYS_FILE:-}
+      GATEWAY_ALLOW_INSECURE_PUBLIC_BIND: ${GATEWAY_ALLOW_INSECURE_PUBLIC_BIND:-false}
+      GATEWAY_CORS_ORIGINS: ${GATEWAY_CORS_ORIGINS:-}
+      GATEWAY_MAX_CONCURRENT_LLM: ${GATEWAY_MAX_CONCURRENT_LLM:-4}
+      GATEWAY_LLM_RATE_LIMIT_PER_MIN: ${GATEWAY_LLM_RATE_LIMIT_PER_MIN:-0}
+      GATEWAY_LLM_RATE_LIMIT_BURST: ${GATEWAY_LLM_RATE_LIMIT_BURST:-0}
+      GATEWAY_ENABLE_MCP_HTTP: ${GATEWAY_ENABLE_MCP_HTTP:-true}
+      GATEWAY_ENABLE_OPENAI_COMPAT: ${GATEWAY_ENABLE_OPENAI_COMPAT:-false}
+      GATEWAY_AUDIT_LOG_ENABLED: ${GATEWAY_AUDIT_LOG_ENABLED:-true}
+      GATEWAY_WEB_DIST_DIR: /app/web/dist
+    volumes:
+      # On Linux hosts, pre-create ./volumes/llm_cache owned by UID/GID 10001 if needed.
+      - ./volumes/llm_cache:/app/data/llm_cache
+      # Optional read-only API keys file mount when using GATEWAY_API_KEYS_FILE=/app/secrets/keys.yaml:
+      # - ./secrets/api_keys.yaml:/app/secrets/keys.yaml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      milvus-standalone:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped

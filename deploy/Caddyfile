@@ -1,0 +1,47 @@
+# TLS-ready Caddy reverse proxy template for polymer-kb Unified Knowledge Gateway.
+# Replace kb.example.com with your real domain for automatic ACME HTTPS.
+# For local HTTP-only testing, replace the site address with `:80`.
+# For internal/self-signed LAN TLS, add `tls internal` inside the site block.
+
+kb.example.com {
+	# Match gateway upload ceiling (10 MiB workbook/report uploads + framing).
+	request_body {
+		max_size 12MB
+	}
+
+	# Security headers applied to all responses.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+	}
+
+	# Streaming and long-running endpoints (SSE, Streamable HTTP MCP, chat completions).
+	# Kept outside `encode` and flushed immediately so responses are never buffered.
+	@streaming path /mcp /mcp/* /v1/chat/completions /api/v1/answer/stream
+	handle @streaming {
+		reverse_proxy 127.0.0.1:8000 {
+			flush_interval -1
+			header_up X-Request-ID {http.request.header.X-Request-ID}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				response_header_timeout 300s
+			}
+		}
+	}
+
+	# Default Web SPA and REST API traffic with response compression.
+	handle {
+		encode zstd gzip
+		reverse_proxy 127.0.0.1:8000 {
+			header_up X-Request-ID {http.request.header.X-Request-ID}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				response_header_timeout 180s
+			}
+		}
+	}
+}
