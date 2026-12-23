@@ -223,8 +223,8 @@ def test_stream_chat_emits_tokens_and_shares_extraction_disk_cache(tmp_path: Pat
         "hash-abc",
         _MESSAGES,
         "qwen-plus",
-        "answer-v6",
-        "answer-v6",
+        "answer-v7",
+        "answer-v7",
         on_token=tokens.append,
     )
     assert res.from_cache is False
@@ -240,8 +240,8 @@ def test_stream_chat_emits_tokens_and_shares_extraction_disk_cache(tmp_path: Pat
         "hash-abc",
         _MESSAGES,
         "qwen-plus",
-        "answer-v6",
-        "answer-v6",
+        "answer-v7",
+        "answer-v7",
     )
     assert extracted.from_cache is True
     assert extracted.content == "Hello polymer world."
@@ -253,8 +253,8 @@ def test_stream_chat_emits_tokens_and_shares_extraction_disk_cache(tmp_path: Pat
         "hash-abc",
         _MESSAGES,
         "qwen-plus",
-        "answer-v6",
-        "answer-v6",
+        "answer-v7",
+        "answer-v7",
         on_token=replay_tokens.append,
     )
     assert cached_stream.from_cache is True
@@ -274,7 +274,7 @@ def test_stream_chat_cache_replay_chunks_at_48_chars_and_respects_cancel(tmp_pat
         )
 
     client = _client(tmp_path, handler)
-    first = client.stream_chat("hash-long", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+    first = client.stream_chat("hash-long", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
     assert first.from_cache is False
 
     seen: list[str] = []
@@ -282,8 +282,8 @@ def test_stream_chat_cache_replay_chunks_at_48_chars_and_respects_cancel(tmp_pat
         "hash-long",
         _MESSAGES,
         "qwen-plus",
-        "answer-v6",
-        "answer-v6",
+        "answer-v7",
+        "answer-v7",
         on_token=seen.append,
     )
     assert res.from_cache is True
@@ -300,8 +300,8 @@ def test_stream_chat_cache_replay_chunks_at_48_chars_and_respects_cancel(tmp_pat
         "hash-long",
         _MESSAGES,
         "qwen-plus",
-        "answer-v6",
-        "answer-v6",
+        "answer-v7",
+        "answer-v7",
         on_token=stop_after_one,
         cancel_event=cancel,
     )
@@ -332,8 +332,8 @@ def test_stream_chat_cancel_mid_stream_never_writes_partial_cache(tmp_path: Path
         "hash-cancel",
         _MESSAGES,
         "qwen-plus",
-        "answer-v6",
-        "answer-v6",
+        "answer-v7",
+        "answer-v7",
         on_token=on_token,
         cancel_event=cancel,
     )
@@ -341,7 +341,7 @@ def test_stream_chat_cancel_mid_stream_never_writes_partial_cache(tmp_path: Path
     assert res.content == "First "
     assert tokens == ["First "]
 
-    cache_key = compute_extraction_cache_key("hash-cancel", "qwen-plus", "answer-v6", "answer-v6")
+    cache_key = compute_extraction_cache_key("hash-cancel", "qwen-plus", "answer-v7", "answer-v7")
     cache_file = tmp_path / "extraction" / f"{cache_key}.json"
     assert not cache_file.exists()
 
@@ -369,8 +369,8 @@ def test_stream_chat_retries_before_first_token_without_duplicates(tmp_path: Pat
         "hash-retry",
         _MESSAGES,
         "qwen-plus",
-        "answer-v6",
-        "answer-v6",
+        "answer-v7",
+        "answer-v7",
         on_token=tokens.append,
     )
     assert attempts == 3
@@ -386,18 +386,18 @@ def test_stream_chat_http_error_redacts_secret(tmp_path: Path) -> None:
 
     client = _client(tmp_path, handler, api_key=secret, max_retries=0)
     with pytest.raises(DashScopeHTTPError) as exc_info:
-        client.stream_chat("hash-401", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+        client.stream_chat("hash-401", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
     assert secret not in str(exc_info.value)
 
 
 def test_stream_chat_offline_miss_and_nonzero_temp(tmp_path: Path) -> None:
     offline_client = _client(tmp_path, offline=True)
     with pytest.raises(CacheMissInOfflineModeError):
-        offline_client.stream_chat("hash-miss", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+        offline_client.stream_chat("hash-miss", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
 
     with pytest.raises(NonZeroTemperatureError):
         offline_client.stream_chat(
-            "hash-temp", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6", temperature=0.2
+            "hash-temp", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7", temperature=0.2
         )
 
     with pytest.raises(NonZeroTemperatureError):
@@ -405,8 +405,8 @@ def test_stream_chat_offline_miss_and_nonzero_temp(tmp_path: Path) -> None:
             "hash-temp2",
             _MESSAGES,
             "qwen-plus",
-            "answer-v6",
-            "answer-v6",
+            "answer-v7",
+            "answer-v7",
             extra_body={"temperature": 0.1},
         )
 
@@ -427,8 +427,8 @@ def test_stream_chat_non_stream_json_fallback(tmp_path: Path) -> None:
         "hash-json-fb",
         _MESSAGES,
         "qwen-plus",
-        "answer-v6",
-        "answer-v6",
+        "answer-v7",
+        "answer-v7",
         on_token=tokens.append,
     )
     assert res.content == "Fallback answer."
@@ -436,7 +436,7 @@ def test_stream_chat_non_stream_json_fallback(tmp_path: Path) -> None:
     assert tokens == ["Fallback answer."]
     # Persisted to cache because non-stream fallback completed cleanly.
     again = client.extract_structured(
-        "hash-json-fb", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6"
+        "hash-json-fb", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7"
     )
     assert again.from_cache is True
 
@@ -750,10 +750,10 @@ def test_stream_chat_empty_done_never_written_to_cache(tmp_path: Path) -> None:
         return _sse_response(["data: [DONE]"])
 
     client = _client(tmp_path, handler)
-    res = client.stream_chat("hash-empty", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+    res = client.stream_chat("hash-empty", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
     assert res.content == ""
     assert res.from_cache is False
-    cache_key = compute_extraction_cache_key("hash-empty", "qwen-plus", "answer-v6", "answer-v6")
+    cache_key = compute_extraction_cache_key("hash-empty", "qwen-plus", "answer-v7", "answer-v7")
     assert not (tmp_path / "extraction" / f"{cache_key}.json").exists()
 
 
@@ -772,10 +772,10 @@ def test_stream_chat_error_chunk_and_json_error_raise_redacted_and_never_cache(
 
     client1 = _client(tmp_path, sse_err_handler, api_key=secret, max_retries=0)
     with pytest.raises(DashScopeError) as exc_info:
-        client1.stream_chat("hash-sse-err", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+        client1.stream_chat("hash-sse-err", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
     assert "rate limit" in str(exc_info.value)
     assert secret not in str(exc_info.value)
-    k1 = compute_extraction_cache_key("hash-sse-err", "qwen-plus", "answer-v6", "answer-v6")
+    k1 = compute_extraction_cache_key("hash-sse-err", "qwen-plus", "answer-v7", "answer-v7")
     assert not (tmp_path / "extraction" / f"{k1}.json").exists()
 
     def json_err_handler(_request: httpx.Request) -> httpx.Response:
@@ -783,10 +783,10 @@ def test_stream_chat_error_chunk_and_json_error_raise_redacted_and_never_cache(
 
     client2 = _client(tmp_path, json_err_handler, api_key=secret, max_retries=0)
     with pytest.raises(DashScopeError) as exc_info2:
-        client2.stream_chat("hash-json-err", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+        client2.stream_chat("hash-json-err", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
     assert "bad key" in str(exc_info2.value)
     assert secret not in str(exc_info2.value)
-    k2 = compute_extraction_cache_key("hash-json-err", "qwen-plus", "answer-v6", "answer-v6")
+    k2 = compute_extraction_cache_key("hash-json-err", "qwen-plus", "answer-v7", "answer-v7")
     assert not (tmp_path / "extraction" / f"{k2}.json").exists()
 
 
@@ -804,10 +804,10 @@ def test_stream_chat_truncated_or_filtered_finish_reason_not_cached(
 
     client = _client(tmp_path, handler)
     hash_id = f"hash-fr-{reason}"
-    res = client.stream_chat(hash_id, _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+    res = client.stream_chat(hash_id, _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
     assert res.content == "Partial text"
     assert res.from_cache is False
-    cache_key = compute_extraction_cache_key(hash_id, "qwen-plus", "answer-v6", "answer-v6")
+    cache_key = compute_extraction_cache_key(hash_id, "qwen-plus", "answer-v7", "answer-v7")
     assert not (tmp_path / "extraction" / f"{cache_key}.json").exists()
 
 
@@ -825,10 +825,10 @@ def test_stream_chat_truncated_eof_and_html_200_raise_without_caching(tmp_path: 
 
     client1 = _client(tmp_path, truncated_handler, max_retries=2)
     with pytest.raises(DashScopeError, match="ended unexpectedly"):
-        client1.stream_chat("hash-eof", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+        client1.stream_chat("hash-eof", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
     # Never retry after emitting a token mid-stream!
     assert truncated_calls == 1
-    k1 = compute_extraction_cache_key("hash-eof", "qwen-plus", "answer-v6", "answer-v6")
+    k1 = compute_extraction_cache_key("hash-eof", "qwen-plus", "answer-v7", "answer-v7")
     assert not (tmp_path / "extraction" / f"{k1}.json").exists()
 
     html_calls = 0
@@ -844,9 +844,9 @@ def test_stream_chat_truncated_eof_and_html_200_raise_without_caching(tmp_path: 
 
     client2 = _client(tmp_path, html_handler, max_retries=1)
     with pytest.raises(DashScopeError, match="ended unexpectedly"):
-        client2.stream_chat("hash-html", _MESSAGES, "qwen-plus", "answer-v6", "answer-v6")
+        client2.stream_chat("hash-html", _MESSAGES, "qwen-plus", "answer-v7", "answer-v7")
     assert html_calls == 2
-    k2 = compute_extraction_cache_key("hash-html", "qwen-plus", "answer-v6", "answer-v6")
+    k2 = compute_extraction_cache_key("hash-html", "qwen-plus", "answer-v7", "answer-v7")
     assert not (tmp_path / "extraction" / f"{k2}.json").exists()
 
 

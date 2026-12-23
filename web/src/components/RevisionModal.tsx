@@ -71,6 +71,28 @@ export const RevisionModal: React.FC = () => {
   }, [revisionDocId, load]);
 
   useEffect(() => {
+    if (!revisionDocId) return;
+    const root = document.documentElement;
+    const prevCount = Number.parseInt(root.dataset.modalLockCount || "0", 10) || 0;
+    if (prevCount === 0) {
+      root.dataset.modalPrevOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    root.dataset.modalLockCount = String(prevCount + 1);
+    return () => {
+      const current = Number.parseInt(root.dataset.modalLockCount || "0", 10) || 0;
+      const next = Math.max(0, current - 1);
+      if (next === 0) {
+        document.body.style.overflow = root.dataset.modalPrevOverflow ?? "";
+        delete root.dataset.modalLockCount;
+        delete root.dataset.modalPrevOverflow;
+      } else {
+        root.dataset.modalLockCount = String(next);
+      }
+    };
+  }, [revisionDocId]);
+
+  useEffect(() => {
     if (!revisionDocId || credentialModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -141,7 +163,7 @@ export const RevisionModal: React.FC = () => {
                 <thead>
                   <tr>
                     <th>版次 / 状态</th>
-                    <th>doc_id</th>
+                    <th title="doc_id">文档编号</th>
                     <th>解析状态</th>
                     <th className="num">活跃/总块</th>
                     <th>物性审核分布</th>
@@ -153,7 +175,7 @@ export const RevisionModal: React.FC = () => {
                     <tr key={rev.doc_id}>
                       <td>
                         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <span className="mono" style={{ fontWeight: 620 }}>
+                          <span className="mono" style={{ fontWeight: 600 }}>
                             {rev.doc_revision}
                           </span>
                           {rev.is_latest_revision ? (
@@ -163,7 +185,7 @@ export const RevisionModal: React.FC = () => {
                           )}
                         </div>
                       </td>
-                      <td className="mono" style={{ fontSize: 12 }}>
+                      <td className="mono" style={{ fontSize: 12 }} title={rev.doc_id}>
                         {rev.doc_id}
                       </td>
                       <td title={rev.parse_status}>{formatParseStatus(rev.parse_status)}</td>

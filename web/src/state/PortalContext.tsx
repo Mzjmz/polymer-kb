@@ -123,7 +123,7 @@ export interface PortalContextValue {
   qaElapsedMs: number | null;
   activeHistoryId: string | null;
   qaHistory: QaHistoryEntry[];
-  submitQa: (overrideQuery?: string) => Promise<void>;
+  submitQa: (overrideQuery?: string, overrideTopK?: number) => Promise<void>;
   cancelQa: () => void;
   selectHistoryItem: (id: string) => void;
   clearQaError: () => void;
@@ -286,65 +286,80 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [refreshReadiness, refreshCatalogOverview, scope, credVersion]);
 
-  const clearScopeBoundState = useCallback(() => {
-    if (qaAbortRef.current) {
-      qaAbortRef.current.abort();
-      qaAbortRef.current = null;
-    }
-    stopStopwatch();
-    setQaRunning(false);
-    setQaElapsedSec(0);
-    setQaStage(null);
-    setQaStagesSeen([]);
-    setQaStreamStructured(null);
-    setQaStreamHighlights([]);
-    setQaStreamText("");
-    setQaHighlights([]);
-    setQaResult(null);
-    setQaResultVerifyAnswer(null);
-    setQaError(null);
-    setQaRequestId(null);
-    setQaElapsedMs(null);
-    setActiveHistoryId(null);
-    setQaHistory([]);
-    saveHistory([]);
-    setEvidenceTarget(null);
-    setRevisionDocId(null);
-    setCatalogOverview(null);
-    setCatalogOverviewError(null);
-    setReadinessError(null);
-  }, [stopStopwatch]);
+  const clearScopeBoundState = useCallback(
+    (clearHistory: boolean) => {
+      if (qaAbortRef.current) {
+        qaAbortRef.current.abort();
+        qaAbortRef.current = null;
+      }
+      stopStopwatch();
+      setQaRunning(false);
+      setQaElapsedSec(0);
+      setQaStage(null);
+      setQaStagesSeen([]);
+      setQaStreamStructured(null);
+      setQaStreamHighlights([]);
+      setQaStreamText("");
+      setQaHighlights([]);
+      setQaResult(null);
+      setQaResultVerifyAnswer(null);
+      setQaError(null);
+      setQaRequestId(null);
+      setQaElapsedMs(null);
+      setActiveHistoryId(null);
+      if (clearHistory) {
+        setQaHistory([]);
+        saveHistory([]);
+      }
+      setEvidenceTarget(null);
+      setRevisionDocId(null);
+      setCatalogOverview(null);
+      setCatalogOverviewError(null);
+      setReadinessError(null);
+    },
+    [stopStopwatch],
+  );
 
   const saveCredentials = useCallback(
     (apiKey: string, nextScope: string) => {
       const cleanKey = apiKey.trim();
       const cleanScope = nextScope.trim() || "public";
       const prevKey = getStoredApiKey();
-      const changed = cleanKey !== prevKey || cleanScope !== scope;
+      const keyChanged = cleanKey !== prevKey;
+      const scopeChanged = cleanScope !== scope;
       setStoredApiKey(cleanKey);
       setStoredScope(cleanScope);
       setHasApiKey(Boolean(cleanKey));
-      if (changed) {
-        clearScopeBoundState();
+      if (!keyChanged && !scopeChanged) {
+        void refreshReadiness();
+        void refreshCatalogOverview(cleanScope);
+        return;
       }
+      // Security: always purge cached qaHistory & sessionStorage on any key or scope change
+      clearScopeBoundState(true);
       setScopeState(cleanScope);
       setCredVersion((v) => v + 1);
     },
-    [scope, clearScopeBoundState],
+    [scope, clearScopeBoundState, refreshReadiness, refreshCatalogOverview],
   );
 
   const resetCredentials = useCallback(() => {
     const prevKey = getStoredApiKey();
-    const changed = Boolean(prevKey) || scope !== "public";
+    const keyChanged = Boolean(prevKey);
+    const scopeChanged = scope !== "public";
     setStoredApiKey("");
     setStoredScope("public");
     setHasApiKey(false);
-    if (changed) {
-      clearScopeBoundState();
+    if (!keyChanged && !scopeChanged) {
+      void refreshReadiness();
+      void refreshCatalogOverview("public");
+      return;
     }
+    // Security: always purge cached qaHistory & sessionStorage on any key or scope change
+    clearScopeBoundState(true);
     setScopeState("public");
     setCredVersion((v) => v + 1);
-  }, [scope, clearScopeBoundState]);
+  }, [scope, clearScopeBoundState, refreshReadiness, refreshCatalogOverview]);
 
   const openEvidence = useCallback((target: EvidenceTarget) => {
     if (document.activeElement instanceof HTMLElement) {
@@ -425,7 +440,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [stopStopwatch]);
 
   const submitQa = useCallback(
-    async (overrideQuery?: string) => {
+    async (overrideQuery?: string, overrideTopK?: number) => {
       if (qaRunning) return;
       const queryText = (overrideQuery ?? qaDraft.query).trim();
       if (!queryText) {
@@ -435,7 +450,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (overrideQuery !== undefined) {
         setQaDraft((prev) => ({ ...prev, query: overrideQuery }));
       }
-      const clampedTopK = Math.max(1, Math.min(50, Math.round(qaDraft.topK || 5)));
+      const rawTopK = overrideTopK !== undefined ? overrideTopK : qaDraft.topK;
+      const clampedTopK = Math.max(1, Math.min(50, Math.round(rawTopK || 5)));
       if (clampedTopK !== qaDraft.topK) {
         setQaDraft((prev) => ({ ...prev, topK: clampedTopK }));
       }

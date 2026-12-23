@@ -160,7 +160,7 @@ export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
             return (
               <tr key={fact.prop_id || `row-${rowIdx}`}>
                 <td style={{ minWidth: 165 }}>
-                  <div style={{ fontWeight: 620 }}>{fact.canonical_grade}</div>
+                  <div style={{ fontWeight: 600 }}>{fact.canonical_grade}</div>
                   <div className="section-note">
                     {fact.polymer_family}
                     {fact.manufacturer ? ` · ${fact.manufacturer}` : ""}

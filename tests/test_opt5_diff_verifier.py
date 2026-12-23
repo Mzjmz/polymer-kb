@@ -247,7 +247,7 @@ def test_dashscope_answer_verifier_pass_sends_json_mode_and_caches(tmp_path: Any
     cache_files = list((tmp_path / "extraction").glob("*.json"))
     assert len(cache_files) == 1
     cached = json.loads(cache_files[0].read_text(encoding="utf-8"))
-    assert cached["prompt_version"] == "answer-verify-v6"
+    assert cached["prompt_version"] == "answer-verify-v7"
     assert cached["temperature"] == 0
 
 

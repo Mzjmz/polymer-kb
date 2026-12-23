@@ -1,14 +1,16 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { renderSafeMarkdown } from "../utils/safeMarkdown";
+import { shortenFileName } from "../utils/format";
+import { makeCitationKey, renderSafeMarkdown } from "../utils/safeMarkdown";
 
 describe("renderSafeMarkdown", () => {
-  it("renders bold, inline code, bullet/ordered lists, and paragraphs cleanly", () => {
+  it("renders bold, inline code, ordered/bullet lists, and compact ordered citation badges", () => {
     const md = [
       "玻纤增强 **PA66** 具有更高 `modulus`。",
       "",
       "- 条目一 [doc_alpha|blk_001|p.3]",
       "- 条目二 [doc_beta|blk_002|p.5]",
+      "- 条目三 [doc_gamma|blk_003|p.8]",
       "",
       "1. 第一步",
       "2. 第二步",
@@ -35,6 +37,14 @@ describe("renderSafeMarkdown", () => {
               verified: false,
               file_name: "Unverified_Source.pdf",
             },
+            {
+              doc_id: "doc_gamma",
+              block_id: "blk_003",
+              page_no: 8,
+              evidence_role: "gated_structured_fact",
+              verified: true,
+              file_name: "PA66_TDS_2025.pdf",
+            },
           ],
           onOpenEvidence,
         })}
@@ -46,17 +56,230 @@ describe("renderSafeMarkdown", () => {
     expect(screen.getByText("第一步")).toBeInTheDocument();
     expect(screen.getByText("第二步")).toBeInTheDocument();
 
-    const verifiedBtn = screen.getByRole("button", { name: /PA66_Glass.*p\.3/ });
-    expect(verifiedBtn).not.toHaveClass("cite-btn-unverified");
+    const verifiedBtn = screen.getByRole("button", { name: /引用 \[1\].*PA66_Glass_Fiber_Study_2025\.pdf.*第 3 页/ });
+    expect(verifiedBtn).toHaveClass("cite-ref-badge", "is-lit");
+    expect(verifiedBtn).not.toHaveClass("is-unverified");
+    expect(verifiedBtn).toHaveTextContent("[1]");
     fireEvent.click(verifiedBtn);
     expect(onOpenEvidence).toHaveBeenCalledWith({
       blockId: "blk_001",
       titleHint: "PA66_Glass_Fiber_Study_2025.pdf",
     });
 
-    const unverifiedBtn = screen.getByRole("button", { name: /Unverified.*p\.5/ });
-    expect(unverifiedBtn).toHaveClass("cite-btn-unverified");
+    const unverifiedBtn = screen.getByRole("button", { name: /引用 \[2\].*Unverified_Source\.pdf.*第 5 页/ });
+    expect(unverifiedBtn).toHaveClass("cite-ref-badge", "is-unverified");
+    expect(unverifiedBtn).toHaveTextContent("[2]");
     expect(unverifiedBtn).toHaveTextContent("未核验");
+
+    const gatedBtn = screen.getByRole("button", { name: /引用 \[3\].*PA66_TDS_2025\.pdf.*第 8 页/ });
+    expect(gatedBtn).toHaveClass("cite-ref-badge", "is-gated");
+    expect(gatedBtn).toHaveTextContent("[3]");
+  });
+
+  it("respects an external citationIndexMap and falls back to p.N for unmapped citations", () => {
+    const indexMap = new Map<string, number>([
+      [makeCitationKey("doc_a", "blk_1", 2), 4],
+    ]);
+    render(
+      <>
+        {renderSafeMarkdown("对照 [doc_a|blk_1|p.2] 与未映射 [doc_x|blk_9|p.7]。", {
+          citations: [
+            {
+              doc_id: "doc_a",
+              block_id: "blk_1",
+              page_no: 2,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Alpha.pdf",
+            },
+          ],
+          citationIndexMap: indexMap,
+        })}
+      </>,
+    );
+
+    expect(screen.getByRole("button", { name: /引用 \[4\].*Alpha\.pdf/ })).toHaveTextContent("[4]");
+    expect(screen.getByRole("button", { name: /doc_x.*第 7 页/ })).toHaveTextContent("p.7");
+  });
+
+  it("wraps adjacent citation badges and trailing punctuation inside .cite-nowrap", () => {
+    const md = "氮磷协效可提升成炭稳定性 [doc_1|blk_1|p.2][doc_2|blk_2|p.4]。后续分析继续 [doc_1|blk_1|p.2] ；";
+    const { container } = render(
+      <>
+        {renderSafeMarkdown(md, {
+          citations: [
+            {
+              doc_id: "doc_1",
+              block_id: "blk_1",
+              page_no: 2,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Paper1.pdf",
+            },
+            {
+              doc_id: "doc_2",
+              block_id: "blk_2",
+              page_no: 4,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Paper2.pdf",
+            },
+          ],
+        })}
+      </>,
+    );
+
+    const wraps = container.querySelectorAll(".cite-nowrap");
+    expect(wraps.length).toBe(2);
+    expect(wraps[0].textContent).toBe("[1][2]。");
+    expect(wraps[0].querySelectorAll("button.cite-ref-badge").length).toBe(2);
+    expect(wraps[1].textContent).toBe("[1]；");
+  });
+
+  it("binds closing brackets/quotes and bold-ending citations without wrapping the bold sentence in .cite-nowrap", () => {
+    const longBold =
+      "氮磷协效超支化阻燃剂在气相自由基淬灭与凝聚相致密炭层形成两个维度均显著提升环氧树脂阻燃性能";
+    const md = `协同效应显著（参见[doc_1|blk_1|p.2]）。且**${longBold}[doc_2|blk_2|p.4]**。`;
+    const { container } = render(
+      <>
+        {renderSafeMarkdown(md, {
+          citations: [
+            {
+              doc_id: " doc_1 ",
+              block_id: " blk_1 ",
+              page_no: 2,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Paper1.pdf",
+            },
+            {
+              doc_id: "doc_2",
+              block_id: "blk_2",
+              page_no: 4,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Paper2.pdf",
+            },
+          ],
+        })}
+      </>,
+    );
+
+    const wraps = container.querySelectorAll(".cite-nowrap");
+    expect(wraps.length).toBe(2);
+    expect(wraps[0].textContent).toBe("[1]）。");
+    expect(wraps[0].querySelector("button.cite-ref-badge")).not.toHaveClass("is-unverified");
+
+    const strong = container.querySelector("strong");
+    expect(strong).not.toBeNull();
+    expect(strong?.closest(".cite-nowrap")).toBeNull();
+    expect(strong).toContainElement(wraps[1] as HTMLElement);
+    expect(wraps[1].textContent).toBe("[2]。");
+    expect(strong?.textContent).toContain(longBold);
+  });
+
+  it("keeps bold intact and does not cross-wrap when bold ending in citation is followed by another citation", () => {
+    const md = "**关键结论[doc_1|blk_1|p.2]**[doc_2|blk_2|p.4]。";
+    const { container } = render(
+      <>
+        {renderSafeMarkdown(md, {
+          citations: [
+            {
+              doc_id: "doc_1",
+              block_id: "blk_1",
+              page_no: 2,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Paper1.pdf",
+            },
+            {
+              doc_id: "doc_2",
+              block_id: "blk_2",
+              page_no: 4,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Paper2.pdf",
+            },
+          ],
+        })}
+      </>,
+    );
+
+    const strong = container.querySelector("strong");
+    expect(strong).not.toBeNull();
+    expect(strong?.closest(".cite-nowrap")).toBeNull();
+    const wraps = container.querySelectorAll(".cite-nowrap");
+    expect(wraps.length).toBe(1);
+    expect(wraps[0].textContent).toBe("[2]。");
+  });
+
+  it("supports recursive inline parsing inside bold spans", () => {
+    render(
+      <>
+        {renderSafeMarkdown("**核心结论：成炭率显著提升 [doc_b|blk_b|p.6]**。", {
+          citations: [
+            {
+              doc_id: "doc_b",
+              block_id: "blk_b",
+              page_no: 6,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Char_Study.pdf",
+            },
+          ],
+        })}
+      </>,
+    );
+
+    const strong = screen.getByText(/核心结论/).closest("strong");
+    expect(strong).not.toBeNull();
+    const btn = screen.getByRole("button", { name: /引用 \[1\].*Char_Study\.pdf.*第 6 页/ });
+    expect(strong).toContainElement(btn);
+    expect(btn).toHaveTextContent("[1]");
+  });
+
+  it("renders markdown headings (#..### as h3, #### as h4) with inline formatting", () => {
+    const md = [
+      "### 1. **气相**阻燃机理",
+      "段落说明内容。",
+      "#### 1.1 自由基捕获 `PO·`",
+      "细节描述。",
+    ].join("\n");
+    const { container } = render(<>{renderSafeMarkdown(md)}</>);
+
+    const h3 = container.querySelector("h3");
+    const h4 = container.querySelector("h4");
+    expect(h3).not.toBeNull();
+    expect(h3?.textContent).toBe("1. 气相阻燃机理");
+    expect(h3?.querySelector("strong")?.textContent).toBe("气相");
+    expect(h4).not.toBeNull();
+    expect(h4?.textContent).toBe("1.1 自由基捕获 PO·");
+    expect(h4?.querySelector("code")?.textContent).toBe("PO·");
+  });
+
+  it("renders 2+ space indented nested lists accurately", () => {
+    const md = [
+      "- 主机理",
+      "  - 气相淬灭",
+      "  - 凝聚相成炭",
+      "- 次机理",
+      "  1. 稀释效应",
+      "  2. 吸热分解",
+    ].join("\n");
+    const { container } = render(<>{renderSafeMarkdown(md)}</>);
+
+    const rootUl = container.querySelector(".prose > ul");
+    expect(rootUl).not.toBeNull();
+    const nestedUl = rootUl?.querySelector("li > ul");
+    expect(nestedUl).not.toBeNull();
+    expect(nestedUl?.querySelectorAll(":scope > li").length).toBe(2);
+    expect(nestedUl?.textContent).toContain("气相淬灭");
+    expect(nestedUl?.textContent).toContain("凝聚相成炭");
+
+    const nestedOl = rootUl?.querySelector("li > ol");
+    expect(nestedOl).not.toBeNull();
+    expect(nestedOl?.querySelectorAll(":scope > li").length).toBe(2);
+    expect(nestedOl?.textContent).toContain("稀释效应");
   });
 
   it("neutralizes raw HTML and XSS payloads strictly as text nodes", () => {
@@ -88,8 +311,8 @@ describe("renderSafeMarkdown", () => {
         })}
       </>,
     );
-    const btn = screen.getByRole("button", { name: /doc_alpha.*p\.3/ });
-    expect(btn).toHaveClass("cite-btn-unverified");
+    const btn = screen.getByRole("button", { name: /doc_alpha.*第 3 页/ });
+    expect(btn).toHaveClass("cite-ref-badge", "is-unverified");
   });
 
   it("cleans orphan punctuation lines, leading delimiters, and malformed endings", () => {
@@ -129,7 +352,7 @@ describe("renderSafeMarkdown", () => {
     // Citation-only orphan bullet dropped when substantive prose exists
     expect(text).not.toContain("blk_6");
     expect(container.querySelectorAll("li").length).toBe(1);
-    expect(screen.getByRole("button", { name: /PC_FR_Paper.*p\.7/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /PC_FR_Paper\.pdf.*第 7 页/ })).toBeInTheDocument();
   });
 
   it("preserves leading decimals (.5 MPa) and requires exact page_no match for verified inline citations", () => {
@@ -151,9 +374,25 @@ describe("renderSafeMarkdown", () => {
       </>,
     );
     expect(container.textContent).toContain(".5 MPa");
-    const validBtn = screen.getByRole("button", { name: /Real\.pdf.*p\.3/ });
-    const badPageBtn = screen.getByRole("button", { name: /doc_alpha.*p\.99/ });
-    expect(validBtn).not.toHaveClass("cite-btn-unverified");
-    expect(badPageBtn).toHaveClass("cite-btn-unverified");
+    const validBtn = screen.getByRole("button", { name: /Real\.pdf.*第 3 页/ });
+    const badPageBtn = screen.getByRole("button", { name: /doc_alpha.*第 99 页/ });
+    expect(validBtn).not.toHaveClass("is-unverified");
+    expect(badPageBtn).toHaveClass("is-unverified");
+  });
+});
+
+describe("shortenFileName", () => {
+  it("preserves extension and never produces double dots when truncating", () => {
+    const res1 = shortenFileName("004_epoxy_nitrogen_phosphorus_synthesis..pdf", 26);
+    expect(res1.endsWith(".pdf")).toBe(true);
+    expect(res1).not.toContain("..pdf");
+    expect(res1).not.toContain("….");
+
+    const res2 = shortenFileName("012_polymer_flame_retardant_mechanism_analysis.pdf", 24);
+    expect(res2.endsWith(".pdf")).toBe(true);
+    expect(res2).not.toContain("..pdf");
+    expect(res2).toContain("…");
+    expect(shortenFileName("short.pdf", 24)).toBe("short.pdf");
+    expect(shortenFileName(null)).toBe("未命名文档");
   });
 });

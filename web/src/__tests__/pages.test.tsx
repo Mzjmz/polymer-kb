@@ -327,7 +327,8 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(screen.getByText("Zytel 70G33L")).toBeInTheDocument();
 
     // Open EvidenceDrawer via table button
-    fireEvent.click(screen.getByRole("button", { name: /溯源/ }));
+    const factTable = screen.getByRole("table");
+    fireEvent.click(within(factTable).getByRole("button", { name: /溯源/ }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toBeInTheDocument();
     expect((await within(dialog).findAllByText("Zytel_70G33L_TDS.pdf")).length).toBeGreaterThanOrEqual(1);
@@ -342,15 +343,21 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(num190Cell.querySelector("sup")?.textContent).toBe("1");
     // MinerU LaTeX unit cleaned to clean superscript
     expect(within(dialog).getByText("g/cm³")).toBeInTheDocument();
-    expect(within(dialog).getByText(/未放行审核审计记录/)).toBeInTheDocument();
+    expect(within(dialog).getByText("未放行审核记录")).toBeInTheDocument();
+    expect(within(dialog).getByText("待复核")).toBeInTheDocument();
+    const auditDetails = dialog.querySelector("details.raw-echo-details") as HTMLDetailsElement | null;
+    expect(auditDetails).not.toBeNull();
+    expect(auditDetails?.open).toBe(false);
     expect(dialog.querySelector("script")).toBeNull();
     expect(within(dialog).getByText("ISO 527-2, 5 mm/min")).toBeInTheDocument();
+    expect(document.body.style.overflow).toBe("hidden");
 
     // Close via Esc
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+    expect(document.body.style.overflow).toBe("");
   });
 
   it("renders Mode A table before collapsed raw echo details, dedupes citations, and labels Mode B citation honestly", async () => {
@@ -491,8 +498,8 @@ describe("Polymer-KB Portal pages & shared shell", () => {
       Boolean(table && rawDetails && table.compareDocumentPosition(rawDetails) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
 
-    // Deduped citations tray: 2 identical citations collapsed to 1 button
-    const citeButtons = container.querySelectorAll(".citations-list .cite-btn");
+    // Deduped citations tray: 2 identical citations collapsed to 1 ordered reference item
+    const citeButtons = container.querySelectorAll("ol.ref-list .ref-item-btn");
     expect(citeButtons.length).toBe(1);
 
     // Mode B check: citation labeled "原文出处已核对" (NOT "已核验")
@@ -674,7 +681,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
 
     expect(await screen.findByText(/已完成 · 诚实拒答/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "查看已覆盖材料目录" })).toHaveAttribute("href", "/catalog");
-    expect(screen.getByRole("link", { name: "切换至结构化筛选" })).toHaveAttribute("href", "/explorer");
+    expect(screen.getByRole("link", { name: "前往牌号与物性筛选" })).toHaveAttribute("href", "/explorer");
   });
 
   it("handles Explorer unified sortable table, grouped 17-property dropdown, no silent family lock, and range validation", async () => {
@@ -937,7 +944,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
 
     const { container } = renderPortal("/catalog");
 
-    expect(await screen.findByText("零值 · 队列已同步")).toBeInTheDocument();
+    expect(await screen.findByText("队列已全部同步")).toBeInTheDocument();
     expect(await screen.findByText("PA66_TDS_2025.pdf")).toBeInTheDocument();
 
     // Active families in .fam-active-grid; zero-doc families in .fam-empty-strip
@@ -1012,7 +1019,8 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(screen.getByText(/未启用（按需开启）/)).toBeInTheDocument();
 
     // Outbox pending consistency with topbar
-    expect(await screen.findByText("Ready（待同步 3）")).toBeInTheDocument();
+    const pendingBadges = await screen.findAllByText("就绪 · 待同步 3");
+    expect(pendingBadges.length).toBe(2);
 
     // Tabbed snippets switch cleanly between curl and PowerShell
     expect(container.textContent).toContain("curl -sS -X POST");
@@ -1235,10 +1243,10 @@ describe("Polymer-KB Portal pages & shared shell", () => {
 
     expect(await screen.findByText("机理草稿生成中 · 待二阶段事实核验")).toBeInTheDocument();
     expect(screen.getByText(/短玻纤通过界面剪切传递载荷/)).toBeInTheDocument();
-    const liveCiteBtn = container.querySelector(".stream-prose-wrap .cite-btn");
+    const liveCiteBtn = container.querySelector(".stream-prose-wrap button.cite-ref-badge");
     expect(liveCiteBtn).not.toBeNull();
-    expect(liveCiteBtn?.textContent).toContain("PA66_GF_Mechanism.pdf");
-    expect(liveCiteBtn).toHaveClass("cite-btn-unverified");
+    expect(liveCiteBtn?.getAttribute("title")).toContain("PA66_GF_Mechanism.pdf");
+    expect(liveCiteBtn).toHaveClass("is-unverified");
     expect(container.querySelector("script")).toBeNull();
 
     // 4. Transition to verifying stage updates amber badge
@@ -1803,5 +1811,385 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(within(preview).getByText("3 mm")).toHaveClass("cond-tag-diff");
     expect(container.querySelector(".stream-preview-shell .warnings-strip")).not.toBeNull();
     ctrl?.close();
+  });
+
+  it("renders Chinese abstention_reason and resets hidden condition fields when switching Explorer property", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/query/properties")) {
+        return jsonRes({
+          abstained: true,
+          abstention_reason: "empty_intersection",
+          allow_cross_doc_join: false,
+          cross_document_synthesis_warning: false,
+          multi_source_values: false,
+          multi_condition_bucket_warning: false,
+          allowed_block_ids: [],
+          buckets: [],
+          rows: [],
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/explorer");
+    await screen.findByText("牌号精确消歧与硬门控筛选");
+
+    // Enter value and trigger empty_intersection abstention
+    fireEvent.change(screen.getByLabelText("第 1 条目标数值"), { target: { value: "999" } });
+    fireEvent.click(screen.getByRole("button", { name: "执行筛选" }));
+    expect(await screen.findByText(/条件交集为空/)).toBeInTheDocument();
+    expect(screen.queryByText(/empty_intersection/)).not.toBeInTheDocument();
+
+    // Open condition panel, fill condition_state & condition_temp_c
+    const toggleBtn = screen.getByRole("button", { name: /测试条件/ });
+    fireEvent.click(toggleBtn);
+    const condSelects = container.querySelectorAll(".predicate-cond-grid select");
+    const condInputs = container.querySelectorAll(".predicate-cond-grid input[type='number']");
+    const stateSelect = condSelects[0] as HTMLSelectElement;
+    const tempInput = condInputs[0] as HTMLInputElement;
+
+    fireEvent.change(stateSelect, { target: { value: "dry" } });
+    fireEvent.change(tempInput, { target: { value: "23" } });
+    expect(screen.getByRole("button", { name: /测试条件 \(2\)/ })).toBeInTheDocument();
+
+    // Switch property -> hidden condition fields auto-reset
+    fireEvent.change(screen.getByLabelText("第 1 条标准物性"), {
+      target: { value: "tensile_modulus" },
+    });
+    expect(stateSelect.value).toBe("");
+    expect(tempInput.value).toBe("");
+    expect(screen.queryByRole("button", { name: /测试条件 \(/ })).not.toBeInTheDocument();
+  });
+
+  it("does not include hardcoded BASF-Bench manufacturer suggestions in CatalogPage", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/catalog/documents")) {
+        return jsonRes({ scope_tag: "public", total: 0, limit: 20, offset: 0, items: [] });
+      }
+      if (url.includes("/api/v1/catalog/grades")) {
+        return jsonRes({
+          scope_tag: "public",
+          total: 1,
+          limit: 20,
+          offset: 0,
+          items: [
+            {
+              grade_id: "g_1",
+              canonical_grade: "Zytel 70G33L",
+              polymer_family: "PA66",
+              manufacturer: "DuPont",
+              base_grade_code: "70G33L",
+              color_variant_code: null,
+              document_count: 1,
+              searchable_property_count: 15,
+            },
+          ],
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/catalog");
+    fireEvent.click(screen.getByRole("tab", { name: "牌号目录" }));
+    expect(await screen.findByText("Zytel 70G33L")).toBeInTheDocument();
+
+    const datalist = container.querySelector("#catalog-manufacturer-suggestions");
+    expect(datalist).not.toBeNull();
+    const optionValues = Array.from(datalist!.querySelectorAll("option")).map((o) => o.value);
+    expect(optionValues).not.toContain("BASF-Bench");
+    expect(optionValues).toContain("DuPont");
+  });
+
+  it("renders AppShell topbar readiness popover in natural Chinese and keeps mono only on scope value", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    const readyBtn = await screen.findByRole("button", { name: "服务就绪" });
+    const credBtn = screen.getByRole("button", { name: /凭证与作用域/ });
+    expect(credBtn).not.toHaveClass("mono");
+    expect(credBtn.querySelector(".top-pill-scope-val")).toHaveClass("mono");
+
+    fireEvent.click(readyBtn);
+    const pop = await screen.findByRole("dialog", { name: "系统就绪详情" });
+    expect(within(pop).getByText("服务就绪")).toBeInTheDocument();
+    expect(within(pop).getByText("待同步队列")).toBeInTheDocument();
+    expect(within(pop).getByText("0（已同步）")).toBeInTheDocument();
+    expect(within(pop).getByText("就绪探针 · /readyz")).toBeInTheDocument();
+    expect(pop.textContent).not.toContain("Ready");
+    expect(pop.textContent).not.toContain("零值");
+  });
+
+  it("renders IntegrationsPage 4 protocol cards directly inside .proto-grid in natural DOM order", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/integrations");
+    expect(await screen.findByText("REST OpenAPI")).toBeInTheDocument();
+    expect(container.querySelector(".proto-col")).toBeNull();
+
+    const cards = Array.from(container.querySelectorAll(".proto-grid > .proto-card"));
+    expect(cards.length).toBe(4);
+    const titles = cards.map((card) => card.querySelector(".proto-title")?.textContent?.trim());
+    expect(titles).toEqual([
+      "REST OpenAPI",
+      "Streamable HTTP MCP",
+      "本地 stdio MCP",
+      "OpenAI 兼容入口 (/v1/*)",
+    ]);
+    expect(cards[0]).toHaveClass("proto-card-wide");
+    expect(cards[1]).toHaveClass("proto-card-wide");
+  });
+
+  it("renders neutral card mapping metadata without warning and shows conflict_group_id for unapproved audits", async () => {
+    const modeAPayload = {
+      query: "卡片溯源测试",
+      route: {
+        mode: "A",
+        triggered_mode_a: true,
+        trigger_reasons: ["exact_grade_lookup"],
+        has_mechanism_intent: false,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "",
+      structured_answer_text: "命中 2 条事实",
+      mechanism_answer_text: null,
+      citations: [],
+      warnings: [],
+      query_response: {
+        query: "卡片溯源测试",
+        route: {
+          mode: "A",
+          triggered_mode_a: true,
+          trigger_reasons: ["exact_grade_lookup"],
+          has_mechanism_intent: false,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: {
+          abstained: false,
+          abstention_reason: null,
+          allow_cross_doc_join: false,
+          cross_document_synthesis_warning: false,
+          multi_source_values: false,
+          multi_condition_bucket_warning: false,
+          allowed_block_ids: ["card_blk_1", "audit_blk_2"],
+          buckets: [],
+          rows: [
+            makeFact({
+              prop_id: "prop_card_1",
+              block_id: "card_blk_1",
+              citation: { ...makeFact().citation, block_id: "card_blk_1" },
+            }),
+            makeFact({
+              prop_id: "prop_audit_2",
+              block_id: "audit_blk_2",
+              canonical_grade: "Zytel 70G33L Audit",
+              citation: { ...makeFact().citation, block_id: "audit_blk_2" },
+            }),
+          ],
+        },
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes([{ event: "done", data: modeAPayload }]);
+      }
+      if (url.includes("/api/v1/evidence/card_blk_1")) {
+        return jsonRes({
+          found: true,
+          reason: null,
+          block_id: "card_blk_1",
+          doc_id: "doc_tds_1",
+          doc_revision: "rev1",
+          is_latest_revision: true,
+          doc_type: "TDS",
+          polymer_family: "PA66",
+          manufacturer: "DuPont",
+          scope_tag: "public",
+          file_name: "Zytel_70G33L_TDS.pdf",
+          source_url: null,
+          parser_fingerprint: "mineru_v1",
+          parse_status: "ready_for_index",
+          is_active_parse: true,
+          page_no: 2,
+          page_span: [2],
+          block_type: "property_card",
+          section_path: "Mechanical",
+          bbox: null,
+          content_text: "Card summary",
+          content_html: null,
+          content_latex: null,
+          table_grid_json: null,
+          linked_footnote_ids: [],
+          linked_footnote_text: null,
+          is_cross_page_merged: false,
+          merge_audit_json: null,
+          property_fact: makeFact({ prop_id: "prop_card_1", block_id: "card_blk_1" }),
+          property_audit: {
+            card_chunk_id: "chunk_card_001",
+            backing_block_id: "blk_table_origin_9",
+          },
+        });
+      }
+      if (url.includes("/api/v1/evidence/audit_blk_2")) {
+        return jsonRes({
+          found: true,
+          reason: null,
+          block_id: "audit_blk_2",
+          doc_id: "doc_tds_1",
+          doc_revision: "rev1",
+          is_latest_revision: false,
+          doc_type: "TDS",
+          polymer_family: "PA66",
+          manufacturer: "DuPont",
+          scope_tag: "public",
+          file_name: "Zytel_70G33L_TDS.pdf",
+          source_url: null,
+          parser_fingerprint: "mineru_v1",
+          parse_status: "ready_for_index",
+          is_active_parse: true,
+          page_no: 3,
+          page_span: [3],
+          block_type: "table",
+          section_path: "Mechanical",
+          bbox: null,
+          content_text: "Audit block",
+          content_html: null,
+          content_latex: null,
+          table_grid_json: null,
+          linked_footnote_ids: [],
+          linked_footnote_text: null,
+          is_cross_page_merged: false,
+          merge_audit_json: null,
+          property_fact: null,
+          property_audit: {
+            prop_id: "prop_audit_2",
+            review_status: "pending_review",
+            trust_level: "model_extracted",
+            conflict_group_id: "cfg_99",
+            is_latest_revision: false,
+            doc_revision: "rev0",
+            value_role: "typical",
+          },
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), { target: { value: "卡片溯源测试" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    const table = await screen.findByRole("table");
+    const traceBtns = within(table).getAllByRole("button", { name: /溯源/ });
+
+    // Card mapping audit -> neutral section, NO yellow warning
+    fireEvent.click(traceBtns[0]);
+    let dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("卡片溯源映射")).toBeInTheDocument();
+    expect(within(dialog).getByText("chunk_card_001")).toBeInTheDocument();
+    expect(within(dialog).getByText("blk_table_origin_9")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/口径未确认/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("未放行审核记录")).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Hidden unapproved audit -> yellow warning + backend fields
+    fireEvent.click(traceBtns[1]);
+    dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("未放行审核记录")).toBeInTheDocument();
+    expect(within(dialog).getByText(/口径未确认/)).toBeInTheDocument();
+    expect(within(dialog).getByText("cfg_99")).toBeInTheDocument();
+    expect(within(dialog).getByText("待复核")).toBeInTheDocument();
+    expect(within(dialog).getByText("模型抽取")).toBeInTheDocument();
+    expect(within(dialog).getByText("历史版次")).toBeInTheDocument();
+    expect(within(dialog).getByText("典型值")).toBeInTheDocument();
+  });
+
+  it("clears qaHistory when API key changes or is cleared even if scope stays public", async () => {
+    setStoredApiKey("pkb_initial_key");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes([
+          {
+            event: "done",
+            data: {
+              query: "需随凭证清理的历史提问",
+              route: {
+                mode: "B",
+                triggered_mode_a: false,
+                trigger_reasons: ["mechanism_intent"],
+                has_mechanism_intent: true,
+                routing_enabled: true,
+              },
+              abstained: false,
+              abstention_reason: null,
+              answer_text: "",
+              structured_answer_text: null,
+              mechanism_answer_text: "历史回答内容。",
+              citations: [],
+              warnings: [],
+              query_response: {
+                query: "需随凭证清理的历史提问",
+                route: {
+                  mode: "B",
+                  triggered_mode_a: false,
+                  trigger_reasons: ["mechanism_intent"],
+                  has_mechanism_intent: true,
+                  routing_enabled: true,
+                },
+                abstained: false,
+                abstention_reason: null,
+                experiment_id: "E4b",
+                gated_structured_facts: null,
+                supplementary_context: [],
+                mechanism_context: [],
+              },
+            },
+          },
+        ]);
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), {
+      target: { value: "需随凭证清理的历史提问" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText("本页历史 (1)")).toBeInTheDocument();
+
+    // Open credential modal and clear API key while keeping scope === "public"
+    fireEvent.click(screen.getByRole("button", { name: /凭证与作用域/ }));
+    await screen.findByRole("dialog", { name: "访问凭证与作用域" });
+    fireEvent.click(screen.getByRole("button", { name: "清除凭证并重置为 public" }));
+
+    expect(await screen.findByText("本页历史 (0)")).toBeInTheDocument();
   });
 });

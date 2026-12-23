@@ -440,11 +440,11 @@ def test_mode_b_still_honors_include_property_cards() -> None:
 def test_answerer_v6_prompts_and_multivariable_causal_patch() -> None:
     assert (
         inspect.signature(dashscope_answer_synthesizer).parameters["prompt_version"].default
-        == "answer-v6"
+        == "answer-v7"
     )
     assert (
         inspect.signature(dashscope_answer_verifier).parameters["prompt_version"].default
-        == "answer-verify-v6"
+        == "answer-verify-v7"
     )
     assert "NEVER combine oppositely-acting variables under a single verb" in _SYSTEM_PROMPT
     assert "intermediate or final effect" in _SYSTEM_PROMPT

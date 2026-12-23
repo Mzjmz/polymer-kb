@@ -20,7 +20,13 @@ from typing import Any
 
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.query.models import ConditionEcho, GatedPropertyFact, GatedQueryResult
-from polymer_kb.query.retriever import EvidenceItem, QueryResponse, StageCallback, _emit_stage
+from polymer_kb.query.retriever import (
+    EvidenceItem,
+    QueryResponse,
+    StageCallback,
+    _emit_stage,
+    extract_mechanism_subquery,
+)
 from polymer_kb.query.router import RouteDecision
 
 ABSTAIN_TEXT = "ABSTAIN: insufficient evidence in provided context"
@@ -80,6 +86,14 @@ _SYSTEM_PROMPT = (
     "bullet to an answer that already has supported points. "
     "Never invent facts, numbers, grades, or citations. "
     "Never promote numbers from a raw_table_context passage as verified structured facts. "
+    "NEVER mention internal prompt or metadata terms in your answer (such as "
+    "'Passages', 'Passage', 'role=', 'can_promote_numbers', 'raw_table_context', "
+    "or 'Draft Answer'). "
+    "When supported mechanism points exist, NEVER output meta-disclaimers claiming "
+    "missing grades, values, or data (e.g., '未给出/未提供/未提及……牌号/数值/数据' "
+    "or 'the passages do not provide grades/values/data'); structured grades and "
+    "numeric properties are answered by a separate structured channel, so simply "
+    "explain the literature mechanism points faithfully. "
     "Use only the passages provided."
 )
 _DIFF_VERIFIER_SYSTEM_PROMPT = (
@@ -115,8 +129,11 @@ _DIFF_VERIFIER_SYSTEM_PROMPT = (
     "materials increase X' or '均增大' when passage only states A > B, or turning "
     "a standalone property value such as Td5% into an unstated interfacial mechanism); "
     "(v) unstated contrastive/concessive clauses ('despite', 'whereas'), uncited "
-    "summary/concluding lines, or 'No passage describes...' / missing-details "
-    "disclaimers (drop them). "
+    "summary/concluding lines, any sentence containing internal prompt/metadata terms "
+    "('Passages', 'role=', 'can_promote_numbers'), or Chinese/English missing-data "
+    "meta-disclaimers such as 'Passages中未给出/未提供/未提及……数据/牌号', "
+    "'原文/文献未给出……牌号或数值', 'No passage describes...', or "
+    "'The passages do not provide...' (drop them). "
     "STRICT NO STYLISTIC REWRITES: DO NOT rephrase, polish, reorder, or copyedit "
     "segments that are already factually supported by Passages and validly cited. "
     'ONLY emit "edits" for segments with a real defect listed in "issues". '
@@ -223,6 +240,87 @@ _QUERY_EN_STOPWORDS = frozenset(
 )
 _QUERY_ZH_STOPWORDS = frozenset(
     {"如何", "什么", "为什么", "哪些", "是否", "以及", "可以", "一个", "怎样", "怎么"}
+)
+_ALWAYS_INTERNAL_META_RE = re.compile(
+    r"can_promote_numbers|raw_table_context|Draft\s+Answer|(?<![A-Za-z0-9_])role\s*=",
+    re.IGNORECASE,
+)
+_PASSAGE_TERM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])Passages?(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_MISSING_DATA_CUE_RE = re.compile(
+    r"(?:未|没有)(?:明确|直接|具体)?(?:给出|提供|提及|包含|涉及|列出|说明|披露)"
+    r"|没有(?:任何|相关|具体)?.{0,32}?(?:牌号|数值|数据|参数|信息|记录|指标|表征|物性)"
+    r"|并无|暂无|无任何|不含|缺乏|缺少"
+    r"|\b(?:do(?:es)?\s+not|did\s+not|fail(?:s)?\s+to)\s+"
+    r"(?:clearly\s+|explicitly\s+|specifically\s+)?"
+    r"(?:provide|mention|contain|include|give|specify|describe|state|list)\b"
+    r"|\bnone\s+of\s+the\s+(?:provided\s+|retrieved\s+|given\s+)?passages?\s+"
+    r"(?:provide|mention|contain|include|give|specify|describe|state|list)\b"
+    r"|\bthere\s+(?:is|are)\s+no\s+\S+(?:\s+\S+){0,4}\s+in\s+the\s+"
+    r"(?:provided\s+|retrieved\s+|given\s+)?passages?\b"
+    r"|\bpassages?\s+lack(?:s|ed)?\b"
+    r"|\bno\s+(?:provided\s+)?(?:passage|excerpt|context)\b.{0,24}?"
+    r"\b(?:describes?|mentions?|provides?|contains?|includes?|gives?|specif(?:y|ies)|states?|lists?)\b"
+    r"|\b(?:gives?|provides?|contains?|includes?|mentions?)\s+no\b"
+    r"|\bnot\s+(?:provided|mentioned|given|included|specified|found)\b",
+    re.IGNORECASE,
+)
+_META_OBJECT_ZH_RE = re.compile(
+    r"任何|相关|具体|牌号|数值|数据|参数|信息|记录|指标|表征|物性|"
+    r"(?<![A-Za-z0-9])(?:HDT|Tg|Tm)(?![A-Za-z0-9])|"
+    r"拉伸|弯曲|冲击|阻燃|强度|模量|密度|机理|细节",
+    re.IGNORECASE,
+)
+_META_OBJECT_EN_RE = re.compile(
+    r"\b(?:any|grades?|values?|data|properties|parameters?|numbers?|"
+    r"information|details?|hdt|tensile|modulus|mechanism)\b",
+    re.IGNORECASE,
+)
+_META_PREFIX_STRIP_RE = re.compile(
+    r"^[ \t]*(?:\*\*(?:注意|注|说明|提示|备注|Note)[ \t]*[：:]?\*\*[ \t]*[：:]?[ \t]*"
+    r"|(?:注意|注|说明|提示|备注|Note)[ \t]*[：:][ \t]*)",
+    re.IGNORECASE,
+)
+_META_DISCLAIMER_ZH_CLAUSE_RE = re.compile(
+    r"^(?:(?:目前(?:检索到的?)?|当前|上述|所提供的?|所给|以上|检索到的?|提供的?|这些|本)[ \t]*)?"
+    r"(?:(?<![A-Za-z0-9_])Passages?(?![A-Za-z0-9_])|原文|文献|段落|资料|检索结果|上下文)"
+    r"(?:[ \t]*(?:中|内|里))?"
+    r"(?:"
+    r"(?:[ \t]*(?:均|都|也|并))?(?:未|没有)(?:明确|直接|具体)?(?:给出|提供|提及|包含|涉及|列出|说明|披露)"
+    r"|(?:[ \t]*(?:均|都|也|并))?没有.{0,32}?(?:牌号|数值|数据|参数|信息|记录|指标|表征|物性)"
+    r"|(?:[ \t]*(?:均|都|也))?(?:并无|暂无|无任何)"
+    r")",
+    re.IGNORECASE,
+)
+_META_DISCLAIMER_EN_CLAUSE_RE = re.compile(
+    r"^(?:"
+    r"(?:The[ \t]+)?(?:provided[ \t]+|retrieved[ \t]+|given[ \t]+|above[ \t]+)?"
+    r"(?:passages?|context|literature|text|excerpts?)[ \t]+"
+    r"(?:"
+    r"(?:do(?:es)?[ \t]+not|did[ \t]+not|fail(?:s)?[ \t]+to)[ \t]+"
+    r"(?:clearly[ \t]+|explicitly[ \t]+|specifically[ \t]+)?"
+    r"(?:provide|mention|contain|include|give|specify|describe|state|list)\b"
+    r"|(?:gives?|provides?|contains?|includes?|mentions?|states?|lists?)[ \t]+no\b"
+    r"|lack(?:s|ed)?\b"
+    r")"
+    r"|None[ \t]+of[ \t]+the[ \t]+(?:provided[ \t]+|retrieved[ \t]+|given[ \t]+)?"
+    r"(?:passages?|excerpts?|context|literature|text)[ \t]+"
+    r"(?:provide|mention|contain|include|give|specify|describe|state|list)\b"
+    r"|There[ \t]+(?:is|are)[ \t]+no[ \t]+\S+(?:[ \t]+\S+){0,4}[ \t]+in[ \t]+the[ \t]+"
+    r"(?:provided[ \t]+|retrieved[ \t]+|given[ \t]+)?"
+    r"(?:passages?|excerpts?|context|literature|text)\b"
+    r"|No[ \t]+(?:provided[ \t]+)?(?:passage|excerpt|context)[ \t]+"
+    r"(?:clearly[ \t]+|explicitly[ \t]+)?"
+    r"(?:describes?|mentions?|provides?|contains?|includes?|gives?|specif(?:y|ies)|states?|lists?)\b"
+    r")",
+    re.IGNORECASE,
+)
+_CONTRASTIVE_SPLIT_ZH_RE = re.compile(r"[，,;；][ \t]*(?:但是|但|然而|不过|而是)[ \t]*")
+_CONTRASTIVE_SPLIT_EN_RE = re.compile(
+    r",[ \t]*(?:but|however,?|yet|whereas)[ \t]+",
+    re.IGNORECASE,
 )
 _CAVEAT_START_RE = re.compile(
     r"^(?:但是|然而|不过|但|相反|需要注意的是|当.*?(?:过大|过高|过小|超过)|"
@@ -338,7 +436,7 @@ def dashscope_answer_synthesizer(
     client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "answer-v6",
+    prompt_version: str = "answer-v7",
 ) -> SynthesizeFn:
     """Build a temperature-0 synthesizer cached by the query and passages."""
 
@@ -365,7 +463,7 @@ def dashscope_answer_stream_synthesizer(
     client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "answer-v6",
+    prompt_version: str = "answer-v7",
 ) -> Callable[..., str]:
     """Build a temperature-0 streaming synthesizer sharing the Stage-1 cache."""
 
@@ -558,7 +656,7 @@ def dashscope_answer_verifier(
     client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "answer-verify-v6",
+    prompt_version: str = "answer-verify-v7",
 ) -> VerifyAnswerFn:
     """Build a temperature-0 diff-based verifier cached by draft, passages, and query."""
 
@@ -951,6 +1049,14 @@ def _synthesize_mechanism(
             citations=[],
         )
     passages = [_passage(item) for item in response.mechanism_context]
+    if response.route.mode == "C":
+        mech_query = getattr(response, "mechanism_query", None)
+        if isinstance(mech_query, str) and mech_query.strip():
+            synthesis_query = mech_query.strip()
+        else:
+            synthesis_query = extract_mechanism_subquery(response.query)
+    else:
+        synthesis_query = response.query
     _emit_stage(
         on_stage,
         "synthesizing",
@@ -958,7 +1064,7 @@ def _synthesize_mechanism(
     )
     raw_answer = _call_synthesizer(
         synthesize_fn,
-        response.query,
+        synthesis_query,
         passages,
         on_token=on_token,
         cancel_event=cancel_event,
@@ -971,6 +1077,8 @@ def _synthesize_mechanism(
             citations=[],
         )
     cleaned_raw = _strip_trailing_abstain_disclaimer(raw_answer, response.mechanism_context)
+    if cleaned_raw is not None:
+        cleaned_raw = _strip_meta_disclaimer_lines(cleaned_raw, response.mechanism_context)
     if cleaned_raw is None or not cleaned_raw.strip():
         return _MechanismSynthesis(
             abstained=True,
@@ -998,7 +1106,7 @@ def _synthesize_mechanism(
         )
     _emit_stage(on_stage, "verifying", {"passages": len(passages)})
     repaired, verifier_fallback, status, patch_count = _repair_answer(
-        verify_fn, response.query, passages, raw_answer
+        verify_fn, synthesis_query, passages, raw_answer
     )
     if repaired is None:
         return _MechanismSynthesis(
@@ -1012,6 +1120,10 @@ def _synthesize_mechanism(
         )
     fallback_warnings = (_VERIFICATION_FALLBACK_WARNING,) if verifier_fallback else ()
     cleaned_repaired = _strip_trailing_abstain_disclaimer(repaired, response.mechanism_context)
+    if cleaned_repaired is not None:
+        cleaned_repaired = _strip_meta_disclaimer_lines(
+            cleaned_repaired, response.mechanism_context
+        )
     if cleaned_repaired is None or not cleaned_repaired.strip():
         return _MechanismSynthesis(
             abstained=True,
@@ -1089,6 +1201,149 @@ def _strip_trailing_abstain_disclaimer(
     citations = _verify_citations(remaining, items)
     if not any(item.verified for item in citations):
         return None
+    return remaining
+
+
+def _extract_unique_citations(text: str) -> list[str]:
+    return list(dict.fromkeys(match.group(0) for match in _CITATION_RE.finditer(text)))
+
+
+def _trailing_sentence_punct(text: str) -> str:
+    match = re.search(r"([。！？；.!?][”」』’）】》)]*)$", text.rstrip())
+    return match.group(1) if match is not None else ""
+
+
+def _attach_citations(sentence: str, citations: Sequence[str]) -> str:
+    """Insert ``citations`` before trailing sentence punctuation (or append)."""
+
+    if not citations:
+        return sentence
+    tags = " ".join(citations)
+    stripped = sentence.rstrip()
+    punct_match = re.search(r"([。！？；.!?][”」』’）】》)]*)$", stripped)
+    if punct_match is not None:
+        head = stripped[: punct_match.start()].rstrip()
+        punct = punct_match.group(1)
+        return f"{head} {tags}{punct}"
+    return f"{stripped} {tags}"
+
+
+def _is_meta_disclaimer_clause(clause: str) -> bool:
+    cleaned = _META_PREFIX_STRIP_RE.sub("", clause).strip()
+    if not cleaned:
+        return False
+    prose = _CITATION_RE.sub(" ", cleaned).replace("**", "").strip()
+    if not prose:
+        return False
+    if _ALWAYS_INTERNAL_META_RE.search(prose):
+        return True
+    if _PASSAGE_TERM_RE.search(prose):
+        return _MISSING_DATA_CUE_RE.search(prose) is not None
+    if _META_DISCLAIMER_ZH_CLAUSE_RE.match(prose):
+        return _META_OBJECT_ZH_RE.search(prose) is not None
+    if _META_DISCLAIMER_EN_CLAUSE_RE.match(prose):
+        return _META_OBJECT_EN_RE.search(prose) is not None
+    return False
+
+
+def _clean_sentence_meta_disclaimer(sentence: str) -> str | None:
+    """Return cleaned sentence, or ``None`` if the entire sentence is a meta-disclaimer."""
+
+    if not _is_meta_disclaimer_clause(sentence):
+        return sentence
+    for split_re in (_CONTRASTIVE_SPLIT_ZH_RE, _CONTRASTIVE_SPLIT_EN_RE):
+        for match in split_re.finditer(sentence):
+            front = sentence[: match.start()].strip()
+            back = sentence[match.end() :].strip()
+            if not front or not back:
+                continue
+            front_is_meta = _is_meta_disclaimer_clause(front)
+            back_is_meta = _is_meta_disclaimer_clause(back)
+            if front_is_meta and not back_is_meta:
+                back_prose = _CITATION_RE.sub(" ", back).strip(" \t。；;，,、：:.-—–")
+                if back_prose:
+                    return back
+            if not front_is_meta and back_is_meta:
+                front_prose = _CITATION_RE.sub(" ", front).strip(" \t。；;，,、：:.-—–")
+                if front_prose:
+                    kept = front
+                    end_punct = _trailing_sentence_punct(back)
+                    if end_punct and not _trailing_sentence_punct(kept):
+                        kept = f"{kept}{end_punct}"
+                    if _CITATION_RE.search(kept) is None:
+                        back_cites = _extract_unique_citations(back)
+                        if back_cites:
+                            kept = _attach_citations(kept, back_cites)
+                    return kept
+    return None
+
+
+def _strip_meta_disclaimer_lines(
+    text: str,
+    items: Sequence[EvidenceItem],
+) -> str | None:
+    """Drop prompt-leak / missing-data meta-disclaimer sentences when verified lines remain."""
+
+    stripped = text.strip()
+    if not stripped or stripped == ABSTAIN_TEXT:
+        return None
+    changed = False
+    out_lines: list[str] = []
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            out_lines.append("")
+            continue
+        prefix_match = _LINE_PREFIX_RE.match(raw_line)
+        if prefix_match is not None:
+            leading = prefix_match.group(0)
+            body = raw_line[prefix_match.end() :]
+        else:
+            lead_len = len(raw_line) - len(raw_line.lstrip(" \t"))
+            leading = raw_line[:lead_len]
+            body = raw_line[lead_len:]
+        if not body.strip():
+            out_lines.append(raw_line)
+            continue
+
+        pieces = _split_sentences_lossless(body)
+        kept_pieces: list[tuple[str, str]] = []
+        line_changed = False
+        for seg_text, seg_trail in pieces:
+            cleaned_seg = _clean_sentence_meta_disclaimer(seg_text)
+            if cleaned_seg is None:
+                line_changed = True
+                dropped_cites = _extract_unique_citations(seg_text)
+                if dropped_cites and kept_pieces:
+                    prev_text, prev_ws = kept_pieces[-1]
+                    if _CITATION_RE.search(prev_text) is None:
+                        kept_pieces[-1] = (
+                            _attach_citations(prev_text, dropped_cites),
+                            prev_ws,
+                        )
+                continue
+            if cleaned_seg != seg_text:
+                line_changed = True
+            kept_pieces.append((cleaned_seg, seg_trail))
+
+        if not line_changed:
+            out_lines.append(raw_line)
+            continue
+        changed = True
+        if not kept_pieces:
+            continue
+        rebuilt_body = "".join(f"{t}{ws}" for t, ws in kept_pieces).strip()
+        if not rebuilt_body:
+            continue
+        out_lines.append(f"{leading}{rebuilt_body}")
+
+    if not changed:
+        return text
+    remaining = re.sub(r"(?:\r?\n){3,}", "\n\n", "\n".join(out_lines)).strip()
+    if not remaining:
+        return text
+    citations = _verify_citations(remaining, items)
+    if not any(item.verified for item in citations):
+        return text
     return remaining
 
 

@@ -266,15 +266,15 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
       ? "检测中…"
       : readiness?.status === "ready"
         ? hasOutboxPending
-          ? `Ready（待同步 ${readiness.outbox_pending}）`
-          : "Ready（正常）"
+          ? `就绪 · 待同步 ${readiness.outbox_pending}`
+          : "服务就绪"
         : readiness?.status === "degraded"
-          ? "Degraded（降级）"
+          ? "服务降级"
           : authRequired
-            ? "需认证（401）"
+            ? "需要认证 (401)"
             : isForbidden
-              ? "无权访问（403）"
-              : "Degraded（降级）";
+              ? "访问受限 (403)"
+              : "服务降级";
 
   return (
     <main className="canvas-wide" aria-label="公共接入中心">
@@ -321,8 +321,12 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
           </div>
 
           <div className="status-summary-cell">
-            <div className="status-summary-label">鉴权模式 (auth_mode)</div>
-            <div className="status-summary-value mono">{caps.auth_mode}</div>
+            <div className="status-summary-label" title="auth_mode">
+              鉴权模式
+            </div>
+            <div className="status-summary-value" title={caps.auth_mode}>
+              {caps.auth_mode === "api_key" ? "API Key 强鉴权" : "无鉴权（本地模式）"}
+            </div>
           </div>
 
           <div className="status-summary-cell">
@@ -341,64 +345,50 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
         </div>
       </section>
 
-      {/* 4 Protocol Cards in balanced 2-column masonry stacks */}
+      {/* 4 Protocol Cards: 2 wide split rows + 1 balanced dual-column row */}
       <div className="proto-grid">
-        <div className="proto-col">
         {/* Card 1: REST OpenAPI */}
-        <article className="proto-card">
-          <div className="proto-card-head">
+        <article className="proto-card proto-card-wide">
+          <div className="proto-split">
             <div>
-              <h3 className="proto-title">REST OpenAPI</h3>
-              <p className="proto-desc">
-                标准 HTTP+JSON 接口，覆盖智能问答、硬门控多物性查询、牌号消歧、原文溯源与资产目录。
-              </p>
+              <div className="proto-card-head">
+                <div>
+                  <h3 className="proto-title">REST OpenAPI</h3>
+                  <p className="proto-desc">
+                    标准 HTTP+JSON 接口，覆盖智能问答、硬门控多物性查询、牌号消歧、原文溯源与资产目录。
+                  </p>
+                </div>
+                <span className="pill pill-ok">
+                  <span className="dot dot-ok" aria-hidden="true" />
+                  <span>已启用</span>
+                </span>
+              </div>
+
+              <div className="proto-links">
+                <a className="btn btn-sm" href="/docs" target="_blank" rel="noreferrer">
+                  Swagger /docs ↗
+                </a>
+                <a className="btn btn-sm" href="/redoc" target="_blank" rel="noreferrer">
+                  ReDoc /redoc ↗
+                </a>
+                <a className="btn btn-sm" href="/openapi.json" target="_blank" rel="noreferrer">
+                  openapi.json ↗
+                </a>
+              </div>
             </div>
-            <span className="pill pill-ok">
-              <span className="dot dot-ok" aria-hidden="true" />
-              <span>已启用</span>
-            </span>
-          </div>
 
-          <div className="proto-links">
-            <a className="btn btn-sm" href="/docs" target="_blank" rel="noreferrer">
-              Swagger /docs ↗
-            </a>
-            <a className="btn btn-sm" href="/redoc" target="_blank" rel="noreferrer">
-              ReDoc /redoc ↗
-            </a>
-            <a className="btn btn-sm" href="/openapi.json" target="_blank" rel="noreferrer">
-              openapi.json ↗
-            </a>
+            <TabbedCopySnippet
+              ariaLabel="REST 调用示例切换"
+              tabs={[
+                { id: "rest-curl", label: "curl", code: curlSnippet },
+                { id: "rest-ps", label: "PowerShell", code: psSnippet },
+              ]}
+            />
           </div>
-
-          <TabbedCopySnippet
-            ariaLabel="REST 调用示例切换"
-            tabs={[
-              { id: "rest-curl", label: "curl", code: curlSnippet },
-              { id: "rest-ps", label: "PowerShell", code: psSnippet },
-            ]}
-          />
         </article>
 
-        {/* Card 3: Local stdio MCP */}
-        <article className="proto-card">
-          <div className="proto-card-head">
-            <div>
-              <h3 className="proto-title">本地 stdio MCP</h3>
-              <p className="proto-desc">
-                适合本机桌面宿主直接通过子进程启动，无需暴露监听端口。
-              </p>
-            </div>
-            <span className="pill pill-subtle">CLI 本地模式</span>
-          </div>
-
-          <CopySnippet id="stdio-json" label="polymer-kb mcp（stdio 配置）" code={stdioJson} />
-        </article>
-        </div>
-
-        <div className="proto-col">
         {/* Card 2: Streamable HTTP MCP */}
-        <article className="proto-card">
+        <article className="proto-card proto-card-wide">
           <div className="proto-card-head">
             <div>
               <h3 className="proto-title">Streamable HTTP MCP</h3>
@@ -415,39 +405,56 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
             </span>
           </div>
 
-          <div className="tool-chip-list" aria-label="4 个 FastMCP 原子工具清单">
-            {MCP_ATOMIC_TOOLS.map((tool) => (
-              <details className="tool-schema-details" key={tool.name}>
-                <summary className="tool-schema-summary">
-                  <span className="mono" style={{ fontWeight: 600 }}>
-                    {tool.name}
-                  </span>
-                  <span className="section-note">{tool.desc}</span>
-                </summary>
-                <div className="tool-schema-body">
-                  <div className="section-note" style={{ marginBottom: 6 }}>
-                    返回说明：{tool.outputNote}
-                  </div>
-                  {caps.auth_mode === "api_key" ? (
-                    <div className="section-note mono" style={{ marginBottom: 6 }}>
-                      Header: X-API-Key: &lt;YOUR_API_KEY&gt;
+          <div className="proto-split">
+            <div className="tool-chip-list" aria-label="4 个 FastMCP 原子工具清单">
+              {MCP_ATOMIC_TOOLS.map((tool) => (
+                <details className="tool-schema-details" key={tool.name}>
+                  <summary className="tool-schema-summary">
+                    <span className="mono" style={{ fontWeight: 600 }}>
+                      {tool.name}
+                    </span>
+                    <span className="section-note">{tool.desc}</span>
+                  </summary>
+                  <div className="tool-schema-body">
+                    <div className="section-note" style={{ marginBottom: 6 }}>
+                      返回说明：{tool.outputNote}
                     </div>
-                  ) : null}
-                  <pre className="code-pre mono">
-                    {JSON.stringify(tool.inputExample, null, 2)}
-                  </pre>
-                </div>
-              </details>
-            ))}
+                    {caps.auth_mode === "api_key" ? (
+                      <div className="section-note mono" style={{ marginBottom: 6 }}>
+                        Header: X-API-Key: &lt;YOUR_API_KEY&gt;
+                      </div>
+                    ) : null}
+                    <pre className="code-pre mono">
+                      {JSON.stringify(tool.inputExample, null, 2)}
+                    </pre>
+                  </div>
+                </details>
+              ))}
+            </div>
+
+            <TabbedCopySnippet
+              ariaLabel="MCP 客户端配置切换"
+              tabs={[
+                { id: "mcp-json", label: "IDE JSON（Cursor / Claude）", code: mcpHttpJson },
+                { id: "mcp-py", label: "Python FastMCP Client", code: mcpPythonSnippet },
+              ]}
+            />
+          </div>
+        </article>
+
+        {/* Card 3: Local stdio MCP */}
+        <article className="proto-card">
+          <div className="proto-card-head">
+            <div>
+              <h3 className="proto-title">本地 stdio MCP</h3>
+              <p className="proto-desc">
+                适合本机桌面宿主直接通过子进程启动，无需暴露监听端口。
+              </p>
+            </div>
+            <span className="pill pill-subtle">CLI 本地模式</span>
           </div>
 
-          <TabbedCopySnippet
-            ariaLabel="MCP 客户端配置切换"
-            tabs={[
-              { id: "mcp-json", label: "IDE JSON（Cursor / Claude）", code: mcpHttpJson },
-              { id: "mcp-py", label: "Python FastMCP Client", code: mcpPythonSnippet },
-            ]}
-          />
+          <CopySnippet id="stdio-json" label="polymer-kb mcp（stdio 配置）" code={stdioJson} />
         </article>
 
         {/* Card 4: OpenAI Compatible */}
@@ -476,7 +483,6 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
             code={openaiSnippet}
           />
         </article>
-        </div>
       </div>
     </main>
   );

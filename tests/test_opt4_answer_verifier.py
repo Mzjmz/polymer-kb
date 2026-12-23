@@ -222,7 +222,7 @@ def test_dashscope_answer_verifier_caches_draft_passages_and_query(tmp_path: Any
     cache_files = list((tmp_path / "extraction").glob("*.json"))
     assert len(cache_files) == 2
     versions = {json.loads(path.read_text(encoding="utf-8"))["prompt_version"] for path in cache_files}
-    assert versions == {"answer-verify-v6"}
+    assert versions == {"answer-verify-v7"}
     temperatures = {json.loads(path.read_text(encoding="utf-8"))["temperature"] for path in cache_files}
     assert temperatures == {0}
 

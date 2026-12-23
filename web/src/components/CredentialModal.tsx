@@ -25,6 +25,28 @@ export const CredentialModal: React.FC = () => {
 
   useEffect(() => {
     if (!credentialModalOpen) return;
+    const root = document.documentElement;
+    const prevCount = Number.parseInt(root.dataset.modalLockCount || "0", 10) || 0;
+    if (prevCount === 0) {
+      root.dataset.modalPrevOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    root.dataset.modalLockCount = String(prevCount + 1);
+    return () => {
+      const current = Number.parseInt(root.dataset.modalLockCount || "0", 10) || 0;
+      const next = Math.max(0, current - 1);
+      if (next === 0) {
+        document.body.style.overflow = root.dataset.modalPrevOverflow ?? "";
+        delete root.dataset.modalLockCount;
+        delete root.dataset.modalPrevOverflow;
+      } else {
+        root.dataset.modalLockCount = String(next);
+      }
+    };
+  }, [credentialModalOpen]);
+
+  useEffect(() => {
+    if (!credentialModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();

@@ -105,9 +105,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         : isDegraded
           ? "服务降级"
           : isUnauth
-            ? "需认证"
+            ? "需要认证"
             : isForbidden
-              ? "无权访问"
+              ? "访问受限"
               : "服务降级";
   const readyDot = isChecking ? "dot-muted" : hasPendingOutbox ? "dot-warn" : isReady ? "dot-ok" : "dot-warn";
 
@@ -241,10 +241,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <span>{readyLabel}</span>
             </button>
 
-            <button type="button" className="top-pill mono" onClick={openCredentialModal}>
+            <button type="button" className="top-pill" onClick={openCredentialModal}>
               <IconKey size={12} />
               <span>凭证与作用域:</span>
-              <span className="top-pill-scope-val">{scope}</span>
+              <span className="top-pill-scope-val mono">{scope}</span>
               {authMode === "api_key" && !hasApiKey ? (
                 <span className="dot dot-warn" title="网关已启用鉴权，尚未填写 API Key" />
               ) : null}
@@ -258,18 +258,18 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     <span className={`dot ${readyDot}`} aria-hidden="true" />
                     <span>
                       {isChecking
-                        ? "Checking"
+                        ? "检测中…"
                         : hasPendingOutbox
-                          ? "Ready · Outbox 待同步"
+                          ? "就绪 · 待同步"
                           : isReady
-                            ? "Ready"
+                            ? "服务就绪"
                             : isDegraded
-                              ? "Degraded"
+                              ? "服务降级"
                               : isUnauth
-                                ? "Auth Required"
+                                ? "需要认证"
                                 : isForbidden
-                                  ? "Forbidden"
-                                  : "Degraded"}
+                                  ? "访问受限"
+                                  : "服务降级"}
                     </span>
                   </span>
                 </div>
@@ -288,10 +288,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     <span className="kv-v mono">{readiness.active_blocks}</span>
                     <span className="kv-k">放行物性</span>
                     <span className="kv-v mono">{readiness.searchable_properties}</span>
-                    <span className="kv-k">
-                      Outbox 待同步{readiness.outbox_pending === 0 ? "（零值）" : ""}
+                    <span className="kv-k">待同步队列</span>
+                    <span className="kv-v mono">
+                      {readiness.outbox_pending === 0 ? "0（已同步）" : readiness.outbox_pending}
                     </span>
-                    <span className="kv-v mono">{readiness.outbox_pending}</span>
                   </div>
                 ) : null}
 
@@ -305,7 +305,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 ) : null}
 
                 <div className="popover-actions">
-                  <span className="section-note mono">GET /readyz</span>
+                  <span className="section-note" title="GET /readyz">
+                    就绪探针 · /readyz
+                  </span>
                   <button
                     type="button"
                     className="btn btn-sm"

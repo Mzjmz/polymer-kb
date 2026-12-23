@@ -35,6 +35,7 @@ import {
   POLYMER_FAMILY_LABELS,
   PROPERTY_CATEGORY_ORDER,
   RANGE_MATCH_POLICIES,
+  TRIGGER_REASON_LABELS,
   UL94_RATINGS,
   VALUE_ROLES,
   VALUE_ROLE_LABELS,
@@ -696,7 +697,7 @@ export const ExplorerPage: React.FC = () => {
               <div className="resolve-card" key={m.grade_id}>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span style={{ fontWeight: 650, fontSize: 14 }}>{m.canonical_grade}</span>
+                    <span style={{ fontWeight: 600, fontSize: 14 }}>{m.canonical_grade}</span>
                     <span className="pill pill-ok">
                       <span className="dot dot-ok" aria-hidden="true" />
                       <span>{formatMatchKind(m.match_kind)}</span>
@@ -705,12 +706,18 @@ export const ExplorerPage: React.FC = () => {
                     {m.manufacturer ? <span className="section-note">{m.manufacturer}</span> : null}
                   </div>
                   <div className="cond-line" style={{ marginTop: 6 }}>
-                    <span className="section-note mono">grade_id: {m.grade_id}</span>
+                    <span className="section-note" title={`grade_id: ${m.grade_id}`}>
+                      牌号编号：<span className="mono">{m.grade_id}</span>
+                    </span>
                     {m.base_grade_code ? (
-                      <span className="cond-tag mono">base: {m.base_grade_code}</span>
+                      <span className="cond-tag">
+                        基料：<span className="mono">{m.base_grade_code}</span>
+                      </span>
                     ) : null}
                     {m.color_variant_code ? (
-                      <span className="cond-tag mono">color: {m.color_variant_code}</span>
+                      <span className="cond-tag">
+                        色号：<span className="mono">{m.color_variant_code}</span>
+                      </span>
                     ) : null}
                     <span className="cond-tag">命中词元：{m.matched_text}</span>
                   </div>
@@ -852,8 +859,7 @@ export const ExplorerPage: React.FC = () => {
                 />
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  style={{ height: 34 }}
+                  className="btn"
                   onClick={() => {
                     addGradeChip(gradeInput);
                     setGradeInput("");
@@ -888,7 +894,7 @@ export const ExplorerPage: React.FC = () => {
               checked={allowCrossDoc}
               onChange={(e) => setAllowCrossDoc(e.target.checked)}
             />
-            <span>允许跨文档拼接（allow_cross_doc_join，默认同文档交集）</span>
+            <span title="allow_cross_doc_join">允许跨文档拼接（默认仅取同文档交集）</span>
           </label>
 
           <div aria-label="物性谓词列表">
@@ -897,6 +903,18 @@ export const ExplorerPage: React.FC = () => {
               const isEnum = spec?.is_enum || row.property_name_std === "ul94_rating";
               const unit = isEnum ? "" : formatDisplayUnit(spec?.si_unit);
               const errMsg = rowErrors[row.id];
+              const activeCondCount = [
+                row.condition_state,
+                row.test_standard_family.trim(),
+                row.condition_temp_c.trim(),
+                row.condition_humidity_pct.trim(),
+                row.condition_load_mpa.trim(),
+                row.condition_thickness_mm.trim(),
+                row.condition_frequency_hz.trim(),
+                row.value_role !== "typical_or_nominal" ? row.value_role : "",
+                row.range_match_policy !== "strict_guaranteed" ? row.range_match_policy : "",
+                row.allow_approximate ? "1" : "",
+              ].filter(Boolean).length;
 
               return (
                 <div className={`predicate-card${errMsg ? " has-error" : ""}`} key={row.id}>
@@ -905,11 +923,20 @@ export const ExplorerPage: React.FC = () => {
                       className="select"
                       aria-label={`第 ${idx + 1} 条标准物性`}
                       value={row.property_name_std}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextProp = e.target.value;
+                        if (nextProp === row.property_name_std) return;
                         updatePredicate(row.id, {
-                          property_name_std: e.target.value,
-                        })
-                      }
+                          property_name_std: nextProp,
+                          condition_state: "",
+                          test_standard_family: "",
+                          condition_temp_c: "",
+                          condition_humidity_pct: "",
+                          condition_load_mpa: "",
+                          condition_thickness_mm: "",
+                          condition_frequency_hz: "",
+                        });
+                      }}
                     >
                       {groupedProperties.map((group) => (
                         <optgroup key={group.key} label={group.label}>
@@ -923,9 +950,7 @@ export const ExplorerPage: React.FC = () => {
                     </select>
 
                     {isEnum ? (
-                      <span className="pill pill-subtle mono" style={{ justifyContent: "center" }}>
-                        enum 等值
-                      </span>
+                      <span className="predicate-enum-badge mono">枚举等值</span>
                     ) : (
                       <select
                         className="select mono"
@@ -997,16 +1022,17 @@ export const ExplorerPage: React.FC = () => {
 
                     <button
                       type="button"
-                      className="btn btn-sm btn-ghost"
+                      className={activeCondCount > 0 ? "btn btn-cond-active" : "btn btn-ghost"}
                       aria-expanded={row.detailsOpen}
                       onClick={() => updatePredicate(row.id, { detailsOpen: !row.detailsOpen })}
                     >
-                      测试条件 {row.detailsOpen ? "▴" : "▾"}
+                      {activeCondCount > 0 ? `测试条件 (${activeCondCount})` : "测试条件"}{" "}
+                      {row.detailsOpen ? "▴" : "▾"}
                     </button>
 
                     <button
                       type="button"
-                      className="btn btn-sm btn-ghost"
+                      className="btn btn-ghost"
                       disabled={predicates.length <= 1}
                       aria-label={`删除第 ${idx + 1} 条条件`}
                       onClick={() =>
@@ -1026,7 +1052,7 @@ export const ExplorerPage: React.FC = () => {
                   {row.detailsOpen ? (
                     <div className="predicate-cond-grid">
                       <div className="form-inline-field">
-                        <label>干湿态 (condition_state)</label>
+                        <label>干湿态</label>
                         <select
                           className="select select-sm"
                           value={row.condition_state}
@@ -1128,7 +1154,7 @@ export const ExplorerPage: React.FC = () => {
                       </div>
 
                       <div className="form-inline-field">
-                        <label>数值角色 (value_role)</label>
+                        <label>数值角色</label>
                         <select
                           className="select select-sm"
                           value={row.value_role}
@@ -1246,7 +1272,7 @@ export const ExplorerPage: React.FC = () => {
                   {filterResult.abstained
                     ? `硬门控未命中匹配记录${
                         filterResult.abstention_reason
-                          ? `（原因：${filterResult.abstention_reason}）`
+                          ? `（原因：${ownLookup(TRIGGER_REASON_LABELS, filterResult.abstention_reason) ?? filterResult.abstention_reason}）`
                           : ""
                       }。`
                     : "硬门控未返回任何匹配的放行物性记录。"}

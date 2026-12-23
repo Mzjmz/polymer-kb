@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, apiClient, makeEvidenceNotFoundError } from "../api/client";
 import type { EvidenceSourceResponse, StructuredError } from "../api/types";
 import { usePortal } from "../state/PortalContext";
+import { ownLookup } from "../utils/conditions";
+import { VALUE_ROLE_LABELS } from "../utils/constants";
 import {
   formatConditionTags,
   formatFactValue,
   formatParseStatus,
   formatPropertyLabel,
+  formatReviewStatus,
   shortenFileName,
 } from "../utils/format";
 import { FourElementCallout } from "./FourElementCallout";
@@ -67,6 +70,8 @@ function deduplicateMarkers(text: string, rawMarkers: string[]): string[] {
 function formatCellDisplayText(text: string): string {
   if (!text) return text;
   return text
+    .replace(/\$\s*\^\s*\{\s*(\[\d+(?:[-,–]\d+)*\])\s*\}\s*\$/g, "$1")
+    .replace(/\\~/g, "~")
     .replace(/\$\s*([A-Za-z0-9/·*.\-\s]+?)\s*\^\s*\{?\s*3\s*\}?\s*\$/g, "$1³")
     .replace(/\$\s*([A-Za-z0-9/·*.\-\s]+?)\s*\^\s*\{?\s*2\s*\}?\s*\$/g, "$1²")
     .replace(/\s*\$\s*\^\s*\{?\s*3\s*\}?\s*\$/g, "³")
@@ -139,6 +144,119 @@ function parseTableGrid(grid: unknown): ParsedTableGrid | null {
     }
   }
   return null;
+}
+
+const TRUST_LEVEL_LABELS: Record<string, string> = {
+  expert_verified: "专家核验",
+  model_extracted: "模型抽取",
+  manual_curated: "人工校对",
+};
+
+function formatAuditFieldValue(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  return null;
+}
+
+function getAuditSummaryRows(
+  audit: Record<string, unknown>,
+): Array<{ key: string; label: string; value: string; mono?: boolean }> {
+  const rows: Array<{ key: string; label: string; value: string; mono?: boolean }> = [];
+  const reviewStatus = formatAuditFieldValue(audit.review_status);
+  if (reviewStatus) {
+    rows.push({
+      key: "review_status",
+      label: "审核状态",
+      value: formatReviewStatus(reviewStatus),
+    });
+  }
+  const trust = formatAuditFieldValue(audit.trust_level);
+  if (trust) {
+    rows.push({
+      key: "trust_level",
+      label: "可信等级",
+      value: ownLookup(TRUST_LEVEL_LABELS, trust) ?? trust,
+    });
+  }
+  const conflictGroupId = formatAuditFieldValue(audit.conflict_group_id);
+  if (conflictGroupId) {
+    rows.push({
+      key: "conflict_group_id",
+      label: "冲突组编号",
+      value: conflictGroupId,
+      mono: true,
+    });
+  }
+  if (typeof audit.is_latest_revision === "boolean") {
+    rows.push({
+      key: "is_latest_revision",
+      label: "版次状态",
+      value: audit.is_latest_revision ? "最新" : "历史版次",
+    });
+  }
+  const docRevision = formatAuditFieldValue(audit.doc_revision);
+  if (docRevision) {
+    rows.push({
+      key: "doc_revision",
+      label: "文档版次",
+      value: docRevision,
+      mono: true,
+    });
+  }
+  const valueRole = formatAuditFieldValue(audit.value_role);
+  if (valueRole) {
+    rows.push({
+      key: "value_role",
+      label: "数值角色",
+      value: ownLookup(VALUE_ROLE_LABELS, valueRole) ?? valueRole,
+    });
+  }
+  const propId = formatAuditFieldValue(audit.prop_id);
+  if (propId) {
+    rows.push({
+      key: "prop_id",
+      label: "属性记录编号",
+      value: propId,
+      mono: true,
+    });
+  }
+  const canonicalGrade = formatAuditFieldValue(audit.canonical_grade);
+  if (canonicalGrade) {
+    rows.push({ key: "canonical_grade", label: "牌号", value: canonicalGrade });
+  }
+  const propName = formatAuditFieldValue(audit.property_name_std);
+  if (propName) {
+    rows.push({
+      key: "property_name_std",
+      label: "物性指标",
+      value: formatPropertyLabel(propName),
+    });
+  }
+  const rawVal = formatAuditFieldValue(audit.raw_value_str);
+  const rawUnit = formatAuditFieldValue(audit.raw_unit);
+  if (rawVal) {
+    rows.push({
+      key: "raw_value",
+      label: "原始值",
+      value: rawUnit ? `${rawVal} ${rawUnit}` : rawVal,
+      mono: true,
+    });
+  }
+  const rejectReason = formatAuditFieldValue(audit.rejection_reason);
+  if (rejectReason) {
+    rows.push({ key: "rejection_reason", label: "驳回原因", value: rejectReason });
+  }
+  const reviewNote = formatAuditFieldValue(audit.review_note) ?? formatAuditFieldValue(audit.note);
+  if (reviewNote) {
+    rows.push({ key: "review_note", label: "审核备注", value: reviewNote });
+  }
+  return rows;
 }
 
 export const EvidenceDrawer: React.FC = () => {
@@ -219,6 +337,28 @@ export const EvidenceDrawer: React.FC = () => {
   }, [evidenceTarget, loadEvidence]);
 
   useEffect(() => {
+    if (!evidenceTarget) return;
+    const root = document.documentElement;
+    const prevCount = Number.parseInt(root.dataset.modalLockCount || "0", 10) || 0;
+    if (prevCount === 0) {
+      root.dataset.modalPrevOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    root.dataset.modalLockCount = String(prevCount + 1);
+    return () => {
+      const current = Number.parseInt(root.dataset.modalLockCount || "0", 10) || 0;
+      const next = Math.max(0, current - 1);
+      if (next === 0) {
+        document.body.style.overflow = root.dataset.modalPrevOverflow ?? "";
+        delete root.dataset.modalLockCount;
+        delete root.dataset.modalPrevOverflow;
+      } else {
+        root.dataset.modalLockCount = String(next);
+      }
+    };
+  }, [evidenceTarget]);
+
+  useEffect(() => {
     if (!evidenceTarget || credentialModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -276,7 +416,11 @@ export const EvidenceDrawer: React.FC = () => {
         <div className="drawer-head">
           <div>
             <div className="section-micro mono">原文证据溯源 · {evidenceTarget.blockId}</div>
-            <h2 className="drawer-title" id="evidence-drawer-title">
+            <h2
+              className="drawer-title"
+              id="evidence-drawer-title"
+              title={data?.file_name ?? evidenceTarget.titleHint ?? undefined}
+            >
               {data?.file_name
                 ? shortenFileName(data.file_name, 46)
                 : evidenceTarget.titleHint || "证据来源详情"}
@@ -323,7 +467,7 @@ export const EvidenceDrawer: React.FC = () => {
           {!loading && !error && data ? (
             <>
               <div className="kv-grid" style={{ paddingBottom: 14, borderBottom: "1px solid var(--border-subtle)" }}>
-                <span className="kv-k">文档编号 (doc_id)</span>
+                <span className="kv-k" title="doc_id">文档编号</span>
                 <span className="kv-v mono">{data.doc_id ?? "—"}</span>
                 <span className="kv-k">文件名</span>
                 <span className="kv-v">{data.file_name ?? "—"}</span>
@@ -386,7 +530,9 @@ export const EvidenceDrawer: React.FC = () => {
               ) : (
                 <div className="drawer-section">
                   <div className="drawer-section-title">原文内容</div>
-                  <div className="drawer-text-box">{data.content_text || "（该块无纯文本内容）"}</div>
+                  <div className="drawer-text-box">
+                    {data.content_text ? formatCellDisplayText(data.content_text) : "（该块无纯文本内容）"}
+                  </div>
                 </div>
               )}
 
@@ -399,7 +545,7 @@ export const EvidenceDrawer: React.FC = () => {
 
               {data.property_fact ? (
                 <div className="drawer-section">
-                  <div className="drawer-section-title">已放行结构化事实 (property_fact)</div>
+                  <div className="drawer-section-title">已放行结构化事实</div>
                   <div className="callout callout-ok" style={{ marginTop: 0 }}>
                     <div className="callout-title">
                       <span className="dot dot-ok" aria-hidden="true" />
@@ -436,21 +582,85 @@ export const EvidenceDrawer: React.FC = () => {
               ) : null}
 
               {data.property_audit ? (
-                <div className="drawer-section">
-                  <div className="drawer-section-title">未放行审核审计记录 (property_audit)</div>
-                  <div className="callout callout-warn" style={{ marginTop: 0 }}>
-                    <div className="callout-title">
-                      <span className="dot dot-warn" aria-hidden="true" />
-                      <span>口径未确认 · 未进入硬门控放行视图</span>
+                (() => {
+                  const isCardMappingAudit = Boolean(
+                    data.property_fact &&
+                      data.property_audit &&
+                      !data.property_audit.review_status &&
+                      (data.property_audit.card_chunk_id || data.property_audit.backing_block_id),
+                  );
+                  if (isCardMappingAudit) {
+                    const cardChunkId = formatAuditFieldValue(data.property_audit.card_chunk_id);
+                    const backingBlockId = formatAuditFieldValue(
+                      data.property_audit.backing_block_id,
+                    );
+                    return (
+                      <div className="drawer-section">
+                        <div className="drawer-section-title">卡片溯源映射</div>
+                        <div className="drawer-text-box">
+                          <div className="kv-grid">
+                            {cardChunkId ? (
+                              <>
+                                <span className="kv-k" title="card_chunk_id">
+                                  卡片块编号
+                                </span>
+                                <span className="kv-v mono">{cardChunkId}</span>
+                              </>
+                            ) : null}
+                            {backingBlockId ? (
+                              <>
+                                <span className="kv-k" title="backing_block_id">
+                                  源表块编号
+                                </span>
+                                <span className="kv-v mono">{backingBlockId}</span>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+                  const auditRows = getAuditSummaryRows(data.property_audit);
+                  return (
+                    <div className="drawer-section">
+                      <div className="drawer-section-title">未放行审核记录</div>
+                      <div className="callout callout-warn" style={{ marginTop: 0 }}>
+                        <div className="callout-title">
+                          <span className="dot dot-warn" aria-hidden="true" />
+                          <span>口径未确认 · 未进入硬门控放行视图</span>
+                        </div>
+                        <div className="callout-body">
+                          该条目当前处于非放行审核态，系统不会将其作为硬门控确定事实返回。
+                        </div>
+                        {auditRows.length > 0 ? (
+                          <div
+                            className="kv-grid"
+                            style={{
+                              marginTop: 10,
+                              paddingTop: 10,
+                              borderTop: "1px solid var(--border-subtle)",
+                            }}
+                          >
+                            {auditRows.map((item) => (
+                              <React.Fragment key={item.key}>
+                                <span className="kv-k">{item.label}</span>
+                                <span className={item.mono ? "kv-v mono" : "kv-v"}>
+                                  {item.value}
+                                </span>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        ) : null}
+                        <details className="raw-echo-details" style={{ marginTop: 10 }}>
+                          <summary className="raw-echo-summary">查看原始审计 JSON</summary>
+                          <pre className="code-pre mono" style={{ marginTop: 8 }}>
+                            {JSON.stringify(data.property_audit, null, 2)}
+                          </pre>
+                        </details>
+                      </div>
                     </div>
-                    <div className="callout-body">
-                      该条目当前处于非放行审核态，系统不会将其作为硬门控确定事实返回。
-                    </div>
-                    <pre className="code-pre mono" style={{ marginTop: 10 }}>
-                      {JSON.stringify(data.property_audit, null, 2)}
-                    </pre>
-                  </div>
-                </div>
+                  );
+                })()
               ) : null}
             </>
           ) : null}

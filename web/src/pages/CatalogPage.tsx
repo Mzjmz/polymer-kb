@@ -209,11 +209,10 @@ export const CatalogPage: React.FC = () => {
   );
 
   const manufacturerSuggestions = useMemo(() => {
-    const preset = ["BASF-Bench", "Celanese-Bench", "Covestro-Bench", "Huntsman-Bench"];
     const dynamic = gradeItems
       .map((g) => g.manufacturer?.trim() ?? "")
       .filter((m) => m.length > 0);
-    return Array.from(new Set([...preset, ...dynamic])).sort((a, b) => a.localeCompare(b));
+    return Array.from(new Set(dynamic)).sort((a, b) => a.localeCompare(b));
   }, [gradeItems]);
 
   const isEmptyList =
@@ -286,7 +285,7 @@ export const CatalogPage: React.FC = () => {
             {overviewFailed
               ? "查询失败"
               : counts?.grades_total === 0
-                ? "零值 · 当前作用域无牌号"
+                ? "当前作用域暂无牌号"
                 : "含论文隔离试样"}
           </div>
         </div>
@@ -325,7 +324,7 @@ export const CatalogPage: React.FC = () => {
             {overviewFailed
               ? "查询失败"
               : counts?.open_reviews === 0
-                ? "零值 · 无待复核项"
+                ? "全部已复核"
                 : "未进入放行视图"}
           </div>
         </div>
@@ -340,7 +339,7 @@ export const CatalogPage: React.FC = () => {
             {overviewFailed
               ? "查询失败"
               : counts?.outbox_pending === 0
-                ? "零值 · 队列已同步"
+                ? "队列已全部同步"
                 : "等待向量索引追平"}
           </div>
         </div>
@@ -572,13 +571,13 @@ export const CatalogPage: React.FC = () => {
             </>
           )}
 
-          <button type="submit" className="btn btn-sm btn-primary" style={{ height: 34 }}>
+          <button type="submit" className="btn btn-primary">
             筛选
           </button>
 
           {/* UX-P2-14: Never show duplicate reset buttons; empty state provides the contextual reset when list is empty */}
           {hasActiveFilters && !isEmptyList ? (
-            <button type="button" className="btn btn-sm btn-ghost" onClick={resetAllFilters}>
+            <button type="button" className="btn btn-ghost" onClick={resetAllFilters}>
               重置
             </button>
           ) : null}
@@ -623,7 +622,7 @@ export const CatalogPage: React.FC = () => {
               <table>
                 <thead>
                   <tr>
-                    <th>文件名 / doc_id</th>
+                    <th title="doc_id">文件名 / 文档编号</th>
                     <th>类型 / 家族</th>
                     <th>版次</th>
                     <th>解析状态</th>
@@ -637,13 +636,15 @@ export const CatalogPage: React.FC = () => {
                   {docItems.map((doc) => (
                     <tr key={doc.doc_id}>
                       <td>
-                        <div style={{ fontWeight: 580 }} title={doc.file_name ?? doc.doc_id}>
+                        <div style={{ fontWeight: 600 }} title={doc.file_name ?? doc.doc_id}>
                           {shortenFileName(doc.file_name ?? doc.doc_id, 30)}
                         </div>
-                        <div className="section-note mono">{doc.doc_id}</div>
+                        <div className="section-note mono" title={doc.doc_id}>
+                          {doc.doc_id}
+                        </div>
                       </td>
                       <td>
-                        <div className="cond-line">
+                        <div className="cond-line" style={{ flexWrap: "nowrap" }}>
                           <span className="cond-tag mono">{doc.doc_type}</span>
                           <span className="cond-tag mono">{doc.polymer_family}</span>
                         </div>
@@ -724,13 +725,17 @@ export const CatalogPage: React.FC = () => {
                   {displayedGrades.map((grade) => (
                     <tr key={grade.grade_id}>
                       <td>
-                        <div style={{ fontWeight: 620 }}>{grade.canonical_grade}</div>
-                        <div className="section-note mono">{grade.grade_id}</div>
+                        <div style={{ fontWeight: 600 }} title={grade.canonical_grade}>
+                          {grade.canonical_grade}
+                        </div>
+                        <div className="section-note mono" title={grade.grade_id}>
+                          {grade.grade_id}
+                        </div>
                       </td>
                       <td>
                         <span className="cond-tag mono">{grade.polymer_family}</span>
                       </td>
-                      <td>{grade.manufacturer ?? "—"}</td>
+                      <td title={grade.manufacturer ?? undefined}>{grade.manufacturer ?? "—"}</td>
                       <td className="mono" style={{ fontSize: 12 }}>
                         {grade.base_grade_code ?? "—"}
                         {grade.color_variant_code ? ` / ${grade.color_variant_code}` : ""}

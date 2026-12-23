@@ -152,7 +152,7 @@ _RERANK_REQUIRED = "rerank_fn is required when use_rerank is true"
 _MECH_CLAUSE_SPLIT_RE = re.compile(
     r"(?:[，,；;。？?]\s*(?:(?:并且?|同时|再|然后)\s*)?(?:请\s*)?(?:解释|阐明|说明)(?:一下)?\s*|"
     r"(?:并|同时)(?:请\s*)?(?:解释|阐明|说明)(?:一下)?\s*|"
-    r"[，,；;]\s*(?:并且?|同时)\s*(?=(?:为什么|为何|如何|怎样))|"
+    r"[，,；;]\s*(?:(?:并且?|同时)\s*)?(?=(?:为什么|为何|如何|怎样))|"
     r"[。？?；;]\s*(?=(?:为什么|为何|如何|怎样|解释|阐明|说明))|"
     r"[,;.]?\s+\band\s+(?:also\s+)?(?:please\s+)?(?:explain|describe|clarify|discuss)\s+|"
     r"[,;.]?\s+\band\s+(?=(?:why|how)\b)|"
@@ -340,6 +340,7 @@ class QueryResponse:
     supplementary_context: list[EvidenceItem]
     mechanism_context: list[EvidenceItem]
     experiment_id: str | None = None
+    mechanism_query: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready copy. Tuples become lists. Gate rows use ``model_dump``."""
@@ -790,7 +791,9 @@ class HybridRetriever:
             c for c in dict.fromkeys((mech_with_family, raw_mech_clause, query_text.strip())) if c
         ]
 
-        def _run_mode_c_literature(stage_cb: StageCallback | None) -> LiteratureSearchResult:
+        def _run_mode_c_literature(
+            stage_cb: StageCallback | None,
+        ) -> tuple[LiteratureSearchResult, str]:
             batch_targets = candidates[:2] if (mech_cfg.use_dense and len(candidates) >= 2) else []
             pre_vecs = self._embed_batch(batch_targets) if batch_targets else {}
             result = LiteratureSearchResult(
@@ -798,6 +801,7 @@ class HybridRetriever:
                 abstained=True,
                 abstention_reason="no_evidence",
             )
+            matched_candidate = mech_with_family
             for candidate in candidates:
                 result = self._search_literature_impl(
                     candidate,
@@ -812,8 +816,9 @@ class HybridRetriever:
                     precomputed_vector=pre_vecs.get(candidate),
                 )
                 if not result.abstained and result.items:
+                    matched_candidate = candidate
                     break
-            return result
+            return result, matched_candidate
 
         can_parallel = (
             self.conn is None
@@ -902,7 +907,7 @@ class HybridRetriever:
             for st, det in to_flush:
                 _stage_once(st, det)
 
-            literature = lit_future.result()
+            literature, matched_candidate = lit_future.result()
         else:
             gated = self._run_gate(
                 query_text,
@@ -922,7 +927,7 @@ class HybridRetriever:
                 return gated
             if gated.gated_structured_facts is not None:
                 _emit_structured(on_structured, decision, gated.gated_structured_facts)
-            literature = _run_mode_c_literature(_stage_once)
+            literature, matched_candidate = _run_mode_c_literature(_stage_once)
 
         mechanism = [] if literature.abstained else literature.items
         return _response(
@@ -932,6 +937,7 @@ class HybridRetriever:
             gated=gated.gated_structured_facts,
             supplementary=gated.supplementary_context,
             mechanism=mechanism,
+            mechanism_query=matched_candidate,
         )
 
     def search_literature(
@@ -1423,6 +1429,7 @@ def _response(
     gated: GatedQueryResult | None = None,
     supplementary: list[EvidenceItem] | None = None,
     mechanism: list[EvidenceItem] | None = None,
+    mechanism_query: str | None = None,
 ) -> QueryResponse:
     return QueryResponse(
         query=query,
@@ -1433,6 +1440,7 @@ def _response(
         supplementary_context=list(supplementary or []),
         mechanism_context=list(mechanism or []),
         experiment_id=config.experiment_id,
+        mechanism_query=mechanism_query,
     )
 
 

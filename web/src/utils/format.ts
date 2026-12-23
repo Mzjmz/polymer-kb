@@ -8,7 +8,28 @@ export function shortenFileName(name: string | null | undefined, maxLen = 28): s
   if (!name) return "未命名文档";
   const base = name.split(/[\\/]/).pop() ?? name;
   if (base.length <= maxLen) return base;
-  return `${base.slice(0, maxLen - 10)}…${base.slice(-9)}`;
+
+  const dotIdx = base.lastIndexOf(".");
+  const hasExt = dotIdx > 0 && base.length - dotIdx <= 6;
+  if (hasExt) {
+    const ext = base.slice(dotIdx);
+    const stem = base.slice(0, dotIdx);
+    const avail = maxLen - ext.length - 1;
+    if (avail <= 4) {
+      const headOnly = stem.slice(0, Math.max(2, avail)).replace(/[.。\s_-]+$/, "") || stem.slice(0, Math.max(2, avail));
+      return `${headOnly}…${ext}`;
+    }
+    const tailLen = Math.min(4, Math.max(2, Math.floor(avail * 0.25)));
+    const headLen = Math.max(3, avail - tailLen);
+    const head = stem.slice(0, headLen).replace(/[.。\s_-]+$/, "") || stem.slice(0, headLen);
+    const tail = stem.slice(-tailLen).replace(/^[.。\s_-]+/, "").replace(/[.。\s_-]+$/, "");
+    return tail ? `${head}…${tail}${ext}` : `${head}…${ext}`;
+  }
+
+  const headLen = Math.max(4, maxLen - 10);
+  const head = base.slice(0, headLen).replace(/[.。\s_-]+$/, "") || base.slice(0, headLen);
+  const tail = base.slice(-9).replace(/^[.。\s_-]+/, "");
+  return `${head}…${tail}`;
 }
 
 export function formatPropertyLabel(name: string): string {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import type {
   AnswerCitationPayload,
@@ -18,7 +18,7 @@ import {
 } from "../utils/conditions";
 import { EXPERIMENT_IDS, QA_EXAMPLES, TRIGGER_REASON_LABELS, WARNING_LABELS } from "../utils/constants";
 import { copyToClipboard, formatRouteMode, normalizeRouteMode, shortenFileName } from "../utils/format";
-import { renderSafeMarkdown } from "../utils/safeMarkdown";
+import { extractCitationKeys, makeCitationKey, renderSafeMarkdown } from "../utils/safeMarkdown";
 
 const SSE_STAGES: Array<{ key: string; label: string }> = [
   { key: "routing", label: "路由判断" },
@@ -30,6 +30,92 @@ const SSE_STAGES: Array<{ key: string; label: string }> = [
 
 interface DedupedCitation extends AnswerCitationPayload {
   count: number;
+  index: number;
+}
+
+function isGatedCitationRole(role: string): boolean {
+  return role === "gated_structured_fact" || role === "verified_property_card";
+}
+
+function buildOrderedCitations(
+  citations: AnswerCitationPayload[],
+  scanTexts: Array<string | null | undefined>,
+): { ordered: DedupedCitation[]; indexMap: Map<string, number> } {
+  const merged = new Map<string, Omit<DedupedCitation, "index">>();
+  for (const c of citations) {
+    const key = makeCitationKey(c.doc_id, c.block_id, c.page_no);
+    const existing = merged.get(key);
+    if (existing) {
+      existing.count += 1;
+      const incomingPreferred =
+        (c.verified && !existing.verified) ||
+        (c.verified === existing.verified &&
+          isGatedCitationRole(c.evidence_role) &&
+          !isGatedCitationRole(existing.evidence_role));
+      if (incomingPreferred) {
+        existing.verified = c.verified;
+        existing.evidence_role = c.evidence_role;
+      }
+      if (!existing.file_name && c.file_name) {
+        existing.file_name = c.file_name;
+      }
+    } else {
+      merged.set(key, { ...c, count: 1 });
+    }
+  }
+
+  const ordered: DedupedCitation[] = [];
+  const indexMap = new Map<string, number>();
+  const added = new Set<string>();
+
+  for (const raw of scanTexts) {
+    if (!raw) continue;
+    for (const key of extractCitationKeys(raw)) {
+      if (added.has(key)) continue;
+      const entry = merged.get(key);
+      if (!entry) continue;
+      const nextIdx = ordered.length + 1;
+      added.add(key);
+      indexMap.set(key, nextIdx);
+      ordered.push({ ...entry, index: nextIdx });
+    }
+  }
+
+  for (const [key, entry] of merged.entries()) {
+    if (added.has(key)) continue;
+    const nextIdx = ordered.length + 1;
+    added.add(key);
+    indexMap.set(key, nextIdx);
+    ordered.push({ ...entry, index: nextIdx });
+  }
+
+  return { ordered, indexMap };
+}
+
+function cleanStructuredRawEchoLines(raw: string): string[] {
+  return raw
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      // Remove key=null noise while preserving [doc|blk|p.N] citation tokens
+      const tokens: string[] = [];
+      const protectedLine = line.replace(/\[[^|\]]+\|[^|\]]+\|p\.\d+\]/g, (m) => {
+        const placeholder = `__CITE_SLOT_${tokens.length}__`;
+        tokens.push(m);
+        return placeholder;
+      });
+      const cleaned = protectedLine
+        .replace(/(?:^|[,;|\s])([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*null\b(?=\s*[,;|)]|\s|$)/gi, "")
+        .replace(/\(\s*\)/g, "")
+        .replace(/\s*\|\s*\|\s*/g, " | ")
+        .replace(/\s*,\s*,\s*/g, ", ")
+        .replace(/\s*;\s*;\s*/g, "; ")
+        .replace(/^[\s,;|]+|[\s,;|]+$/g, "")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+      return cleaned.replace(/__CITE_SLOT_(\d+)__/g, (_, idx) => tokens[Number(idx)] ?? "");
+    })
+    .filter((line) => line.length > 0);
 }
 
 interface EvidenceHighlightsStripProps {
@@ -147,11 +233,26 @@ export const QaStudioPage: React.FC = () => {
   const [advOpen, setAdvOpen] = useState(false);
   const [reqCopied, setReqCopied] = useState(false);
   const [copyFallback, setCopyFallback] = useState(false);
+  const [topKInput, setTopKInput] = useState<string>(String(qaDraft.topK));
+
+  useEffect(() => {
+    setTopKInput(String(qaDraft.topK));
+  }, [qaDraft.topK]);
+
+  const commitTopK = (): number => {
+    const val = Number.parseInt(topKInput, 10);
+    const clamped = Number.isNaN(val) ? 5 : Math.max(1, Math.min(50, Math.round(val)));
+    setTopKInput(String(clamped));
+    if (clamped !== qaDraft.topK) {
+      updateQaDraft({ topK: clamped });
+    }
+    return clamped;
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
-      void submitQa();
+      void submitQa(undefined, commitTopK());
     }
   };
 
@@ -167,20 +268,31 @@ export const QaStudioPage: React.FC = () => {
     }
   };
 
-  const dedupedCitations = useMemo<DedupedCitation[]>(() => {
-    if (!qaResult?.citations || qaResult.citations.length === 0) return [];
-    const map = new Map<string, DedupedCitation>();
-    for (const c of qaResult.citations) {
-      const key = `${c.doc_id}::${c.block_id}::${c.page_no}::${c.evidence_role}`;
-      const existing = map.get(key);
-      if (existing) {
-        existing.count += 1;
-        if (!c.verified) existing.verified = false;
-      } else {
-        map.set(key, { ...c, count: 1 });
-      }
+  const { ordered: dedupedCitations, indexMap: citationIndexMap } = useMemo(() => {
+    if (!qaResult?.citations || qaResult.citations.length === 0) {
+      return { ordered: [] as DedupedCitation[], indexMap: new Map<string, number>() };
     }
-    return Array.from(map.values());
+    const isModeCFallbackStructured =
+      normalizeRouteMode(qaResult.route.mode) === "C" &&
+      (qaResult.query_response?.gated_structured_facts?.rows?.length ?? 0) === 0 &&
+      Boolean(qaResult.structured_answer_text?.trim());
+    const scanOrder = isModeCFallbackStructured
+      ? [
+          qaResult.structured_answer_text,
+          qaResult.mechanism_answer_text,
+          qaResult.answer_text,
+        ]
+      : [
+          qaResult.mechanism_answer_text,
+          qaResult.answer_text,
+          qaResult.structured_answer_text,
+        ];
+    return buildOrderedCitations(qaResult.citations, scanOrder);
+  }, [qaResult]);
+
+  const cleanedRawEchoLines = useMemo(() => {
+    if (!qaResult?.structured_answer_text?.trim()) return [];
+    return cleanStructuredRawEchoLines(qaResult.structured_answer_text);
   }, [qaResult]);
 
   const normalizedMode = qaResult ? normalizeRouteMode(qaResult.route.mode) : null;
@@ -266,10 +378,10 @@ export const QaStudioPage: React.FC = () => {
   const liveStreamCitations = useMemo<AnswerCitationPayload[]>(() => {
     const merged: AnswerCitationPayload[] = [...(qaStreamStructured?.citations ?? [])];
     const seen = new Set(
-      merged.map((c) => `${c.doc_id}::${c.block_id}::${c.page_no}`),
+      merged.map((c) => makeCitationKey(c.doc_id, c.block_id, c.page_no)),
     );
     for (const h of qaStreamHighlights) {
-      const key = `${h.doc_id}::${h.block_id}::${h.page_no}`;
+      const key = makeCitationKey(h.doc_id, h.block_id, h.page_no);
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push({
@@ -283,6 +395,12 @@ export const QaStudioPage: React.FC = () => {
     }
     return merged;
   }, [qaStreamStructured, qaStreamHighlights]);
+  const liveStreamCitationIndexMap = useMemo(() => {
+    return buildOrderedCitations(liveStreamCitations, [
+      qaStreamText,
+      liveStreamStructuredText,
+    ]).indexMap;
+  }, [liveStreamCitations, qaStreamText, liveStreamStructuredText]);
   const liveVerifyBadgeText = qaRunningVerifyAnswer
     ? qaStage?.stage === "verifying"
       ? "正在执行二阶段逐句事实核验…"
@@ -314,7 +432,7 @@ export const QaStudioPage: React.FC = () => {
         className="composer"
         onSubmit={(e) => {
           e.preventDefault();
-          void submitQa();
+          void submitQa(undefined, commitTopK());
         }}
       >
         <textarea
@@ -387,14 +505,17 @@ export const QaStudioPage: React.FC = () => {
                 style={{ width: 64 }}
                 min={1}
                 max={50}
-                value={qaDraft.topK}
+                value={topKInput}
                 onChange={(e) => {
-                  const val = Number.parseInt(e.target.value, 10);
-                  updateQaDraft({ topK: Number.isNaN(val) ? 5 : val });
+                  const raw = e.target.value;
+                  setTopKInput(raw);
+                  const val = Number.parseInt(raw, 10);
+                  if (!Number.isNaN(val) && val >= 1 && val <= 50) {
+                    updateQaDraft({ topK: val });
+                  }
                 }}
                 onBlur={() => {
-                  const clamped = Math.max(1, Math.min(50, Math.round(qaDraft.topK || 5)));
-                  if (clamped !== qaDraft.topK) updateQaDraft({ topK: clamped });
+                  commitTopK();
                 }}
               />
             </label>
@@ -515,6 +636,7 @@ export const QaStudioPage: React.FC = () => {
               ) : liveStreamStructuredText ? (
                 renderSafeMarkdown(liveStreamStructuredText, {
                   citations: qaStreamStructured.citations,
+                  citationIndexMap: liveStreamCitationIndexMap,
                   onOpenEvidence: openEvidence,
                 })
               ) : (
@@ -549,13 +671,20 @@ export const QaStudioPage: React.FC = () => {
                   </span>
                 </div>
                 <span className="stream-live-indicator">
-                  <span>实时输出中</span>
-                  <span className="stream-live-cursor" aria-hidden="true" />
+                  {qaStage?.stage === "verifying" ? (
+                    <span>逐句核验中…</span>
+                  ) : (
+                    <>
+                      <span>实时输出中</span>
+                      <span className="stream-live-cursor" aria-hidden="true" />
+                    </>
+                  )}
                 </span>
               </div>
               <div className="stream-prose-wrap">
                 {renderSafeMarkdown(qaStreamText, {
                   citations: liveStreamCitations,
+                  citationIndexMap: liveStreamCitationIndexMap,
                   onOpenEvidence: openEvidence,
                 })}
               </div>
@@ -575,7 +704,7 @@ export const QaStudioPage: React.FC = () => {
         />
       ) : null}
 
-      {qaResult ? (
+      {!qaRunning && qaResult ? (
         <section className={`answer-shell ${shellModifier}`} aria-label="问答结果">
           <div className="answer-meta">
             <div className="answer-meta-left">
@@ -660,17 +789,25 @@ export const QaStudioPage: React.FC = () => {
                       </span>
                     </div>
                   ) : null}
-                  {renderSafeMarkdown(qaResult.answer_text, {
-                    citations: qaResult.citations,
-                    onOpenEvidence: openEvidence,
-                  })}
+                  {qaResult.answer_text.trim().startsWith("ABSTAIN") ? (
+                    <p>
+                      当前知识库已收录资料中未找到满足该条件的充分证据，为避免无依据推断，系统未生成猜测性结论。
+                      你可以放宽筛选条件、核对树脂族/牌号拼写，或前往「牌号与物性筛选」直接浏览已收录范围。
+                    </p>
+                  ) : (
+                    renderSafeMarkdown(qaResult.answer_text, {
+                      citations: qaResult.citations,
+                      citationIndexMap,
+                      onOpenEvidence: openEvidence,
+                    })
+                  )}
                 </div>
                 <div className="callout-actions" style={{ marginTop: 14 }}>
                   <Link to="/catalog" className="btn btn-sm">
                     查看已覆盖材料目录
                   </Link>
                   <Link to="/explorer" className="btn btn-sm btn-primary">
-                    切换至结构化筛选
+                    前往牌号与物性筛选
                   </Link>
                 </div>
               </div>
@@ -705,10 +842,17 @@ export const QaStudioPage: React.FC = () => {
                         查看原始门控键值回显（调试/审计对照）
                       </summary>
                       <div className="raw-echo-body">
-                        {renderSafeMarkdown(qaResult.structured_answer_text!, {
-                          citations: qaResult.citations,
-                          onOpenEvidence: openEvidence,
-                        })}
+                        <div className="raw-echo-pre mono">
+                          {cleanedRawEchoLines.map((line, idx) => (
+                            <div className="raw-echo-line" key={idx}>
+                              {renderSafeMarkdown(line, {
+                                citations: qaResult.citations,
+                                citationIndexMap,
+                                onOpenEvidence: openEvidence,
+                              })}
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     </details>
                   ) : null}
@@ -716,6 +860,7 @@ export const QaStudioPage: React.FC = () => {
                   {gatedRows.length === 0 && hasStructuredText
                     ? renderSafeMarkdown(qaResult.structured_answer_text!, {
                         citations: qaResult.citations,
+                        citationIndexMap,
                         onOpenEvidence: openEvidence,
                       })
                     : null}
@@ -748,6 +893,7 @@ export const QaStudioPage: React.FC = () => {
                   </div>
                   {renderSafeMarkdown(qaResult.mechanism_answer_text!, {
                     citations: qaResult.citations,
+                    citationIndexMap,
                     onOpenEvidence: openEvidence,
                   })}
                   {qaHighlights.length > 0 ? (
@@ -782,6 +928,7 @@ export const QaStudioPage: React.FC = () => {
                   </div>
                   {renderSafeMarkdown(qaResult.answer_text, {
                     citations: qaResult.citations,
+                    citationIndexMap,
                     onOpenEvidence: openEvidence,
                   })}
                   {normalizedMode !== "A" && qaHighlights.length > 0 ? (
@@ -796,18 +943,26 @@ export const QaStudioPage: React.FC = () => {
               {dedupedCitations.length > 0 ? (
                 <div className="citations-tray">
                   <div className="section-micro">
-                    引用来源清单（{dedupedCitations.length} 条
+                    参考文献与引用溯源（{dedupedCitations.length} 条
                     {unverifiedCitations.length > 0
                       ? ` · 其中 ${unverifiedCitations.length} 条未通过核验`
                       : ""}
                     ）
                   </div>
-                  <div className="citations-list">
+                  <ol className="ref-list">
                     {dedupedCitations.map((c) => {
                       const isVerifiedFact =
-                        c.verified &&
-                        (c.evidence_role === "gated_structured_fact" ||
-                          c.evidence_role === "verified_property_card");
+                        c.verified && isGatedCitationRole(c.evidence_role);
+                      const toneClass = !c.verified
+                        ? "is-unverified"
+                        : isVerifiedFact
+                          ? "is-gated"
+                          : "is-lit";
+                      const statusPillClass = !c.verified
+                        ? "pill-warn"
+                        : isVerifiedFact
+                          ? "pill-ok"
+                          : "pill-ref";
                       const dotClass = !c.verified
                         ? "dot-warn"
                         : isVerifiedFact
@@ -818,33 +973,44 @@ export const QaStudioPage: React.FC = () => {
                         : isVerifiedFact
                           ? "硬门控放行"
                           : "原文出处已核对";
+                      const fullTitle = c.file_name ?? c.doc_id;
                       return (
-                        <button
-                          key={`${c.doc_id}::${c.block_id}::${c.page_no}::${c.evidence_role}`}
-                          type="button"
-                          className={`cite-btn${c.verified ? "" : " cite-btn-unverified"}`}
-                          onClick={() =>
-                            openEvidence({
-                              blockId: c.block_id,
-                              titleHint: c.file_name ?? c.doc_id,
-                            })
-                          }
+                        <li
+                          key={makeCitationKey(c.doc_id, c.block_id, c.page_no)}
+                          className="ref-item"
                         >
-                          <span className={`dot ${dotClass}`} aria-hidden="true" />
-                          <span>
-                            {c.file_name
-                              ? shortenFileName(c.file_name, 26)
-                              : shortenFileName(c.doc_id, 18)}
-                          </span>
-                          <span className="cite-pg mono">p.{c.page_no}</span>
-                          {c.count > 1 ? (
-                            <span className="cite-count mono">×{c.count}</span>
-                          ) : null}
-                          <span className="cite-pg">{statusLabel}</span>
-                        </button>
+                          <button
+                            type="button"
+                            className={`ref-item-btn ${toneClass}`}
+                            onClick={() =>
+                              openEvidence({
+                                blockId: c.block_id,
+                                titleHint: fullTitle,
+                              })
+                            }
+                          >
+                            <span className={`ref-idx mono ${toneClass}`}>[{c.index}]</span>
+                            <div className="ref-main">
+                              <span className="ref-title" title={fullTitle}>
+                                {fullTitle}
+                              </span>
+                              <span className="cond-tag mono">p.{c.page_no}</span>
+                              {c.count > 1 ? (
+                                <span className="cite-count mono">×{c.count}</span>
+                              ) : null}
+                            </div>
+                            <div className="ref-meta">
+                              <span className={`pill ${statusPillClass}`}>
+                                <span className={`dot ${dotClass}`} aria-hidden="true" />
+                                <span>{statusLabel}</span>
+                              </span>
+                              <span className="ref-action">溯源 ↗</span>
+                            </div>
+                          </button>
+                        </li>
                       );
                     })}
-                  </div>
+                  </ol>
                 </div>
               ) : null}
             </>

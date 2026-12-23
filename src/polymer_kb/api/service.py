@@ -92,6 +92,7 @@ from polymer_kb.query.retriever import (
     QueryResponse,
     RetrievalConfig,
     StageCallback,
+    extract_mechanism_subquery,
 )
 from polymer_kb.query.router import RouteDecision, dashscope_structured_query_parser
 from polymer_kb.runtime import redact_secrets
@@ -100,7 +101,7 @@ from polymer_kb.sync.worker import dashscope_embedder
 
 _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
-_ANSWER_CACHE_PROMPT_VERSIONS = "answer-v6|answer-verify-v6"
+_ANSWER_CACHE_PROMPT_VERSIONS = "answer-v7|answer-verify-v7"
 _ANSWER_CACHE_SKIP_WARNINGS = frozenset(
     {
         "answer_verification_fallback",
@@ -464,9 +465,14 @@ class PolymerKBService:
                             for c in cached.citations
                             if c.doc_id and c.file_name
                         }
+                        cached_highlight_query = (
+                            extract_mechanism_subquery(effective_query)
+                            if cached.route.mode == "C"
+                            else effective_query
+                        )
                         highlights = extract_evidence_highlights(
                             cached.query_response.mechanism_context,  # type: ignore[arg-type]
-                            effective_query,
+                            cached_highlight_query,
                             doc_file_names=cached_names,
                         )
                         if highlights:
@@ -518,9 +524,17 @@ class PolymerKBService:
                 mech_doc_ids,
                 caller_scope_filter=request.caller_scope_filter,
             )
+            mech_query = getattr(response, "mechanism_query", None)
+            highlight_query = (
+                mech_query.strip()
+                if response.route.mode == "C"
+                and isinstance(mech_query, str)
+                and mech_query.strip()
+                else effective_query
+            )
             highlights = extract_evidence_highlights(
                 response.mechanism_context,
-                effective_query,
+                highlight_query,
                 doc_file_names=mech_doc_names,
             )
             if highlights:

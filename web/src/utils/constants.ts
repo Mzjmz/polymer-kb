@@ -178,6 +178,14 @@ export const TRIGGER_REASON_LABELS: Record<string, string> = {
   multi_property_filter: "多物性筛选",
   enum_constraint: "枚举约束",
   exact_grade_lookup: "精确牌号查询",
+  explicit_structured_query: "显式结构化查询",
+  empty_intersection: "条件交集为空",
+  no_evidence: "无相关文献证据",
+  low_relevance: "文献相关度不足",
+  structured_parse_failed: "结构化条件解析失败",
+  insufficient_evidence: "现有资料依据不足",
+  unverified_citations: "引用核验未通过",
+  cancelled: "已中止等待",
 };
 
 export const DOC_TYPES: Array<{ value: DocTypeName; label: string }> = [
@@ -236,6 +244,10 @@ export const WARNING_LABELS: Record<string, string> = {
     "多条件桶提示：结果涵盖不同测试条件（干湿态/温度/湿度/厚度/载荷/频率/试样/标准），请勿直接混比不同条件下的数值。",
   multi_source_values:
     "同桶多源值提示：同一条件桶内存在多个来源记录，请点击“溯源”逐一核对。",
+  answer_verification_fallback:
+    "二阶段事实核验发生回退，已保留初稿供参考，建议点开角标核对原文。",
+  answer_verification_citation_guard_fallback:
+    "核验后引用不完整，已自动回退至带有效引用的初稿，请核对原文。",
 };
 
 export const QA_EXAMPLES: Array<{ label: string; query: string }> = [
