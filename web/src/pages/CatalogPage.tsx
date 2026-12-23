@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiClientError, apiClient } from "../api/client";
 import type {
@@ -9,9 +9,11 @@ import type {
 import { FourElementCallout } from "../components/FourElementCallout";
 import { usePortal } from "../state/PortalContext";
 import { DOC_TYPES, POLYMER_FAMILY_LABELS } from "../utils/constants";
-import { formatDateTime, shortenFileName } from "../utils/format";
+import { formatDateTime, formatParseStatus, shortenFileName } from "../utils/format";
 
 const PAGE_LIMIT = 20;
+
+type GradeSourceFilter = "all" | "commercial" | "lab";
 
 export const CatalogPage: React.FC = () => {
   const {
@@ -34,6 +36,7 @@ export const CatalogPage: React.FC = () => {
   const [appliedManufacturer, setAppliedManufacturer] = useState<string>("");
   const [searchInput, setSearchInput] = useState<string>("");
   const [appliedSearch, setAppliedSearch] = useState<string>("");
+  const [gradeSourceFilter, setGradeSourceFilter] = useState<GradeSourceFilter>("all");
   const [offset, setOffset] = useState<number>(0);
 
   const [loading, setLoading] = useState(false);
@@ -72,11 +75,18 @@ export const CatalogPage: React.FC = () => {
         setDocItems(res.data.items);
         setTotal(res.data.total);
       } else {
+        const hasManufacturerParam =
+          gradeSourceFilter === "commercial"
+            ? true
+            : gradeSourceFilter === "lab"
+              ? false
+              : null;
         const res = await apiClient.getCatalogGrades(
           {
             caller_scope_filter: scope,
             polymer_family: selectedFamily || null,
             manufacturer: appliedManufacturer || null,
+            has_manufacturer: hasManufacturerParam,
             q: appliedSearch || null,
             limit: PAGE_LIMIT,
             offset,
@@ -110,12 +120,23 @@ export const CatalogPage: React.FC = () => {
         setLoading(false);
       }
     }
-  }, [tab, scope, credVersion, selectedFamily, docType, appliedManufacturer, appliedSearch, offset]);
+  }, [
+    tab,
+    scope,
+    credVersion,
+    selectedFamily,
+    docType,
+    appliedManufacturer,
+    appliedSearch,
+    gradeSourceFilter,
+    offset,
+  ]);
 
   useEffect(() => {
     setDocItems([]);
     setGradeItems([]);
     setTotal(0);
+    setOffset(0);
     setError(null);
   }, [scope, credVersion]);
 
@@ -131,16 +152,74 @@ export const CatalogPage: React.FC = () => {
   const overviewFailed = Boolean(catalogOverviewError && !catalogOverview);
   const overviewPending = Boolean(!catalogOverview && !overviewFailed);
 
-  const familyMap = new Map(
-    (catalogOverview?.family_distribution ?? []).map((f) => [f.polymer_family, f]),
+  const { fullFamilyList, activeFamilies, emptyFamilies, maxDocCount } = useMemo(() => {
+    const familyMap = new Map(
+      (catalogOverview?.family_distribution ?? []).map((f) => [f.polymer_family, f]),
+    );
+    const list = polymerFamilies
+      .map((code) => ({
+        polymer_family: code,
+        document_count: familyMap.get(code)?.document_count ?? 0,
+        grade_count: familyMap.get(code)?.grade_count ?? 0,
+        searchable_property_count: familyMap.get(code)?.searchable_property_count ?? 0,
+      }))
+      .sort((a, b) => {
+        if (b.document_count !== a.document_count) return b.document_count - a.document_count;
+        if (b.searchable_property_count !== a.searchable_property_count) {
+          return b.searchable_property_count - a.searchable_property_count;
+        }
+        return a.polymer_family.localeCompare(b.polymer_family);
+      });
+    const active = list.filter((f) => f.document_count > 0);
+    const empty = list.filter((f) => f.document_count === 0);
+    return {
+      fullFamilyList: list,
+      activeFamilies: active,
+      emptyFamilies: empty,
+      maxDocCount: Math.max(1, ...list.map((f) => f.document_count)),
+    };
+  }, [catalogOverview, polymerFamilies]);
+
+  const displayedGrades = useMemo(() => {
+    if (gradeSourceFilter === "all") return gradeItems;
+    if (gradeSourceFilter === "commercial") {
+      return gradeItems.filter((g) => Boolean(g.manufacturer && g.manufacturer.trim()));
+    }
+    return gradeItems.filter((g) => !g.manufacturer || !g.manufacturer.trim());
+  }, [gradeItems, gradeSourceFilter]);
+
+  const resetAllFilters = useCallback(() => {
+    setSelectedFamily("");
+    setDocType("");
+    setManufacturerInput("");
+    setAppliedManufacturer("");
+    setSearchInput("");
+    setAppliedSearch("");
+    setGradeSourceFilter("all");
+    setOffset(0);
+  }, []);
+
+  const hasActiveFilters = Boolean(
+    selectedFamily ||
+      searchInput.trim() ||
+      appliedSearch ||
+      (tab === "docs"
+        ? docType
+        : manufacturerInput.trim() || appliedManufacturer || gradeSourceFilter !== "all"),
   );
-  const fullFamilyList = polymerFamilies.map((code) => ({
-    polymer_family: code,
-    document_count: familyMap.get(code)?.document_count ?? 0,
-    grade_count: familyMap.get(code)?.grade_count ?? 0,
-    searchable_property_count: familyMap.get(code)?.searchable_property_count ?? 0,
-  }));
-  const maxDocCount = Math.max(1, ...fullFamilyList.map((f) => f.document_count));
+
+  const manufacturerSuggestions = useMemo(() => {
+    const preset = ["BASF-Bench", "Celanese-Bench", "Covestro-Bench", "Huntsman-Bench"];
+    const dynamic = gradeItems
+      .map((g) => g.manufacturer?.trim() ?? "")
+      .filter((m) => m.length > 0);
+    return Array.from(new Set([...preset, ...dynamic])).sort((a, b) => a.localeCompare(b));
+  }, [gradeItems]);
+
+  const isEmptyList =
+    !loading &&
+    !error &&
+    (tab === "docs" ? docItems.length === 0 : displayedGrades.length === 0);
 
   const metricCellVal = (val: number | undefined): string => {
     if (overviewFailed) return "—";
@@ -156,6 +235,8 @@ export const CatalogPage: React.FC = () => {
 
   const startRange = total === 0 ? 0 : offset + 1;
   const endRange = Math.min(total, offset + PAGE_LIMIT);
+
+  const showSplitFamilies = !overviewFailed && !overviewPending && activeFamilies.length > 0;
 
   return (
     <main className="canvas-wide" aria-label="知识库资产目录">
@@ -216,7 +297,13 @@ export const CatalogPage: React.FC = () => {
             <span className="metric-idx mono">03</span>
           </div>
           <div className="metric-val mono">{metricCellVal(counts?.active_blocks)}</div>
-          <div className="metric-sub">{overviewFailed ? "查询失败" : "已与向量库对账"}</div>
+          <div className="metric-sub">
+            {overviewFailed
+              ? "查询失败"
+              : counts?.outbox_pending && counts.outbox_pending > 0
+                ? "待 Outbox 同步追平"
+                : "已与向量库对账"}
+          </div>
         </div>
 
         <div className="metric-cell">
@@ -264,61 +351,116 @@ export const CatalogPage: React.FC = () => {
         <div className="section-head">
           <div className="section-title">
             <span>17 材料家族覆盖分布</span>
-            <span className="section-note">点击任意家族联动筛选下方目录</span>
+            <span className="section-note">
+              {selectedFamily
+                ? `已选家族：${selectedFamily}（再次点击取消）`
+                : "点击任意家族联动筛选下方目录"}
+            </span>
           </div>
-          {selectedFamily ? (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => {
-                setSelectedFamily("");
-                setOffset(0);
-              }}
-            >
-              清除家族筛选（{selectedFamily}）
-            </button>
-          ) : null}
         </div>
 
-        <div className="fam-grid">
-          {fullFamilyList.map((fam) => {
-            const active = selectedFamily === fam.polymer_family;
-            const widthPct =
-              fam.document_count > 0
-                ? Math.max(6, Math.round((fam.document_count / maxDocCount) * 100))
-                : 0;
-            return (
-              <button
-                key={fam.polymer_family}
-                type="button"
-                className={`fam-btn${active ? " is-active" : ""}`}
-                aria-pressed={active}
-                onClick={() => {
-                  setSelectedFamily(active ? "" : fam.polymer_family);
-                  setOffset(0);
-                }}
-                title={`${fam.polymer_family} · ${POLYMER_FAMILY_LABELS[fam.polymer_family] ?? ""}`}
-              >
-                <div className="fam-top">
-                  <span className="fam-code mono">{fam.polymer_family}</span>
-                  <span className="fam-count mono">
-                    {overviewFailed ? "—" : overviewPending ? "…" : `${fam.document_count} 篇`}
-                  </span>
+        {showSplitFamilies ? (
+          <>
+            <div className="fam-active-grid">
+              {activeFamilies.map((fam) => {
+                const active = selectedFamily === fam.polymer_family;
+                const widthPct = Math.max(6, Math.round((fam.document_count / maxDocCount) * 100));
+                return (
+                  <button
+                    key={fam.polymer_family}
+                    type="button"
+                    className={`fam-btn${active ? " is-active" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setSelectedFamily(active ? "" : fam.polymer_family);
+                      setOffset(0);
+                    }}
+                    title={`${fam.polymer_family} · ${POLYMER_FAMILY_LABELS[fam.polymer_family] ?? ""}`}
+                  >
+                    <div className="fam-top">
+                      <span className="fam-code mono">{fam.polymer_family}</span>
+                      <span className="fam-count mono">{fam.document_count} 篇</span>
+                    </div>
+                    <div className="bar-bg">
+                      <div className="bar-fg" style={{ width: `${widthPct}%` }} />
+                    </div>
+                    <div className="fam-sub mono">
+                      牌号 {fam.grade_count} · 物性 {fam.searchable_property_count}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {emptyFamilies.length > 0 ? (
+              <div className="fam-empty-strip" aria-label="暂未入库家族">
+                <span className="fam-empty-label">
+                  暂未入库家族（{emptyFamilies.length} 族 · 0 篇）：
+                </span>
+                <div className="fam-empty-chips">
+                  {emptyFamilies.map((fam) => {
+                    const active = selectedFamily === fam.polymer_family;
+                    return (
+                      <button
+                        key={fam.polymer_family}
+                        type="button"
+                        className={`fam-empty-chip mono${active ? " is-active" : ""}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setSelectedFamily(active ? "" : fam.polymer_family);
+                          setOffset(0);
+                        }}
+                        title={`${fam.polymer_family} · ${POLYMER_FAMILY_LABELS[fam.polymer_family] ?? ""}（0 篇）`}
+                      >
+                        {fam.polymer_family} · 0
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="bar-bg">
-                  <div className="bar-fg" style={{ width: `${widthPct}%` }} />
-                </div>
-                <div className="fam-sub mono">
-                  {overviewFailed
-                    ? "分布未加载"
-                    : overviewPending
-                      ? "加载中…"
-                      : `牌号 ${fam.grade_count} · 物性 ${fam.searchable_property_count}`}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <div className="fam-grid">
+            {fullFamilyList.map((fam) => {
+              const active = selectedFamily === fam.polymer_family;
+              const widthPct =
+                fam.document_count > 0
+                  ? Math.max(6, Math.round((fam.document_count / maxDocCount) * 100))
+                  : 0;
+              return (
+                <button
+                  key={fam.polymer_family}
+                  type="button"
+                  className={`fam-btn${active ? " is-active" : ""}`}
+                  aria-pressed={active}
+                  onClick={() => {
+                    setSelectedFamily(active ? "" : fam.polymer_family);
+                    setOffset(0);
+                  }}
+                  title={`${fam.polymer_family} · ${POLYMER_FAMILY_LABELS[fam.polymer_family] ?? ""}`}
+                >
+                  <div className="fam-top">
+                    <span className="fam-code mono">{fam.polymer_family}</span>
+                    <span className="fam-count mono">
+                      {overviewFailed ? "—" : overviewPending ? "…" : `${fam.document_count} 篇`}
+                    </span>
+                  </div>
+                  <div className="bar-bg">
+                    <div className="bar-fg" style={{ width: `${widthPct}%` }} />
+                  </div>
+                  <div className="fam-sub mono">
+                    {overviewFailed
+                      ? "分布未加载"
+                      : overviewPending
+                        ? "加载中…"
+                        : `牌号 ${fam.grade_count} · 物性 ${fam.searchable_property_count}`}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Catalog List */}
@@ -331,8 +473,12 @@ export const CatalogPage: React.FC = () => {
               aria-selected={tab === "docs"}
               className={`tab${tab === "docs" ? " is-active" : ""}`}
               onClick={() => {
-                setTab("docs");
-                setOffset(0);
+                if (tab !== "docs") {
+                  setTab("docs");
+                  setSearchInput("");
+                  setAppliedSearch("");
+                  setOffset(0);
+                }
               }}
             >
               文档目录
@@ -343,8 +489,12 @@ export const CatalogPage: React.FC = () => {
               aria-selected={tab === "grades"}
               className={`tab${tab === "grades" ? " is-active" : ""}`}
               onClick={() => {
-                setTab("grades");
-                setOffset(0);
+                if (tab !== "grades") {
+                  setTab("grades");
+                  setSearchInput("");
+                  setAppliedSearch("");
+                  setOffset(0);
+                }
               }}
             >
               牌号目录
@@ -391,35 +541,54 @@ export const CatalogPage: React.FC = () => {
               ))}
             </select>
           ) : (
-            <input
-              className="input"
-              placeholder="厂商过滤…"
-              aria-label="按厂商筛选"
-              value={manufacturerInput}
-              onChange={(e) => setManufacturerInput(e.target.value)}
-            />
+            <>
+              <input
+                className="input"
+                style={{ minWidth: 245 }}
+                list="catalog-manufacturer-suggestions"
+                placeholder="厂商关键词（如 BASF / Celanese）"
+                aria-label="按厂商筛选"
+                value={manufacturerInput}
+                onChange={(e) => setManufacturerInput(e.target.value)}
+              />
+              <datalist id="catalog-manufacturer-suggestions">
+                {manufacturerSuggestions.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+              <select
+                className="select"
+                aria-label="按牌号来源筛选"
+                value={gradeSourceFilter}
+                onChange={(e) => {
+                  setGradeSourceFilter(e.target.value as GradeSourceFilter);
+                  setOffset(0);
+                }}
+              >
+                <option value="all">全部牌号</option>
+                <option value="commercial">商业 TDS 牌号（有厂商）</option>
+                <option value="lab">论文试样（无厂商）</option>
+              </select>
+            </>
           )}
 
           <button type="submit" className="btn btn-sm btn-primary" style={{ height: 34 }}>
             筛选
           </button>
 
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => {
-              setSelectedFamily("");
-              setDocType("");
-              setManufacturerInput("");
-              setAppliedManufacturer("");
-              setSearchInput("");
-              setAppliedSearch("");
-              setOffset(0);
-            }}
-          >
-            重置
-          </button>
+          {/* UX-P2-14: Never show duplicate reset buttons; empty state provides the contextual reset when list is empty */}
+          {hasActiveFilters && !isEmptyList ? (
+            <button type="button" className="btn btn-sm btn-ghost" onClick={resetAllFilters}>
+              重置
+            </button>
+          ) : null}
         </form>
+
+        {tab === "grades" && gradeSourceFilter !== "all" && !loading && !error && total > 0 ? (
+          <div className="section-note" style={{ marginBottom: 10 }} role="status">
+            全库按来源筛选：共匹配 {total} 条（{gradeSourceFilter === "commercial" ? "仅商业 TDS 牌号" : "仅论文试样"}）
+          </div>
+        ) : null}
 
         {loading ? (
           <div className="loading-box" role="status">
@@ -443,19 +612,11 @@ export const CatalogPage: React.FC = () => {
               <div className="empty-state-desc">
                 请尝试清除材料族、文档类型或关键词筛选条件。
               </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setSelectedFamily("");
-                  setDocType("");
-                  setSearchInput("");
-                  setAppliedSearch("");
-                  setOffset(0);
-                }}
-              >
-                一键重置筛选条件
-              </button>
+              {hasActiveFilters ? (
+                <button type="button" className="btn btn-sm" onClick={resetAllFilters}>
+                  重置筛选条件
+                </button>
+              ) : null}
             </div>
           ) : (
             <div className="table-frame">
@@ -495,7 +656,7 @@ export const CatalogPage: React.FC = () => {
                           </span>
                         ) : null}
                       </td>
-                      <td className="mono">{doc.parse_status}</td>
+                      <td title={doc.parse_status}>{formatParseStatus(doc.parse_status)}</td>
                       <td className="num mono">{doc.active_block_count}</td>
                       <td className="num mono">{doc.searchable_property_count}</td>
                       <td className="mono" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
@@ -525,19 +686,24 @@ export const CatalogPage: React.FC = () => {
               <div className="empty-state-desc">
                 请尝试清除材料族、厂商或牌号关键词筛选条件。
               </div>
+              {hasActiveFilters ? (
+                <button type="button" className="btn btn-sm" onClick={resetAllFilters}>
+                  重置筛选条件
+                </button>
+              ) : null}
+            </div>
+          ) : displayedGrades.length === 0 ? (
+            <div className="empty-state" role="status">
+              <div className="empty-state-title">当前页无匹配来源类型的牌号</div>
+              <div className="empty-state-desc">
+                本页共返回 {gradeItems.length} 条记录，但按当前来源筛选后为空。可切换回“全部牌号”查看。
+              </div>
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => {
-                  setSelectedFamily("");
-                  setManufacturerInput("");
-                  setAppliedManufacturer("");
-                  setSearchInput("");
-                  setAppliedSearch("");
-                  setOffset(0);
-                }}
+                onClick={() => setGradeSourceFilter("all")}
               >
-                一键重置筛选条件
+                查看全部牌号
               </button>
             </div>
           ) : (
@@ -555,7 +721,7 @@ export const CatalogPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {gradeItems.map((grade) => (
+                  {displayedGrades.map((grade) => (
                     <tr key={grade.grade_id}>
                       <td>
                         <div style={{ fontWeight: 620 }}>{grade.canonical_grade}</div>
@@ -576,12 +742,15 @@ export const CatalogPage: React.FC = () => {
                           type="button"
                           className="link-action"
                           onClick={() =>
-                            navigate("/explorer", {
-                              state: {
-                                prefillGrade: grade.canonical_grade,
-                                prefillFamily: grade.polymer_family,
+                            navigate(
+                              `/explorer?grade=${encodeURIComponent(grade.canonical_grade)}`,
+                              {
+                                state: {
+                                  prefillGrade: grade.canonical_grade,
+                                  prefillFamily: grade.polymer_family,
+                                },
                               },
-                            })
+                            )
                           }
                         >
                           筛选此牌号 →

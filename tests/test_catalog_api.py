@@ -447,7 +447,7 @@ def test_list_catalog_grades_scope_isolation_filters_escaping_and_pagination() -
         assert "JOIN raw_documents rd ON mp.doc_id = rd.doc_id" in sql
         assert "WHERE rd.scope_tag = %(scope)s" in sql
         assert "UPPER(mg.polymer_family) = UPPER(%(polymer_family)s)" in sql
-        assert "LOWER(BTRIM(mg.manufacturer)) = LOWER(BTRIM(%(manufacturer)s))" in sql
+        assert r"mg.manufacturer ILIKE %(manufacturer_pattern)s ESCAPE '\'" in sql
         assert r"mg.canonical_grade ILIKE %(q_pattern)s ESCAPE '\'" in sql
         assert r"mg.grade_id ILIKE %(q_pattern)s ESCAPE '\'" in sql
         assert r"mg.manufacturer ILIKE %(q_pattern)s ESCAPE '\'" in sql
@@ -459,7 +459,7 @@ def test_list_catalog_grades_scope_isolation_filters_escaping_and_pagination() -
     assert count_params == {
         "scope": "public",
         "polymer_family": "PA66",
-        "manufacturer": "DuPont",
+        "manufacturer_pattern": "%DuPont%",
         "q_pattern": r"%70G\_33\%%",
     }
     assert items_params == {**count_params, "limit": 10, "offset": 2}
@@ -477,7 +477,7 @@ def test_list_catalog_grades_no_optional_filters() -> None:
     count_sql, count_params = conn.calls[0]
     items_sql, items_params = conn.calls[1]
     assert "UPPER(mg.polymer_family)" not in count_sql
-    assert "BTRIM(mg.manufacturer)" not in count_sql
+    assert "manufacturer_pattern" not in count_sql
     assert "ILIKE" not in count_sql
     assert "rd.scope_tag = %(scope)s" in count_sql
     assert "rd.scope_tag = %(scope)s" in items_sql
@@ -506,6 +506,52 @@ def test_list_catalog_grades_invalid_pagination(limit: int, offset: int) -> None
     assert conn.calls == []
 
 
+def test_list_catalog_grades_manufacturer_substring_and_wildcard_escaping() -> None:
+    conn = _StubConn(
+        [
+            [{"total": 1}],
+            [
+                {
+                    "grade_id": "g-basf-1",
+                    "canonical_grade": "Ultramid A3WG6",
+                    "polymer_family": "PA66",
+                    "manufacturer": "BASF-Bench",
+                    "base_grade_code": "A3WG6",
+                    "color_variant_code": None,
+                    "document_count": 1,
+                    "searchable_property_count": 8,
+                }
+            ],
+            [{"total": 0}],
+            [],
+        ]
+    )
+    service = PolymerKBService(conn=conn)
+
+    sub = service.list_catalog_grades(
+        caller_scope_filter="project:alpha",
+        manufacturer="  BASF ",
+    )
+    assert sub.total == 1
+    assert sub.items[0].manufacturer == "BASF-Bench"
+    for sql, params in conn.calls[:2]:
+        assert "WHERE rd.scope_tag = %(scope)s" in sql
+        assert r"mg.manufacturer ILIKE %(manufacturer_pattern)s ESCAPE '\'" in sql
+        assert params["scope"] == "project:alpha"
+        assert params["manufacturer_pattern"] == "%BASF%"
+
+    escaped = service.list_catalog_grades(
+        caller_scope_filter="public",
+        manufacturer=r"50%_a\b",
+    )
+    assert escaped.total == 0
+    for sql, params in conn.calls[2:]:
+        assert "WHERE rd.scope_tag = %(scope)s" in sql
+        assert r"mg.manufacturer ILIKE %(manufacturer_pattern)s ESCAPE '\'" in sql
+        assert params["scope"] == "public"
+        assert params["manufacturer_pattern"] == r"%50\%\_a\\b%"
+
+
 def test_catalog_rejects_oversized_offset_nul_bytes_and_long_filters() -> None:
     conn = _StubConn([])
     service = PolymerKBService(conn=conn)
@@ -527,3 +573,49 @@ def test_catalog_rejects_oversized_offset_nul_bytes_and_long_filters() -> None:
     with pytest.raises(ValueError, match="maximum length"):
         service.get_catalog_overview(caller_scope_filter="s" * 101)
     assert conn.calls == []
+
+
+def test_list_catalog_grades_has_manufacturer_filter() -> None:
+    conn = _StubConn(
+        [
+            [{"total": 1}],
+            [
+                {
+                    "grade_id": "g-comm-1",
+                    "canonical_grade": "Ultramid A3EG6",
+                    "polymer_family": "PA66",
+                    "manufacturer": "BASF-Bench",
+                    "base_grade_code": "A3EG6",
+                    "color_variant_code": None,
+                    "document_count": 1,
+                    "searchable_property_count": 6,
+                }
+            ],
+            [{"total": 1}],
+            [
+                {
+                    "grade_id": "g-lab-1",
+                    "canonical_grade": "EP/10TEOPP",
+                    "polymer_family": "EPOXY",
+                    "manufacturer": None,
+                    "base_grade_code": None,
+                    "color_variant_code": None,
+                    "document_count": 1,
+                    "searchable_property_count": 1,
+                }
+            ],
+        ]
+    )
+    service = PolymerKBService(conn=conn)
+
+    comm = service.list_catalog_grades(caller_scope_filter="public", has_manufacturer=True)
+    assert comm.total == 1
+    assert comm.items[0].manufacturer == "BASF-Bench"
+    for sql, _params in conn.calls[:2]:
+        assert "mg.manufacturer IS NOT NULL AND BTRIM(mg.manufacturer) <> ''" in sql
+
+    lab = service.list_catalog_grades(caller_scope_filter="public", has_manufacturer=False)
+    assert lab.total == 1
+    assert lab.items[0].manufacturer is None
+    for sql, _params in conn.calls[2:]:
+        assert "(mg.manufacturer IS NULL OR BTRIM(mg.manufacturer) = '')" in sql

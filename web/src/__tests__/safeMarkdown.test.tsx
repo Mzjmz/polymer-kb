@@ -91,4 +91,69 @@ describe("renderSafeMarkdown", () => {
     const btn = screen.getByRole("button", { name: /doc_alpha.*p\.3/ });
     expect(btn).toHaveClass("cite-btn-unverified");
   });
+
+  it("cleans orphan punctuation lines, leading delimiters, and malformed endings", () => {
+    const dirty = [
+      "阻燃剂在气相中捕获自由基；。",
+      "• 。",
+      "- 。",
+      "。",
+      "；",
+      "- ；[028_doc|blk_6|p.6]。",
+      "- ；有效说明文本 [028_doc|blk_7|p.7]，。",
+    ].join("\n");
+
+    const { container } = render(
+      <>
+        {renderSafeMarkdown(dirty, {
+          citations: [
+            {
+              doc_id: "028_doc",
+              block_id: "blk_7",
+              page_no: 7,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "PC_FR_Paper.pdf",
+            },
+          ],
+        })}
+      </>,
+    );
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("阻燃剂在气相中捕获自由基。");
+    expect(text).not.toContain("；。");
+    expect(text).not.toContain("，。");
+    expect(text).toContain("有效说明文本");
+    expect(text).not.toContain("；有效说明文本");
+    // Citation-only orphan bullet dropped when substantive prose exists
+    expect(text).not.toContain("blk_6");
+    expect(container.querySelectorAll("li").length).toBe(1);
+    expect(screen.getByRole("button", { name: /PC_FR_Paper.*p\.7/ })).toBeInTheDocument();
+  });
+
+  it("preserves leading decimals (.5 MPa) and requires exact page_no match for verified inline citations", () => {
+    const md = ".5 MPa 低载荷下可观察到明显变化 [doc_alpha|blk_real|p.3] 与疑似页码幻觉 [doc_alpha|blk_real|p.99]。";
+    const { container } = render(
+      <>
+        {renderSafeMarkdown(md, {
+          citations: [
+            {
+              doc_id: "doc_alpha",
+              block_id: "blk_real",
+              page_no: 3,
+              evidence_role: "literature_text",
+              verified: true,
+              file_name: "Real.pdf",
+            },
+          ],
+        })}
+      </>,
+    );
+    expect(container.textContent).toContain(".5 MPa");
+    const validBtn = screen.getByRole("button", { name: /Real\.pdf.*p\.3/ });
+    const badPageBtn = screen.getByRole("button", { name: /doc_alpha.*p\.99/ });
+    expect(validBtn).not.toHaveClass("cite-btn-unverified");
+    expect(badPageBtn).toHaveClass("cite-btn-unverified");
+  });
 });

@@ -606,3 +606,105 @@ def test_drop_last_sentence_before_next_bullet_preserves_newline() -> None:
         {"verdict": "patch", "edits": [{"id": "S2", "action": "drop"}]},
     )
     assert drop_mid == "- a [doc-b|block-b|p.3]。\n- c [doc-c|block-c|p.5]。"
+
+
+def test_apply_verification_diff_cleans_orphan_punctuation_and_citation_only_lines() -> None:
+    # Dropping S1 leaves a bullet containing only punctuation ("- 。").
+    punct_draft = (
+        "- Unsupported [doc-b|block-b|p.3]。\n"
+        "- Kept [doc-c|block-c|p.5]。"
+    )
+    punct_segs = segment_draft_for_verification(punct_draft)
+    # Replace S1 with pure punctuation, simulating a drop leaving "- 。".
+    assert (
+        apply_verification_diff(
+            punct_draft,
+            punct_segs,
+            {"verdict": "patch", "edits": [{"id": "S1", "action": "replace", "text": "。"}]},
+        )
+        == "- Kept [doc-c|block-c|p.5]。"
+    )
+
+    # Orphan bullet with leading punctuation and citation only ("- ；[doc|block|p.6]。").
+    orphan_cite_draft = (
+        "- 第一句 [doc-b|block-b|p.3]；[doc-c|block-c|p.5]。\n"
+        "- 保留句 [doc-c|block-c|p.5]。"
+    )
+    orphan_segs = segment_draft_for_verification(orphan_cite_draft)
+    assert (
+        apply_verification_diff(
+            orphan_cite_draft,
+            orphan_segs,
+            {"verdict": "patch", "edits": [{"id": "S1", "action": "drop"}]},
+        )
+        == "- 保留句 [doc-c|block-c|p.5]。"
+    )
+
+    # Leading orphan punctuation before valid text after bullet marker is stripped.
+    leading_draft = (
+        "- 占位 [doc-b|block-b|p.3]。\n"
+        "- ；高湿度下 PA66 拉伸强度下降 [doc-c|block-c|p.5]。\n"
+        "• , Lower SME at high feed rate [doc-b|block-b|p.3]."
+    )
+    leading_segs = segment_draft_for_verification(leading_draft)
+    assert (
+        apply_verification_diff(
+            leading_draft,
+            leading_segs,
+            {"verdict": "patch", "edits": [{"id": "S1", "action": "drop"}]},
+        )
+        == (
+            "- 高湿度下 PA66 拉伸强度下降 [doc-c|block-c|p.5]。\n"
+            "• Lower SME at high feed rate [doc-b|block-b|p.3]."
+        )
+    )
+
+    # Paired trailing punctuation ("；。", "，。", ";.") collapses cleanly without touching
+    # decimals, ranges, or [doc|block|p.N] citation tags.
+    paired_draft = (
+        "- 强度为 185.5 MPa（范围 10–20 °C）[doc-b|block-b|p.3]；\n"
+        "- 占位 [doc-c|block-c|p.5]。"
+    )
+    paired_segs = segment_draft_for_verification(paired_draft)
+    assert (
+        apply_verification_diff(
+            paired_draft,
+            paired_segs,
+            {
+                "verdict": "patch",
+                "edits": [
+                    {
+                        "id": "S1",
+                        "action": "replace",
+                        "text": "强度为 185.5 MPa（范围 10–20 °C）[doc-b|block-b|p.3]；。",
+                    },
+                    {"id": "S2", "action": "replace", "text": "Range 0.5-1.2 mm [doc-c|block-c|p.5];."},
+                ],
+            },
+        )
+        == (
+            "- 强度为 185.5 MPa（范围 10–20 °C）[doc-b|block-b|p.3]。\n"
+            "- Range 0.5-1.2 mm [doc-c|block-c|p.5]."
+        )
+    )
+
+    # Pure punctuation line after dropping the only supported line abstains cleanly.
+    all_orphan = "- 。"
+    all_segs = segment_draft_for_verification(all_orphan)
+    assert (
+        apply_verification_diff(
+            all_orphan,
+            all_segs,
+            {"verdict": "patch", "edits": [{"id": "S1", "action": "replace", "text": "；[doc-b|block-b|p.3]。"}]},
+        )
+        == ABSTAIN_TEXT
+    )
+
+    # Untouched draft (pass or empty/no-op edits) must stay byte-for-byte identical.
+    untouched = "- ；[doc-b|block-b|p.3]。\n\n\n- 。"
+    untouched_segs = segment_draft_for_verification(untouched)
+    assert apply_verification_diff(untouched, untouched_segs, {"verdict": "pass", "edits": []}) == untouched
+    assert (
+        apply_verification_diff(untouched, untouched_segs, {"verdict": "patch", "edits": [{"id": "S99", "action": "drop"}]})
+        == untouched
+    )

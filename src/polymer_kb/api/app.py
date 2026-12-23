@@ -459,6 +459,7 @@ def create_app(
         caller_scope_filter: str = Query(default="public", max_length=100),
         polymer_family: str | None = Query(default=None, max_length=100),
         manufacturer: str | None = Query(default=None, max_length=100),
+        has_manufacturer: bool | None = Query(default=None),
         q: str | None = Query(default=None, max_length=256),
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0, le=1_000_000),
@@ -475,6 +476,9 @@ def create_app(
                     detail=f"{field_name} must not contain NUL bytes",
                 )
         effective_scope = _enforce_scope(caller_scope_filter)
+        extra_kwargs: dict[str, Any] = {}
+        if has_manufacturer is not None:
+            extra_kwargs["has_manufacturer"] = has_manufacturer
         return resolved.list_catalog_grades(
             caller_scope_filter=effective_scope,
             polymer_family=polymer_family,
@@ -482,6 +486,7 @@ def create_app(
             q=q,
             limit=limit,
             offset=offset,
+            **extra_kwargs,
         )
 
     app.include_router(

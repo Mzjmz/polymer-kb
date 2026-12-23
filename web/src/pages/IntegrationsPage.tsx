@@ -44,6 +44,69 @@ const CopySnippet: React.FC<CopySnippetProps> = ({ label, code }) => {
   );
 };
 
+interface SnippetTab {
+  id: string;
+  label: string;
+  code: string;
+}
+
+const TabbedCopySnippet: React.FC<{ ariaLabel: string; tabs: SnippetTab[] }> = ({
+  ariaLabel,
+  tabs,
+}) => {
+  const [activeId, setActiveId] = useState(tabs[0]?.id ?? "");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [fallbackId, setFallbackId] = useState<string | null>(null);
+
+  const current = tabs.find((t) => t.id === activeId) ?? tabs[0];
+  if (!current) return null;
+
+  const handleCopy = async () => {
+    const ok = await copyToClipboard(current.code);
+    if (ok) {
+      setCopiedId(current.id);
+      setFallbackId(null);
+      window.setTimeout(() => setCopiedId((prev) => (prev === current.id ? null : prev)), 1800);
+    } else {
+      setFallbackId(current.id);
+    }
+  };
+
+  return (
+    <div className="code-block-wrap">
+      <div className="code-block-head">
+        <div className="snippet-tabs" role="tablist" aria-label={ariaLabel}>
+          {tabs.map((tab) => {
+            const active = tab.id === current.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`snippet-tab mono${active ? " is-active" : ""}`}
+                onClick={() => setActiveId(tab.id)}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => void handleCopy()}>
+          {copiedId === current.id ? <IconCheck size={12} /> : <IconCopy size={12} />}
+          <span>{copiedId === current.id ? "已复制" : "复制"}</span>
+        </button>
+      </div>
+      <pre className="code-pre mono">{current.code}</pre>
+      {fallbackId === current.id ? (
+        <div className="copy-fallback-hint" role="status">
+          浏览器限制自动写入剪贴板，请在上方代码块内手动选中并复制（Ctrl+C）。
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
 function escapeBashSingleQuoted(value: string): string {
   return value.replace(/'/g, "'\\''");
 }
@@ -68,6 +131,14 @@ export const IntegrationsPage: React.FC = () => {
     typeof window !== "undefined" && window.location?.origin
       ? window.location.origin
       : "http://127.0.0.1:8000";
+  const currentHost =
+    typeof window !== "undefined" && window.location?.hostname
+      ? window.location.hostname
+      : "127.0.0.1";
+  const currentPort =
+    typeof window !== "undefined" && window.location?.port
+      ? window.location.port
+      : "8000";
 
   const authRequired =
     readinessError?.kind === "unauthorized" || catalogOverviewError?.kind === "unauthorized";
@@ -85,21 +156,34 @@ export const IntegrationsPage: React.FC = () => {
   const authNoteHeader =
     caps.auth_mode === "api_key" ? `\n  -H "X-API-Key: <YOUR_API_KEY>" \\` : "";
 
-  const curlPayload = JSON.stringify({
-    query: "Zytel 70G33L 干态拉伸强度是多少？",
-    caller_scope_filter: scope,
-  });
-  const curlSnippet = `curl -sS -X POST '${escapeBashSingleQuoted(`${origin}/api/v1/answer`)}' \\
+  const curlPayload = JSON.stringify(
+    {
+      query: "Zytel 70G33L 干态拉伸强度是多少？",
+      caller_scope_filter: scope,
+    },
+    null,
+    2,
+  );
+  const curlSnippet = `curl -sS -X POST \\
+  '${escapeBashSingleQuoted(`${origin}/api/v1/answer`)}' \\
   -H "Content-Type: application/json" \\${authNoteHeader}
   -d '${escapeBashSingleQuoted(curlPayload)}'`;
 
   const psScope = escapePowerShellSingleQuoted(scope);
   const psUri = escapePowerShellSingleQuoted(`${origin}/api/v1/answer`);
-  const psSnippet = `$headers = @{ 'Content-Type' = 'application/json'${
-    caps.auth_mode === "api_key" ? "; 'X-API-Key' = '<YOUR_API_KEY>'" : ""
-  } }
-$body = @{ query = 'Zytel 70G33L 干态拉伸强度是多少？'; caller_scope_filter = '${psScope}' } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri '${psUri}' -Headers $headers -Body $body`;
+  const psSnippet = `$uri = '${psUri}'
+$headers = @{
+  'Content-Type' = 'application/json; charset=utf-8'${
+    caps.auth_mode === "api_key" ? "\n  'X-API-Key' = '<YOUR_API_KEY>'" : ""
+  }
+}
+$payload = @{
+  query = 'Zytel 70G33L 干态拉伸强度是多少？'
+  caller_scope_filter = '${psScope}'
+} | ConvertTo-Json -Compress
+$bytes = [Text.Encoding]::UTF8.GetBytes($payload)
+Invoke-RestMethod -Method Post -Uri $uri \`
+  -Headers $headers -Body $bytes`;
 
   const mcpHttpJson = JSON.stringify(
     {
@@ -127,12 +211,16 @@ transport = StreamableHttpTransport(
 )
 async with Client(transport) as client:
     tools = await client.list_tools()
-    result = await client.call_tool("resolve_material_entity", {"query": "70G33L"})`
+    res = await client.call_tool(
+        "resolve_material_entity", {"query": "70G33L"}
+    )`
       : `from fastmcp import Client
 
 async with Client("${mcpUrl}") as client:
     tools = await client.list_tools()
-    result = await client.call_tool("resolve_material_entity", {"query": "70G33L"})`;
+    res = await client.call_tool(
+        "resolve_material_entity", {"query": "70G33L"}
+    )`;
 
   const stdioJson = JSON.stringify(
     {
@@ -160,9 +248,33 @@ resp = client.chat.completions.create(
 )
 print(resp.choices[0].message.content)`
     : `# 启动网关时启用 OpenAI 兼容路由（/v1/*）
-polymer-kb serve --enable-openai-compat --host 127.0.0.1 --port 8000
+polymer-kb serve --enable-openai-compat \\
+  --host ${currentHost} --port ${currentPort}
 # 或设置环境变量
 GATEWAY_ENABLE_OPENAI_COMPAT=true`;
+
+  const hasOutboxPending = readiness?.status === "ready" && readiness.outbox_pending > 0;
+  const readinessDotClass =
+    !readinessInitialized || readinessLoading
+      ? "dot-muted"
+      : readiness?.status === "ready" && !hasOutboxPending
+        ? "dot-ok"
+        : "dot-warn";
+
+  const readinessLabel =
+    !readinessInitialized || readinessLoading
+      ? "检测中…"
+      : readiness?.status === "ready"
+        ? hasOutboxPending
+          ? `Ready（待同步 ${readiness.outbox_pending}）`
+          : "Ready（正常）"
+        : readiness?.status === "degraded"
+          ? "Degraded（降级）"
+          : authRequired
+            ? "需认证（401）"
+            : isForbidden
+              ? "无权访问（403）"
+              : "Degraded（降级）";
 
   return (
     <main className="canvas-wide" aria-label="公共接入中心">
@@ -200,27 +312,11 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
             <div className="status-summary-label">网关就绪态 (/readyz)</div>
             <div className="status-summary-value">
               <span
-                className={`dot ${
-                  !readinessInitialized || readinessLoading
-                    ? "dot-muted"
-                    : readiness?.status === "ready"
-                      ? "dot-ok"
-                      : "dot-warn"
-                }`}
+                className={`dot ${readinessDotClass}`}
                 aria-hidden="true"
                 style={{ marginRight: 6 }}
               />
-              {!readinessInitialized || readinessLoading
-                ? "检测中…"
-                : readiness?.status === "ready"
-                  ? "Ready（正常）"
-                  : readiness?.status === "degraded"
-                    ? "Degraded（降级）"
-                    : authRequired
-                      ? "需认证（401）"
-                      : isForbidden
-                        ? "无权访问（403）"
-                        : "Degraded（降级）"}
+              {readinessLabel}
             </div>
           </div>
 
@@ -245,8 +341,9 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
         </div>
       </section>
 
-      {/* 4 Protocol Cards */}
+      {/* 4 Protocol Cards in balanced 2-column masonry stacks */}
       <div className="proto-grid">
+        <div className="proto-col">
         {/* Card 1: REST OpenAPI */}
         <article className="proto-card">
           <div className="proto-card-head">
@@ -274,10 +371,32 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
             </a>
           </div>
 
-          <CopySnippet id="rest-curl" label="curl" code={curlSnippet} />
-          <CopySnippet id="rest-ps" label="PowerShell" code={psSnippet} />
+          <TabbedCopySnippet
+            ariaLabel="REST 调用示例切换"
+            tabs={[
+              { id: "rest-curl", label: "curl", code: curlSnippet },
+              { id: "rest-ps", label: "PowerShell", code: psSnippet },
+            ]}
+          />
         </article>
 
+        {/* Card 3: Local stdio MCP */}
+        <article className="proto-card">
+          <div className="proto-card-head">
+            <div>
+              <h3 className="proto-title">本地 stdio MCP</h3>
+              <p className="proto-desc">
+                适合本机桌面宿主直接通过子进程启动，无需暴露监听端口。
+              </p>
+            </div>
+            <span className="pill pill-subtle">CLI 本地模式</span>
+          </div>
+
+          <CopySnippet id="stdio-json" label="polymer-kb mcp（stdio 配置）" code={stdioJson} />
+        </article>
+        </div>
+
+        <div className="proto-col">
         {/* Card 2: Streamable HTTP MCP */}
         <article className="proto-card">
           <div className="proto-card-head">
@@ -298,32 +417,37 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
 
           <div className="tool-chip-list" aria-label="4 个 FastMCP 原子工具清单">
             {MCP_ATOMIC_TOOLS.map((tool) => (
-              <div className="tool-chip" key={tool.name}>
-                <span className="mono" style={{ fontWeight: 600 }}>
-                  {tool.name}
-                </span>
-                <span className="section-note">{tool.desc}</span>
-              </div>
+              <details className="tool-schema-details" key={tool.name}>
+                <summary className="tool-schema-summary">
+                  <span className="mono" style={{ fontWeight: 600 }}>
+                    {tool.name}
+                  </span>
+                  <span className="section-note">{tool.desc}</span>
+                </summary>
+                <div className="tool-schema-body">
+                  <div className="section-note" style={{ marginBottom: 6 }}>
+                    返回说明：{tool.outputNote}
+                  </div>
+                  {caps.auth_mode === "api_key" ? (
+                    <div className="section-note mono" style={{ marginBottom: 6 }}>
+                      Header: X-API-Key: &lt;YOUR_API_KEY&gt;
+                    </div>
+                  ) : null}
+                  <pre className="code-pre mono">
+                    {JSON.stringify(tool.inputExample, null, 2)}
+                  </pre>
+                </div>
+              </details>
             ))}
           </div>
 
-          <CopySnippet id="mcp-json" label="Client JSON（Cursor / Claude）" code={mcpHttpJson} />
-          <CopySnippet id="mcp-py" label="Python FastMCP Client" code={mcpPythonSnippet} />
-        </article>
-
-        {/* Card 3: Local stdio MCP */}
-        <article className="proto-card">
-          <div className="proto-card-head">
-            <div>
-              <h3 className="proto-title">本地 stdio MCP</h3>
-              <p className="proto-desc">
-                适合本机桌面宿主直接通过子进程启动，无需暴露监听端口。
-              </p>
-            </div>
-            <span className="pill pill-subtle">CLI 本地模式</span>
-          </div>
-
-          <CopySnippet id="stdio-json" label="polymer-kb mcp（stdio 配置）" code={stdioJson} />
+          <TabbedCopySnippet
+            ariaLabel="MCP 客户端配置切换"
+            tabs={[
+              { id: "mcp-json", label: "IDE JSON（Cursor / Claude）", code: mcpHttpJson },
+              { id: "mcp-py", label: "Python FastMCP Client", code: mcpPythonSnippet },
+            ]}
+          />
         </article>
 
         {/* Card 4: OpenAI Compatible */}
@@ -352,6 +476,7 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
             code={openaiSnippet}
           />
         </article>
+        </div>
       </div>
     </main>
   );

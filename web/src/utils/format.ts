@@ -12,6 +12,80 @@ export function formatPropertyLabel(name: string): string {
   return PROPERTY_LABELS[name] ?? name;
 }
 
+export function formatDisplayUnit(unit: string | null | undefined): string {
+  if (!unit) return "";
+  const trimmed = unit.trim();
+  if (!trimmed || trimmed === "dimensionless" || trimmed === "enum") return "";
+  switch (trimmed) {
+    case "degC":
+      return "°C";
+    case "Ohm*cm":
+      return "Ω·cm";
+    case "g/cm3":
+      return "g/cm³";
+    case "kJ/m2":
+      return "kJ/m²";
+    default:
+      return trimmed;
+  }
+}
+
+export function formatPropertyOptionLabel(item: {
+  property_name_std: string;
+  si_unit: string;
+  is_enum: boolean;
+}): string {
+  const base = formatPropertyLabel(item.property_name_std);
+  if (item.is_enum) return `${base} [枚举]`;
+  const unit = formatDisplayUnit(item.si_unit);
+  if (!unit) return base;
+  if (base.includes(unit)) return base;
+  return `${base} (${unit})`;
+}
+
+export function formatParseStatus(status: string | null | undefined): string {
+  switch (status) {
+    case "ready_for_index":
+      return "已就绪";
+    case "indexed":
+      return "已索引";
+    case "parsing":
+      return "解析中";
+    case "failed":
+      return "解析失败";
+    case "pending":
+      return "待解析";
+    default:
+      return status || "—";
+  }
+}
+
+export function formatReviewStatus(status: string | null | undefined): string {
+  switch (status) {
+    case "auto_approved":
+      return "自动放行";
+    case "approved":
+      return "人工批准";
+    case "pending_review":
+      return "待复核";
+    case "rejected":
+      return "已驳回";
+    default:
+      return status || "—";
+  }
+}
+
+export function getFactNumericValue(fact: GatedPropertyFact): number | null {
+  if (fact.enum_value_std || fact.property_name_std === "ul94_rating") return null;
+  if (fact.si_lower !== null && Number.isFinite(fact.si_lower)) return fact.si_lower;
+  if (fact.si_upper !== null && Number.isFinite(fact.si_upper)) return fact.si_upper;
+  if (fact.raw_value_str) {
+    const parsed = Number.parseFloat(fact.raw_value_str);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
 export function formatMatchKind(kind: EntityMatchKind | string): string {
   switch (kind) {
     case "exact_canonical":
@@ -77,19 +151,25 @@ export function formatFactValue(fact: GatedPropertyFact): { display: string; uni
     return { display: fact.enum_value_std, unit: "UL94" };
   }
   if (fact.raw_value_str && fact.raw_value_str.trim()) {
-    return { display: fact.raw_value_str.trim(), unit: fact.raw_unit ?? fact.si_unit ?? "" };
+    return {
+      display: fact.raw_value_str.trim(),
+      unit: formatDisplayUnit(fact.raw_unit ?? fact.si_unit),
+    };
   }
   if (fact.si_lower !== null && fact.si_upper !== null) {
     if (fact.si_lower === fact.si_upper) {
-      return { display: String(fact.si_lower), unit: fact.si_unit ?? "" };
+      return { display: String(fact.si_lower), unit: formatDisplayUnit(fact.si_unit) };
     }
-    return { display: `${fact.si_lower}–${fact.si_upper}`, unit: fact.si_unit ?? "" };
+    return {
+      display: `${fact.si_lower}–${fact.si_upper}`,
+      unit: formatDisplayUnit(fact.si_unit),
+    };
   }
   if (fact.si_lower !== null) {
-    return { display: `≥ ${fact.si_lower}`, unit: fact.si_unit ?? "" };
+    return { display: `≥ ${fact.si_lower}`, unit: formatDisplayUnit(fact.si_unit) };
   }
   if (fact.si_upper !== null) {
-    return { display: `≤ ${fact.si_upper}`, unit: fact.si_unit ?? "" };
+    return { display: `≤ ${fact.si_upper}`, unit: formatDisplayUnit(fact.si_unit) };
   }
   return { display: "—", unit: "" };
 }

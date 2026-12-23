@@ -44,6 +44,11 @@ const OVERVIEW_PAYLOAD = {
   property_vocabulary: [
     { property_name_std: "tensile_strength", category: "Mechanical", si_unit: "MPa", is_enum: false, enum_values: [] },
     { property_name_std: "tensile_modulus", category: "Mechanical", si_unit: "MPa", is_enum: false, enum_values: [] },
+    { property_name_std: "notched_impact_j_m", category: "Mechanical", si_unit: "J/m", is_enum: false, enum_values: [] },
+    { property_name_std: "hdt", category: "Thermal", si_unit: "degC", is_enum: false, enum_values: [] },
+    { property_name_std: "density", category: "Physical", si_unit: "g/cm3", is_enum: false, enum_values: [] },
+    { property_name_std: "volume_resistivity", category: "Electrical", si_unit: "Ohm*cm", is_enum: false, enum_values: [] },
+    { property_name_std: "dielectric_constant", category: "Electrical", si_unit: "dimensionless", is_enum: false, enum_values: [] },
     {
       property_name_std: "ul94_rating",
       category: "Flame",
@@ -73,6 +78,75 @@ function jsonRes(body: unknown, status = 200, headers: Record<string, string> = 
   });
 }
 
+function sseRes(
+  events: Array<{ event: string; data: unknown }>,
+  headers: Record<string, string> = {},
+) {
+  const body = events
+    .map((evt) => `event: ${evt.event}\ndata: ${JSON.stringify(evt.data)}\n\n`)
+    .join("");
+  return new Response(body, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream", ...headers },
+  });
+}
+
+function makeFact(overrides: Record<string, unknown> = {}) {
+  return {
+    prop_id: "prop_1",
+    doc_id: "doc_tds_1",
+    doc_revision: "rev1",
+    block_id: "blk_tds_1",
+    grade_id: "g_70g33l",
+    canonical_grade: "Zytel 70G33L",
+    polymer_family: "PA66",
+    manufacturer: "DuPont",
+    property_category: "Mechanical",
+    property_name_std: "tensile_strength",
+    property_name_raw: "Tensile Strength",
+    value_role: "typical",
+    raw_value_str: "200",
+    raw_unit: "MPa",
+    value_relation: "exact",
+    si_lower: 200,
+    si_lower_inclusive: true,
+    si_upper: 200,
+    si_upper_inclusive: true,
+    is_approximate: false,
+    si_unit: "MPa",
+    enum_value_std: null,
+    trust_level: "expert_verified",
+    review_status: "approved",
+    scope_tag: "public",
+    match_certainty: "strict_guaranteed",
+    predicate_idx: 0,
+    conditions: {
+      test_standard_raw: "ISO 527-2",
+      test_standard_family: "ISO 527",
+      specimen_code: null,
+      condition_state: "dry",
+      condition_temp_c: 23,
+      condition_humidity_pct: null,
+      condition_load_mpa: null,
+      condition_thickness_mm: null,
+      condition_frequency_hz: null,
+      condition_extra_json: {},
+    },
+    citation: {
+      doc_id: "doc_tds_1",
+      block_id: "blk_tds_1",
+      evidence_quote: "200 MPa",
+      evidence_page: 2,
+      evidence_bbox: null,
+      source_row_idx: 1,
+      source_col_idx: 1,
+      bound_col_header: "Dry",
+      bound_footnote_markers: [],
+    },
+    ...overrides,
+  };
+}
+
 function renderPortal(initialEntry = "/") {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
@@ -98,120 +172,80 @@ describe("Polymer-KB Portal pages & shared shell", () => {
   });
 
   it("handles Q&A empty submit, Mode C rendering, EvidenceDrawer table highlight & XSS safety, and Esc close", async () => {
+    const modeCPayload = {
+      query: "PA66 拉伸与机理",
+      route: {
+        mode: "C",
+        triggered_mode_a: true,
+        trigger_reasons: ["property_threshold", "mechanism_intent"],
+        has_mechanism_intent: true,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "",
+      structured_answer_text: "命中 1 个 PA66 牌号。",
+      mechanism_answer_text: "玻纤承担载荷 [doc_p1|blk_mech_1|p.4]",
+      citations: [
+        {
+          doc_id: "doc_p1",
+          block_id: "blk_mech_1",
+          page_no: 4,
+          evidence_role: "mechanism_evidence",
+          verified: false,
+          file_name: "PA66_GF_Paper.pdf",
+        },
+      ],
+      warnings: ["部分引用未通过核验"],
+      query_response: {
+        query: "PA66 拉伸与机理",
+        route: {
+          mode: "C",
+          triggered_mode_a: true,
+          trigger_reasons: ["property_threshold"],
+          has_mechanism_intent: true,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: {
+          abstained: false,
+          abstention_reason: null,
+          allow_cross_doc_join: false,
+          cross_document_synthesis_warning: false,
+          multi_source_values: false,
+          multi_condition_bucket_warning: false,
+          allowed_block_ids: ["blk_tds_1"],
+          buckets: [],
+          rows: [makeFact()],
+        },
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    };
+
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
       if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
-      if (url.includes("/api/v1/answer")) {
-        return jsonRes(
-          {
-            query: "PA66 拉伸与机理",
-            route: {
-              mode: "C",
-              triggered_mode_a: true,
-              trigger_reasons: ["property_threshold", "mechanism_intent"],
-              has_mechanism_intent: true,
-              routing_enabled: true,
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes(
+          [
+            {
+              event: "stage",
+              data: { stage: "routing", label: "正在分析问题并路由模式...", detail: {}, elapsed_ms: 1.2 },
             },
-            abstained: false,
-            abstention_reason: null,
-            answer_text: "",
-            structured_answer_text: "命中 1 个 PA66 牌号。",
-            mechanism_answer_text: "玻纤承担载荷 [doc_p1|blk_mech_1|p.4]",
-            citations: [
-              {
-                doc_id: "doc_p1",
-                block_id: "blk_mech_1",
-                page_no: 4,
-                evidence_role: "mechanism_evidence",
-                verified: false,
-                file_name: "PA66_GF_Paper.pdf",
-              },
-            ],
-            warnings: ["部分引用未通过核验"],
-            query_response: {
-              query: "PA66 拉伸与机理",
-              route: {
-                mode: "C",
-                triggered_mode_a: true,
-                trigger_reasons: ["property_threshold"],
-                has_mechanism_intent: true,
-                routing_enabled: true,
-              },
-              abstained: false,
-              abstention_reason: null,
-              experiment_id: "E4b",
-              gated_structured_facts: {
-                abstained: false,
-                abstention_reason: null,
-                allow_cross_doc_join: false,
-                cross_document_synthesis_warning: false,
-                multi_source_values: false,
-                multi_condition_bucket_warning: false,
-                allowed_block_ids: ["blk_tds_1"],
-                buckets: [],
-                rows: [
-                  {
-                    prop_id: "prop_1",
-                    doc_id: "doc_tds_1",
-                    doc_revision: "rev1",
-                    block_id: "blk_tds_1",
-                    grade_id: "g_70g33l",
-                    canonical_grade: "Zytel 70G33L",
-                    polymer_family: "PA66",
-                    manufacturer: "DuPont",
-                    property_category: "Mechanical",
-                    property_name_std: "tensile_strength",
-                    property_name_raw: "Tensile Strength",
-                    value_role: "typical",
-                    raw_value_str: "200",
-                    raw_unit: "MPa",
-                    value_relation: "exact",
-                    si_lower: 200,
-                    si_lower_inclusive: true,
-                    si_upper: 200,
-                    si_upper_inclusive: true,
-                    is_approximate: false,
-                    si_unit: "MPa",
-                    enum_value_std: null,
-                    trust_level: "expert_verified",
-                    review_status: "approved",
-                    scope_tag: "public",
-                    match_certainty: "strict_guaranteed",
-                    predicate_idx: 0,
-                    conditions: {
-                      test_standard_raw: "ISO 527-2",
-                      test_standard_family: "ISO 527",
-                      specimen_code: null,
-                      condition_state: "dry",
-                      condition_temp_c: 23,
-                      condition_humidity_pct: null,
-                      condition_load_mpa: null,
-                      condition_thickness_mm: null,
-                      condition_frequency_hz: null,
-                      condition_extra_json: {},
-                    },
-                    citation: {
-                      doc_id: "doc_tds_1",
-                      block_id: "blk_tds_1",
-                      evidence_quote: "200 MPa",
-                      evidence_page: 2,
-                      evidence_bbox: null,
-                      source_row_idx: 1,
-                      source_col_idx: 1,
-                      bound_col_header: "Dry",
-                      bound_footnote_markers: [],
-                    },
-                  },
-                ],
-              },
-              supplementary_context: [],
-              mechanism_context: [],
+            {
+              event: "done",
+              data: modeCPayload,
             },
-          },
-          200,
+          ],
           { "X-Request-ID": "req_qa_01" },
         );
+      }
+      if (url.includes("/api/v1/answer")) {
+        return jsonRes(modeCPayload, 200, { "X-Request-ID": "req_qa_01" });
       }
       if (url.includes("/api/v1/evidence/blk_tds_1")) {
         return jsonRes({
@@ -228,7 +262,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
           file_name: "Zytel_70G33L_TDS.pdf",
           source_url: null,
           parser_fingerprint: "mineru_v1",
-          parse_status: "ready",
+          parse_status: "ready_for_index",
           is_active_parse: true,
           page_no: 2,
           page_span: [2],
@@ -251,6 +285,11 @@ describe("Polymer-KB Portal pages & shared shell", () => {
                 { text: "拉伸强度 (MPa)", row_headers: ["拉伸强度 (MPa)"], col_headers: [], footnote_markers: [] },
                 { text: "200", row_headers: ["拉伸强度 (MPa)"], col_headers: ["干态"], footnote_markers: ["1)"] },
                 { text: "135", row_headers: ["拉伸强度 (MPa)"], col_headers: ["调湿态"], footnote_markers: [] },
+              ],
+              [
+                { text: "Dry, 23 °C 1)", row_headers: [], col_headers: [], footnote_markers: ["1"] },
+                { text: "190", row_headers: [], col_headers: ["干态"], footnote_markers: ["1"] },
+                { text: "$g/cm^{3}$", row_headers: [], col_headers: ["调湿态"], footnote_markers: [] },
               ],
             ],
           },
@@ -283,7 +322,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
 
     expect(await screen.findByText(/Mode C · 混合双轨/)).toBeInTheDocument();
     expect(screen.getByText(/硬门控已放行数值（Mode A）/)).toBeInTheDocument();
-    expect(screen.getByText(/文献检索参考 · 段落数字未审核（Mode B）/)).toBeInTheDocument();
+    expect(screen.getByText(/文献检索参考 · 段落数字未放行（Mode B）/)).toBeInTheDocument();
     expect(screen.getByText(/部分结果 · 需人工核对/)).toBeInTheDocument();
     expect(screen.getByText("Zytel 70G33L")).toBeInTheDocument();
 
@@ -296,6 +335,13 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(highlighted).toHaveClass("hl-cell");
     expect(highlighted.textContent).not.toContain("[object Object]");
     expect(within(dialog).getByText("1)")).toBeInTheDocument();
+    // Footnote deduplication: "Dry, 23 °C 1)" does NOT become "1)1", while numeric "190" keeps footnote "1"
+    const dryCell = within(dialog).getByText("Dry, 23 °C 1)");
+    expect(dryCell.textContent).toBe("Dry, 23 °C 1)");
+    const num190Cell = within(dialog).getByText("190");
+    expect(num190Cell.querySelector("sup")?.textContent).toBe("1");
+    // MinerU LaTeX unit cleaned to clean superscript
+    expect(within(dialog).getByText("g/cm³")).toBeInTheDocument();
     expect(within(dialog).getByText(/未放行审核审计记录/)).toBeInTheDocument();
     expect(dialog.querySelector("script")).toBeNull();
     expect(within(dialog).getByText("ISO 527-2, 5 mm/min")).toBeInTheDocument();
@@ -305,6 +351,155 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+  });
+
+  it("renders Mode A table before collapsed raw echo details, dedupes citations, and labels Mode B citation honestly", async () => {
+    const modeAPayload = {
+      query: "Zytel 70G33L 拉伸强度",
+      route: {
+        mode: "A",
+        triggered_mode_a: true,
+        trigger_reasons: ["exact_grade_lookup"],
+        has_mechanism_intent: false,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "",
+      structured_answer_text: "原始结构化回显文本：Zytel 70G33L = 200 MPa",
+      mechanism_answer_text: null,
+      citations: [
+        {
+          doc_id: "doc_tds_1",
+          block_id: "blk_tds_1",
+          page_no: 2,
+          evidence_role: "gated_structured_fact",
+          verified: true,
+          file_name: "Zytel_70G33L_TDS.pdf",
+        },
+        {
+          doc_id: "doc_tds_1",
+          block_id: "blk_tds_1",
+          page_no: 2,
+          evidence_role: "gated_structured_fact",
+          verified: true,
+          file_name: "Zytel_70G33L_TDS.pdf",
+        },
+      ],
+      warnings: [],
+      query_response: {
+        query: "Zytel 70G33L 拉伸强度",
+        route: {
+          mode: "A",
+          triggered_mode_a: true,
+          trigger_reasons: ["exact_grade_lookup"],
+          has_mechanism_intent: false,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: {
+          abstained: false,
+          abstention_reason: null,
+          allow_cross_doc_join: false,
+          cross_document_synthesis_warning: false,
+          multi_source_values: false,
+          multi_condition_bucket_warning: false,
+          allowed_block_ids: ["blk_tds_1"],
+          buckets: [],
+          rows: [makeFact()],
+        },
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    };
+
+    const modeBPayload = {
+      query: "无卤阻燃 PC 机理",
+      route: {
+        mode: "B",
+        triggered_mode_a: false,
+        trigger_reasons: ["mechanism_intent"],
+        has_mechanism_intent: true,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "",
+      structured_answer_text: null,
+      mechanism_answer_text: "通过气相阻燃与凝聚相成炭协同作用。",
+      citations: [
+        {
+          doc_id: "doc_p2",
+          block_id: "blk_mech_2",
+          page_no: 7,
+          evidence_role: "literature_text",
+          verified: true,
+          file_name: "FR_PC_Review.pdf",
+        },
+      ],
+      warnings: [],
+      query_response: {
+        query: "无卤阻燃 PC 机理",
+        route: {
+          mode: "B",
+          triggered_mode_a: false,
+          trigger_reasons: ["mechanism_intent"],
+          has_mechanism_intent: true,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: null,
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    };
+
+    let callCount = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        callCount += 1;
+        return sseRes([{ event: "done", data: callCount === 1 ? modeAPayload : modeBPayload }]);
+      }
+      if (url.includes("/api/v1/answer")) {
+        callCount += 1;
+        return jsonRes(callCount === 1 ? modeAPayload : modeBPayload);
+      }
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/");
+
+    // Mode A check
+    fireEvent.change(screen.getByLabelText("输入材料问题"), { target: { value: "Zytel 70G33L 拉伸强度" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText(/Mode A · 硬门控已放行数值/)).toBeInTheDocument();
+
+    const table = container.querySelector("table");
+    const rawDetails = container.querySelector("details");
+    expect(table).not.toBeNull();
+    expect(rawDetails).not.toBeNull();
+    expect(rawDetails?.open).toBe(false);
+    // Table MUST appear before collapsed raw echo details
+    expect(
+      Boolean(table && rawDetails && table.compareDocumentPosition(rawDetails) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Deduped citations tray: 2 identical citations collapsed to 1 button
+    const citeButtons = container.querySelectorAll(".citations-list .cite-btn");
+    expect(citeButtons.length).toBe(1);
+
+    // Mode B check: citation labeled "原文出处已核对" (NOT "已核验")
+    fireEvent.change(screen.getByLabelText("输入材料问题"), { target: { value: "无卤阻燃 PC 机理" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText("原文出处已核对")).toBeInTheDocument();
+    expect(screen.queryByText("已核验")).not.toBeInTheDocument();
   });
 
   it("supports cancelling an in-flight Q&A request while keeping input and honest 3-state copy", async () => {
@@ -335,45 +530,138 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(textarea).toHaveValue("需要长耗时合成的问题");
   });
 
-  it("renders honest abstention card with Catalog and Explorer links", async () => {
+  it("drives SSE stage rail label live from streaming stage events", async () => {
+    let finishStream: (() => void) | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
       if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
-      if (url.includes("/api/v1/answer")) {
-        return jsonRes({
-          query: "PVC tensile strength >= 50 MPa",
-          route: {
-            mode: "A",
-            triggered_mode_a: true,
-            trigger_reasons: ["unsupported_polymer_family"],
-            has_mechanism_intent: false,
-            routing_enabled: true,
-          },
-          abstained: true,
-          abstention_reason: "unsupported_polymer_family",
-          answer_text: "当前知识库未覆盖 PVC 树脂族。",
-          structured_answer_text: null,
-          mechanism_answer_text: null,
-          citations: [],
-          warnings: [],
-          query_response: {
-            query: "PVC tensile strength >= 50 MPa",
-            route: {
-              mode: "A",
-              triggered_mode_a: true,
-              trigger_reasons: ["unsupported_polymer_family"],
-              has_mechanism_intent: false,
-              routing_enabled: true,
-            },
-            abstained: true,
-            abstention_reason: "unsupported_polymer_family",
-            experiment_id: "E4b",
-            gated_structured_facts: null,
-            supplementary_context: [],
-            mechanism_context: [],
+      if (url.includes("/api/v1/answer/stream")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `event: stage\ndata: ${JSON.stringify({
+                  stage: "retrieving",
+                  label: "正在检索门控物性与文献证据...",
+                  detail: {},
+                  elapsed_ms: 120,
+                })}\n\n`,
+              ),
+            );
+            finishStream = () => {
+              controller.enqueue(
+                encoder.encode(
+                  `event: done\ndata: ${JSON.stringify({
+                    query: "SSE 阶段进度测试",
+                    route: {
+                      mode: "B",
+                      triggered_mode_a: false,
+                      trigger_reasons: ["mechanism_intent"],
+                      has_mechanism_intent: true,
+                      routing_enabled: true,
+                    },
+                    abstained: false,
+                    abstention_reason: null,
+                    answer_text: "无卤阻燃机理测试回答 [doc_pc|blk_pc|p.3]。",
+                    structured_answer_text: null,
+                    mechanism_answer_text: "无卤阻燃机理测试回答 [doc_pc|blk_pc|p.3]。",
+                    citations: [
+                      {
+                        doc_id: "doc_pc",
+                        block_id: "blk_pc",
+                        page_no: 3,
+                        evidence_role: "literature_text",
+                        verified: true,
+                        file_name: "pc_fr.pdf",
+                      },
+                    ],
+                    warnings: [],
+                    query_response: {
+                      query: "SSE 阶段进度测试",
+                      route: {
+                        mode: "B",
+                        triggered_mode_a: false,
+                        trigger_reasons: ["mechanism_intent"],
+                        has_mechanism_intent: true,
+                        routing_enabled: true,
+                      },
+                      abstained: false,
+                      abstention_reason: null,
+                      experiment_id: "E4b",
+                      gated_structured_facts: null,
+                      supplementary_context: [],
+                      mechanism_context: [],
+                    },
+                  })}\n\n`,
+                ),
+              );
+              controller.close();
+            };
           },
         });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), { target: { value: "SSE 阶段进度测试" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+
+    expect(await screen.findByText(/正在检索门控物性与文献证据/)).toBeInTheDocument();
+    finishStream?.();
+    expect(await screen.findByText(/无卤阻燃机理测试回答/)).toBeInTheDocument();
+  });
+
+  it("renders honest abstention card with Catalog and Explorer links", async () => {
+    const abstainPayload = {
+      query: "PVC tensile strength >= 50 MPa",
+      route: {
+        mode: "A",
+        triggered_mode_a: true,
+        trigger_reasons: ["unsupported_polymer_family"],
+        has_mechanism_intent: false,
+        routing_enabled: true,
+      },
+      abstained: true,
+      abstention_reason: "unsupported_polymer_family",
+      answer_text: "当前知识库未覆盖 PVC 树脂族。",
+      structured_answer_text: null,
+      mechanism_answer_text: null,
+      citations: [],
+      warnings: [],
+      query_response: {
+        query: "PVC tensile strength >= 50 MPa",
+        route: {
+          mode: "A",
+          triggered_mode_a: true,
+          trigger_reasons: ["unsupported_polymer_family"],
+          has_mechanism_intent: false,
+          routing_enabled: true,
+        },
+        abstained: true,
+        abstention_reason: "unsupported_polymer_family",
+        experiment_id: "E4b",
+        gated_structured_facts: null,
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes([{ event: "done", data: abstainPayload }]);
+      }
+      if (url.includes("/api/v1/answer")) {
+        return jsonRes(abstainPayload);
       }
       return jsonRes({}, 404);
     });
@@ -389,7 +677,66 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(screen.getByRole("link", { name: "切换至结构化筛选" })).toHaveAttribute("href", "/explorer");
   });
 
-  it("handles Explorer exact resolution non-prefix empty state, range validation, and prefill", async () => {
+  it("handles Explorer unified sortable table, grouped 17-property dropdown, no silent family lock, and range validation", async () => {
+    const multiBucketQueryResult = {
+      abstained: false,
+      abstention_reason: null,
+      allow_cross_doc_join: false,
+      cross_document_synthesis_warning: false,
+      multi_source_values: false,
+      multi_condition_bucket_warning: true,
+      allowed_block_ids: ["b1", "b2", "b3"],
+      buckets: [
+        {
+          grade_id: "g1",
+          canonical_grade: "PA66-A",
+          property_name_std: "tensile_strength",
+          value_role_bucket: "typical",
+          conditions: makeFact().conditions,
+          facts: [],
+          multi_source_values: false,
+        },
+        {
+          grade_id: "g2",
+          canonical_grade: "PA66-B",
+          property_name_std: "tensile_strength",
+          value_role_bucket: "typical",
+          conditions: { ...makeFact().conditions, condition_state: "conditioned" },
+          facts: [],
+          multi_source_values: false,
+        },
+      ],
+      rows: [
+        makeFact({
+          prop_id: "p_low",
+          grade_id: "g_c",
+          canonical_grade: "PA66-Low",
+          raw_value_str: "140",
+          si_lower: 140,
+          si_upper: 140,
+          conditions: { ...makeFact().conditions, condition_state: "conditioned" },
+        }),
+        makeFact({
+          prop_id: "p_high",
+          grade_id: "g_a",
+          canonical_grade: "PA66-High",
+          raw_value_str: "220",
+          si_lower: 220,
+          si_upper: 220,
+          conditions: { ...makeFact().conditions, condition_state: "dry" },
+        }),
+        makeFact({
+          prop_id: "p_mid",
+          grade_id: "g_b",
+          canonical_grade: "PA66-Mid",
+          raw_value_str: "180",
+          si_lower: 180,
+          si_upper: 180,
+          conditions: { ...makeFact().conditions, condition_state: "dry" },
+        }),
+      ],
+    };
+
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
@@ -417,22 +764,64 @@ describe("Polymer-KB Portal pages & shared shell", () => {
         }
         return jsonRes({ query: "70G33", polymer_family: null, manufacturer: null, matches: [] });
       }
+      if (url.includes("/api/v1/query/properties")) {
+        return jsonRes(multiBucketQueryResult);
+      }
       return jsonRes({}, 404);
     });
 
-    renderPortal("/explorer?grade=Ultramid+A3EG6&family=PA66");
+    const { container } = renderPortal("/explorer?grade=Ultramid+A3EG6&family=PA66");
     expect(await screen.findByText(/已带入筛选条件：牌号 Ultramid A3EG6/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "立即查询该牌号" })).toBeInTheDocument();
+
+    // Family dropdowns unified to "全部家族" and NOT silently locked when grade is prefilled
+    const resolveFamilySel = screen.getByLabelText("材料家族（可选）") as HTMLSelectElement;
+    const expFamilySel = screen.getByLabelText("材料家族") as HTMLSelectElement;
+    expect(resolveFamilySel.options[0]?.textContent).toBe("全部家族");
+    expect(expFamilySel.options[0]?.textContent).toBe("全部家族");
+    expect(expFamilySel.value).toBe("");
+
+    // Grouped property dropdown with clean units (zero duplicate units or raw degC)
+    const propSelect = screen.getByLabelText("第 1 条标准物性");
+    expect(propSelect.querySelectorAll("optgroup").length).toBeGreaterThanOrEqual(4);
+    expect(propSelect.textContent).not.toContain("(J/m) (J/m)");
+    expect(propSelect.textContent).not.toContain("degC");
+    expect(propSelect.textContent).toContain("°C");
+    expect(propSelect.textContent).toContain("g/cm³");
+    expect(propSelect.textContent).toContain("Ω·cm");
+
+    // Quick-run query renders ONE single unified table sorted desc by value
+    fireEvent.click(screen.getByRole("button", { name: "立即查询该牌号" }));
+    expect(await screen.findByText("共 3 条放行记录")).toBeInTheDocument();
+    const unifiedTables = container.querySelectorAll("table");
+    expect(unifiedTables.length).toBe(1);
+    const bodyRows = unifiedTables[0].querySelectorAll("tbody tr");
+    expect(bodyRows.length).toBe(3);
+    expect(bodyRows[0].textContent).toContain("PA66-High");
+    expect(bodyRows[1].textContent).toContain("PA66-Mid");
+    expect(bodyRows[2].textContent).toContain("PA66-Low");
+
+    // State filter pill filters client-side
+    fireEvent.click(screen.getByRole("button", { name: "干态" }));
+    expect(screen.getByText("共 2 / 3 条放行记录")).toBeInTheDocument();
+    expect(container.querySelectorAll("table tbody tr").length).toBe(2);
+
+    // Reset state pill back to 全部 and switch to bucketed mode (2 condition buckets, not 3 single-row tables)
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
+    fireEvent.click(screen.getByRole("button", { name: "按条件桶分组" }));
+    expect(container.querySelectorAll("table").length).toBe(2);
 
     // Non-prefix empty state
     fireEvent.click(screen.getByRole("button", { name: /试：70G33（非前缀）/ }));
     expect(await screen.findByText("当前条件下未找到匹配牌号")).toBeInTheDocument();
     expect(screen.getByText(/集合全等匹配，不做前缀模糊吞并/)).toBeInTheDocument();
 
-    // Exact match and add to filter
+    // Exact match and add to filter — MUST NOT lock filterFamily!
     fireEvent.click(screen.getByRole("button", { name: "试：70G33L" }));
     expect(await screen.findByText("精确词元")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "加入下方筛选" }));
     expect(screen.getByLabelText("移除牌号 Zytel 70G33L")).toBeInTheDocument();
+    expect(expFamilySel.value).toBe("");
 
     // Range validation (between min > max)
     fireEvent.change(screen.getByLabelText("第 1 条比较符"), { target: { value: "between" } });
@@ -449,7 +838,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(screen.getByLabelText("第 1 条 UL94 等级")).toBeInTheDocument();
   });
 
-  it("renders Catalog metrics distinguishing zero-value, tabs, revision modal, and Explorer navigation", async () => {
+  it("renders Catalog active families split, humanized parse status, grade source filter, revision modal, and Explorer jump", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
@@ -469,7 +858,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
               manufacturer: "DuPont",
               doc_revision: "v2",
               is_latest_revision: true,
-              parse_status: "ready",
+              parse_status: "ready_for_index",
               scope_tag: "public",
               active_block_count: 42,
               searchable_property_count: 15,
@@ -479,23 +868,39 @@ describe("Polymer-KB Portal pages & shared shell", () => {
         });
       }
       if (url.includes("/api/v1/catalog/grades")) {
+        const allGrades = [
+          {
+            grade_id: "g_1",
+            canonical_grade: "Zytel 70G33L",
+            polymer_family: "PA66",
+            manufacturer: "DuPont",
+            base_grade_code: "70G33L",
+            color_variant_code: null,
+            document_count: 1,
+            searchable_property_count: 15,
+          },
+          {
+            grade_id: "g_lab",
+            canonical_grade: "EP/10TEOPP",
+            polymer_family: "EPOXY",
+            manufacturer: null,
+            base_grade_code: null,
+            color_variant_code: null,
+            document_count: 1,
+            searchable_property_count: 2,
+          },
+        ];
+        const filtered = url.includes("has_manufacturer=true")
+          ? allGrades.filter((g) => Boolean(g.manufacturer))
+          : url.includes("has_manufacturer=false")
+            ? allGrades.filter((g) => !g.manufacturer)
+            : allGrades;
         return jsonRes({
           scope_tag: "public",
-          total: 1,
+          total: filtered.length,
           limit: 20,
           offset: 0,
-          items: [
-            {
-              grade_id: "g_1",
-              canonical_grade: "Zytel 70G33L",
-              polymer_family: "PA66",
-              manufacturer: "DuPont",
-              base_grade_code: "70G33L",
-              color_variant_code: null,
-              document_count: 1,
-              searchable_property_count: 15,
-            },
-          ],
+          items: filtered,
         });
       }
       if (url.includes("/api/v1/documents/doc_1/revisions")) {
@@ -518,7 +923,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
               file_name: "PA66_TDS_2025.pdf",
               source_url: null,
               parser_fingerprint: "mineru",
-              parse_status: "ready",
+              parse_status: "ready_for_index",
               created_at: "2026-01-15T10:00:00Z",
               active_block_count: 42,
               total_block_count: 45,
@@ -530,10 +935,24 @@ describe("Polymer-KB Portal pages & shared shell", () => {
       return jsonRes({}, 404);
     });
 
-    renderPortal("/catalog");
+    const { container } = renderPortal("/catalog");
 
     expect(await screen.findByText("零值 · 队列已同步")).toBeInTheDocument();
     expect(await screen.findByText("PA66_TDS_2025.pdf")).toBeInTheDocument();
+
+    // Active families in .fam-active-grid; zero-doc families in .fam-empty-strip
+    const activeGrid = container.querySelector(".fam-active-grid");
+    const emptyStrip = container.querySelector(".fam-empty-strip");
+    expect(activeGrid).not.toBeNull();
+    expect(emptyStrip).not.toBeNull();
+    expect(activeGrid?.querySelectorAll(".fam-btn").length).toBe(2);
+    expect(emptyStrip?.textContent).toContain("暂未入库家族（15 族 · 0 篇）");
+    expect(emptyStrip?.textContent).toContain("PA6 · 0");
+
+    // Humanized parse status ("已就绪" instead of raw "ready_for_index")
+    const statusCell = container.querySelector('td[title="ready_for_index"]');
+    expect(statusCell).not.toBeNull();
+    expect(statusCell?.textContent).toBe("已就绪");
 
     // Revision modal
     fireEvent.click(screen.getByRole("button", { name: "版次审计" }));
@@ -541,14 +960,30 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(await screen.findByText(/grp_pa66/)).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
 
-    // Switch to Grades tab and jump to Explorer
+    // Switch to Grades tab and test commercial vs lab sample source filter
     fireEvent.click(screen.getByRole("tab", { name: "牌号目录" }));
     expect(await screen.findByText("Zytel 70G33L")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /筛选此牌号/ }));
+    expect(screen.getByText("EP/10TEOPP")).toBeInTheDocument();
+
+    const sourceSelect = screen.getByLabelText("按牌号来源筛选");
+    fireEvent.change(sourceSelect, { target: { value: "commercial" } });
+    expect(await screen.findByText(/全库按来源筛选：共匹配 1 条（仅商业 TDS 牌号）/)).toBeInTheDocument();
+    expect(screen.getByText("Zytel 70G33L")).toBeInTheDocument();
+    expect(screen.queryByText("EP/10TEOPP")).not.toBeInTheDocument();
+
+    fireEvent.change(sourceSelect, { target: { value: "lab" } });
+    expect(await screen.findByText(/全库按来源筛选：共匹配 1 条（仅论文试样）/)).toBeInTheDocument();
+    expect(screen.getByText("EP/10TEOPP")).toBeInTheDocument();
+    expect(screen.queryByText("Zytel 70G33L")).not.toBeInTheDocument();
+
+    // Jump to Explorer from commercial grade
+    fireEvent.change(sourceSelect, { target: { value: "all" } });
+    expect(await screen.findByText("Zytel 70G33L")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: /筛选此牌号/ })[0]);
     expect(await screen.findByText(/已带入筛选条件：牌号 Zytel 70G33L/)).toBeInTheDocument();
   });
 
-  it("renders Integrations with dynamic origin, 4 MCP atomic tools, no real secret echo, and palette persistence", async () => {
+  it("renders Integrations tabbed snippets, expandable 4 MCP tool schemas, outbox hint, no secret echo, and palette persistence", async () => {
     setStoredApiKey("pkb_REAL_SECRET_DO_NOT_ECHO");
     const authOverview = {
       ...OVERVIEW_PAYLOAD,
@@ -557,9 +992,13 @@ describe("Polymer-KB Portal pages & shared shell", () => {
         auth_mode: "api_key",
       },
     };
+    const pendingReady = {
+      ...READY_PAYLOAD,
+      outbox_pending: 3,
+    };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
-      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/readyz")) return jsonRes(pendingReady);
       if (url.includes("/api/v1/catalog/overview")) return jsonRes(authOverview);
       return jsonRes({}, 404);
     });
@@ -571,6 +1010,23 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(screen.getByText("search_literature_evidence")).toBeInTheDocument();
     expect(screen.getByText("get_evidence_source")).toBeInTheDocument();
     expect(screen.getByText(/未启用（按需开启）/)).toBeInTheDocument();
+
+    // Outbox pending consistency with topbar
+    expect(await screen.findByText("Ready（待同步 3）")).toBeInTheDocument();
+
+    // Tabbed snippets switch cleanly between curl and PowerShell
+    expect(container.textContent).toContain("curl -sS -X POST");
+    fireEvent.click(screen.getByRole("tab", { name: "PowerShell" }));
+    expect(container.textContent).toContain("Invoke-RestMethod -Method Post");
+    expect(container.textContent).not.toContain("curl -sS -X POST");
+
+    // 4 MCP atomic tool schemas expand cleanly with parameter JSON
+    const toolDetails = container.querySelectorAll("details.tool-schema-details");
+    expect(toolDetails.length).toBe(4);
+    fireEvent.click(toolDetails[0].querySelector("summary")!);
+    expect(toolDetails[0].textContent).toContain("返回说明：");
+    expect(toolDetails[0].textContent).toContain("70G33L");
+    expect(toolDetails[0].textContent).toContain("Header: X-API-Key: <YOUR_API_KEY>");
 
     // Never echo real API key in any snippet
     expect(container.textContent).toContain("<YOUR_API_KEY>");

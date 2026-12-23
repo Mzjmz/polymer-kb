@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, apiClient } from "../api/client";
 import type { DocumentRevisionsResponse, StructuredError } from "../api/types";
 import { usePortal } from "../state/PortalContext";
-import { formatDateTime } from "../utils/format";
+import { formatDateTime, formatParseStatus, formatReviewStatus } from "../utils/format";
 import { FourElementCallout } from "./FourElementCallout";
 import { IconX } from "./Icons";
 
@@ -166,7 +166,7 @@ export const RevisionModal: React.FC = () => {
                       <td className="mono" style={{ fontSize: 12 }}>
                         {rev.doc_id}
                       </td>
-                      <td className="mono">{rev.parse_status}</td>
+                      <td title={rev.parse_status}>{formatParseStatus(rev.parse_status)}</td>
                       <td className="num mono">
                         {rev.active_block_count} / {rev.total_block_count}
                       </td>
@@ -174,8 +174,8 @@ export const RevisionModal: React.FC = () => {
                         <div className="cond-line">
                           {Object.entries(rev.property_status_counts).length > 0 ? (
                             Object.entries(rev.property_status_counts).map(([k, v]) => (
-                              <span className="cond-tag mono" key={k}>
-                                {k}: {v}
+                              <span className="cond-tag" key={k} title={k}>
+                                {formatReviewStatus(k)}: <span className="mono">{v}</span>
                               </span>
                             ))
                           ) : (

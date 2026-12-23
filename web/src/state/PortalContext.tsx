@@ -12,6 +12,7 @@ import {
 } from "../api/client";
 import type {
   AnswerResponse,
+  AnswerStageEvent,
   CatalogOverviewResponse,
   EvidenceTarget,
   ExperimentId,
@@ -105,7 +106,10 @@ export interface PortalContextValue {
   qaDraft: QaDraft;
   updateQaDraft: (patch: Partial<QaDraft>) => void;
   qaRunning: boolean;
+  qaRunningVerifyAnswer: boolean;
   qaElapsedSec: number;
+  qaStage: AnswerStageEvent | null;
+  qaStagesSeen: string[];
   qaError: StructuredError | null;
   qaResult: AnswerResponse | null;
   qaResultVerifyAnswer: boolean | null;
@@ -148,7 +152,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     allowCrossDocJoin: false,
   });
   const [qaRunning, setQaRunning] = useState<boolean>(false);
+  const [qaRunningVerifyAnswer, setQaRunningVerifyAnswer] = useState<boolean>(true);
   const [qaElapsedSec, setQaElapsedSec] = useState<number>(0);
+  const [qaStage, setQaStage] = useState<AnswerStageEvent | null>(null);
+  const [qaStagesSeen, setQaStagesSeen] = useState<string[]>([]);
   const [qaError, setQaError] = useState<StructuredError | null>(null);
   const [qaResult, setQaResult] = useState<AnswerResponse | null>(null);
   const [qaResultVerifyAnswer, setQaResultVerifyAnswer] = useState<boolean | null>(null);
@@ -277,6 +284,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     stopStopwatch();
     setQaRunning(false);
     setQaElapsedSec(0);
+    setQaStage(null);
+    setQaStagesSeen([]);
     setQaResult(null);
     setQaResultVerifyAnswer(null);
     setQaError(null);
@@ -392,6 +401,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     qaAbortRef.current = null;
     stopStopwatch();
     setQaRunning(false);
+    setQaStage(null);
+    setQaStagesSeen([]);
     setQaError(makeCancelledWaitError());
     ctrl.abort();
   }, [stopStopwatch]);
@@ -418,6 +429,9 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const controller = new AbortController();
       qaAbortRef.current = controller;
       setQaError(null);
+      setQaStage(null);
+      setQaStagesSeen([]);
+      setQaRunningVerifyAnswer(submittedVerifyAnswer);
       setQaRunning(true);
       setQaElapsedSec(0);
       const startedMs = performance.now();
@@ -427,7 +441,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }, 250);
 
       try {
-        const res = await apiClient.postAnswer(
+        const res = await apiClient.postAnswerStream(
           {
             query: queryText,
             caller_scope_filter: scope,
@@ -436,7 +450,17 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             top_k: clampedTopK,
             allow_cross_doc_join: submittedAllowCrossDocJoin,
           },
-          { signal: controller.signal, scope },
+          {
+            signal: controller.signal,
+            scope,
+            onStage: (evt) => {
+              if (qaAbortRef.current !== controller || controller.signal.aborted) return;
+              setQaStage(evt);
+              setQaStagesSeen((prev) =>
+                prev.includes(evt.stage) ? prev : [...prev, evt.stage],
+              );
+            },
+          },
         );
         if (qaAbortRef.current !== controller || controller.signal.aborted) return;
 
@@ -483,6 +507,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           qaAbortRef.current = null;
           stopStopwatch();
           setQaRunning(false);
+          setQaStage(null);
+          setQaStagesSeen([]);
         }
       }
     },
@@ -496,6 +522,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!target) return;
       setActiveHistoryId(target.id);
       setQaError(null);
+      setQaStage(null);
+      setQaStagesSeen([]);
       setQaDraft({
         query: target.query,
         verifyAnswer: target.verifyAnswer,
@@ -557,7 +585,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaDraft,
       updateQaDraft,
       qaRunning,
+      qaRunningVerifyAnswer,
       qaElapsedSec,
+      qaStage,
+      qaStagesSeen,
       qaError,
       qaResult,
       qaResultVerifyAnswer,
@@ -601,7 +632,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaDraft,
       updateQaDraft,
       qaRunning,
+      qaRunningVerifyAnswer,
       qaElapsedSec,
+      qaStage,
+      qaStagesSeen,
       qaError,
       qaResult,
       qaResultVerifyAnswer,

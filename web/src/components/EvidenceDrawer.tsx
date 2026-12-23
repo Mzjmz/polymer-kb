@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, apiClient, makeEvidenceNotFoundError } from "../api/client";
 import type { EvidenceSourceResponse, StructuredError } from "../api/types";
 import { usePortal } from "../state/PortalContext";
-import { formatConditionTags, formatFactValue, formatPropertyLabel, shortenFileName } from "../utils/format";
+import {
+  formatConditionTags,
+  formatFactValue,
+  formatParseStatus,
+  formatPropertyLabel,
+  shortenFileName,
+} from "../utils/format";
 import { FourElementCallout } from "./FourElementCallout";
 import { IconX } from "./Icons";
 
@@ -16,6 +22,64 @@ interface ParsedTableGrid {
   headerRowCount: number;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function markerAppearsInCellText(text: string, core: string): boolean {
+  const escaped = escapeRegExp(core);
+  // Match boundary-delimited footnote notation like "1)", "(1)", "（1）", "1,2)", or "(1, 2)"
+  // Never match arbitrary digits inside numbers like "190" or "23 °C" or "11)".
+  const parenGroupRe = new RegExp(
+    `(?:^|[\\s,;，；(（])${escaped}(?:[)）]|(?=[,;，；]\\s*[0-9a-zA-Z*†‡]+[)）]))`,
+  );
+  if (parenGroupRe.test(text)) return true;
+  // Also catch a trailing bare footnote token separated by space after a closing unit/word
+  // only when it is a non-digit symbol or parenthesized form; bare digits like "23 °C" won't match.
+  const trailingGroupedListRe = new RegExp(
+    `(?:[(（]|[\\s,;，；])(?:[0-9a-zA-Z*†‡]+\\s*[,;，；]\\s*)*${escaped}(?:\\s*[,;，；]\\s*[0-9a-zA-Z*†‡]+)*[)）]\\s*$`,
+  );
+  return trailingGroupedListRe.test(text);
+}
+
+function deduplicateMarkers(text: string, rawMarkers: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawMarkers) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    // Expand comma-separated marker bundles like "1,2" so partial overlap is deduplicated accurately
+    const subTokens = trimmed.includes(",") || trimmed.includes("，")
+      ? trimmed.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+      : [trimmed];
+    for (const token of subTokens) {
+      const core = token.replace(/[()（）]/g, "").trim();
+      if (!core) continue;
+      if (seen.has(core)) continue;
+      if (markerAppearsInCellText(text, core)) continue;
+      seen.add(core);
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+function formatCellDisplayText(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/\$\s*([A-Za-z0-9/·*.\-\s]+?)\s*\^\s*\{?\s*3\s*\}?\s*\$/g, "$1³")
+    .replace(/\$\s*([A-Za-z0-9/·*.\-\s]+?)\s*\^\s*\{?\s*2\s*\}?\s*\$/g, "$1²")
+    .replace(/\s*\$\s*\^\s*\{?\s*3\s*\}?\s*\$/g, "³")
+    .replace(/\s*\$\s*\^\s*\{?\s*2\s*\}?\s*\$/g, "²")
+    .replace(/\s*\$\s*\^\s*\{?\s*\\circ\s*\}?\s*\$/g, "°")
+    .replace(/\bg\/cm\s*\^\s*\{?\s*3\s*\}?/g, "g/cm³")
+    .replace(/\bkJ\/m\s*\^\s*\{?\s*2\s*\}?/g, "kJ/m²")
+    .replace(/\bg\/cm3\b/g, "g/cm³")
+    .replace(/\bkJ\/m2\b/g, "kJ/m²")
+    .replace(/\bdegC\b/g, "°C")
+    .replace(/\bOhm\*cm\b/g, "Ω·cm");
+}
+
 function parseCell(raw: unknown): ParsedCell {
   if (raw === null || raw === undefined) {
     return { text: "", footnoteMarkers: [] };
@@ -23,15 +87,19 @@ function parseCell(raw: unknown): ParsedCell {
   if (typeof raw === "object" && !Array.isArray(raw)) {
     const rec = raw as Record<string, unknown>;
     const textVal = rec.text ?? rec.value ?? rec.raw_text ?? "";
-    const text = textVal === null || textVal === undefined ? "" : String(textVal);
+    const rawText = textVal === null || textVal === undefined ? "" : String(textVal);
+    const text = formatCellDisplayText(rawText);
     const markers = Array.isArray(rec.footnote_markers)
-      ? rec.footnote_markers
-          .filter((m) => m !== null && m !== undefined && String(m).trim() !== "")
-          .map((m) => String(m))
+      ? deduplicateMarkers(
+          text,
+          rec.footnote_markers
+            .filter((m) => m !== null && m !== undefined && String(m).trim() !== "")
+            .map((m) => String(m)),
+        )
       : [];
     return { text, footnoteMarkers: markers };
   }
-  return { text: String(raw), footnoteMarkers: [] };
+  return { text: formatCellDisplayText(String(raw)), footnoteMarkers: [] };
 }
 
 function normalizeGridRows(raw: unknown): ParsedCell[][] {
@@ -78,7 +146,9 @@ export const EvidenceDrawer: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<EvidenceSourceResponse | null>(null);
   const [error, setError] = useState<StructuredError | null>(null);
+  const [wide, setWide] = useState(false);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const hlCellRef = useRef<HTMLTableCellElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);
 
@@ -130,6 +200,7 @@ export const EvidenceDrawer: React.FC = () => {
   }, [evidenceTarget, scope]);
 
   useEffect(() => {
+    setWide(false);
     if (!evidenceTarget) {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -159,13 +230,13 @@ export const EvidenceDrawer: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [evidenceTarget, credentialModalOpen, closeEvidence]);
 
-  if (!evidenceTarget) return null;
-
   const parsedGrid = parseTableGrid(data?.table_grid_json);
   const gridRows = parsedGrid?.rows ?? null;
   const headerRowCount = parsedGrid?.headerRowCount ?? 1;
-  const targetRow = evidenceTarget.sourceRowIdx ?? data?.property_fact?.citation.source_row_idx ?? null;
-  const targetCol = evidenceTarget.sourceColIdx ?? data?.property_fact?.citation.source_col_idx ?? null;
+  const targetRow =
+    evidenceTarget?.sourceRowIdx ?? data?.property_fact?.citation.source_row_idx ?? null;
+  const targetCol =
+    evidenceTarget?.sourceColIdx ?? data?.property_fact?.citation.source_col_idx ?? null;
   const hasValidHighlight =
     gridRows !== null &&
     targetRow !== null &&
@@ -175,6 +246,20 @@ export const EvidenceDrawer: React.FC = () => {
     targetCol >= 0 &&
     targetCol < (gridRows[targetRow]?.length ?? 0);
 
+  useEffect(() => {
+    if (!hasValidHighlight || !data) return;
+    const id = window.setTimeout(() => {
+      hlCellRef.current?.scrollIntoView?.({
+        behavior: "smooth",
+        block: "center",
+        inline: "center",
+      });
+    }, 60);
+    return () => window.clearTimeout(id);
+  }, [data, targetRow, targetCol, wide, hasValidHighlight]);
+
+  if (!evidenceTarget) return null;
+
   return (
     <div
       className="scrim"
@@ -182,7 +267,12 @@ export const EvidenceDrawer: React.FC = () => {
         if (e.target === e.currentTarget) closeEvidence();
       }}
     >
-      <div className="drawer" role="dialog" aria-modal="true" aria-labelledby="evidence-drawer-title">
+      <div
+        className={`drawer${wide ? " is-wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="evidence-drawer-title"
+      >
         <div className="drawer-head">
           <div>
             <div className="section-micro mono">原文证据溯源 · {evidenceTarget.blockId}</div>
@@ -192,16 +282,26 @@ export const EvidenceDrawer: React.FC = () => {
                 : evidenceTarget.titleHint || "证据来源详情"}
             </h2>
           </div>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={closeEvidence}
-            aria-label="关闭证据抽屉"
-          >
-            <IconX size={13} />
-            <span>关闭 (Esc)</span>
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setWide((v) => !v)}
+              aria-pressed={wide}
+            >
+              {wide ? "标准宽度" : "宽屏展开"}
+            </button>
+            <button
+              ref={closeBtnRef}
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={closeEvidence}
+              aria-label="关闭证据抽屉"
+            >
+              <IconX size={13} />
+              <span>关闭 (Esc)</span>
+            </button>
+          </div>
         </div>
 
         <div className="drawer-body">
@@ -237,9 +337,14 @@ export const EvidenceDrawer: React.FC = () => {
                   p.{data.page_no ?? "—"}
                   {data.section_path ? ` · ${data.section_path}` : ""}
                 </span>
-                <span className="kv-k">块类型 / 作用域</span>
-                <span className="kv-v mono">
-                  {data.block_type ?? "—"} · {data.scope_tag ?? scope}
+                <span className="kv-k">块类型 / 解析状态</span>
+                <span className="kv-v">
+                  <span className="mono">{data.block_type ?? "—"}</span>
+                  {data.parse_status ? (
+                    <span title={data.parse_status}> · {formatParseStatus(data.parse_status)}</span>
+                  ) : null}
+                  <span> · </span>
+                  <span className="mono">{data.scope_tag ?? scope}</span>
                 </span>
               </div>
 
@@ -258,7 +363,11 @@ export const EvidenceDrawer: React.FC = () => {
                               const isHl = hasValidHighlight && targetRow === rIdx && targetCol === cIdx;
                               const Tag = rIdx < headerRowCount ? "th" : "td";
                               return (
-                                <Tag key={cIdx} className={isHl ? "hl-cell" : undefined}>
+                                <Tag
+                                  key={cIdx}
+                                  ref={isHl ? hlCellRef : undefined}
+                                  className={isHl ? "hl-cell" : undefined}
+                                >
                                   {cell.text}
                                   {cell.footnoteMarkers.length > 0 ? (
                                     <sup className="mono" style={{ marginLeft: 3 }}>

@@ -995,6 +995,7 @@ class PolymerKBService:
         caller_scope_filter: str = "public",
         polymer_family: str | None = None,
         manufacturer: str | None = None,
+        has_manufacturer: bool | None = None,
         q: str | None = None,
         limit: int = 20,
         offset: int = 0,
@@ -1013,8 +1014,12 @@ class PolymerKBService:
             clauses.append("UPPER(mg.polymer_family) = UPPER(%(polymer_family)s)")
             filter_params["polymer_family"] = family
         if maker is not None:
-            clauses.append("LOWER(BTRIM(mg.manufacturer)) = LOWER(BTRIM(%(manufacturer)s))")
-            filter_params["manufacturer"] = maker
+            filter_params["manufacturer_pattern"] = f"%{_escape_like_pattern(maker)}%"
+            clauses.append(r"mg.manufacturer ILIKE %(manufacturer_pattern)s ESCAPE '\'")
+        if has_manufacturer is True:
+            clauses.append("mg.manufacturer IS NOT NULL AND BTRIM(mg.manufacturer) <> ''")
+        elif has_manufacturer is False:
+            clauses.append("(mg.manufacturer IS NULL OR BTRIM(mg.manufacturer) = '')")
         if search is not None:
             filter_params["q_pattern"] = f"%{_escape_like_pattern(search)}%"
             clauses.append(

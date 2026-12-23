@@ -228,6 +228,13 @@ export interface AnswerCitationPayload {
   file_name: string | null;
 }
 
+export interface AnswerStageEvent {
+  stage: "routing" | "retrieving" | "reranking" | "synthesizing" | "verifying" | string;
+  label: string;
+  detail?: Record<string, unknown>;
+  elapsed_ms?: number;
+}
+
 export interface AnswerRequest extends RoutedQueryRequest {
   verify_answer?: boolean | null;
 }

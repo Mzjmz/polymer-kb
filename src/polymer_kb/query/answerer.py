@@ -144,6 +144,21 @@ _ABBREV_RE = re.compile(
     r"(?:^|[\s(\[])(?:p|e\.g|i\.e|fig|tab|eq|vs|wt|vol|ca|al|dr|mr|ms|no|st|ref)\.$",
     re.IGNORECASE,
 )
+_CITATION_TOKEN_SPLIT_RE = re.compile(r"(\[[^\[\]|]+\|[^\[\]|]+\|p\.\d+\])")
+_ORPHAN_PUNCT_LINE_RE = re.compile(
+    r"^[ \t]*(?:(?:[-*+•][ \t]+|\d+[.)][ \t]+))?[ \t。；;，,、：:.\-—–]+[ \t]*$"
+)
+_ORPHAN_CITATION_LINE_RE = re.compile(
+    r"^[ \t]*(?:(?:[-*+•][ \t]+|\d+[.)][ \t]+))?"
+    r"[ \t。；;，,、：:.\-—–]*"
+    r"(?:\[[^\[\]|]+\|[^\[\]|]+\|p\.\d+\][ \t。；;，,、：:.\-—–]*)+$"
+)
+_LEADING_ORPHAN_PUNCT_RE = re.compile(
+    r"^([ \t]*(?:[-*+•][ \t]+|\d+[.)][ \t]+)?)[；;，,、：:]+[ \t]*"
+)
+_PAIRED_ZH_PUNCT_RE = re.compile(r"[；;，,、：:][ \t]*([。！？])")
+_PAIRED_EN_PUNCT_RE = re.compile(r"[；;，,、][ \t]*([.!?])")
+_REPEATED_ZH_PUNCT_RE = re.compile(r"([。！？；])[ \t]*\1+")
 _ZH_SENT_END = frozenset("。！？；")
 _EN_SENT_END = frozenset(".!?")
 _ZH_CLOSERS = frozenset("”」』’）】》)")
@@ -459,9 +474,7 @@ def apply_verification_diff(
             parts.append(f"{leading}{replacement}{seg.trailing}")
         else:
             parts.append(f"{leading}{seg.text}{seg.trailing}")
-    patched = "".join(parts)
-    patched = re.sub(r"(?:\r?\n){3,}", "\n\n", patched)
-    patched = "\n".join(line.rstrip(" \t") for line in patched.splitlines()).strip()
+    patched = _clean_dropped_punctuation("".join(parts))
     if not patched:
         return ABSTAIN_TEXT
     return patched
@@ -976,6 +989,40 @@ def _split_sentences_lossless(content: str) -> list[tuple[str, str]]:
         else:
             pieces.append((content[start:], ""))
     return pieces
+
+
+def _clean_dropped_punctuation(text: str) -> str:
+    """Remove orphan punctuation and citation-only lines left after diff drops."""
+
+    cleaned_lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip(" \t")
+        stripped = line.strip()
+        if not stripped:
+            cleaned_lines.append("")
+            continue
+        hr_compact = re.sub(r"\s+", "", stripped)
+        is_hr = len(hr_compact) >= 3 and set(hr_compact) <= {"-", "*"}
+        if not is_hr and (
+            _ORPHAN_PUNCT_LINE_RE.match(line) or _ORPHAN_CITATION_LINE_RE.match(line)
+        ):
+            continue
+        line = _LEADING_ORPHAN_PUNCT_RE.sub(r"\1", line)
+        line = _collapse_paired_punctuation(line)
+        cleaned_lines.append(line.rstrip(" \t"))
+    cleaned = "\n".join(cleaned_lines)
+    cleaned = re.sub(r"(?:\r?\n){3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def _collapse_paired_punctuation(line: str) -> str:
+    parts = _CITATION_TOKEN_SPLIT_RE.split(line)
+    for idx in range(0, len(parts), 2):
+        part = _PAIRED_ZH_PUNCT_RE.sub(r"\1", parts[idx])
+        part = _PAIRED_EN_PUNCT_RE.sub(r"\1", part)
+        part = _REPEATED_ZH_PUNCT_RE.sub(r"\1", part)
+        parts[idx] = part
+    return "".join(parts)
 
 
 def _strip_duplicate_bullet(leading: str, replacement: str) -> str:

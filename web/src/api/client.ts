@@ -1,6 +1,7 @@
 import type {
   AnswerRequest,
   AnswerResponse,
+  AnswerStageEvent,
   CatalogDocumentsResponse,
   CatalogGradesResponse,
   CatalogOverviewResponse,
@@ -312,6 +313,10 @@ async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<A
     if (err instanceof Error && err.name === "AbortError") {
       throw new ApiClientError(makeCancelledWaitError());
     }
+    if (opts?.signal?.aborted) {
+      throw new ApiClientError(makeCancelledWaitError());
+    }
+
     throw new ApiClientError({
       kind: "network",
       step: "查询结果未知",
@@ -400,6 +405,312 @@ export const apiClient = {
       body,
       signal: opts?.signal,
       scope: opts?.scope ?? body.caller_scope_filter,
+    });
+  },
+
+  async postAnswerStream(
+    body: AnswerRequest,
+    opts?: {
+      signal?: AbortSignal;
+      scope?: string;
+      onStage?: (evt: AnswerStageEvent) => void;
+    },
+  ): Promise<ApiResult<AnswerResponse>> {
+    const scope = opts?.scope ?? body.caller_scope_filter ?? getStoredScope();
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+    };
+    const apiKey = getStoredApiKey();
+    if (apiKey) {
+      headers["X-API-Key"] = apiKey;
+    }
+
+    const startedAt = performance.now();
+    let res: Response;
+    try {
+      res = await fetch("/api/v1/answer/stream", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: opts?.signal,
+      });
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        throw new ApiClientError(makeCancelledWaitError());
+      }
+      throw new ApiClientError({
+        kind: "network",
+        step: "查询结果未知",
+        reason: "与知识库网关的连接中断或超时，无法确认服务端是否已完成处理",
+        impact: "你的页面输入已保留，知识库只读查询不会修改库内数据",
+        nextStep: "请先点击顶部就绪状态检查服务连通性，确认正常后重新提交。",
+        retryable: true,
+        rawDetail: err instanceof Error ? err.message : undefined,
+      });
+    }
+
+    if (res.status === 404 || res.status === 405) {
+      void res.body?.cancel().catch(() => {});
+      return apiClient.postAnswer(body, { signal: opts?.signal, scope });
+    }
+
+    const requestId = res.headers.get("X-Request-ID");
+    const contentType = res.headers.get("Content-Type") ?? "";
+
+    if (!res.ok) {
+      let payload: unknown = null;
+      if (contentType.includes("application/json")) {
+        try {
+          payload = await res.json();
+        } catch {
+          payload = null;
+        }
+      } else {
+        const text = await res.text().catch(() => "");
+        try {
+          payload = text ? JSON.parse(text) : null;
+        } catch {
+          payload = text ? { detail: text.slice(0, 300) } : null;
+        }
+      }
+      throw new ApiClientError(
+        buildHttpStructuredError({
+          status: res.status,
+          payload,
+          scope,
+          requestId,
+        }),
+      );
+    }
+
+    if (contentType.includes("application/json")) {
+      let jsonPayload: unknown = null;
+      try {
+        jsonPayload = await res.json();
+      } catch {
+        jsonPayload = null;
+      }
+      if (
+        jsonPayload &&
+        typeof jsonPayload === "object" &&
+        !Array.isArray(jsonPayload) &&
+        "route" in jsonPayload
+      ) {
+        return {
+          data: jsonPayload as AnswerResponse,
+          requestId,
+          status: res.status,
+          elapsedMs: Math.round(performance.now() - startedAt),
+        };
+      }
+      throw new ApiClientError({
+        kind: "server",
+        status: res.status,
+        requestId,
+        step: "查询执行失败",
+        reason: `服务端返回了结构不完整的回答载荷（请求编号 ${requestId ?? "未知"}）`,
+        impact: "你的页面输入已保留，本次未生成新结果，对后端只读知识库数据无写入影响",
+        nextStep: "请稍后重试，或凭请求编号联系管理员排查日志。",
+        retryable: true,
+      });
+    }
+
+    if (!contentType.includes("text/event-stream") || !res.body) {
+      void res.body?.cancel().catch(() => {});
+      return apiClient.postAnswer(body, { signal: opts?.signal, scope });
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let doneResult: AnswerResponse | null = null;
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    if (opts?.signal) {
+      if (opts.signal.aborted) {
+        onAbort();
+      } else {
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+
+    const processFrame = (rawFrame: string): void => {
+      const lines = rawFrame.split("\n");
+      let eventName = "message";
+      const dataLines: string[] = [];
+
+      for (const line of lines) {
+        if (!line || line.startsWith(":")) continue;
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join("\n");
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        return;
+      }
+
+      if (eventName === "stage") {
+        if (parsed && typeof parsed === "object") {
+          opts?.onStage?.(parsed as AnswerStageEvent);
+        }
+      } else if (eventName === "done") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          "route" in parsed
+        ) {
+          doneResult = parsed as AnswerResponse;
+        } else {
+          throw new ApiClientError({
+            kind: "server",
+            status: res.status,
+            requestId,
+            step: "流式问答执行失败",
+            reason: `服务端返回的完成载荷结构异常（请求编号 ${requestId ?? "未知"}）`,
+            impact: "你的页面输入已保留，本次未生成完整结果，对后端只读知识库数据无写入影响",
+            nextStep: "请稍后重试，或凭请求编号联系管理员排查日志。",
+            retryable: true,
+          });
+        }
+      } else if (eventName === "error") {
+        const env = extractErrorEnvelope(parsed);
+        const rec = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+        const msg =
+          (typeof rec?.message === "string" && rec.message) ||
+          env.message ||
+          env.detailText ||
+          "流式问答执行中断";
+        const errReqId =
+          (typeof rec?.request_id === "string" && rec.request_id) ||
+          env.requestId ||
+          requestId ||
+          null;
+        throw new ApiClientError({
+          kind: "server",
+          status: res.status,
+          code: (typeof rec?.code === "string" && rec.code) || env.code,
+          requestId: errReqId,
+          step: "流式问答执行失败",
+          reason: `${msg}（请求编号 ${errReqId ?? "未知"}）`,
+          impact: "你的页面输入已保留，本次未生成完整结果，对后端只读知识库数据无写入影响",
+          nextStep: "请稍后重试，或凭请求编号联系管理员排查日志。",
+          retryable: true,
+          rawDetail: msg,
+        });
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, "\n");
+
+        let boundaryIdx = buffer.indexOf("\n\n");
+        while (boundaryIdx !== -1) {
+          const frame = buffer.slice(0, boundaryIdx);
+          buffer = buffer.slice(boundaryIdx + 2);
+          processFrame(frame);
+          if (doneResult !== null) {
+            // Drain the server's immediate EOF cleanly instead of prematurely cancelling
+            // (premature reader.cancel() triggers Chromium net::ERR_ABORTED on a healthy 200 stream).
+            let timerId: number | undefined;
+            try {
+              await Promise.race([
+                reader.read(),
+                new Promise<void>((resolve) => {
+                  timerId = window.setTimeout(() => {
+                    void reader.cancel().catch(() => {});
+                    resolve();
+                  }, 150);
+                }),
+              ]);
+            } catch {
+              // Ignore trailing drain errors; final AnswerResponse is already validated
+            } finally {
+              if (timerId !== undefined) window.clearTimeout(timerId);
+            }
+            return {
+              data: doneResult,
+              requestId,
+              status: res.status,
+              elapsedMs: Math.round(performance.now() - startedAt),
+            };
+          }
+          boundaryIdx = buffer.indexOf("\n\n");
+        }
+      }
+
+      if (buffer.trim()) {
+        processFrame(buffer.replace(/\r\n/g, "\n"));
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        throw err;
+      }
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        throw new ApiClientError(makeCancelledWaitError());
+      }
+      throw new ApiClientError({
+        kind: "network",
+        step: "查询结果未知",
+        reason: "流式事件连接意外中断，无法确认服务端是否已完成回答合成",
+        impact: "你的页面输入已保留，此前展示的结果未受影响",
+        nextStep: "请检查网络连通性后重试。",
+        retryable: true,
+        rawDetail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      opts?.signal?.removeEventListener("abort", onAbort);
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore release errors
+      }
+    }
+
+    if (doneResult !== null) {
+      return {
+        data: doneResult,
+        requestId,
+        status: res.status,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      };
+    }
+
+    if (opts?.signal?.aborted) {
+      throw new ApiClientError(makeCancelledWaitError());
+    }
+
+    throw new ApiClientError({
+      kind: "network",
+      step: "查询结果未知",
+      reason: "流式连接在收到完成事件前已关闭，未获得完整问答结果",
+      impact: "你的页面输入已保留，此前展示的结果未受影响",
+      nextStep: "请重新提交本次查询，或检查网关服务状态。",
+      retryable: true,
     });
   },
 
@@ -503,6 +814,7 @@ export const apiClient = {
       caller_scope_filter: string;
       polymer_family?: string | null;
       manufacturer?: string | null;
+      has_manufacturer?: boolean | null;
       q?: string | null;
       limit?: number;
       offset?: number;

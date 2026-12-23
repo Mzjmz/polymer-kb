@@ -112,8 +112,8 @@ export const PROPERTY_LABELS: Record<string, string> = {
   elongation_at_break: "断裂伸长率",
   flexural_strength: "弯曲强度",
   flexural_modulus: "弯曲模量",
-  notched_impact_kj_m2: "缺口冲击强度 (kJ/m²)",
-  notched_impact_j_m: "缺口冲击强度 (J/m)",
+  notched_impact_kj_m2: "缺口冲击强度",
+  notched_impact_j_m: "缺口冲击强度",
   hdt: "热变形温度 (HDT)",
   glass_transition_temp: "玻璃化转变温度 (Tg)",
   melting_temp: "熔点 (Tm)",
@@ -121,6 +121,61 @@ export const PROPERTY_LABELS: Record<string, string> = {
   volume_resistivity: "体积电阻率",
   dielectric_constant: "介电常数",
   ul94_rating: "UL94 阻燃等级",
+};
+
+export const PROPERTY_CATEGORY_ORDER: Array<{ key: string; label: string; propertyOrder: string[] }> = [
+  {
+    key: "Mechanical",
+    label: "力学性能",
+    propertyOrder: [
+      "tensile_strength",
+      "tensile_modulus",
+      "flexural_strength",
+      "flexural_modulus",
+      "elongation_at_break",
+      "notched_impact_kj_m2",
+      "notched_impact_j_m",
+    ],
+  },
+  {
+    key: "Thermal",
+    label: "热性能",
+    propertyOrder: ["hdt", "glass_transition_temp", "melting_temp", "cte"],
+  },
+  {
+    key: "Flame",
+    label: "阻燃性能",
+    propertyOrder: ["ul94_rating"],
+  },
+  {
+    key: "Physical",
+    label: "物理与加工",
+    propertyOrder: ["density", "water_absorption_24h", "mold_shrinkage"],
+  },
+  {
+    key: "Electrical",
+    label: "电学性能",
+    propertyOrder: ["volume_resistivity", "dielectric_constant"],
+  },
+];
+
+export const VALUE_ROLE_LABELS: Record<string, string> = {
+  typical: "典型值",
+  nominal: "标称值",
+  min: "最小值",
+  max: "最大值",
+};
+
+export const TRIGGER_REASON_LABELS: Record<string, string> = {
+  comparator_or_range: "数值比较",
+  value_with_unit_or_enum: "含单位/枚举",
+  grade_filter_or_lookup: "牌号检索",
+  property_threshold: "物性阈值",
+  mechanism_intent: "机理问答",
+  unsupported_polymer_family: "未覆盖树脂族",
+  multi_property_filter: "多物性筛选",
+  enum_constraint: "枚举约束",
+  exact_grade_lookup: "精确牌号查询",
 };
 
 export const DOC_TYPES: Array<{ value: DocTypeName; label: string }> = [
@@ -170,18 +225,30 @@ export const RANGE_MATCH_POLICIES: Array<{ value: RangeMatchPolicy; label: strin
   { value: "overlap_candidate", label: "区间重叠候选 (overlap_candidate)" },
 ];
 
+export const WARNING_LABELS: Record<string, string> = {
+  no_grounded_literature_mechanism:
+    "文献侧未命中足够依据的机理段落，当前仅展示硬门控放行数值。",
+  cross_document_synthesis_warning:
+    "跨文档拼接提示：当前多指标交集来自同一牌号的不同文档，请结合测试条件核对。",
+  multi_condition_bucket_warning:
+    "多条件桶提示：结果涵盖不同干湿态/温度/标准桶，请勿直接混比不同条件下的数值。",
+  multi_source_values:
+    "同桶多源值提示：同一条件桶内存在多个来源记录，请点击“溯源”逐一核对。",
+};
+
 export const QA_EXAMPLES: Array<{ label: string; query: string }> = [
   {
-    label: "Mode C · PA66 拉伸与机理",
-    query: "筛选干态拉伸强度不低于 190 MPa 的 PA66 牌号，并解释玻纤增强对拉伸与冲击性能的机理影响",
+    label: "Mode C · 环氧物性与阻燃机理",
+    query:
+      "筛选干态拉伸强度不低于 70 MPa 的环氧树脂（EPOXY）牌号，并解释氮磷超支化阻燃剂提升环氧树脂阻燃性能的作用机理",
   },
   {
     label: "Mode A · Zytel 70G33L 多指标",
     query: "Zytel 70G33L 干态拉伸强度和拉伸模量是多少？",
   },
   {
-    label: "Mode B · 退火结晶机理",
-    query: "PLA 退火工艺如何影响结晶度与热变形温度？",
+    label: "Mode B · PC 无卤阻燃机理",
+    query: "无卤阻燃聚碳酸酯的作用机理是什么？",
   },
   {
     label: "Mode A · UL94 V-0 阻燃",
@@ -193,11 +260,57 @@ export const QA_EXAMPLES: Array<{ label: string; query: string }> = [
   },
 ];
 
-export const MCP_ATOMIC_TOOLS: Array<{ name: string; desc: string }> = [
-  { name: "resolve_material_entity", desc: "牌号精确消歧（标准名/别名/精确词元）" },
-  { name: "query_structured_properties", desc: "PostgreSQL 硬门控多物性 AND 查询" },
-  { name: "search_literature_evidence", desc: "混合检索文献机理段落（数字未放行）" },
-  { name: "get_evidence_source", desc: "按 block_id 获取原文、表格网格与审计态" },
+export interface McpToolSpec {
+  name: string;
+  desc: string;
+  inputExample: Record<string, unknown>;
+  outputNote: string;
+}
+
+export const MCP_ATOMIC_TOOLS: McpToolSpec[] = [
+  {
+    name: "resolve_material_entity",
+    desc: "牌号精确消歧（标准名/别名/精确词元）",
+    inputExample: { query: "70G33L", polymer_family: "PA66", limit: 10 },
+    outputNote: "返回 matches（exact_canonical / approved_alias / exact_token）与材料关系列表",
+  },
+  {
+    name: "query_structured_properties",
+    desc: "PostgreSQL 硬门控多物性 AND 查询",
+    inputExample: {
+      polymer_family: "PA66",
+      predicates: [
+        {
+          property_name_std: "tensile_strength",
+          comparator: "gte",
+          value_si: 190,
+          condition_state: "dry",
+        },
+      ],
+      caller_scope_filter: "public",
+    },
+    outputNote: "返回 PostgreSQL 硬门控放行的 rows、buckets 与 abstained 状态",
+  },
+  {
+    name: "search_literature_evidence",
+    desc: "混合检索文献机理段落（数字未放行）",
+    inputExample: {
+      query: "无卤阻燃聚碳酸酯的作用机理",
+      top_k: 5,
+      caller_scope_filter: "public",
+    },
+    outputNote: "返回重排后的文献机理段落（can_promote_numbers_as_verified_fact = false）",
+  },
+  {
+    name: "get_evidence_source",
+    desc: "按 block_id 获取原文、表格网格与审计态",
+    inputExample: {
+      block_id: "doc_xxx_p1_table_xxx",
+      prop_id: "prop_xxx",
+      caller_scope_filter: "public",
+    },
+    outputNote: "返回原文块内容、解析表格网格、绑定脚注与放行/审核审计态",
+  },
 ];
 
 export const STORAGE_KEYS = {

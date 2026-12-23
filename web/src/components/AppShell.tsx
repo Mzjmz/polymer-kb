@@ -46,7 +46,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const location = useLocation();
   const navigate = useNavigate();
-  const [historyOpen, setHistoryOpen] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 900 : true,
+  );
   const [popoverOpen, setPopoverOpen] = useState(false);
   const popRef = useRef<HTMLDivElement | null>(null);
   const readyBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -91,20 +93,23 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     catalogOverview?.capabilities.auth_mode ?? (isUnauth || isForbidden ? "api_key" : "none");
 
   const isReady = readiness?.status === "ready";
+  const hasPendingOutbox = Boolean(isReady && readiness && readiness.outbox_pending > 0);
   const isDegraded = readiness?.status === "degraded";
   const isChecking = !readinessInitialized || readinessLoading;
   const readyLabel = isChecking
     ? "检测中…"
-    : isReady
-      ? "服务就绪"
-      : isDegraded
-        ? "服务降级"
-        : isUnauth
-          ? "需认证"
-          : isForbidden
-            ? "无权访问"
-            : "服务降级";
-  const readyDot = isChecking ? "dot-muted" : isReady ? "dot-ok" : "dot-warn";
+    : hasPendingOutbox
+      ? `就绪 · 待同步 ${readiness!.outbox_pending}`
+      : isReady
+        ? "服务就绪"
+        : isDegraded
+          ? "服务降级"
+          : isUnauth
+            ? "需认证"
+            : isForbidden
+              ? "无权访问"
+              : "服务降级";
+  const readyDot = isChecking ? "dot-muted" : hasPendingOutbox ? "dot-warn" : isReady ? "dot-ok" : "dot-warn";
 
   return (
     <div className="shell">
@@ -219,8 +224,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <span className="topbar-sep" aria-hidden="true">
               /
             </span>
-            <span className="topbar-meta mono">
-              PROFILE:{profile} · {dbName} · {collectionName}
+            <span className="topbar-meta mono" title={collectionName}>
+              {profile} · {dbName}
             </span>
           </div>
 
@@ -249,20 +254,22 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <div ref={popRef} className="popover" role="dialog" aria-label="系统就绪详情">
                 <div className="popover-head">
                   <span className="popover-title">网关与底座就绪态</span>
-                  <span className={`pill ${isReady ? "pill-ok" : "pill-warn"}`}>
+                  <span className={`pill ${isReady && !hasPendingOutbox ? "pill-ok" : "pill-warn"}`}>
                     <span className={`dot ${readyDot}`} aria-hidden="true" />
                     <span>
                       {isChecking
                         ? "Checking"
-                        : isReady
-                          ? "Ready"
-                          : isDegraded
-                            ? "Degraded"
-                            : isUnauth
-                              ? "Auth Required"
-                              : isForbidden
-                                ? "Forbidden"
-                                : "Degraded"}
+                        : hasPendingOutbox
+                          ? "Ready · Outbox 待同步"
+                          : isReady
+                            ? "Ready"
+                            : isDegraded
+                              ? "Degraded"
+                              : isUnauth
+                                ? "Auth Required"
+                                : isForbidden
+                                  ? "Forbidden"
+                                  : "Degraded"}
                     </span>
                   </span>
                 </div>

@@ -3,7 +3,9 @@ import { useLocation, useSearchParams } from "react-router-dom";
 import { ApiClientError, apiClient, makeRangeInvalidError } from "../api/client";
 import type {
   Comparator,
+  ConditionEcho,
   ConditionState,
+  GatedPropertyFact,
   GatedQueryResult,
   MaterialEntityMatch,
   PropertyPredicate,
@@ -20,11 +22,19 @@ import {
   COMPARATORS,
   CONDITION_STATES,
   POLYMER_FAMILY_LABELS,
+  PROPERTY_CATEGORY_ORDER,
   RANGE_MATCH_POLICIES,
   UL94_RATINGS,
   VALUE_ROLES,
+  VALUE_ROLE_LABELS,
 } from "../utils/constants";
-import { formatConditionTags, formatMatchKind, formatPropertyLabel } from "../utils/format";
+import {
+  formatConditionTags,
+  formatDisplayUnit,
+  formatMatchKind,
+  formatPropertyLabel,
+  formatPropertyOptionLabel,
+} from "../utils/format";
 
 interface PredicateDraft {
   id: string;
@@ -47,12 +57,12 @@ interface PredicateDraft {
   allow_approximate: boolean;
 }
 
-function makePredicateDraft(propertyName = "tensile_strength"): PredicateDraft {
+function makePredicateDraft(propertyName = "tensile_strength", initialValue = ""): PredicateDraft {
   return {
     id: `pred_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     property_name_std: propertyName,
     comparator: "gte",
-    value_si: "",
+    value_si: initialValue,
     value_si_min: "",
     value_si_max: "",
     enum_value_std: "V-0",
@@ -75,6 +85,31 @@ function parseOptionalNumber(raw: string): number | null {
   if (!trimmed) return null;
   const num = Number(trimmed);
   return Number.isFinite(num) ? num : null;
+}
+
+type ResultViewMode = "unified" | "bucketed";
+type ResultStateFilter = "all" | "dry" | "conditioned" | "unspecified";
+
+interface ConditionBucket {
+  key: string;
+  propertyName: string;
+  valueRole: string;
+  conditions: ConditionEcho;
+  facts: GatedPropertyFact[];
+}
+
+function buildConditionBucketKey(fact: GatedPropertyFact): string {
+  const c = fact.conditions;
+  return [
+    fact.property_name_std,
+    fact.value_role,
+    c.condition_state ?? "unspecified",
+    c.test_standard_raw ?? c.test_standard_family ?? "",
+    c.condition_temp_c ?? "",
+    c.condition_humidity_pct ?? "",
+    c.condition_load_mpa ?? "",
+    c.condition_thickness_mm ?? "",
+  ].join("|");
 }
 
 interface ExplorerLocationState {
@@ -106,11 +141,14 @@ export const ExplorerPage: React.FC = () => {
   const [minTrustLevel, setMinTrustLevel] = useState<"" | TrustLevelName>("");
   const [predicates, setPredicates] = useState<PredicateDraft[]>(() => [makePredicateDraft()]);
   const [prefillBanner, setPrefillBanner] = useState<string | null>(null);
+  const [prefillQuickGrade, setPrefillQuickGrade] = useState<string | null>(null);
 
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [filterError, setFilterError] = useState<StructuredError | null>(null);
   const [filterLoading, setFilterLoading] = useState(false);
   const [filterResult, setFilterResult] = useState<GatedQueryResult | null>(null);
+  const [resultViewMode, setResultViewMode] = useState<ResultViewMode>("unified");
+  const [resultStateFilter, setResultStateFilter] = useState<ResultStateFilter>("all");
 
   const resolveAbortRef = useRef<AbortController | null>(null);
   const resolveSeqRef = useRef(0);
@@ -135,6 +173,7 @@ export const ExplorerPage: React.FC = () => {
     setFilterLoading(false);
     setFilterResult(null);
     setFilterError(null);
+    setResultStateFilter("all");
   }, [scope, credVersion]);
 
   useEffect(() => {
@@ -145,11 +184,39 @@ export const ExplorerPage: React.FC = () => {
   }, []);
 
   const vocabMap = useMemo(() => {
-    const map = new Map(propertyVocabulary.map((item) => [item.property_name_std, item]));
-    return map;
+    return new Map(propertyVocabulary.map((item) => [item.property_name_std, item]));
   }, [propertyVocabulary]);
 
-  // Apply prefill from Catalog navigation (location.state or query params) without wiping predicates
+  const groupedProperties = useMemo(() => {
+    const used = new Set<string>();
+    const groups: Array<{
+      key: string;
+      label: string;
+      items: typeof propertyVocabulary;
+    }> = [];
+
+    for (const cat of PROPERTY_CATEGORY_ORDER) {
+      const items: typeof propertyVocabulary = [];
+      for (const propName of cat.propertyOrder) {
+        const found = vocabMap.get(propName);
+        if (found) {
+          items.push(found);
+          used.add(found.property_name_std);
+        }
+      }
+      if (items.length > 0) {
+        groups.push({ key: cat.key, label: cat.label, items });
+      }
+    }
+
+    const extras = propertyVocabulary.filter((item) => !used.has(item.property_name_std));
+    if (extras.length > 0) {
+      groups.push({ key: "other", label: "其他物性", items: extras });
+    }
+    return groups;
+  }, [propertyVocabulary, vocabMap]);
+
+  // Apply prefill from Catalog navigation (location.state or query params) without locking family
   const appliedPrefillRef = useRef<string>("");
   useEffect(() => {
     const state = (location.state as ExplorerLocationState | null) ?? null;
@@ -162,14 +229,30 @@ export const ExplorerPage: React.FC = () => {
 
     if (preGrade) {
       setSelectedGrades((prev) => (prev.includes(preGrade) ? prev : [...prev, preGrade]));
-    }
-    if (preFamily) {
+      setPrefillQuickGrade(preGrade);
+      // Pre-fill 0 on the initial blank predicate so users can run immediately with zero 422 errors
+      setPredicates((prev) => {
+        if (prev.length === 0) return [makePredicateDraft("tensile_strength", "0")];
+        const first = prev[0];
+        if (first.comparator !== "between" && !first.value_si.trim() && first.property_name_std !== "ul94_rating") {
+          return [{ ...first, value_si: "0" }, ...prev.slice(1)];
+        }
+        return prev;
+      });
+    } else if (preFamily) {
+      // Only lock filterFamily when ONLY prefillFamily (no prefillGrade) was passed
       setFilterFamily(preFamily);
+      setPrefillQuickGrade(null);
     }
+
     const parts: string[] = [];
     if (preGrade) parts.push(`牌号 ${preGrade}`);
-    if (preFamily) parts.push(`家族 ${preFamily}`);
-    setPrefillBanner(`已带入筛选条件：${parts.join(" · ")}（原有物性谓词已保留）。`);
+    if (!preGrade && preFamily) parts.push(`家族 ${preFamily}`);
+    setPrefillBanner(
+      preGrade
+        ? `已带入筛选条件：${parts.join(" · ")}（已默认填入阈值 ≥ 0，可一键查询或自行调整）。`
+        : `已带入筛选条件：${parts.join(" · ")}（原有物性谓词已保留）。`,
+    );
   }, [location.state, searchParams]);
 
   const handleResolve = async (overrideQuery?: string) => {
@@ -230,18 +313,24 @@ export const ExplorerPage: React.FC = () => {
     }
   };
 
-  const addGradeChip = (grade: string, family?: string | null) => {
+  // UX-P1-9: Adding a grade chip must NEVER silently lock filterFamily
+  const addGradeChip = (grade: string) => {
     const trimmed = grade.trim();
     if (!trimmed) return;
     setSelectedGrades((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
-    if (family && !filterFamily) {
-      setFilterFamily(family);
-    }
+    setPrefillQuickGrade(null);
     setPrefillBanner(`已加入目标牌号“${trimmed}”至下方筛选（原有物性谓词已保留）。`);
   };
 
   const removeGradeChip = (grade: string) => {
-    setSelectedGrades((prev) => prev.filter((g) => g !== grade));
+    setSelectedGrades((prev) => {
+      const next = prev.filter((g) => g !== grade);
+      if (next.length === 0 || prefillQuickGrade === grade) {
+        setPrefillQuickGrade(null);
+        setPrefillBanner(null);
+      }
+      return next;
+    });
   };
 
   const updatePredicate = (id: string, patch: Partial<PredicateDraft>) => {
@@ -254,16 +343,23 @@ export const ExplorerPage: React.FC = () => {
     });
   };
 
-  const handleRunFilter = async (e?: React.FormEvent) => {
+  const handleRunFilter = async (
+    e?: React.FormEvent,
+    overrideGrades?: string[],
+    overridePredicates?: PredicateDraft[],
+  ) => {
     e?.preventDefault();
     if (filterLoading) return;
+
+    const activeGrades = overrideGrades ?? selectedGrades;
+    const activePredicates = overridePredicates ?? predicates;
 
     const nextRowErrors: Record<string, string> = {};
     const builtPredicates: PropertyPredicate[] = [];
     let firstRangeInvalidIdx: number | null = null;
 
-    for (let i = 0; i < predicates.length; i += 1) {
-      const row = predicates[i];
+    for (let i = 0; i < activePredicates.length; i += 1) {
+      const row = activePredicates[i];
       const spec = vocabMap.get(row.property_name_std);
       const isEnum = spec?.is_enum || row.property_name_std === "ul94_rating";
 
@@ -371,7 +467,7 @@ export const ExplorerPage: React.FC = () => {
         {
           polymer_family: filterFamily || null,
           manufacturer: filterMfr.trim() || null,
-          grades: selectedGrades.length > 0 ? selectedGrades : null,
+          grades: activeGrades.length > 0 ? activeGrades : null,
           allow_cross_doc_join: allowCrossDoc,
           min_trust_level: minTrustLevel || null,
           caller_scope_filter: scope,
@@ -381,6 +477,7 @@ export const ExplorerPage: React.FC = () => {
       );
       if (seq !== filterSeqRef.current || ctrl.signal.aborted) return;
       setFilterResult(res.data);
+      setResultStateFilter("all");
     } catch (err) {
       if (seq !== filterSeqRef.current || ctrl.signal.aborted) return;
       if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
@@ -402,6 +499,65 @@ export const ExplorerPage: React.FC = () => {
       }
     }
   };
+
+  const handleQuickGradeQuery = () => {
+    if (!prefillQuickGrade) return;
+    const nextGrades = selectedGrades.includes(prefillQuickGrade)
+      ? selectedGrades
+      : [...selectedGrades, prefillQuickGrade];
+    const nextPredicates =
+      predicates.length === 0
+        ? [makePredicateDraft("tensile_strength", "0")]
+        : predicates.map((p, idx) =>
+            idx === 0 && p.comparator !== "between" && !p.value_si.trim() && p.property_name_std !== "ul94_rating"
+              ? { ...p, value_si: "0" }
+              : p,
+          );
+    setSelectedGrades(nextGrades);
+    setPredicates(nextPredicates);
+    setPrefillBanner(null);
+    setPrefillQuickGrade(null);
+    void handleRunFilter(undefined, nextGrades, nextPredicates);
+  };
+
+  const hasUnspecifiedState = useMemo(() => {
+    if (!filterResult?.rows) return false;
+    return filterResult.rows.some(
+      (r) => !r.conditions.condition_state || r.conditions.condition_state === "unspecified",
+    );
+  }, [filterResult]);
+
+  const visibleRows = useMemo(() => {
+    if (!filterResult?.rows) return [];
+    if (resultStateFilter === "all") return filterResult.rows;
+    if (resultStateFilter === "unspecified") {
+      return filterResult.rows.filter(
+        (r) => !r.conditions.condition_state || r.conditions.condition_state === "unspecified",
+      );
+    }
+    return filterResult.rows.filter((r) => r.conditions.condition_state === resultStateFilter);
+  }, [filterResult, resultStateFilter]);
+
+  // Group visibleRows strictly by test condition bucket so grades under the same condition stay together
+  const conditionBuckets = useMemo<ConditionBucket[]>(() => {
+    const map = new Map<string, ConditionBucket>();
+    for (const row of visibleRows) {
+      const key = buildConditionBucketKey(row);
+      const existing = map.get(key);
+      if (existing) {
+        existing.facts.push(row);
+      } else {
+        map.set(key, {
+          key,
+          propertyName: row.property_name_std,
+          valueRole: row.value_role,
+          conditions: row.conditions,
+          facts: [row],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [visibleRows]);
 
   return (
     <main className="canvas-wide" aria-label="牌号与物性筛选">
@@ -560,7 +716,7 @@ export const ExplorerPage: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => addGradeChip(m.canonical_grade, m.polymer_family)}
+                  onClick={() => addGradeChip(m.canonical_grade)}
                 >
                   加入下方筛选
                 </button>
@@ -593,13 +749,29 @@ export const ExplorerPage: React.FC = () => {
                 <span className="dot dot-hybrid" aria-hidden="true" />
                 <span>{prefillBanner}</span>
               </div>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setPrefillBanner(null)}
-              >
-                <IconX size={12} />
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                {prefillQuickGrade ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={filterLoading}
+                    onClick={handleQuickGradeQuery}
+                  >
+                    立即查询该牌号
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  aria-label="关闭提示"
+                  onClick={() => {
+                    setPrefillBanner(null);
+                    setPrefillQuickGrade(null);
+                  }}
+                >
+                  <IconX size={12} />
+                </button>
+              </div>
             </div>
           </div>
         ) : null}
@@ -614,7 +786,7 @@ export const ExplorerPage: React.FC = () => {
                 value={filterFamily}
                 onChange={(e) => setFilterFamily(e.target.value)}
               >
-                <option value="">全部 17 族</option>
+                <option value="">全部家族</option>
                 {polymerFamilies.map((f) => (
                   <option key={f} value={f}>
                     {f} · {POLYMER_FAMILY_LABELS[f] ?? f}
@@ -643,8 +815,8 @@ export const ExplorerPage: React.FC = () => {
                 onChange={(e) => setMinTrustLevel(e.target.value as "" | TrustLevelName)}
               >
                 <option value="">不限（含模型抽取）</option>
-                <option value="model_extracted">model_extracted</option>
-                <option value="expert_verified">expert_verified（仅专家核验）</option>
+                <option value="model_extracted">模型抽取及以上</option>
+                <option value="expert_verified">仅专家核验</option>
               </select>
             </div>
 
@@ -711,7 +883,7 @@ export const ExplorerPage: React.FC = () => {
             {predicates.map((row, idx) => {
               const spec = vocabMap.get(row.property_name_std);
               const isEnum = spec?.is_enum || row.property_name_std === "ul94_rating";
-              const unit = spec?.si_unit && spec.si_unit !== "enum" ? spec.si_unit : "";
+              const unit = isEnum ? "" : formatDisplayUnit(spec?.si_unit);
               const errMsg = rowErrors[row.id];
 
               return (
@@ -727,11 +899,14 @@ export const ExplorerPage: React.FC = () => {
                         })
                       }
                     >
-                      {propertyVocabulary.map((item) => (
-                        <option key={item.property_name_std} value={item.property_name_std}>
-                          {formatPropertyLabel(item.property_name_std)}
-                          {item.is_enum ? " [枚举]" : ` (${item.si_unit})`}
-                        </option>
+                      {groupedProperties.map((group) => (
+                        <optgroup key={group.key} label={group.label}>
+                          {group.items.map((item) => (
+                            <option key={item.property_name_std} value={item.property_name_std}>
+                              {formatPropertyOptionLabel(item)}
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
                     </select>
 
@@ -800,7 +975,7 @@ export const ExplorerPage: React.FC = () => {
                           className={`input mono${errMsg ? " input-error" : ""}`}
                           style={{ flex: 1 }}
                           aria-label={`第 ${idx + 1} 条目标数值`}
-                          placeholder={`输入数值 (${unit || "SI"})`}
+                          placeholder={unit ? `输入数值 (${unit})` : "输入数值"}
                           value={row.value_si}
                           onChange={(e) => updatePredicate(row.id, { value_si: e.target.value })}
                         />
@@ -1039,7 +1214,7 @@ export const ExplorerPage: React.FC = () => {
                 {filterResult.multi_condition_bucket_warning ? (
                   <div className="warning-item">
                     <IconAlert size={14} />
-                    <span>多条件桶警示：结果跨多个测试条件桶，请按桶分别对比。</span>
+                    <span>多条件桶警示：结果跨多个测试条件桶，请核对干湿态与标准后横向对比。</span>
                   </div>
                 ) : null}
                 {filterResult.multi_source_values ? (
@@ -1056,11 +1231,11 @@ export const ExplorerPage: React.FC = () => {
                 <div className="empty-state-title">当前条件下未找到匹配记录</div>
                 <div className="empty-state-desc">
                   {filterResult.abstained
-                    ? `硬门控交集为空（abstained = true${
+                    ? `硬门控未命中匹配记录${
                         filterResult.abstention_reason
-                          ? `，原因：${filterResult.abstention_reason}`
+                          ? `（原因：${filterResult.abstention_reason}）`
                           : ""
-                      }）。`
+                      }。`
                     : "硬门控未返回任何匹配的放行物性记录。"}
                   可尝试放宽数值阈值、切换为区间重叠候选或移除部分测试条件。
                 </div>
@@ -1074,42 +1249,127 @@ export const ExplorerPage: React.FC = () => {
                     setMinTrustLevel("");
                     setAllowCrossDoc(false);
                     setFilterResult(null);
+                    setResultStateFilter("all");
+                    setPrefillQuickGrade(null);
+                    setPrefillBanner(null);
                   }}
                 >
                   重置顶层筛选条件
                 </button>
               </div>
-            ) : filterResult.buckets.length > 0 ? (
-              filterResult.buckets.map((bucket, idx) => {
-                const condTags = formatConditionTags(bucket.conditions);
-                return (
-                  <div key={`${bucket.grade_id}-${bucket.property_name_std}-${idx}`}>
-                    <div className="bucket-header">
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <strong style={{ fontSize: 13.5 }}>{bucket.canonical_grade}</strong>
-                        <span className="cond-tag mono">
-                          {formatPropertyLabel(bucket.property_name_std)}
-                        </span>
-                        <span className="cond-tag mono">{bucket.value_role_bucket}</span>
-                        {condTags.map((t, tagIdx) => (
-                          <span className="cond-tag" key={`${t}-${tagIdx}`}>
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                      {bucket.multi_source_values ? (
-                        <span className="pill pill-warn">
-                          <span className="dot dot-warn" aria-hidden="true" />
-                          <span>多源值</span>
-                        </span>
-                      ) : null}
-                    </div>
-                    <PropertyFactTable facts={bucket.facts} onInspect={openEvidence} />
-                  </div>
-                );
-              })
             ) : (
-              <PropertyFactTable facts={filterResult.rows} onInspect={openEvidence} />
+              <>
+                <div className="results-toolbar" aria-label="筛选结果视图与状态过滤">
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <span className="section-note mono">
+                      {resultStateFilter === "all"
+                        ? `共 ${visibleRows.length} 条放行记录`
+                        : `共 ${visibleRows.length} / ${filterResult.rows.length} 条放行记录`}
+                    </span>
+                    <div className="filter-pill-group" role="group" aria-label="按干湿态快速过滤">
+                      {(
+                        [
+                          { value: "all", label: "全部" },
+                          { value: "dry", label: "干态" },
+                          { value: "conditioned", label: "调湿态" },
+                          ...(hasUnspecifiedState ? [{ value: "unspecified", label: "未注明" }] : []),
+                        ] as Array<{ value: ResultStateFilter; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={`filter-pill${resultStateFilter === opt.value ? " is-active" : ""}`}
+                          aria-pressed={resultStateFilter === opt.value}
+                          onClick={() => setResultStateFilter(opt.value)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="filter-pill-group" role="group" aria-label="结果展示模式">
+                    <button
+                      type="button"
+                      className={`filter-pill${resultViewMode === "unified" ? " is-active" : ""}`}
+                      aria-pressed={resultViewMode === "unified"}
+                      onClick={() => setResultViewMode("unified")}
+                    >
+                      统一对比表
+                    </button>
+                    <button
+                      type="button"
+                      className={`filter-pill${resultViewMode === "bucketed" ? " is-active" : ""}`}
+                      aria-pressed={resultViewMode === "bucketed"}
+                      onClick={() => setResultViewMode("bucketed")}
+                    >
+                      按条件桶分组
+                    </button>
+                  </div>
+                </div>
+
+                {visibleRows.length === 0 ? (
+                  <div className="empty-state" role="status">
+                    <div className="empty-state-title">当前干湿态下暂无记录</div>
+                    <div className="empty-state-desc">
+                      原查询共返回 {filterResult.rows.length} 条放行记录，可切回“全部”查看完整结果。
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setResultStateFilter("all")}
+                    >
+                      查看全部状态
+                    </button>
+                  </div>
+                ) : resultViewMode === "unified" ? (
+                  (() => {
+                    const distinctProps = new Set(visibleRows.map((r) => r.property_name_std));
+                    const isSingleProperty = distinctProps.size <= 1;
+                    return (
+                      <PropertyFactTable
+                        key={isSingleProperty ? "unified-single" : "unified-multi"}
+                        facts={visibleRows}
+                        onInspect={openEvidence}
+                        sortable
+                        defaultSortKey={isSingleProperty ? "value" : "grade"}
+                        defaultSortDir={isSingleProperty ? "desc" : "asc"}
+                      />
+                    );
+                  })()
+                ) : (
+                  conditionBuckets.map((bucket) => {
+                    const condTags = formatConditionTags(bucket.conditions);
+                    return (
+                      <div key={bucket.key} style={{ marginBottom: 14 }}>
+                        <div className="bucket-header">
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <strong style={{ fontSize: 13.5 }}>
+                              {formatPropertyLabel(bucket.propertyName)}
+                            </strong>
+                            <span className="cond-tag" title={bucket.valueRole}>
+                              {VALUE_ROLE_LABELS[bucket.valueRole] ?? bucket.valueRole}
+                            </span>
+                            {condTags.map((t, tagIdx) => (
+                              <span className="cond-tag" key={`${t}-${tagIdx}`}>
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                          <span className="pill pill-subtle mono">{bucket.facts.length} 条</span>
+                        </div>
+                        <PropertyFactTable
+                          facts={bucket.facts}
+                          onInspect={openEvidence}
+                          sortable
+                          defaultSortKey="value"
+                          defaultSortDir="desc"
+                        />
+                      </div>
+                    );
+                  })
+                )}
+              </>
             )}
           </div>
         ) : null}

@@ -1,19 +1,35 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import type { AnswerCitationPayload } from "../api/types";
 import { FourElementCallout } from "../components/FourElementCallout";
 import { IconAlert, IconCheck, IconCopy, IconX } from "../components/Icons";
 import { PropertyFactTable } from "../components/PropertyFactTable";
 import { usePortal } from "../state/PortalContext";
-import { EXPERIMENT_IDS, QA_EXAMPLES } from "../utils/constants";
+import { EXPERIMENT_IDS, QA_EXAMPLES, TRIGGER_REASON_LABELS, WARNING_LABELS } from "../utils/constants";
 import { copyToClipboard, formatRouteMode, normalizeRouteMode, shortenFileName } from "../utils/format";
 import { renderSafeMarkdown } from "../utils/safeMarkdown";
+
+const SSE_STAGES: Array<{ key: string; label: string }> = [
+  { key: "routing", label: "路由判断" },
+  { key: "retrieving", label: "检索证据" },
+  { key: "reranking", label: "精排筛选" },
+  { key: "synthesizing", label: "生成回答" },
+  { key: "verifying", label: "事实核验" },
+];
+
+interface DedupedCitation extends AnswerCitationPayload {
+  count: number;
+}
 
 export const QaStudioPage: React.FC = () => {
   const {
     qaDraft,
     updateQaDraft,
     qaRunning,
+    qaRunningVerifyAnswer,
     qaElapsedSec,
+    qaStage,
+    qaStagesSeen,
     qaError,
     qaResult,
     qaResultVerifyAnswer,
@@ -49,13 +65,29 @@ export const QaStudioPage: React.FC = () => {
     }
   };
 
+  const dedupedCitations = useMemo<DedupedCitation[]>(() => {
+    if (!qaResult?.citations || qaResult.citations.length === 0) return [];
+    const map = new Map<string, DedupedCitation>();
+    for (const c of qaResult.citations) {
+      const key = `${c.doc_id}::${c.block_id}::${c.page_no}::${c.evidence_role}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (!c.verified) existing.verified = false;
+      } else {
+        map.set(key, { ...c, count: 1 });
+      }
+    }
+    return Array.from(map.values());
+  }, [qaResult]);
+
   const normalizedMode = qaResult ? normalizeRouteMode(qaResult.route.mode) : null;
   const routeInfo = qaResult ? formatRouteMode(qaResult.route.mode) : null;
   const gated = qaResult?.query_response?.gated_structured_facts ?? null;
   const gatedRows = gated?.rows ?? [];
   const hasStructuredText = Boolean(qaResult?.structured_answer_text?.trim());
   const hasMechanismText = Boolean(qaResult?.mechanism_answer_text?.trim());
-  const unverifiedCitations = qaResult?.citations.filter((c) => !c.verified) ?? [];
+  const unverifiedCitations = dedupedCitations.filter((c) => !c.verified);
   const isModeC = normalizedMode === "C";
   const isModeCSingleSide =
     Boolean(qaResult && !qaResult.abstained && isModeC) &&
@@ -64,9 +96,16 @@ export const QaStudioPage: React.FC = () => {
     qaResult && !qaResult.abstained && (isModeCSingleSide || unverifiedCitations.length > 0),
   );
 
+  const hasSingleSideWarning = Boolean(
+    qaResult?.warnings.some((w) => w === "no_grounded_literature_mechanism"),
+  );
+
   const warningList = (() => {
     if (!qaResult) return [];
-    const list = [...qaResult.warnings];
+    const list = qaResult.warnings.map((w) => WARNING_LABELS[w] ?? w);
+    if (isModeCSingleSide && !hasSingleSideWarning) {
+      list.push("部分结果提示：Mode C 混合路由仅命中单侧证据，另一侧未返回有效内容。");
+    }
     if (gated?.cross_document_synthesis_warning) {
       list.push("跨文档拼接提示：当前多指标交集来自同一牌号的不同文档，请结合测试条件核对。");
     }
@@ -225,7 +264,7 @@ export const QaStudioPage: React.FC = () => {
           <div className="callout-head">
             <div className="callout-title">
               <span className="pulse-ring" aria-hidden="true" />
-              <span>知识库正在检索与生成回答</span>
+              <span>{qaStage ? qaStage.label : "知识库正在检索与生成回答"}</span>
               <span className="pill pill-subtle mono">已等待 {qaElapsedSec} s</span>
             </div>
             <button type="button" className="btn btn-sm btn-danger" onClick={cancelQa}>
@@ -233,16 +272,38 @@ export const QaStudioPage: React.FC = () => {
               <span>停止等待</span>
             </button>
           </div>
-          <div className="callout-body">
-            当前为同步 HTTP 检索与合成请求（包含路由判断、检索重排与答案合成，复杂机理问题可能耗时
-            10–30 秒）。不伪造阶段进度；若点击“停止等待”，仅中止前端等待，服务端状态将标记为未知。
-          </div>
+          {qaStage ? (
+            <div className="stage-rail" aria-label="实时处理阶段">
+              {SSE_STAGES.filter((s) => qaRunningVerifyAnswer || s.key !== "verifying").map((s) => {
+                const isActive = qaStage.stage === s.key;
+                const isDone = !isActive && qaStagesSeen.includes(s.key);
+                return (
+                  <div
+                    key={s.key}
+                    className={`stage-step${isActive ? " is-active" : ""}${isDone ? " is-done" : ""}`}
+                    aria-current={isActive ? "step" : undefined}
+                  >
+                    <span
+                      className={`dot ${isActive ? "dot-hybrid" : isDone ? "dot-ok" : "dot-muted"}`}
+                      aria-hidden="true"
+                    />
+                    <span>{s.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="callout-body">
+              正在执行同步检索与合成（未启用阶段流）。不伪造阶段进度；若点击“停止等待”，仅中止前端等待，服务端状态将标记为未知。
+            </div>
+          )}
         </div>
       ) : null}
 
       {!qaRunning && qaError ? (
         <FourElementCallout
           error={qaError}
+          compact={qaError.kind === "validation"}
           onRetry={() => void submitQa()}
           onOpenCredentials={openCredentialModal}
           onDismiss={clearQaError}
@@ -257,14 +318,12 @@ export const QaStudioPage: React.FC = () => {
               {qaResult.abstained ? (
                 <span className="pill pill-warn">
                   <span className="dot dot-warn" aria-hidden="true" />
-                  <span>▲ 已完成 · 诚实拒答</span>
+                  <span>已完成 · 诚实拒答</span>
                 </span>
               ) : (
                 <span className={`pill pill-${routeInfo?.tone ?? "hybrid"}`}>
                   <span className={`dot dot-${routeInfo?.tone ?? "hybrid"}`} aria-hidden="true" />
-                  <span>
-                    {routeInfo?.glyph} {routeInfo?.label}
-                  </span>
+                  <span>{routeInfo?.label}</span>
                 </span>
               )}
               {hasPartialResult ? (
@@ -303,8 +362,8 @@ export const QaStudioPage: React.FC = () => {
             <div className="trigger-reasons" aria-label="路由触发原因">
               <span className="section-note">触发原因：</span>
               {qaResult.route.trigger_reasons.map((r) => (
-                <span className="cond-tag mono" key={r}>
-                  {r}
+                <span className="cond-tag" key={r} title={r}>
+                  {TRIGGER_REASON_LABELS[r] ?? r}
                 </span>
               ))}
             </div>
@@ -326,12 +385,15 @@ export const QaStudioPage: React.FC = () => {
               <div className="callout callout-warn" style={{ marginTop: 0 }}>
                 <div className="callout-title">
                   <span className="dot dot-warn" aria-hidden="true" />
-                  <span>未在当前证据边界内找到足够依据（诚实拒答 · HTTP 200）</span>
+                  <span>当前证据边界内诚实拒答</span>
                 </div>
                 <div className="callout-body">
                   {qaResult.abstention_reason ? (
                     <div style={{ marginBottom: 8 }}>
-                      原因码：<span className="cond-tag mono">{qaResult.abstention_reason}</span>
+                      原因：
+                      <span className="cond-tag" title={qaResult.abstention_reason}>
+                        {TRIGGER_REASON_LABELS[qaResult.abstention_reason] ?? qaResult.abstention_reason}
+                      </span>
                     </div>
                   ) : null}
                   {renderSafeMarkdown(qaResult.answer_text, {
@@ -357,23 +419,37 @@ export const QaStudioPage: React.FC = () => {
                   <div className="section-head">
                     <div className="section-title">
                       <span className="dot dot-ok" aria-hidden="true" />
-                      <span>■ 硬门控已放行数值（Mode A）</span>
+                      <span>硬门控已放行数值（Mode A）</span>
                     </div>
-                    <span className="section-note">来自 PostgreSQL v_searchable_properties</span>
+                    <span className="section-note" title="v_searchable_properties">
+                      来自 PostgreSQL 硬门控放行视图
+                    </span>
                   </div>
 
-                  {hasStructuredText
+                  {gatedRows.length > 0 ? (
+                    <PropertyFactTable facts={gatedRows} onInspect={openEvidence} sortable />
+                  ) : null}
+
+                  {gatedRows.length > 0 && hasStructuredText ? (
+                    <details className="raw-echo-details">
+                      <summary className="raw-echo-summary">
+                        查看原始门控键值回显（调试/审计对照）
+                      </summary>
+                      <div className="raw-echo-body">
+                        {renderSafeMarkdown(qaResult.structured_answer_text!, {
+                          citations: qaResult.citations,
+                          onOpenEvidence: openEvidence,
+                        })}
+                      </div>
+                    </details>
+                  ) : null}
+
+                  {gatedRows.length === 0 && hasStructuredText
                     ? renderSafeMarkdown(qaResult.structured_answer_text!, {
                         citations: qaResult.citations,
                         onOpenEvidence: openEvidence,
                       })
                     : null}
-
-                  {gatedRows.length > 0 ? (
-                    <div style={{ marginTop: hasStructuredText ? 14 : 0 }}>
-                      <PropertyFactTable facts={gatedRows} onInspect={openEvidence} />
-                    </div>
-                  ) : null}
                 </div>
               ) : null}
 
@@ -383,10 +459,13 @@ export const QaStudioPage: React.FC = () => {
                   <div className="section-head">
                     <div className="section-title">
                       <span className="dot dot-ref" aria-hidden="true" />
-                      <span>◆ 文献检索参考 · 段落数字未审核（Mode B）</span>
+                      <span>文献检索参考 · 段落数字未放行（Mode B）</span>
                     </div>
-                    <span className="section-note">
-                      can_promote_numbers_as_verified_fact = false
+                    <span
+                      className="section-note"
+                      title="can_promote_numbers_as_verified_fact = false"
+                    >
+                      段落中的数字未经硬门控放行，仅作文献机理参考
                     </span>
                   </div>
                   {renderSafeMarkdown(qaResult.mechanism_answer_text!, {
@@ -403,8 +482,8 @@ export const QaStudioPage: React.FC = () => {
                       <span className={`dot dot-${routeInfo?.tone ?? "ref"}`} aria-hidden="true" />
                       <span>
                         {normalizedMode === "A"
-                          ? "■ 硬门控回答正文"
-                          : "◆ 文献检索参考 · 段落数字未审核"}
+                          ? "硬门控回答正文"
+                          : "文献检索参考 · 段落数字未放行"}
                       </span>
                     </div>
                   </div>
@@ -415,48 +494,57 @@ export const QaStudioPage: React.FC = () => {
                 </div>
               ) : null}
 
-              {isModeCSingleSide ? (
-                <div className="warnings-strip" role="status">
-                  <div className="warning-item">
-                    <IconAlert size={14} />
-                    <span>
-                      部分结果提示：Mode C 混合路由仅命中单侧证据，另一侧未返回有效内容。
-                    </span>
-                  </div>
-                </div>
-              ) : null}
-
-              {qaResult.citations.length > 0 ? (
+              {dedupedCitations.length > 0 ? (
                 <div className="citations-tray">
                   <div className="section-micro">
-                    引用来源清单（{qaResult.citations.length} 条
+                    引用来源清单（{dedupedCitations.length} 条
                     {unverifiedCitations.length > 0
                       ? ` · 其中 ${unverifiedCitations.length} 条未通过核验`
                       : ""}
                     ）
                   </div>
                   <div className="citations-list">
-                    {qaResult.citations.map((c, idx) => (
-                      <button
-                        key={`${c.doc_id}-${c.block_id}-${c.evidence_role}-${idx}`}
-                        type="button"
-                        className={`cite-btn${c.verified ? "" : " cite-btn-unverified"}`}
-                        onClick={() =>
-                          openEvidence({
-                            blockId: c.block_id,
-                            titleHint: c.file_name ?? c.doc_id,
-                          })
-                        }
-                      >
-                        <span
-                          className={`dot ${c.verified ? "dot-ok" : "dot-warn"}`}
-                          aria-hidden="true"
-                        />
-                        <span>{c.file_name ? shortenFileName(c.file_name, 26) : shortenFileName(c.doc_id, 18)}</span>
-                        <span className="cite-pg mono">p.{c.page_no}</span>
-                        <span className="cite-pg">{c.verified ? "已核验" : "未核验"}</span>
-                      </button>
-                    ))}
+                    {dedupedCitations.map((c) => {
+                      const isVerifiedFact =
+                        c.verified &&
+                        (c.evidence_role === "gated_structured_fact" ||
+                          c.evidence_role === "verified_property_card");
+                      const dotClass = !c.verified
+                        ? "dot-warn"
+                        : isVerifiedFact
+                          ? "dot-ok"
+                          : "dot-ref";
+                      const statusLabel = !c.verified
+                        ? "未通过核验"
+                        : isVerifiedFact
+                          ? "硬门控放行"
+                          : "原文出处已核对";
+                      return (
+                        <button
+                          key={`${c.doc_id}::${c.block_id}::${c.page_no}::${c.evidence_role}`}
+                          type="button"
+                          className={`cite-btn${c.verified ? "" : " cite-btn-unverified"}`}
+                          onClick={() =>
+                            openEvidence({
+                              blockId: c.block_id,
+                              titleHint: c.file_name ?? c.doc_id,
+                            })
+                          }
+                        >
+                          <span className={`dot ${dotClass}`} aria-hidden="true" />
+                          <span>
+                            {c.file_name
+                              ? shortenFileName(c.file_name, 26)
+                              : shortenFileName(c.doc_id, 18)}
+                          </span>
+                          <span className="cite-pg mono">p.{c.page_no}</span>
+                          {c.count > 1 ? (
+                            <span className="cite-count mono">×{c.count}</span>
+                          ) : null}
+                          <span className="cite-pg">{statusLabel}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               ) : null}
