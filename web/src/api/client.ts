@@ -1,0 +1,518 @@
+import type {
+  AnswerRequest,
+  AnswerResponse,
+  CatalogDocumentsResponse,
+  CatalogGradesResponse,
+  CatalogOverviewResponse,
+  DocumentRevisionsResponse,
+  EvidenceSourceResponse,
+  GatedQueryResult,
+  MultiPropertyFilterQuery,
+  ReadinessResponse,
+  ResolveEntityResponse,
+  StructuredError,
+} from "./types";
+import { STORAGE_KEYS } from "../utils/constants";
+
+export class ApiClientError extends Error {
+  readonly structured: StructuredError;
+
+  constructor(structured: StructuredError) {
+    super(`${structured.step}：${structured.reason}`);
+    this.name = "ApiClientError";
+    this.structured = structured;
+  }
+}
+
+export interface ApiResult<T> {
+  data: T;
+  requestId: string | null;
+  status: number;
+  elapsedMs: number;
+}
+
+export function getStoredApiKey(): string {
+  try {
+    return window.sessionStorage.getItem(STORAGE_KEYS.API_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredApiKey(value: string): void {
+  try {
+    const trimmed = value.trim();
+    if (trimmed) {
+      window.sessionStorage.setItem(STORAGE_KEYS.API_KEY, trimmed);
+    } else {
+      window.sessionStorage.removeItem(STORAGE_KEYS.API_KEY);
+    }
+  } catch {
+    // Ignore storage quota / restriction errors
+  }
+}
+
+export function getStoredScope(): string {
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_KEYS.SCOPE)?.trim();
+    return raw || "public";
+  } catch {
+    return "public";
+  }
+}
+
+export function setStoredScope(value: string): void {
+  try {
+    const trimmed = value.trim();
+    window.sessionStorage.setItem(STORAGE_KEYS.SCOPE, trimmed || "public");
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function makeEmptyQueryError(): StructuredError {
+  return {
+    kind: "validation",
+    step: "提问未发起",
+    reason: "问题内容不能为空",
+    impact: "当前页面已有结果未受影响",
+    nextStep: "请输入材料或物性问题后重新提交。",
+    retryable: false,
+  };
+}
+
+export function makeRangeInvalidError(rowIndexOneBased: number): StructuredError {
+  return {
+    kind: "validation",
+    step: "筛选未提交",
+    reason: `第 ${rowIndexOneBased} 条物性条件的区间下限大于上限`,
+    impact: "已填写的所有筛选条件已保留在当前页面，尚未发送至服务端",
+    nextStep: "请修正该行上下限数值后重新筛选。",
+    retryable: false,
+  };
+}
+
+export function makeCancelledWaitError(): StructuredError {
+  return {
+    kind: "cancelled",
+    step: "已停止前端等待",
+    reason: "你已主动取消本次页面等待，但因当前接口不支持服务端中断，服务端是否已停止上游模型调用目前未知",
+    impact: "你的原始问句已保留在输入框，此前展示的结果未受影响",
+    nextStep: "你可以修改问题后重新提问或直接重试。",
+    retryable: true,
+  };
+}
+
+export function makeDegradedReadinessError(detail?: string | null): StructuredError {
+  return {
+    kind: "degraded",
+    status: 503,
+    step: "知识库未完全就绪",
+    reason: detail
+      ? `底层数据库或向量索引暂不可用（${detail}）`
+      : "底层数据库或向量索引暂不可用（具体状态见展开明细）",
+    impact: "页面只读配置未受影响，但部分检索功能可能失败",
+    nextStep: "请检查 Docker 中 PostgreSQL / Milvus 容器状态后点击“重新检测”。",
+    retryable: true,
+  };
+}
+
+export function makeEvidenceNotFoundError(scope: string, blockId: string, requestId?: string | null): StructuredError {
+  return {
+    kind: "not_found",
+    status: 404,
+    requestId: requestId ?? null,
+    step: "原文证据加载失败",
+    reason: `当前作用域“${scope}”下未找到块 ${blockId}（可能不存在或不在当前作用域内）`,
+    impact: "主页面当前问答与筛选结果未受影响",
+    nextStep: "请确认顶部作用域设置，或关闭抽屉查看其他引用来源。",
+    retryable: false,
+  };
+}
+
+function extractErrorEnvelope(payload: unknown): {
+  code?: string;
+  message?: string;
+  requestId?: string | null;
+  detailText?: string;
+} {
+  if (!payload || typeof payload !== "object") return {};
+  const obj = payload as Record<string, unknown>;
+  const errObj = obj.error && typeof obj.error === "object" ? (obj.error as Record<string, unknown>) : null;
+  const code = typeof errObj?.code === "string" ? errObj.code : undefined;
+  const message = typeof errObj?.message === "string" ? errObj.message : undefined;
+  const requestId = typeof errObj?.request_id === "string" ? errObj.request_id : null;
+
+  let detailText: string | undefined;
+  if (typeof obj.detail === "string") {
+    detailText = obj.detail;
+  } else if (Array.isArray(obj.detail)) {
+    const parts = obj.detail
+      .map((item) => {
+        if (!item || typeof item !== "object") return "";
+        const rec = item as Record<string, unknown>;
+        const loc = Array.isArray(rec.loc) ? rec.loc.filter((p) => p !== "body").join(".") : "";
+        const msg = typeof rec.msg === "string" ? rec.msg : "";
+        return loc ? `${loc}: ${msg}` : msg;
+      })
+      .filter(Boolean);
+    if (parts.length > 0) detailText = parts.join("；");
+  }
+  return { code, message, requestId, detailText };
+}
+
+export function buildHttpStructuredError(params: {
+  status: number;
+  payload: unknown;
+  scope: string;
+  requestId: string | null;
+  context?: "evidence" | "readiness" | "default";
+  blockId?: string;
+}): StructuredError {
+  const env = extractErrorEnvelope(params.payload);
+  const reqId = params.requestId || env.requestId || "未知";
+  const rawDetail = env.message || env.detailText;
+
+  if (params.status === 401) {
+    return {
+      kind: "unauthorized",
+      status: 401,
+      code: env.code,
+      requestId: reqId === "未知" ? null : reqId,
+      step: "查询未完成",
+      reason: "请求未通过身份认证（缺少 API Key 或凭证无效）",
+      impact: "你当前输入的查询条件已保留在页面，服务端未返回业务数据",
+      nextStep: "请点击顶部“凭证与作用域”填写有效 API Key 后重试。",
+      retryable: true,
+      needsCredentials: true,
+      rawDetail,
+    };
+  }
+
+  if (params.status === 403) {
+    return {
+      kind: "forbidden",
+      status: 403,
+      code: env.code,
+      requestId: reqId === "未知" ? null : reqId,
+      step: "查询被拒绝",
+      reason: `当前凭证无权访问作用域“${params.scope}”`,
+      impact: "你当前输入的查询条件已保留在页面，未读取或修改任何受限数据",
+      nextStep: "请切换至已授权作用域或更换对应 API Key 后重试。",
+      retryable: true,
+      needsCredentials: true,
+      rawDetail,
+    };
+  }
+
+  if (params.status === 404 && params.context === "evidence" && params.blockId) {
+    return makeEvidenceNotFoundError(params.scope, params.blockId, reqId === "未知" ? null : reqId);
+  }
+
+  if (params.status === 404) {
+    return {
+      kind: "not_found",
+      status: 404,
+      code: env.code,
+      requestId: reqId === "未知" ? null : reqId,
+      step: "请求目标未找到",
+      reason: rawDetail || `当前作用域“${params.scope}”下未找到指定资源`,
+      impact: "你当前页面的输入与已有结果未受影响",
+      nextStep: "请确认资源编号与作用域设置后重试。",
+      retryable: false,
+      rawDetail,
+    };
+  }
+
+  if (params.status === 422 || params.status === 400) {
+    return {
+      kind: "validation",
+      status: params.status,
+      code: env.code,
+      requestId: reqId === "未知" ? null : reqId,
+      step: "参数校验未通过",
+      reason: rawDetail || "请求参数格式或取值不符合服务端约束",
+      impact: "已填写的查询条件已保留在当前页面，未返回业务数据",
+      nextStep: "请检查输入参数后重新提交。",
+      retryable: false,
+      rawDetail,
+    };
+  }
+
+  if (params.status === 429) {
+    return {
+      kind: "rate_limited",
+      status: 429,
+      code: env.code,
+      requestId: reqId === "未知" ? null : reqId,
+      step: "查询暂未受理",
+      reason: "当前并发检索/合成请求达到网关上限",
+      impact: "你的输入内容已保留在页面，本次请求未执行",
+      nextStep: "请等待数秒后点击“重试”。",
+      retryable: true,
+      rawDetail,
+    };
+  }
+
+  if (params.status === 503 && params.context === "readiness") {
+    return makeDegradedReadinessError(rawDetail);
+  }
+
+  return {
+    kind: "server",
+    status: params.status,
+    code: env.code,
+    requestId: reqId === "未知" ? null : reqId,
+    step: "查询执行失败",
+    reason: `服务端返回异常（请求编号 ${reqId}，具体内部原因未知）`,
+    impact: "你的页面输入已保留，本次未生成新结果，对后端只读知识库数据无写入影响",
+    nextStep: "请稍后重试，或凭请求编号联系管理员排查日志。",
+    retryable: true,
+    rawDetail,
+  };
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST";
+  body?: unknown;
+  signal?: AbortSignal;
+  scope?: string;
+  context?: "evidence" | "readiness" | "default";
+  blockId?: string;
+  allowStatusCodes?: number[];
+}
+
+async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+  const method = opts.method ?? "GET";
+  const scope = opts.scope ?? getStoredScope();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  const apiKey = getStoredApiKey();
+  if (apiKey) {
+    headers["X-API-Key"] = apiKey;
+  }
+  if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  const startedAt = performance.now();
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: opts.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new ApiClientError(makeCancelledWaitError());
+    }
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new ApiClientError(makeCancelledWaitError());
+    }
+    throw new ApiClientError({
+      kind: "network",
+      step: "查询结果未知",
+      reason: "与知识库网关的连接中断或超时，无法确认服务端是否已完成处理",
+      impact: "你的页面输入已保留，知识库只读查询不会修改库内数据",
+      nextStep: "请先点击顶部就绪状态检查服务连通性，确认正常后重新提交。",
+      retryable: true,
+      rawDetail: err instanceof Error ? err.message : undefined,
+    });
+  }
+
+  const requestId = res.headers.get("X-Request-ID");
+  const elapsedMs = Math.round(performance.now() - startedAt);
+  let payload: unknown = null;
+  const contentType = res.headers.get("Content-Type") ?? "";
+  if (contentType.includes("application/json")) {
+    try {
+      payload = await res.json();
+    } catch {
+      payload = null;
+    }
+  } else {
+    const text = await res.text().catch(() => "");
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = text ? { detail: text.slice(0, 300) } : null;
+    }
+  }
+
+  const allowed = opts.allowStatusCodes ?? [];
+  if (!res.ok && !allowed.includes(res.status)) {
+    throw new ApiClientError(
+      buildHttpStructuredError({
+        status: res.status,
+        payload,
+        scope,
+        requestId,
+        context: opts.context,
+        blockId: opts.blockId,
+      }),
+    );
+  }
+
+  if (payload === null) {
+    throw new ApiClientError({
+      kind: "server",
+      status: res.status,
+      requestId,
+      step: "查询执行失败",
+      reason: `服务端返回了无法解析的空响应（请求编号 ${requestId ?? "未知"}，具体内部原因未知）`,
+      impact: "你的页面输入已保留，本次未生成新结果，对后端只读知识库数据无写入影响",
+      nextStep: "请稍后重试，或凭请求编号联系管理员排查日志。",
+      retryable: true,
+    });
+  }
+
+  return { data: payload as T, requestId, status: res.status, elapsedMs };
+}
+
+function buildQueryString(params: Record<string, string | number | boolean | null | undefined>): string {
+  const sp = new URLSearchParams();
+  for (const [key, val] of Object.entries(params)) {
+    if (val === undefined || val === null || val === "") continue;
+    sp.set(key, String(val));
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : "";
+}
+
+export const apiClient = {
+  getReadiness(signal?: AbortSignal): Promise<ApiResult<ReadinessResponse>> {
+    return apiRequest<ReadinessResponse>("/readyz", {
+      signal,
+      context: "readiness",
+      allowStatusCodes: [503],
+    });
+  },
+
+  postAnswer(
+    body: AnswerRequest,
+    opts?: { signal?: AbortSignal; scope?: string },
+  ): Promise<ApiResult<AnswerResponse>> {
+    return apiRequest<AnswerResponse>("/api/v1/answer", {
+      method: "POST",
+      body,
+      signal: opts?.signal,
+      scope: opts?.scope ?? body.caller_scope_filter,
+    });
+  },
+
+  resolveEntity(
+    params: {
+      query: string;
+      polymer_family?: string | null;
+      manufacturer?: string | null;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ResolveEntityResponse>> {
+    const qs = buildQueryString({
+      query: params.query,
+      polymer_family: params.polymer_family,
+      manufacturer: params.manufacturer,
+      limit: params.limit ?? 10,
+    });
+    return apiRequest<ResolveEntityResponse>(`/api/v1/entities/resolve${qs}`, { signal });
+  },
+
+  queryProperties(
+    body: MultiPropertyFilterQuery,
+    opts?: { signal?: AbortSignal; scope?: string },
+  ): Promise<ApiResult<GatedQueryResult>> {
+    return apiRequest<GatedQueryResult>("/api/v1/query/properties", {
+      method: "POST",
+      body,
+      signal: opts?.signal,
+      scope: opts?.scope ?? body.caller_scope_filter,
+    });
+  },
+
+  getEvidenceSource(
+    blockId: string,
+    params: { prop_id?: string | null; caller_scope_filter: string },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<EvidenceSourceResponse>> {
+    const qs = buildQueryString({
+      prop_id: params.prop_id,
+      caller_scope_filter: params.caller_scope_filter,
+    });
+    return apiRequest<EvidenceSourceResponse>(
+      `/api/v1/evidence/${encodeURIComponent(blockId)}${qs}`,
+      {
+        signal,
+        scope: params.caller_scope_filter,
+        context: "evidence",
+        blockId,
+      },
+    );
+  },
+
+  getDocumentRevisions(
+    docId: string,
+    callerScopeFilter: string,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<DocumentRevisionsResponse>> {
+    const qs = buildQueryString({ caller_scope_filter: callerScopeFilter });
+    return apiRequest<DocumentRevisionsResponse>(
+      `/api/v1/documents/${encodeURIComponent(docId)}/revisions${qs}`,
+      {
+        signal,
+        scope: callerScopeFilter,
+      },
+    );
+  },
+
+  getCatalogOverview(
+    callerScopeFilter: string,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<CatalogOverviewResponse>> {
+    const qs = buildQueryString({ caller_scope_filter: callerScopeFilter });
+    return apiRequest<CatalogOverviewResponse>(`/api/v1/catalog/overview${qs}`, {
+      signal,
+      scope: callerScopeFilter,
+    });
+  },
+
+  getCatalogDocuments(
+    params: {
+      caller_scope_filter: string;
+      polymer_family?: string | null;
+      doc_type?: string | null;
+      q?: string | null;
+      latest_only?: boolean;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<CatalogDocumentsResponse>> {
+    const qs = buildQueryString(params);
+    return apiRequest<CatalogDocumentsResponse>(`/api/v1/catalog/documents${qs}`, {
+      signal,
+      scope: params.caller_scope_filter,
+    });
+  },
+
+  getCatalogGrades(
+    params: {
+      caller_scope_filter: string;
+      polymer_family?: string | null;
+      manufacturer?: string | null;
+      q?: string | null;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<CatalogGradesResponse>> {
+    const qs = buildQueryString(params);
+    return apiRequest<CatalogGradesResponse>(`/api/v1/catalog/grades${qs}`, {
+      signal,
+      scope: params.caller_scope_filter,
+    });
+  },
+};

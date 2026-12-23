@@ -1,0 +1,358 @@
+import React, { useState } from "react";
+import { IconCheck, IconCopy, IconRefresh } from "../components/Icons";
+import { usePortal } from "../state/PortalContext";
+import { MCP_ATOMIC_TOOLS } from "../utils/constants";
+import { copyToClipboard } from "../utils/format";
+
+interface CopySnippetProps {
+  id: string;
+  label: string;
+  code: string;
+}
+
+const CopySnippet: React.FC<CopySnippetProps> = ({ label, code }) => {
+  const [copied, setCopied] = useState(false);
+  const [fallback, setFallback] = useState(false);
+
+  const handleCopy = async () => {
+    const ok = await copyToClipboard(code);
+    if (ok) {
+      setCopied(true);
+      setFallback(false);
+      window.setTimeout(() => setCopied(false), 1800);
+    } else {
+      setFallback(true);
+    }
+  };
+
+  return (
+    <div className="code-block-wrap">
+      <div className="code-block-head">
+        <span className="mono">{label}</span>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => void handleCopy()}>
+          {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+          <span>{copied ? "已复制" : "复制"}</span>
+        </button>
+      </div>
+      <pre className="code-pre mono">{code}</pre>
+      {fallback ? (
+        <div className="copy-fallback-hint" role="status">
+          浏览器限制自动写入剪贴板，请在上方代码块内手动选中并复制（Ctrl+C）。
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+function escapeBashSingleQuoted(value: string): string {
+  return value.replace(/'/g, "'\\''");
+}
+
+function escapePowerShellSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+export const IntegrationsPage: React.FC = () => {
+  const {
+    readiness,
+    readinessInitialized,
+    readinessLoading,
+    readinessError,
+    refreshReadiness,
+    catalogOverview,
+    catalogOverviewError,
+    scope,
+  } = usePortal();
+
+  const origin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "http://127.0.0.1:8000";
+
+  const authRequired =
+    readinessError?.kind === "unauthorized" || catalogOverviewError?.kind === "unauthorized";
+  const isForbidden =
+    readinessError?.kind === "forbidden" || catalogOverviewError?.kind === "forbidden";
+
+  const caps = catalogOverview?.capabilities ?? {
+    mcp_http_enabled: true,
+    mcp_endpoint: "/mcp",
+    openai_compat_enabled: false,
+    auth_mode: (authRequired || isForbidden ? "api_key" : "none") as "none" | "api_key",
+  };
+
+  const mcpUrl = `${origin}${caps.mcp_endpoint || "/mcp"}`;
+  const authNoteHeader =
+    caps.auth_mode === "api_key" ? `\n  -H "X-API-Key: <YOUR_API_KEY>" \\` : "";
+
+  const curlPayload = JSON.stringify({
+    query: "Zytel 70G33L 干态拉伸强度是多少？",
+    caller_scope_filter: scope,
+  });
+  const curlSnippet = `curl -sS -X POST '${escapeBashSingleQuoted(`${origin}/api/v1/answer`)}' \\
+  -H "Content-Type: application/json" \\${authNoteHeader}
+  -d '${escapeBashSingleQuoted(curlPayload)}'`;
+
+  const psScope = escapePowerShellSingleQuoted(scope);
+  const psUri = escapePowerShellSingleQuoted(`${origin}/api/v1/answer`);
+  const psSnippet = `$headers = @{ 'Content-Type' = 'application/json'${
+    caps.auth_mode === "api_key" ? "; 'X-API-Key' = '<YOUR_API_KEY>'" : ""
+  } }
+$body = @{ query = 'Zytel 70G33L 干态拉伸强度是多少？'; caller_scope_filter = '${psScope}' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri '${psUri}' -Headers $headers -Body $body`;
+
+  const mcpHttpJson = JSON.stringify(
+    {
+      mcpServers: {
+        "polymer-kb": {
+          url: mcpUrl,
+          ...(caps.auth_mode === "api_key"
+            ? { headers: { "X-API-Key": "<YOUR_API_KEY>" } }
+            : {}),
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const mcpPythonSnippet =
+    caps.auth_mode === "api_key"
+      ? `from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+
+transport = StreamableHttpTransport(
+    url="${mcpUrl}",
+    headers={"X-API-Key": "<YOUR_API_KEY>"},
+)
+async with Client(transport) as client:
+    tools = await client.list_tools()
+    result = await client.call_tool("resolve_material_entity", {"query": "70G33L"})`
+      : `from fastmcp import Client
+
+async with Client("${mcpUrl}") as client:
+    tools = await client.list_tools()
+    result = await client.call_tool("resolve_material_entity", {"query": "70G33L"})`;
+
+  const stdioJson = JSON.stringify(
+    {
+      mcpServers: {
+        "polymer-kb-local": {
+          command: "polymer-kb",
+          args: ["mcp", "--profile", catalogOverview?.profile ?? "v1"],
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const openaiSnippet = caps.openai_compat_enabled
+    ? `from openai import OpenAI
+
+client = OpenAI(
+    base_url="${origin}/v1",
+    api_key="<YOUR_API_KEY>",
+)
+resp = client.chat.completions.create(
+    model="polymer-kb",
+    messages=[{"role": "user", "content": "Zytel 70G33L 干态拉伸强度是多少？"}],
+)
+print(resp.choices[0].message.content)`
+    : `# 启动网关时启用 OpenAI 兼容路由（/v1/*）
+polymer-kb serve --enable-openai-compat --host 127.0.0.1 --port 8000
+# 或设置环境变量
+GATEWAY_ENABLE_OPENAI_COMPAT=true`;
+
+  return (
+    <main className="canvas-wide" aria-label="公共接入中心">
+      <div className="page-lead">
+        <div className="lead-kicker mono">
+          <span className="dot dot-ok" aria-hidden="true" />
+          <span>UNIFIED KNOWLEDGE GATEWAY // SINGLE PORT</span>
+        </div>
+        <h2 className="page-h1">公共接入中心</h2>
+        <p className="page-desc">
+          单端口统一聚合 REST OpenAPI、Streamable HTTP MCP 与可选 OpenAI 兼容层，共享同一鉴权与 Scope 强绑定策略。所有片段均不回显真实密钥。
+        </p>
+      </div>
+
+      {/* Live Readiness & Capabilities Card */}
+      <section className="surface-panel" aria-label="服务状态与能力挂载总览">
+        <div className="section-head">
+          <div className="section-title">
+            <span>服务状态与能力挂载总览</span>
+            <span className="section-note mono">{origin}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={readinessLoading}
+            onClick={() => void refreshReadiness()}
+          >
+            <IconRefresh size={12} />
+            <span>刷新就绪态</span>
+          </button>
+        </div>
+
+        <div className="status-summary-grid">
+          <div className="status-summary-cell">
+            <div className="status-summary-label">网关就绪态 (/readyz)</div>
+            <div className="status-summary-value">
+              <span
+                className={`dot ${
+                  !readinessInitialized || readinessLoading
+                    ? "dot-muted"
+                    : readiness?.status === "ready"
+                      ? "dot-ok"
+                      : "dot-warn"
+                }`}
+                aria-hidden="true"
+                style={{ marginRight: 6 }}
+              />
+              {!readinessInitialized || readinessLoading
+                ? "检测中…"
+                : readiness?.status === "ready"
+                  ? "Ready（正常）"
+                  : readiness?.status === "degraded"
+                    ? "Degraded（降级）"
+                    : authRequired
+                      ? "需认证（401）"
+                      : isForbidden
+                        ? "无权访问（403）"
+                        : "Degraded（降级）"}
+            </div>
+          </div>
+
+          <div className="status-summary-cell">
+            <div className="status-summary-label">鉴权模式 (auth_mode)</div>
+            <div className="status-summary-value mono">{caps.auth_mode}</div>
+          </div>
+
+          <div className="status-summary-cell">
+            <div className="status-summary-label">Streamable HTTP MCP</div>
+            <div className="status-summary-value">
+              {caps.mcp_http_enabled ? `已挂载 (${caps.mcp_endpoint})` : "未启用"}
+            </div>
+          </div>
+
+          <div className="status-summary-cell">
+            <div className="status-summary-label">OpenAI 兼容层 (/v1/*)</div>
+            <div className="status-summary-value">
+              {caps.openai_compat_enabled ? "已启用" : "未启用（按需开启）"}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 4 Protocol Cards */}
+      <div className="proto-grid">
+        {/* Card 1: REST OpenAPI */}
+        <article className="proto-card">
+          <div className="proto-card-head">
+            <div>
+              <h3 className="proto-title">REST OpenAPI</h3>
+              <p className="proto-desc">
+                标准 HTTP+JSON 接口，覆盖智能问答、硬门控多物性查询、牌号消歧、原文溯源与资产目录。
+              </p>
+            </div>
+            <span className="pill pill-ok">
+              <span className="dot dot-ok" aria-hidden="true" />
+              <span>已启用</span>
+            </span>
+          </div>
+
+          <div className="proto-links">
+            <a className="btn btn-sm" href="/docs" target="_blank" rel="noreferrer">
+              Swagger /docs ↗
+            </a>
+            <a className="btn btn-sm" href="/redoc" target="_blank" rel="noreferrer">
+              ReDoc /redoc ↗
+            </a>
+            <a className="btn btn-sm" href="/openapi.json" target="_blank" rel="noreferrer">
+              openapi.json ↗
+            </a>
+          </div>
+
+          <CopySnippet id="rest-curl" label="curl" code={curlSnippet} />
+          <CopySnippet id="rest-ps" label="PowerShell" code={psSnippet} />
+        </article>
+
+        {/* Card 2: Streamable HTTP MCP */}
+        <article className="proto-card">
+          <div className="proto-card-head">
+            <div>
+              <h3 className="proto-title">Streamable HTTP MCP</h3>
+              <p className="proto-desc">
+                供 IDE / Agent 远程接入，固定仅暴露 4 个原子工具（不含自由问答工具，确保调用方掌握证据核验边界）。
+              </p>
+            </div>
+            <span className={`pill ${caps.mcp_http_enabled ? "pill-ok" : "pill-warn"}`}>
+              <span
+                className={`dot ${caps.mcp_http_enabled ? "dot-ok" : "dot-warn"}`}
+                aria-hidden="true"
+              />
+              <span>{caps.mcp_http_enabled ? "已挂载" : "未启用"}</span>
+            </span>
+          </div>
+
+          <div className="tool-chip-list" aria-label="4 个 FastMCP 原子工具清单">
+            {MCP_ATOMIC_TOOLS.map((tool) => (
+              <div className="tool-chip" key={tool.name}>
+                <span className="mono" style={{ fontWeight: 600 }}>
+                  {tool.name}
+                </span>
+                <span className="section-note">{tool.desc}</span>
+              </div>
+            ))}
+          </div>
+
+          <CopySnippet id="mcp-json" label="Client JSON（Cursor / Claude）" code={mcpHttpJson} />
+          <CopySnippet id="mcp-py" label="Python FastMCP Client" code={mcpPythonSnippet} />
+        </article>
+
+        {/* Card 3: Local stdio MCP */}
+        <article className="proto-card">
+          <div className="proto-card-head">
+            <div>
+              <h3 className="proto-title">本地 stdio MCP</h3>
+              <p className="proto-desc">
+                适合本机桌面宿主直接通过子进程启动，无需暴露监听端口。
+              </p>
+            </div>
+            <span className="pill pill-subtle">CLI 本地模式</span>
+          </div>
+
+          <CopySnippet id="stdio-json" label="polymer-kb mcp（stdio 配置）" code={stdioJson} />
+        </article>
+
+        {/* Card 4: OpenAI Compatible */}
+        <article className="proto-card">
+          <div className="proto-card-head">
+            <div>
+              <h3 className="proto-title">OpenAI 兼容入口 (/v1/*)</h3>
+              <p className="proto-desc">
+                {caps.openai_compat_enabled
+                  ? "当前网关已开启 /v1/chat/completions 与 /v1/models，可直接对接标准 OpenAI SDK。"
+                  : "当前网关默认关闭 /v1 兼容路由；如需接入 OpenAI SDK 客户端，请按下方命令开启。"}
+              </p>
+            </div>
+            <span className={`pill ${caps.openai_compat_enabled ? "pill-ok" : "pill-warn"}`}>
+              <span
+                className={`dot ${caps.openai_compat_enabled ? "dot-ok" : "dot-warn"}`}
+                aria-hidden="true"
+              />
+              <span>{caps.openai_compat_enabled ? "已启用" : "未启用"}</span>
+            </span>
+          </div>
+
+          <CopySnippet
+            id="openai-code"
+            label={caps.openai_compat_enabled ? "Python OpenAI SDK" : "开启方式（CLI / 环境变量）"}
+            code={openaiSnippet}
+          />
+        </article>
+      </div>
+    </main>
+  );
+};

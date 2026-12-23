@@ -1,0 +1,626 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ApiClientError, apiClient } from "../api/client";
+import type {
+  CatalogDocumentItem,
+  CatalogGradeItem,
+  StructuredError,
+} from "../api/types";
+import { FourElementCallout } from "../components/FourElementCallout";
+import { usePortal } from "../state/PortalContext";
+import { DOC_TYPES, POLYMER_FAMILY_LABELS } from "../utils/constants";
+import { formatDateTime, shortenFileName } from "../utils/format";
+
+const PAGE_LIMIT = 20;
+
+export const CatalogPage: React.FC = () => {
+  const {
+    scope,
+    credVersion,
+    catalogOverview,
+    catalogOverviewLoading,
+    catalogOverviewError,
+    refreshCatalogOverview,
+    polymerFamilies,
+    openRevisionModal,
+    openCredentialModal,
+  } = usePortal();
+  const navigate = useNavigate();
+
+  const [tab, setTab] = useState<"docs" | "grades">("docs");
+  const [selectedFamily, setSelectedFamily] = useState<string>("");
+  const [docType, setDocType] = useState<string>("");
+  const [manufacturerInput, setManufacturerInput] = useState<string>("");
+  const [appliedManufacturer, setAppliedManufacturer] = useState<string>("");
+  const [searchInput, setSearchInput] = useState<string>("");
+  const [appliedSearch, setAppliedSearch] = useState<string>("");
+  const [offset, setOffset] = useState<number>(0);
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<StructuredError | null>(null);
+  const [docItems, setDocItems] = useState<CatalogDocumentItem[]>([]);
+  const [gradeItems, setGradeItems] = useState<CatalogGradeItem[]>([]);
+  const [total, setTotal] = useState<number>(0);
+
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+
+  const fetchList = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    listAbortRef.current = ctrl;
+    const seq = ++listSeqRef.current;
+
+    setLoading(true);
+    setError(null);
+    void credVersion;
+    try {
+      if (tab === "docs") {
+        const res = await apiClient.getCatalogDocuments(
+          {
+            caller_scope_filter: scope,
+            polymer_family: selectedFamily || null,
+            doc_type: docType || null,
+            q: appliedSearch || null,
+            latest_only: true,
+            limit: PAGE_LIMIT,
+            offset,
+          },
+          ctrl.signal,
+        );
+        if (seq !== listSeqRef.current || ctrl.signal.aborted) return;
+        setDocItems(res.data.items);
+        setTotal(res.data.total);
+      } else {
+        const res = await apiClient.getCatalogGrades(
+          {
+            caller_scope_filter: scope,
+            polymer_family: selectedFamily || null,
+            manufacturer: appliedManufacturer || null,
+            q: appliedSearch || null,
+            limit: PAGE_LIMIT,
+            offset,
+          },
+          ctrl.signal,
+        );
+        if (seq !== listSeqRef.current || ctrl.signal.aborted) return;
+        setGradeItems(res.data.items);
+        setTotal(res.data.total);
+      }
+    } catch (err) {
+      if (seq !== listSeqRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
+      setDocItems([]);
+      setGradeItems([]);
+      setTotal(0);
+      if (err instanceof ApiClientError) {
+        setError(err.structured);
+      } else {
+        setError({
+          kind: "network",
+          step: "目录列表加载失败",
+          reason: "无法连接网关读取目录分页数据",
+          impact: "知识库底层数据未受影响",
+          nextStep: "请检查服务状态后点击重试。",
+          retryable: true,
+        });
+      }
+    } finally {
+      if (seq === listSeqRef.current && !ctrl.signal.aborted) {
+        setLoading(false);
+      }
+    }
+  }, [tab, scope, credVersion, selectedFamily, docType, appliedManufacturer, appliedSearch, offset]);
+
+  useEffect(() => {
+    setDocItems([]);
+    setGradeItems([]);
+    setTotal(0);
+    setError(null);
+  }, [scope, credVersion]);
+
+  useEffect(() => {
+    void fetchList();
+    return () => {
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
+    };
+  }, [fetchList]);
+
+  const counts = catalogOverview?.counts;
+  const overviewFailed = Boolean(catalogOverviewError && !catalogOverview);
+  const overviewPending = Boolean(!catalogOverview && !overviewFailed);
+
+  const familyMap = new Map(
+    (catalogOverview?.family_distribution ?? []).map((f) => [f.polymer_family, f]),
+  );
+  const fullFamilyList = polymerFamilies.map((code) => ({
+    polymer_family: code,
+    document_count: familyMap.get(code)?.document_count ?? 0,
+    grade_count: familyMap.get(code)?.grade_count ?? 0,
+    searchable_property_count: familyMap.get(code)?.searchable_property_count ?? 0,
+  }));
+  const maxDocCount = Math.max(1, ...fullFamilyList.map((f) => f.document_count));
+
+  const metricCellVal = (val: number | undefined): string => {
+    if (overviewFailed) return "—";
+    if (catalogOverviewLoading && val === undefined) return "…";
+    if (val === undefined) return "—";
+    return val.toLocaleString("zh-CN");
+  };
+
+  const docTypeSub = (catalogOverview?.doc_type_distribution ?? [])
+    .slice(0, 3)
+    .map((d) => `${d.doc_type} ${d.document_count}`)
+    .join(" · ");
+
+  const startRange = total === 0 ? 0 : offset + 1;
+  const endRange = Math.min(total, offset + PAGE_LIMIT);
+
+  return (
+    <main className="canvas-wide" aria-label="知识库资产目录">
+      <div className="page-lead">
+        <div className="lead-kicker mono">
+          <span className="dot dot-ref" aria-hidden="true" />
+          <span>CORPUS TELEMETRY // 17 POLYMER FAMILIES</span>
+        </div>
+        <h2 className="page-h1">知识库资产目录</h2>
+        <p className="page-desc">
+          按当前作用域（<span className="mono">{scope}</span>）透明展示文档、牌号、放行物性与同步状态，严格区分零值、无数据与查询失败。
+        </p>
+      </div>
+
+      {catalogOverviewError ? (
+        <div style={{ marginBottom: 18 }}>
+          <FourElementCallout
+            error={catalogOverviewError}
+            onRetry={() => void refreshCatalogOverview()}
+            onOpenCredentials={openCredentialModal}
+          />
+        </div>
+      ) : null}
+
+      {/* 6-cell Numbered Industrial Metric Strip */}
+      <div className="metric-strip" aria-label="核心资产统计指标">
+        <div className="metric-cell">
+          <div className="metric-top">
+            <span>就绪文档</span>
+            <span className="metric-idx mono">01</span>
+          </div>
+          <div className="metric-val mono">{metricCellVal(counts?.documents_ready)}</div>
+          <div className="metric-sub">
+            {overviewFailed
+              ? "查询失败"
+              : docTypeSub || (counts ? `共 ${counts.documents_total} 份` : "加载中")}
+          </div>
+        </div>
+
+        <div className="metric-cell">
+          <div className="metric-top">
+            <span>已建档牌号</span>
+            <span className="metric-idx mono">02</span>
+          </div>
+          <div className="metric-val mono">{metricCellVal(counts?.grades_total)}</div>
+          <div className="metric-sub">
+            {overviewFailed
+              ? "查询失败"
+              : counts?.grades_total === 0
+                ? "零值 · 当前作用域无牌号"
+                : "含论文隔离试样"}
+          </div>
+        </div>
+
+        <div className="metric-cell">
+          <div className="metric-top">
+            <span>活跃解析块</span>
+            <span className="metric-idx mono">03</span>
+          </div>
+          <div className="metric-val mono">{metricCellVal(counts?.active_blocks)}</div>
+          <div className="metric-sub">{overviewFailed ? "查询失败" : "已与向量库对账"}</div>
+        </div>
+
+        <div className="metric-cell">
+          <div className="metric-top">
+            <span>放行物性</span>
+            <span className="metric-idx mono">04</span>
+          </div>
+          <div className="metric-val mono">{metricCellVal(counts?.searchable_properties)}</div>
+          <div className="metric-sub">{overviewFailed ? "查询失败" : "硬门控可见记录"}</div>
+        </div>
+
+        <div className="metric-cell">
+          <div className="metric-top">
+            <span>待人工复核</span>
+            <span className="metric-idx mono">05</span>
+          </div>
+          <div className="metric-val mono">{metricCellVal(counts?.open_reviews)}</div>
+          <div className="metric-sub">
+            {overviewFailed
+              ? "查询失败"
+              : counts?.open_reviews === 0
+                ? "零值 · 无待复核项"
+                : "未进入放行视图"}
+          </div>
+        </div>
+
+        <div className="metric-cell">
+          <div className="metric-top">
+            <span>Outbox 待同步</span>
+            <span className="metric-idx mono">06</span>
+          </div>
+          <div className="metric-val mono">{metricCellVal(counts?.outbox_pending)}</div>
+          <div className="metric-sub">
+            {overviewFailed
+              ? "查询失败"
+              : counts?.outbox_pending === 0
+                ? "零值 · 队列已同步"
+                : "等待向量索引追平"}
+          </div>
+        </div>
+      </div>
+
+      {/* 17-Family Distribution */}
+      <section className="surface-panel" aria-label="17 材料家族覆盖分布">
+        <div className="section-head">
+          <div className="section-title">
+            <span>17 材料家族覆盖分布</span>
+            <span className="section-note">点击任意家族联动筛选下方目录</span>
+          </div>
+          {selectedFamily ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => {
+                setSelectedFamily("");
+                setOffset(0);
+              }}
+            >
+              清除家族筛选（{selectedFamily}）
+            </button>
+          ) : null}
+        </div>
+
+        <div className="fam-grid">
+          {fullFamilyList.map((fam) => {
+            const active = selectedFamily === fam.polymer_family;
+            const widthPct =
+              fam.document_count > 0
+                ? Math.max(6, Math.round((fam.document_count / maxDocCount) * 100))
+                : 0;
+            return (
+              <button
+                key={fam.polymer_family}
+                type="button"
+                className={`fam-btn${active ? " is-active" : ""}`}
+                aria-pressed={active}
+                onClick={() => {
+                  setSelectedFamily(active ? "" : fam.polymer_family);
+                  setOffset(0);
+                }}
+                title={`${fam.polymer_family} · ${POLYMER_FAMILY_LABELS[fam.polymer_family] ?? ""}`}
+              >
+                <div className="fam-top">
+                  <span className="fam-code mono">{fam.polymer_family}</span>
+                  <span className="fam-count mono">
+                    {overviewFailed ? "—" : overviewPending ? "…" : `${fam.document_count} 篇`}
+                  </span>
+                </div>
+                <div className="bar-bg">
+                  <div className="bar-fg" style={{ width: `${widthPct}%` }} />
+                </div>
+                <div className="fam-sub mono">
+                  {overviewFailed
+                    ? "分布未加载"
+                    : overviewPending
+                      ? "加载中…"
+                      : `牌号 ${fam.grade_count} · 物性 ${fam.searchable_property_count}`}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Catalog List */}
+      <section className="surface-panel" aria-label="目录列表">
+        <div className="section-head">
+          <div className="tabs" role="tablist" aria-label="目录类型切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "docs"}
+              className={`tab${tab === "docs" ? " is-active" : ""}`}
+              onClick={() => {
+                setTab("docs");
+                setOffset(0);
+              }}
+            >
+              文档目录
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "grades"}
+              className={`tab${tab === "grades" ? " is-active" : ""}`}
+              onClick={() => {
+                setTab("grades");
+                setOffset(0);
+              }}
+            >
+              牌号目录
+            </button>
+          </div>
+          <span className="section-note mono">
+            {selectedFamily ? `当前家族: ${selectedFamily}` : "全部家族"}
+          </span>
+        </div>
+
+        <form
+          className="filter-bar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setAppliedSearch(searchInput.trim());
+            setAppliedManufacturer(manufacturerInput.trim());
+            setOffset(0);
+          }}
+        >
+          <input
+            className="input"
+            style={{ flex: "1 1 220px", maxWidth: 320 }}
+            placeholder={tab === "docs" ? "搜索文件名 / doc_id…" : "搜索牌号名称…"}
+            aria-label={tab === "docs" ? "搜索文档" : "搜索牌号"}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+          />
+
+          {tab === "docs" ? (
+            <select
+              className="select"
+              aria-label="按文档类型筛选"
+              value={docType}
+              onChange={(e) => {
+                setDocType(e.target.value);
+                setOffset(0);
+              }}
+            >
+              <option value="">全部文档类型</option>
+              {DOC_TYPES.map((dt) => (
+                <option key={dt.value} value={dt.value}>
+                  {dt.value} · {dt.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              className="input"
+              placeholder="厂商过滤…"
+              aria-label="按厂商筛选"
+              value={manufacturerInput}
+              onChange={(e) => setManufacturerInput(e.target.value)}
+            />
+          )}
+
+          <button type="submit" className="btn btn-sm btn-primary" style={{ height: 34 }}>
+            筛选
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => {
+              setSelectedFamily("");
+              setDocType("");
+              setManufacturerInput("");
+              setAppliedManufacturer("");
+              setSearchInput("");
+              setAppliedSearch("");
+              setOffset(0);
+            }}
+          >
+            重置
+          </button>
+        </form>
+
+        {loading ? (
+          <div className="loading-box" role="status">
+            <span className="pulse-ring" aria-hidden="true" />
+            <span>正在加载目录数据…</span>
+          </div>
+        ) : null}
+
+        {!loading && error ? (
+          <FourElementCallout
+            error={error}
+            onRetry={() => void fetchList()}
+            onOpenCredentials={openCredentialModal}
+          />
+        ) : null}
+
+        {!loading && !error && tab === "docs" ? (
+          docItems.length === 0 ? (
+            <div className="empty-state" role="status">
+              <div className="empty-state-title">当前条件下未找到匹配文档</div>
+              <div className="empty-state-desc">
+                请尝试清除材料族、文档类型或关键词筛选条件。
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setSelectedFamily("");
+                  setDocType("");
+                  setSearchInput("");
+                  setAppliedSearch("");
+                  setOffset(0);
+                }}
+              >
+                一键重置筛选条件
+              </button>
+            </div>
+          ) : (
+            <div className="table-frame">
+              <table>
+                <thead>
+                  <tr>
+                    <th>文件名 / doc_id</th>
+                    <th>类型 / 家族</th>
+                    <th>版次</th>
+                    <th>解析状态</th>
+                    <th className="num">活跃块</th>
+                    <th className="num">放行物性</th>
+                    <th>入库时间</th>
+                    <th className="num">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {docItems.map((doc) => (
+                    <tr key={doc.doc_id}>
+                      <td>
+                        <div style={{ fontWeight: 580 }} title={doc.file_name ?? doc.doc_id}>
+                          {shortenFileName(doc.file_name ?? doc.doc_id, 30)}
+                        </div>
+                        <div className="section-note mono">{doc.doc_id}</div>
+                      </td>
+                      <td>
+                        <div className="cond-line">
+                          <span className="cond-tag mono">{doc.doc_type}</span>
+                          <span className="cond-tag mono">{doc.polymer_family}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="mono">{doc.doc_revision}</span>
+                        {doc.is_latest_revision ? (
+                          <span className="pill pill-ok" style={{ marginLeft: 6 }}>
+                            最新
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="mono">{doc.parse_status}</td>
+                      <td className="num mono">{doc.active_block_count}</td>
+                      <td className="num mono">{doc.searchable_property_count}</td>
+                      <td className="mono" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
+                        {formatDateTime(doc.created_at)}
+                      </td>
+                      <td className="num">
+                        <button
+                          type="button"
+                          className="link-action"
+                          onClick={() => openRevisionModal(doc.doc_id)}
+                        >
+                          版次审计
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : null}
+
+        {!loading && !error && tab === "grades" ? (
+          gradeItems.length === 0 ? (
+            <div className="empty-state" role="status">
+              <div className="empty-state-title">当前条件下未找到匹配牌号</div>
+              <div className="empty-state-desc">
+                请尝试清除材料族、厂商或牌号关键词筛选条件。
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setSelectedFamily("");
+                  setManufacturerInput("");
+                  setAppliedManufacturer("");
+                  setSearchInput("");
+                  setAppliedSearch("");
+                  setOffset(0);
+                }}
+              >
+                一键重置筛选条件
+              </button>
+            </div>
+          ) : (
+            <div className="table-frame">
+              <table>
+                <thead>
+                  <tr>
+                    <th>标准牌号</th>
+                    <th>家族</th>
+                    <th>厂商</th>
+                    <th>基料 / 色号</th>
+                    <th className="num">关联文档</th>
+                    <th className="num">放行物性</th>
+                    <th className="num">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {gradeItems.map((grade) => (
+                    <tr key={grade.grade_id}>
+                      <td>
+                        <div style={{ fontWeight: 620 }}>{grade.canonical_grade}</div>
+                        <div className="section-note mono">{grade.grade_id}</div>
+                      </td>
+                      <td>
+                        <span className="cond-tag mono">{grade.polymer_family}</span>
+                      </td>
+                      <td>{grade.manufacturer ?? "—"}</td>
+                      <td className="mono" style={{ fontSize: 12 }}>
+                        {grade.base_grade_code ?? "—"}
+                        {grade.color_variant_code ? ` / ${grade.color_variant_code}` : ""}
+                      </td>
+                      <td className="num mono">{grade.document_count}</td>
+                      <td className="num mono">{grade.searchable_property_count}</td>
+                      <td className="num">
+                        <button
+                          type="button"
+                          className="link-action"
+                          onClick={() =>
+                            navigate("/explorer", {
+                              state: {
+                                prefillGrade: grade.canonical_grade,
+                                prefillFamily: grade.polymer_family,
+                              },
+                            })
+                          }
+                        >
+                          筛选此牌号 →
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : null}
+
+        {!loading && !error && total > 0 ? (
+          <div className="pagination-bar">
+            <span className="mono">
+              显示第 {startRange}–{endRange} 条，共 {total} 条
+            </span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={offset <= 0}
+                onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={offset + PAGE_LIMIT >= total}
+                onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </main>
+  );
+};

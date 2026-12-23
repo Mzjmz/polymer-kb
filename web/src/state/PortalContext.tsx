@@ -1,0 +1,628 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ApiClientError,
+  apiClient,
+  getStoredApiKey,
+  getStoredScope,
+  makeCancelledWaitError,
+  makeDegradedReadinessError,
+  makeEmptyQueryError,
+  setStoredApiKey,
+  setStoredScope,
+} from "../api/client";
+import type {
+  AnswerResponse,
+  CatalogOverviewResponse,
+  EvidenceTarget,
+  ExperimentId,
+  PaletteId,
+  QaHistoryEntry,
+  ReadinessResponse,
+  StructuredError,
+} from "../api/types";
+import { POLYMER_FAMILIES_FALLBACK, PROPERTY_VOCABULARY_FALLBACK, STORAGE_KEYS } from "../utils/constants";
+
+const MAX_HISTORY_ITEMS = 20;
+const VALID_PALETTES = new Set<PaletteId>(["titanium-kapton", "carbon-copper", "dichroic-quartz"]);
+
+function loadPalette(): PaletteId {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.PALETTE) as PaletteId | null;
+    if (raw && VALID_PALETTES.has(raw)) return raw;
+  } catch {
+    // Ignore storage access errors
+  }
+  return "titanium-kapton";
+}
+
+function loadHistory(): QaHistoryEntry[] {
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_KEYS.HISTORY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, MAX_HISTORY_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(items: QaHistoryEntry[]): void {
+  try {
+    if (items.length === 0) {
+      window.sessionStorage.removeItem(STORAGE_KEYS.HISTORY);
+    } else {
+      window.sessionStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(items.slice(0, MAX_HISTORY_ITEMS)));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface QaDraft {
+  query: string;
+  verifyAnswer: boolean;
+  experimentId: ExperimentId;
+  topK: number;
+  allowCrossDocJoin: boolean;
+}
+
+export interface PortalContextValue {
+  palette: PaletteId;
+  setPalette: (palette: PaletteId) => void;
+  scope: string;
+  credVersion: number;
+  hasApiKey: boolean;
+  saveCredentials: (apiKey: string, scope: string) => void;
+  resetCredentials: () => void;
+
+  readiness: ReadinessResponse | null;
+  readinessInitialized: boolean;
+  readinessLoading: boolean;
+  readinessError: StructuredError | null;
+  refreshReadiness: () => Promise<void>;
+
+  catalogOverview: CatalogOverviewResponse | null;
+  catalogOverviewLoading: boolean;
+  catalogOverviewError: StructuredError | null;
+  refreshCatalogOverview: () => Promise<void>;
+  polymerFamilies: string[];
+  propertyVocabulary: typeof PROPERTY_VOCABULARY_FALLBACK;
+
+  evidenceTarget: EvidenceTarget | null;
+  openEvidence: (target: EvidenceTarget) => void;
+  closeEvidence: () => void;
+
+  credentialModalOpen: boolean;
+  openCredentialModal: () => void;
+  closeCredentialModal: () => void;
+
+  revisionDocId: string | null;
+  openRevisionModal: (docId: string) => void;
+  closeRevisionModal: () => void;
+
+  // Shared Q&A state so route changes preserve results & in-flight requests
+  qaDraft: QaDraft;
+  updateQaDraft: (patch: Partial<QaDraft>) => void;
+  qaRunning: boolean;
+  qaElapsedSec: number;
+  qaError: StructuredError | null;
+  qaResult: AnswerResponse | null;
+  qaResultVerifyAnswer: boolean | null;
+  qaRequestId: string | null;
+  qaElapsedMs: number | null;
+  activeHistoryId: string | null;
+  qaHistory: QaHistoryEntry[];
+  submitQa: (overrideQuery?: string) => Promise<void>;
+  cancelQa: () => void;
+  selectHistoryItem: (id: string) => void;
+  clearQaError: () => void;
+}
+
+const PortalContext = createContext<PortalContextValue | null>(null);
+
+export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [palette, setPaletteState] = useState<PaletteId>(() => loadPalette());
+  const [scope, setScopeState] = useState<string>(() => getStoredScope());
+  const [credVersion, setCredVersion] = useState<number>(0);
+  const [hasApiKey, setHasApiKey] = useState<boolean>(() => Boolean(getStoredApiKey()));
+
+  const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
+  const [readinessInitialized, setReadinessInitialized] = useState<boolean>(false);
+  const [readinessLoading, setReadinessLoading] = useState<boolean>(false);
+  const [readinessError, setReadinessError] = useState<StructuredError | null>(null);
+
+  const [catalogOverview, setCatalogOverview] = useState<CatalogOverviewResponse | null>(null);
+  const [catalogOverviewLoading, setCatalogOverviewLoading] = useState<boolean>(false);
+  const [catalogOverviewError, setCatalogOverviewError] = useState<StructuredError | null>(null);
+
+  const [evidenceTarget, setEvidenceTarget] = useState<EvidenceTarget | null>(null);
+  const [credentialModalOpen, setCredentialModalOpen] = useState<boolean>(false);
+  const [revisionDocId, setRevisionDocId] = useState<string | null>(null);
+
+  const [qaDraft, setQaDraft] = useState<QaDraft>({
+    query: "",
+    verifyAnswer: true,
+    experimentId: "E4b",
+    topK: 5,
+    allowCrossDocJoin: false,
+  });
+  const [qaRunning, setQaRunning] = useState<boolean>(false);
+  const [qaElapsedSec, setQaElapsedSec] = useState<number>(0);
+  const [qaError, setQaError] = useState<StructuredError | null>(null);
+  const [qaResult, setQaResult] = useState<AnswerResponse | null>(null);
+  const [qaResultVerifyAnswer, setQaResultVerifyAnswer] = useState<boolean | null>(null);
+  const [qaRequestId, setQaRequestId] = useState<string | null>(null);
+  const [qaElapsedMs, setQaElapsedMs] = useState<number | null>(null);
+  const [qaHistory, setQaHistory] = useState<QaHistoryEntry[]>(() => loadHistory());
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+
+  const qaAbortRef = useRef<AbortController | null>(null);
+  const qaTimerRef = useRef<number | null>(null);
+  const readinessAbortRef = useRef<AbortController | null>(null);
+  const readinessSeqRef = useRef(0);
+  const overviewAbortRef = useRef<AbortController | null>(null);
+  const overviewSeqRef = useRef(0);
+  const lastFocusRef = useRef<HTMLElement | null>(null);
+  const revFocusRef = useRef<HTMLElement | null>(null);
+  const credFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.palette = palette;
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.PALETTE, palette);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [palette]);
+
+  const setPalette = useCallback((next: PaletteId) => {
+    setPaletteState(next);
+  }, []);
+
+  const stopStopwatch = useCallback(() => {
+    if (qaTimerRef.current !== null) {
+      window.clearInterval(qaTimerRef.current);
+      qaTimerRef.current = null;
+    }
+  }, []);
+
+  const refreshReadiness = useCallback(async () => {
+    readinessAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    readinessAbortRef.current = ctrl;
+    const seq = ++readinessSeqRef.current;
+
+    setReadinessLoading(true);
+    try {
+      const res = await apiClient.getReadiness(ctrl.signal);
+      if (seq !== readinessSeqRef.current || ctrl.signal.aborted) return;
+      setReadiness(res.data);
+      if (res.data.status !== "ready") {
+        setReadinessError(makeDegradedReadinessError(res.data.detail));
+      } else {
+        setReadinessError(null);
+      }
+      setReadinessInitialized(true);
+    } catch (err) {
+      if (seq !== readinessSeqRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
+      if (err instanceof ApiClientError) {
+        setReadinessError(err.structured);
+      } else {
+        setReadinessError(makeDegradedReadinessError("无法连接网关"));
+      }
+      setReadiness(null);
+      setReadinessInitialized(true);
+    } finally {
+      if (seq === readinessSeqRef.current && !ctrl.signal.aborted) {
+        setReadinessLoading(false);
+      }
+    }
+  }, []);
+
+  const refreshCatalogOverview = useCallback(
+    async (targetScope?: string) => {
+      const activeScope = targetScope ?? scope;
+      overviewAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      overviewAbortRef.current = ctrl;
+      const seq = ++overviewSeqRef.current;
+
+      setCatalogOverviewLoading(true);
+      try {
+        const res = await apiClient.getCatalogOverview(activeScope, ctrl.signal);
+        if (seq !== overviewSeqRef.current || ctrl.signal.aborted) return;
+        setCatalogOverview(res.data);
+        setCatalogOverviewError(null);
+      } catch (err) {
+        if (seq !== overviewSeqRef.current || ctrl.signal.aborted) return;
+        if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
+        setCatalogOverview(null);
+        if (err instanceof ApiClientError) {
+          setCatalogOverviewError(err.structured);
+        } else {
+          setCatalogOverviewError({
+            kind: "network",
+            step: "资产概览加载失败",
+            reason: "无法读取知识库目录概览接口",
+            impact: "筛选表单已回退至内置 17 族与 17 物性词表，其余页面可继续操作",
+            nextStep: "请检查服务就绪状态或凭证后重试。",
+            retryable: true,
+          });
+        }
+      } finally {
+        if (seq === overviewSeqRef.current && !ctrl.signal.aborted) {
+          setCatalogOverviewLoading(false);
+        }
+      }
+    },
+    [scope],
+  );
+
+  useEffect(() => {
+    void refreshReadiness();
+    void refreshCatalogOverview(scope);
+    return () => {
+      readinessAbortRef.current?.abort();
+      overviewAbortRef.current?.abort();
+    };
+  }, [refreshReadiness, refreshCatalogOverview, scope, credVersion]);
+
+  const clearScopeBoundState = useCallback(() => {
+    if (qaAbortRef.current) {
+      qaAbortRef.current.abort();
+      qaAbortRef.current = null;
+    }
+    stopStopwatch();
+    setQaRunning(false);
+    setQaElapsedSec(0);
+    setQaResult(null);
+    setQaResultVerifyAnswer(null);
+    setQaError(null);
+    setQaRequestId(null);
+    setQaElapsedMs(null);
+    setActiveHistoryId(null);
+    setQaHistory([]);
+    saveHistory([]);
+    setEvidenceTarget(null);
+    setRevisionDocId(null);
+    setCatalogOverview(null);
+    setCatalogOverviewError(null);
+    setReadinessError(null);
+  }, [stopStopwatch]);
+
+  const saveCredentials = useCallback(
+    (apiKey: string, nextScope: string) => {
+      const cleanKey = apiKey.trim();
+      const cleanScope = nextScope.trim() || "public";
+      const prevKey = getStoredApiKey();
+      const changed = cleanKey !== prevKey || cleanScope !== scope;
+      setStoredApiKey(cleanKey);
+      setStoredScope(cleanScope);
+      setHasApiKey(Boolean(cleanKey));
+      if (changed) {
+        clearScopeBoundState();
+      }
+      setScopeState(cleanScope);
+      setCredVersion((v) => v + 1);
+    },
+    [scope, clearScopeBoundState],
+  );
+
+  const resetCredentials = useCallback(() => {
+    const prevKey = getStoredApiKey();
+    const changed = Boolean(prevKey) || scope !== "public";
+    setStoredApiKey("");
+    setStoredScope("public");
+    setHasApiKey(false);
+    if (changed) {
+      clearScopeBoundState();
+    }
+    setScopeState("public");
+    setCredVersion((v) => v + 1);
+  }, [scope, clearScopeBoundState]);
+
+  const openEvidence = useCallback((target: EvidenceTarget) => {
+    if (document.activeElement instanceof HTMLElement) {
+      lastFocusRef.current = document.activeElement;
+    }
+    setEvidenceTarget(target);
+  }, []);
+
+  const closeEvidence = useCallback(() => {
+    setEvidenceTarget(null);
+    const el = lastFocusRef.current;
+    lastFocusRef.current = null;
+    if (el && el.isConnected) {
+      window.setTimeout(() => el.focus(), 0);
+    }
+  }, []);
+
+  const openCredentialModal = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      credFocusRef.current = document.activeElement;
+    }
+    setCredentialModalOpen(true);
+  }, []);
+
+  const closeCredentialModal = useCallback(() => {
+    setCredentialModalOpen(false);
+    const el = credFocusRef.current;
+    credFocusRef.current = null;
+    if (el && el.isConnected) {
+      window.setTimeout(() => el.focus(), 0);
+    }
+  }, []);
+
+  const openRevisionModal = useCallback((docId: string) => {
+    if (document.activeElement instanceof HTMLElement) {
+      revFocusRef.current = document.activeElement;
+    }
+    setRevisionDocId(docId);
+  }, []);
+
+  const closeRevisionModal = useCallback(() => {
+    setRevisionDocId(null);
+    const el = revFocusRef.current;
+    revFocusRef.current = null;
+    if (el && el.isConnected) {
+      window.setTimeout(() => el.focus(), 0);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopStopwatch();
+      qaAbortRef.current?.abort();
+      readinessAbortRef.current?.abort();
+      overviewAbortRef.current?.abort();
+    };
+  }, [stopStopwatch]);
+
+  const updateQaDraft = useCallback((patch: Partial<QaDraft>) => {
+    setQaDraft((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const clearQaError = useCallback(() => setQaError(null), []);
+
+  const cancelQa = useCallback(() => {
+    if (!qaAbortRef.current) return;
+    const ctrl = qaAbortRef.current;
+    qaAbortRef.current = null;
+    stopStopwatch();
+    setQaRunning(false);
+    setQaError(makeCancelledWaitError());
+    ctrl.abort();
+  }, [stopStopwatch]);
+
+  const submitQa = useCallback(
+    async (overrideQuery?: string) => {
+      if (qaRunning) return;
+      const queryText = (overrideQuery ?? qaDraft.query).trim();
+      if (!queryText) {
+        setQaError(makeEmptyQueryError());
+        return;
+      }
+      if (overrideQuery !== undefined) {
+        setQaDraft((prev) => ({ ...prev, query: overrideQuery }));
+      }
+      const clampedTopK = Math.max(1, Math.min(50, Math.round(qaDraft.topK || 5)));
+      if (clampedTopK !== qaDraft.topK) {
+        setQaDraft((prev) => ({ ...prev, topK: clampedTopK }));
+      }
+      const submittedVerifyAnswer = qaDraft.verifyAnswer;
+      const submittedExperimentId = qaDraft.experimentId;
+      const submittedAllowCrossDocJoin = qaDraft.allowCrossDocJoin;
+
+      const controller = new AbortController();
+      qaAbortRef.current = controller;
+      setQaError(null);
+      setQaRunning(true);
+      setQaElapsedSec(0);
+      const startedMs = performance.now();
+      stopStopwatch();
+      qaTimerRef.current = window.setInterval(() => {
+        setQaElapsedSec(Math.floor((performance.now() - startedMs) / 1000));
+      }, 250);
+
+      try {
+        const res = await apiClient.postAnswer(
+          {
+            query: queryText,
+            caller_scope_filter: scope,
+            verify_answer: submittedVerifyAnswer,
+            experiment_id: submittedExperimentId,
+            top_k: clampedTopK,
+            allow_cross_doc_join: submittedAllowCrossDocJoin,
+          },
+          { signal: controller.signal, scope },
+        );
+        if (qaAbortRef.current !== controller || controller.signal.aborted) return;
+
+        setQaResult(res.data);
+        setQaResultVerifyAnswer(submittedVerifyAnswer);
+        setQaRequestId(res.requestId);
+        setQaElapsedMs(res.elapsedMs);
+        const entry: QaHistoryEntry = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: new Date().toISOString(),
+          query: queryText,
+          verifyAnswer: submittedVerifyAnswer,
+          experimentId: submittedExperimentId,
+          topK: clampedTopK,
+          allowCrossDocJoin: submittedAllowCrossDocJoin,
+          mode: res.data.abstained ? "abstain" : res.data.route.mode,
+          abstained: res.data.abstained,
+          elapsedMs: res.elapsedMs,
+          requestId: res.requestId,
+          response: res.data,
+        };
+        setActiveHistoryId(entry.id);
+        setQaHistory((prev) => {
+          const next = [entry, ...prev].slice(0, MAX_HISTORY_ITEMS);
+          saveHistory(next);
+          return next;
+        });
+      } catch (err) {
+        if (qaAbortRef.current !== controller || controller.signal.aborted) return;
+        if (err instanceof ApiClientError) {
+          setQaError(err.structured);
+        } else {
+          setQaError({
+            kind: "network",
+            step: "查询结果未知",
+            reason: "与知识库网关的连接中断或超时，无法确认服务端是否已完成处理",
+            impact: "你的页面输入已保留，知识库只读查询不会修改库内数据",
+            nextStep: "请先点击顶部就绪状态检查服务连通性，确认正常后重新提交。",
+            retryable: true,
+          });
+        }
+      } finally {
+        if (qaAbortRef.current === controller) {
+          qaAbortRef.current = null;
+          stopStopwatch();
+          setQaRunning(false);
+        }
+      }
+    },
+    [qaDraft, qaRunning, scope, stopStopwatch],
+  );
+
+  const selectHistoryItem = useCallback(
+    (id: string) => {
+      if (qaRunning) return;
+      const target = qaHistory.find((h) => h.id === id);
+      if (!target) return;
+      setActiveHistoryId(target.id);
+      setQaError(null);
+      setQaDraft({
+        query: target.query,
+        verifyAnswer: target.verifyAnswer,
+        experimentId: target.experimentId,
+        topK: target.topK,
+        allowCrossDocJoin: target.allowCrossDocJoin,
+      });
+      setQaResult(target.response);
+      setQaResultVerifyAnswer(target.verifyAnswer);
+      setQaRequestId(target.requestId);
+      setQaElapsedMs(target.elapsedMs);
+    },
+    [qaHistory, qaRunning],
+  );
+
+  const polymerFamilies = useMemo(() => {
+    if (catalogOverview?.polymer_families && catalogOverview.polymer_families.length > 0) {
+      return catalogOverview.polymer_families;
+    }
+    return POLYMER_FAMILIES_FALLBACK;
+  }, [catalogOverview]);
+
+  const propertyVocabulary = useMemo(() => {
+    if (catalogOverview?.property_vocabulary && catalogOverview.property_vocabulary.length > 0) {
+      return catalogOverview.property_vocabulary;
+    }
+    return PROPERTY_VOCABULARY_FALLBACK;
+  }, [catalogOverview]);
+
+  const value = useMemo<PortalContextValue>(
+    () => ({
+      palette,
+      setPalette,
+      scope,
+      credVersion,
+      hasApiKey,
+      saveCredentials,
+      resetCredentials,
+      readiness,
+      readinessInitialized,
+      readinessLoading,
+      readinessError,
+      refreshReadiness,
+      catalogOverview,
+      catalogOverviewLoading,
+      catalogOverviewError,
+      refreshCatalogOverview,
+      polymerFamilies,
+      propertyVocabulary,
+      evidenceTarget,
+      openEvidence,
+      closeEvidence,
+      credentialModalOpen,
+      openCredentialModal,
+      closeCredentialModal,
+      revisionDocId,
+      openRevisionModal,
+      closeRevisionModal,
+      qaDraft,
+      updateQaDraft,
+      qaRunning,
+      qaElapsedSec,
+      qaError,
+      qaResult,
+      qaResultVerifyAnswer,
+      qaRequestId,
+      qaElapsedMs,
+      activeHistoryId,
+      qaHistory,
+      submitQa,
+      cancelQa,
+      selectHistoryItem,
+      clearQaError,
+    }),
+    [
+      palette,
+      setPalette,
+      scope,
+      credVersion,
+      hasApiKey,
+      saveCredentials,
+      resetCredentials,
+      readiness,
+      readinessInitialized,
+      readinessLoading,
+      readinessError,
+      refreshReadiness,
+      catalogOverview,
+      catalogOverviewLoading,
+      catalogOverviewError,
+      refreshCatalogOverview,
+      polymerFamilies,
+      propertyVocabulary,
+      evidenceTarget,
+      openEvidence,
+      closeEvidence,
+      credentialModalOpen,
+      openCredentialModal,
+      closeCredentialModal,
+      revisionDocId,
+      openRevisionModal,
+      closeRevisionModal,
+      qaDraft,
+      updateQaDraft,
+      qaRunning,
+      qaElapsedSec,
+      qaError,
+      qaResult,
+      qaResultVerifyAnswer,
+      qaRequestId,
+      qaElapsedMs,
+      activeHistoryId,
+      qaHistory,
+      submitQa,
+      cancelQa,
+      selectHistoryItem,
+      clearQaError,
+    ],
+  );
+
+  return <PortalContext.Provider value={value}>{children}</PortalContext.Provider>;
+};
+
+export function usePortal(): PortalContextValue {
+  const ctx = useContext(PortalContext);
+  if (!ctx) {
+    throw new Error("usePortal must be used inside PortalProvider");
+  }
+  return ctx;
+}

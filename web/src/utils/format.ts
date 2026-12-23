@@ -1,0 +1,170 @@
+import type { ConditionEcho, EntityMatchKind, GatedPropertyFact } from "../api/types";
+import { PROPERTY_LABELS } from "./constants";
+
+export function shortenFileName(name: string | null | undefined, maxLen = 28): string {
+  if (!name) return "未命名文档";
+  const base = name.split(/[\\/]/).pop() ?? name;
+  if (base.length <= maxLen) return base;
+  return `${base.slice(0, maxLen - 10)}…${base.slice(-9)}`;
+}
+
+export function formatPropertyLabel(name: string): string {
+  return PROPERTY_LABELS[name] ?? name;
+}
+
+export function formatMatchKind(kind: EntityMatchKind | string): string {
+  switch (kind) {
+    case "exact_canonical":
+      return "标准名全等";
+    case "approved_alias":
+      return "已批准别名";
+    case "exact_token":
+      return "精确词元";
+    default:
+      return kind;
+  }
+}
+
+export function normalizeRouteMode(mode: string | null | undefined): "A" | "B" | "C" | null {
+  if (!mode) return null;
+  const cleaned = mode.trim().toLowerCase();
+  if (cleaned === "a" || cleaned === "mode_a") return "A";
+  if (cleaned === "b" || cleaned === "mode_b") return "B";
+  if (cleaned === "c" || cleaned === "mode_c") return "C";
+  return null;
+}
+
+export function formatRouteMode(mode: string): {
+  label: string;
+  short: string;
+  tone: "ok" | "ref" | "hybrid";
+  glyph: string;
+} {
+  switch (normalizeRouteMode(mode)) {
+    case "A":
+      return {
+        label: "Mode A · 硬门控已放行数值",
+        short: "Mode A",
+        tone: "ok",
+        glyph: "■",
+      };
+    case "B":
+      return {
+        label: "Mode B · 文献检索参考",
+        short: "Mode B",
+        tone: "ref",
+        glyph: "◆",
+      };
+    case "C":
+      return {
+        label: "Mode C · 混合双轨",
+        short: "Mode C",
+        tone: "hybrid",
+        glyph: "◈",
+      };
+    default:
+      return {
+        label: `路由 · ${mode}`,
+        short: mode,
+        tone: "hybrid",
+        glyph: "○",
+      };
+  }
+}
+
+export function formatFactValue(fact: GatedPropertyFact): { display: string; unit: string } {
+  if (fact.enum_value_std) {
+    return { display: fact.enum_value_std, unit: "UL94" };
+  }
+  if (fact.raw_value_str && fact.raw_value_str.trim()) {
+    return { display: fact.raw_value_str.trim(), unit: fact.raw_unit ?? fact.si_unit ?? "" };
+  }
+  if (fact.si_lower !== null && fact.si_upper !== null) {
+    if (fact.si_lower === fact.si_upper) {
+      return { display: String(fact.si_lower), unit: fact.si_unit ?? "" };
+    }
+    return { display: `${fact.si_lower}–${fact.si_upper}`, unit: fact.si_unit ?? "" };
+  }
+  if (fact.si_lower !== null) {
+    return { display: `≥ ${fact.si_lower}`, unit: fact.si_unit ?? "" };
+  }
+  if (fact.si_upper !== null) {
+    return { display: `≤ ${fact.si_upper}`, unit: fact.si_unit ?? "" };
+  }
+  return { display: "—", unit: "" };
+}
+
+export function formatConditionTags(cond: ConditionEcho): string[] {
+  const tags: string[] = [];
+  if (cond.condition_state === "dry") tags.push("干态");
+  else if (cond.condition_state === "conditioned") tags.push("调湿态");
+  else if (cond.condition_state === "unspecified") tags.push("状态未注明");
+
+  if (cond.test_standard_raw) tags.push(cond.test_standard_raw);
+  else if (cond.test_standard_family) tags.push(cond.test_standard_family);
+
+  if (cond.condition_temp_c !== null && cond.condition_temp_c !== undefined) {
+    tags.push(`${cond.condition_temp_c} °C`);
+  }
+  if (cond.condition_humidity_pct !== null && cond.condition_humidity_pct !== undefined) {
+    tags.push(`${cond.condition_humidity_pct}% RH`);
+  }
+  if (cond.condition_load_mpa !== null && cond.condition_load_mpa !== undefined) {
+    tags.push(`${cond.condition_load_mpa} MPa`);
+  }
+  if (cond.condition_thickness_mm !== null && cond.condition_thickness_mm !== undefined) {
+    tags.push(`${cond.condition_thickness_mm} mm`);
+  }
+  if (cond.condition_frequency_hz !== null && cond.condition_frequency_hz !== undefined) {
+    tags.push(`${cond.condition_frequency_hz} Hz`);
+  }
+  if (cond.specimen_code) tags.push(`试样 ${cond.specimen_code}`);
+  return tags;
+}
+
+export function formatDateTime(value: string | null | undefined): string {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export async function copyToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function formatSingleLineFourEl(err: {
+  step: string;
+  reason: string;
+  impact: string;
+  nextStep: string;
+}): string {
+  return `${err.step}：${err.reason}；${err.impact}；${err.nextStep}`;
+}

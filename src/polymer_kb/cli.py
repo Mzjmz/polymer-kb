@@ -205,6 +205,7 @@ def create_app(
     llm_rate_limit_burst: int | None = None,
     audit_log_enabled: bool | None = None,
     mcp_stateless_http: bool = False,
+    web_dist_dir: Path | str | None = None,
 ) -> Any:
     """Build the FastAPI app from Track A's factory, including UI profile hints."""
 
@@ -224,6 +225,7 @@ def create_app(
         llm_rate_limit_burst=llm_rate_limit_burst,
         audit_log_enabled=audit_log_enabled,
         mcp_stateless_http=mcp_stateless_http,
+        web_dist_dir=web_dist_dir,
     )
 
 
@@ -639,6 +641,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             "llm_rate_limit_per_min": getattr(settings, "gateway_llm_rate_limit_per_min", 0),
             "llm_rate_limit_burst": getattr(settings, "gateway_llm_rate_limit_burst", 0),
             "audit_log_enabled": settings.gateway_audit_log_enabled,
+            "web_dist_dir": getattr(settings, "gateway_web_dist_dir", None),
         }
         params = inspect.signature(create_app).parameters
         has_var_kw = any(

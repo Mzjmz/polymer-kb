@@ -1,0 +1,462 @@
+/**
+ * 1-to-1 TypeScript mirror of backend Pydantic schemas:
+ * - src/polymer_kb/api/schemas.py
+ * - src/polymer_kb/query/models.py
+ */
+
+export type PaletteId = "titanium-kapton" | "carbon-copper" | "dichroic-quartz";
+
+export type TrustLevelName = "model_extracted" | "expert_verified";
+export type DocTypeName = "TDS" | "PAPER" | "PATENT" | "LAB_EXPERIMENT" | "PROJECT_REPORT";
+export type EntityMatchKind = "exact_canonical" | "approved_alias" | "exact_token";
+export type RouteMode = "A" | "B" | "C";
+export type EvidenceRole = "verified_property_card" | "literature_text" | "raw_table_context";
+export type ExperimentId = "E0" | "E1" | "E2a" | "E2b" | "E3" | "E4a" | "E4b";
+export type Comparator = "eq" | "gt" | "gte" | "lt" | "lte" | "between";
+export type RangeMatchPolicy = "strict_guaranteed" | "overlap_candidate";
+export type ValueRoleFilter = "typical_or_nominal" | "typical" | "nominal" | "min" | "max" | "any";
+export type ConditionState = "dry" | "conditioned" | "unspecified";
+export type MatchCertainty = "strict_guaranteed" | "possible_overlap";
+
+export interface PropertyPredicate {
+  property_name_std: string;
+  comparator?: Comparator | null;
+  value_si?: number | null;
+  value_si_min?: number | null;
+  value_si_max?: number | null;
+  enum_value_std?: string | null;
+  range_match_policy?: RangeMatchPolicy;
+  allow_approximate?: boolean;
+  value_role?: ValueRoleFilter;
+  test_standard_family?: string | null;
+  test_standard_raw?: string | null;
+  specimen_code?: string | null;
+  condition_state?: ConditionState | null;
+  condition_temp_c?: number | null;
+  condition_temp_tol_c?: number;
+  condition_humidity_pct?: number | null;
+  condition_humidity_tol_pct?: number;
+  condition_load_mpa?: number | null;
+  condition_load_tol_mpa?: number;
+  condition_thickness_mm?: number | null;
+  condition_thickness_tol_mm?: number;
+  condition_frequency_hz?: number | null;
+  condition_frequency_rel_tol?: number;
+}
+
+export interface MultiPropertyFilterQuery {
+  grade?: string | null;
+  grades?: string[] | null;
+  polymer_family?: string | null;
+  manufacturer?: string | null;
+  predicates: PropertyPredicate[];
+  allow_cross_doc_join?: boolean;
+  caller_scope_filter?: string;
+  min_trust_level?: TrustLevelName | null;
+}
+
+export interface CellCitation {
+  doc_id: string;
+  block_id: string;
+  evidence_quote: string | null;
+  evidence_page: number | null;
+  evidence_bbox: unknown;
+  source_row_idx: number | null;
+  source_col_idx: number | null;
+  bound_col_header: string | null;
+  bound_footnote_markers: unknown[];
+}
+
+export interface ConditionEcho {
+  test_standard_raw: string | null;
+  test_standard_family: string | null;
+  specimen_code: string | null;
+  condition_state: ConditionState | null;
+  condition_temp_c: number | null;
+  condition_humidity_pct: number | null;
+  condition_load_mpa: number | null;
+  condition_thickness_mm: number | null;
+  condition_frequency_hz: number | null;
+  condition_extra_json: Record<string, unknown>;
+}
+
+export interface GatedPropertyFact {
+  prop_id: string;
+  doc_id: string;
+  doc_revision: string;
+  block_id: string;
+  grade_id: string;
+  canonical_grade: string;
+  polymer_family: string;
+  manufacturer: string | null;
+  property_category: string;
+  property_name_std: string;
+  property_name_raw: string | null;
+  value_role: string;
+  raw_value_str: string | null;
+  raw_unit: string | null;
+  value_relation: string;
+  si_lower: number | null;
+  si_lower_inclusive: boolean;
+  si_upper: number | null;
+  si_upper_inclusive: boolean;
+  is_approximate: boolean;
+  si_unit: string | null;
+  enum_value_std: string | null;
+  trust_level: string;
+  review_status: string;
+  scope_tag: string;
+  match_certainty: MatchCertainty;
+  predicate_idx: number;
+  conditions: ConditionEcho;
+  citation: CellCitation;
+}
+
+export interface ConditionBucketGroup {
+  grade_id: string;
+  canonical_grade: string;
+  property_name_std: string;
+  value_role_bucket: string;
+  conditions: ConditionEcho;
+  facts: GatedPropertyFact[];
+  multi_source_values: boolean;
+}
+
+export interface GatedQueryResult {
+  abstained: boolean;
+  abstention_reason: string | null;
+  allow_cross_doc_join: boolean;
+  cross_document_synthesis_warning: boolean;
+  multi_source_values: boolean;
+  multi_condition_bucket_warning: boolean;
+  rows: GatedPropertyFact[];
+  allowed_block_ids: string[];
+  buckets: ConditionBucketGroup[];
+}
+
+export interface EntityRelationSummary {
+  relation_id: number;
+  source_grade_id: string;
+  target_grade_id: string;
+  relation_type: string;
+  doc_id: string | null;
+  metadata_json: Record<string, unknown>;
+  source_canonical_grade: string | null;
+  target_canonical_grade: string | null;
+}
+
+export interface MaterialEntityMatch {
+  grade_id: string;
+  canonical_grade: string;
+  polymer_family: string;
+  manufacturer: string | null;
+  base_grade_code: string | null;
+  color_variant_code: string | null;
+  match_kind: EntityMatchKind;
+  matched_text: string;
+  relations: EntityRelationSummary[];
+}
+
+export interface ResolveEntityResponse {
+  query: string;
+  polymer_family: string | null;
+  manufacturer: string | null;
+  matches: MaterialEntityMatch[];
+}
+
+export interface EvidenceItemPayload {
+  chunk_id: string;
+  chunk_kind: string;
+  block_type: string;
+  evidence_role: EvidenceRole | string;
+  can_promote_numbers_as_verified_fact: boolean;
+  doc_id: string;
+  block_id: string;
+  doc_type: string;
+  polymer_family: string;
+  canonical_grade: string;
+  page_no: number;
+  bbox_json: unknown;
+  trust_level: string;
+  scope_tag: string;
+  header_context: string;
+  body_text: string;
+  footnote_text: string;
+  retrieval_score: number;
+  rerank_score: number | null;
+  channels: string[];
+}
+
+export interface RouteDecisionPayload {
+  mode: RouteMode | string;
+  triggered_mode_a: boolean;
+  trigger_reasons: string[];
+  has_mechanism_intent: boolean;
+  routing_enabled: boolean;
+}
+
+export interface RoutedQueryRequest {
+  query: string;
+  structured_query?: MultiPropertyFilterQuery | null;
+  caller_scope_filter?: string;
+  allow_cross_doc_join?: boolean;
+  min_trust_level?: TrustLevelName | null;
+  experiment_id?: ExperimentId | null;
+  top_k?: number;
+  include_property_cards?: boolean | null;
+  enable_mode_a_routing?: boolean | null;
+  fetch_mode_a_supplementary_context?: boolean;
+}
+
+export interface RoutedQueryResponse {
+  query: string;
+  route: RouteDecisionPayload;
+  abstained: boolean;
+  abstention_reason: string | null;
+  experiment_id: string | null;
+  gated_structured_facts: GatedQueryResult | null;
+  supplementary_context: EvidenceItemPayload[];
+  mechanism_context: EvidenceItemPayload[];
+}
+
+export interface AnswerCitationPayload {
+  doc_id: string;
+  block_id: string;
+  page_no: number;
+  evidence_role: string;
+  verified: boolean;
+  file_name: string | null;
+}
+
+export interface AnswerRequest extends RoutedQueryRequest {
+  verify_answer?: boolean | null;
+}
+
+export interface AnswerResponse {
+  query: string;
+  route: RouteDecisionPayload;
+  abstained: boolean;
+  abstention_reason: string | null;
+  answer_text: string;
+  structured_answer_text: string | null;
+  mechanism_answer_text: string | null;
+  citations: AnswerCitationPayload[];
+  warnings: string[];
+  query_response: RoutedQueryResponse;
+}
+
+export interface EvidenceSourceResponse {
+  found: boolean;
+  reason: string | null;
+  block_id: string;
+  doc_id: string | null;
+  doc_revision: string | null;
+  is_latest_revision: boolean | null;
+  doc_type: string | null;
+  polymer_family: string | null;
+  manufacturer: string | null;
+  scope_tag: string | null;
+  file_name: string | null;
+  source_url: string | null;
+  parser_fingerprint: string | null;
+  parse_status: string | null;
+  is_active_parse: boolean | null;
+  page_no: number | null;
+  page_span: unknown[];
+  block_type: string | null;
+  section_path: string | null;
+  bbox: unknown;
+  content_text: string | null;
+  content_html: string | null;
+  content_latex: string | null;
+  table_grid_json: unknown;
+  linked_footnote_ids: unknown[];
+  linked_footnote_text: string | null;
+  is_cross_page_merged: boolean | null;
+  merge_audit_json: unknown;
+  property_fact: GatedPropertyFact | null;
+  property_audit: Record<string, unknown> | null;
+}
+
+export interface DocumentRevisionEntry {
+  doc_id: string;
+  doc_revision: string;
+  is_latest_revision: boolean;
+  revision_group_key: string;
+  sha256: string;
+  doc_type: string;
+  polymer_family: string;
+  manufacturer: string | null;
+  scope_tag: string;
+  file_name: string | null;
+  source_url: string | null;
+  parser_fingerprint: string | null;
+  parse_status: string;
+  created_at: string;
+  active_block_count: number;
+  total_block_count: number;
+  property_status_counts: Record<string, number>;
+}
+
+export interface DocumentRevisionsResponse {
+  requested_doc_id: string;
+  revision_group_key: string;
+  latest_doc_id: string | null;
+  total_revisions: number;
+  revisions: DocumentRevisionEntry[];
+}
+
+export interface HealthResponse {
+  status: "ok";
+  service: string;
+}
+
+export interface ReadinessResponse {
+  status: "ready" | "degraded";
+  postgres_ok: boolean;
+  index_ok: boolean;
+  retrieval_backend: string;
+  documents_ready: number;
+  active_blocks: number;
+  searchable_properties: number;
+  outbox_pending: number;
+  detail: string | null;
+}
+
+export interface CatalogCapabilities {
+  mcp_http_enabled: boolean;
+  mcp_endpoint: string;
+  openai_compat_enabled: boolean;
+  auth_mode: "none" | "api_key";
+}
+
+export interface CatalogCounts {
+  documents_ready: number;
+  documents_total: number;
+  grades_total: number;
+  active_blocks: number;
+  searchable_properties: number;
+  open_reviews: number;
+  outbox_pending: number;
+}
+
+export interface CatalogFamilySummary {
+  polymer_family: string;
+  document_count: number;
+  grade_count: number;
+  searchable_property_count: number;
+}
+
+export interface CatalogDocTypeSummary {
+  doc_type: string;
+  document_count: number;
+}
+
+export interface CatalogPropertyVocabularyItem {
+  property_name_std: string;
+  category: string;
+  si_unit: string;
+  is_enum: boolean;
+  enum_values: string[];
+}
+
+export interface CatalogOverviewResponse {
+  scope_tag: string;
+  profile: string;
+  db_name: string | null;
+  collection_name: string;
+  capabilities: CatalogCapabilities;
+  counts: CatalogCounts;
+  family_distribution: CatalogFamilySummary[];
+  doc_type_distribution: CatalogDocTypeSummary[];
+  polymer_families: string[];
+  property_vocabulary: CatalogPropertyVocabularyItem[];
+}
+
+export interface CatalogDocumentItem {
+  doc_id: string;
+  file_name: string | null;
+  doc_type: string;
+  polymer_family: string;
+  manufacturer: string | null;
+  doc_revision: string;
+  is_latest_revision: boolean;
+  parse_status: string;
+  scope_tag: string;
+  active_block_count: number;
+  searchable_property_count: number;
+  created_at: string | null;
+}
+
+export interface CatalogDocumentsResponse {
+  scope_tag: string;
+  total: number;
+  limit: number;
+  offset: number;
+  items: CatalogDocumentItem[];
+}
+
+export interface CatalogGradeItem {
+  grade_id: string;
+  canonical_grade: string;
+  polymer_family: string;
+  manufacturer: string | null;
+  base_grade_code: string | null;
+  color_variant_code: string | null;
+  document_count: number;
+  searchable_property_count: number;
+}
+
+export interface CatalogGradesResponse {
+  scope_tag: string;
+  total: number;
+  limit: number;
+  offset: number;
+  items: CatalogGradeItem[];
+}
+
+export interface StructuredError {
+  kind:
+    | "validation"
+    | "unauthorized"
+    | "forbidden"
+    | "rate_limited"
+    | "not_found"
+    | "server"
+    | "network"
+    | "cancelled"
+    | "degraded";
+  status?: number;
+  code?: string;
+  requestId?: string | null;
+  step: string;
+  reason: string;
+  impact: string;
+  nextStep: string;
+  retryable: boolean;
+  needsCredentials?: boolean;
+  rawDetail?: string;
+}
+
+export interface EvidenceTarget {
+  blockId: string;
+  propId?: string | null;
+  sourceRowIdx?: number | null;
+  sourceColIdx?: number | null;
+  titleHint?: string | null;
+}
+
+export interface QaHistoryEntry {
+  id: string;
+  timestamp: string;
+  query: string;
+  verifyAnswer: boolean;
+  experimentId: ExperimentId;
+  topK: number;
+  allowCrossDocJoin: boolean;
+  mode: string;
+  abstained: boolean;
+  elapsedMs: number;
+  requestId: string | null;
+  response: AnswerResponse;
+}

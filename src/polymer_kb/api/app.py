@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from polymer_kb.api.auth import (
     ANONYMOUS_PRINCIPAL,
@@ -50,6 +51,23 @@ from polymer_kb.api.streaming import create_streaming_router
 from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.api.workflows import create_workflows_router
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
+
+_DEFAULT_WEB_DIST_DIR = Path(__file__).resolve().parents[3] / "web" / "dist"
+
+
+def _resolve_spa_index(dist_dir: Path | None) -> Path | None:
+    """Return resolved ``index.html`` inside ``dist_dir``, or ``None`` if absent/escaped."""
+
+    if dist_dir is None:
+        return None
+    index_file = dist_dir / "index.html"
+    if not index_file.is_file():
+        return None
+    dist_root = dist_dir.resolve()
+    resolved_index = index_file.resolve()
+    if not resolved_index.is_relative_to(dist_root) or not resolved_index.is_file():
+        return None
+    return resolved_index
 
 
 def _ui_database_name() -> str:
@@ -96,6 +114,7 @@ def create_app(
     llm_rate_limit_burst: int | None = None,
     audit_log_enabled: bool | None = None,
     mcp_stateless_http: bool = False,
+    web_dist_dir: Path | str | None = None,
 ) -> FastAPI:
     """Build the REST app (and optional ``/mcp`` Streamable HTTP mount).
 
@@ -139,6 +158,16 @@ def create_app(
     app.state.ui_profile = ui_profile or "v1"
     app.state.ui_db_name = ui_db_name
     app.state.ui_collection_name = ui_collection_name or "polymer_knowledge_chunks"
+    resolved_web_dist: Path | None = (
+        Path(web_dist_dir)
+        if web_dist_dir is not None
+        and (
+            (isinstance(web_dist_dir, str) and bool(web_dist_dir.strip()))
+            or (isinstance(web_dist_dir, Path) and web_dist_dir != Path(""))
+        )
+        else None
+    )
+    app.state.web_dist_dir = resolved_web_dist
 
     @app.exception_handler(GatewayAuthError)
     async def _gateway_auth_error_handler(
@@ -481,10 +510,7 @@ def create_app(
             )
         )
 
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def web_console() -> HTMLResponse:
-        """Browser Q&A console. Labels are display-only and open no database."""
-
+    def _render_legacy_console() -> HTMLResponse:
         return HTMLResponse(
             render_web_ui_html(
                 active_profile=ui_profile or "v1",
@@ -494,10 +520,67 @@ def create_app(
             )
         )
 
+    def _serve_spa_entry() -> Response:
+        index_path = _resolve_spa_index(resolved_web_dist)
+        if index_path is not None:
+            return FileResponse(
+                index_path,
+                media_type="text/html; charset=utf-8",
+                headers={"Cache-Control": "no-cache"},
+            )
+        return _render_legacy_console()
+
+    @app.api_route("/", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
+    def web_console() -> Response:
+        """Browser portal SPA shell with fallback to the legacy inline Q&A console."""
+
+        return _serve_spa_entry()
+
+    @app.api_route("/explorer", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
+    def spa_explorer() -> Response:
+        return _serve_spa_entry()
+
+    @app.api_route("/catalog", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
+    def spa_catalog() -> Response:
+        return _serve_spa_entry()
+
+    @app.api_route("/integrations", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
+    def spa_integrations() -> Response:
+        return _serve_spa_entry()
+
+    @app.api_route(
+        "/assets/{asset_path:path}",
+        methods=["GET", "HEAD"],
+        response_model=None,
+        include_in_schema=False,
+    )
+    def spa_asset(asset_path: str) -> Response:
+        if resolved_web_dist is None:
+            raise HTTPException(status_code=404, detail="not_found")
+        if (
+            not asset_path
+            or asset_path.startswith("/")
+            or "\x00" in asset_path
+            or "\\" in asset_path
+            or any(part in {"", ".", ".."} for part in asset_path.split("/"))
+        ):
+            raise HTTPException(status_code=404, detail="not_found")
+        dist_root = resolved_web_dist.resolve()
+        assets_root = (resolved_web_dist / "assets").resolve()
+        if not assets_root.is_dir() or not assets_root.is_relative_to(dist_root):
+            raise HTTPException(status_code=404, detail="not_found")
+        target = (assets_root / asset_path).resolve()
+        if not target.is_relative_to(assets_root) or not target.is_file():
+            raise HTTPException(status_code=404, detail="not_found")
+        return FileResponse(
+            target,
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
+
     return app
 
 
-app = create_app()
+app = create_app(web_dist_dir=_DEFAULT_WEB_DIST_DIR)
 
 
 __all__ = ["app", "create_app"]

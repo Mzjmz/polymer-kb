@@ -36,3 +36,7 @@ data/eval/eval_traces/
 *.pdf
 !tests/fixtures/**/*.pdf
 !data/fixtures/**/*.pdf
+
+# Web portal build artifacts
+web/node_modules/
+web/dist/
