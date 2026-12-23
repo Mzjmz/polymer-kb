@@ -10,6 +10,12 @@ import { FourElementCallout } from "../components/FourElementCallout";
 import { IconAlert, IconCheck, IconCopy, IconX } from "../components/Icons";
 import { PropertyFactTable } from "../components/PropertyFactTable";
 import { usePortal } from "../state/PortalContext";
+import {
+  analyzeMultiConditionDiffs,
+  dedupeGatedFacts,
+  formatMultiConditionWarning,
+  ownLookup,
+} from "../utils/conditions";
 import { EXPERIMENT_IDS, QA_EXAMPLES, TRIGGER_REASON_LABELS, WARNING_LABELS } from "../utils/constants";
 import { copyToClipboard, formatRouteMode, normalizeRouteMode, shortenFileName } from "../utils/format";
 import { renderSafeMarkdown } from "../utils/safeMarkdown";
@@ -180,7 +186,11 @@ export const QaStudioPage: React.FC = () => {
   const normalizedMode = qaResult ? normalizeRouteMode(qaResult.route.mode) : null;
   const routeInfo = qaResult ? formatRouteMode(qaResult.route.mode) : null;
   const gated = qaResult?.query_response?.gated_structured_facts ?? null;
-  const gatedRows = gated?.rows ?? [];
+  const gatedRows = useMemo(() => dedupeGatedFacts(gated?.rows ?? []), [gated]);
+  const multiConditionDiffs = useMemo(
+    () => analyzeMultiConditionDiffs({ buckets: gated?.buckets, facts: gatedRows }),
+    [gated, gatedRows],
+  );
   const hasStructuredText = Boolean(qaResult?.structured_answer_text?.trim());
   const hasMechanismText = Boolean(qaResult?.mechanism_answer_text?.trim());
   const unverifiedCitations = dedupedCitations.filter((c) => !c.verified);
@@ -198,15 +208,21 @@ export const QaStudioPage: React.FC = () => {
 
   const warningList = (() => {
     if (!qaResult) return [];
-    const list = qaResult.warnings.map((w) => WARNING_LABELS[w] ?? w);
+    const list = qaResult.warnings
+      .filter((w) => w !== "multi_condition_bucket_warning")
+      .map((w) => ownLookup(WARNING_LABELS, w) ?? w);
+    const hasMultiCondFlag =
+      Boolean(gated?.multi_condition_bucket_warning) ||
+      qaResult.warnings.includes("multi_condition_bucket_warning") ||
+      multiConditionDiffs.length > 0;
     if (isModeCSingleSide && !hasSingleSideWarning) {
       list.push("部分结果提示：Mode C 混合路由仅命中单侧证据，另一侧未返回有效内容。");
     }
     if (gated?.cross_document_synthesis_warning) {
       list.push("跨文档拼接提示：当前多指标交集来自同一牌号的不同文档，请结合测试条件核对。");
     }
-    if (gated?.multi_condition_bucket_warning) {
-      list.push("多条件桶提示：结果涵盖不同干湿态/温度/标准桶，请勿直接混比不同条件下的数值。");
+    if (hasMultiCondFlag) {
+      list.push(formatMultiConditionWarning(multiConditionDiffs));
     }
     if (gated?.multi_source_values) {
       list.push("同桶多源值提示：同一条件桶内存在多个来源记录，请点击“溯源”逐一核对。");
@@ -227,7 +243,22 @@ export const QaStudioPage: React.FC = () => {
           : "answer-shell-c"
     : "";
 
-  const liveStreamStructuredRows = qaStreamStructured?.gated_structured_facts?.rows ?? [];
+  const liveStreamStructuredRows = useMemo(
+    () => dedupeGatedFacts(qaStreamStructured?.gated_structured_facts?.rows ?? []),
+    [qaStreamStructured],
+  );
+  const liveMultiConditionDiffs = useMemo(
+    () =>
+      analyzeMultiConditionDiffs({
+        buckets: qaStreamStructured?.gated_structured_facts?.buckets,
+        facts: liveStreamStructuredRows,
+      }),
+    [qaStreamStructured, liveStreamStructuredRows],
+  );
+  const liveHasMultiCondWarning = Boolean(
+    qaStreamStructured?.gated_structured_facts?.multi_condition_bucket_warning ||
+      liveMultiConditionDiffs.length > 0,
+  );
   const liveStreamStructuredText = qaStreamStructured?.structured_answer_text?.trim() ?? "";
   const liveStreamRouteInfo = qaStreamStructured
     ? formatRouteMode(qaStreamStructured.route.mode)
@@ -465,9 +496,19 @@ export const QaStudioPage: React.FC = () => {
                 </div>
               </div>
 
+              {liveHasMultiCondWarning ? (
+                <div className="warnings-strip" role="status" style={{ marginBottom: 12 }}>
+                  <div className="warning-item">
+                    <IconAlert size={14} />
+                    <span>{formatMultiConditionWarning(liveMultiConditionDiffs)}</span>
+                  </div>
+                </div>
+              ) : null}
+
               {liveStreamStructuredRows.length > 0 ? (
                 <PropertyFactTable
                   facts={liveStreamStructuredRows}
+                  buckets={qaStreamStructured?.gated_structured_facts?.buckets}
                   onInspect={openEvidence}
                   sortable
                 />
@@ -650,7 +691,12 @@ export const QaStudioPage: React.FC = () => {
                   </div>
 
                   {gatedRows.length > 0 ? (
-                    <PropertyFactTable facts={gatedRows} onInspect={openEvidence} sortable />
+                    <PropertyFactTable
+                      facts={gatedRows}
+                      buckets={gated?.buckets}
+                      onInspect={openEvidence}
+                      sortable
+                    />
                   ) : null}
 
                   {gatedRows.length > 0 && hasStructuredText ? (

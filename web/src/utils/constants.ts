@@ -160,10 +160,12 @@ export const PROPERTY_CATEGORY_ORDER: Array<{ key: string; label: string; proper
 ];
 
 export const VALUE_ROLE_LABELS: Record<string, string> = {
+  typical_or_nominal: "典型/标称",
   typical: "典型值",
   nominal: "标称值",
   min: "最小值",
   max: "最大值",
+  unspecified: "未注明",
 };
 
 export const TRIGGER_REASON_LABELS: Record<string, string> = {
@@ -231,7 +233,7 @@ export const WARNING_LABELS: Record<string, string> = {
   cross_document_synthesis_warning:
     "跨文档拼接提示：当前多指标交集来自同一牌号的不同文档，请结合测试条件核对。",
   multi_condition_bucket_warning:
-    "多条件桶提示：结果涵盖不同干湿态/温度/标准桶，请勿直接混比不同条件下的数值。",
+    "多条件桶提示：结果涵盖不同测试条件（干湿态/温度/湿度/厚度/载荷/频率/试样/标准），请勿直接混比不同条件下的数值。",
   multi_source_values:
     "同桶多源值提示：同一条件桶内存在多个来源记录，请点击“溯源”逐一核对。",
 };

@@ -1481,4 +1481,327 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(screen.getByText(/原文直摘速览（零改写对照 · 1 条）/)).toBeInTheDocument();
     void cancelStreamCtrl;
   });
+
+  it("deduplicates duplicate prop_id rows conservatively, displays dynamic thickness warning, and highlights differing tags", async () => {
+    const m2805_16_strict = makeFact({
+      prop_id: "prop_2805_16",
+      predicate_idx: 0,
+      grade_id: "g_2805",
+      canonical_grade: "Makrolon 2805",
+      polymer_family: "PC",
+      property_category: "Flame",
+      property_name_std: "ul94_rating",
+      raw_value_str: "V-0",
+      enum_value_std: "V-0",
+      si_unit: "enum",
+      si_lower: null,
+      si_upper: null,
+      match_certainty: "strict_guaranteed",
+      conditions: {
+        test_standard_raw: "UL 94",
+        test_standard_family: "UL 94",
+        specimen_code: null,
+        condition_state: "unspecified",
+        condition_temp_c: null,
+        condition_humidity_pct: null,
+        condition_load_mpa: null,
+        condition_thickness_mm: 1.6,
+        condition_frequency_hz: null,
+        condition_extra_json: {
+          stat_mean_si: 1.0,
+          aging_condition: "1000h @ 85°C",
+        },
+      },
+    });
+    const m2805_16_overlap_dup = makeFact({
+      ...m2805_16_strict,
+      predicate_idx: 1,
+      match_certainty: "possible_overlap",
+    });
+    const m2805_30 = makeFact({
+      prop_id: "prop_2805_30",
+      predicate_idx: 0,
+      grade_id: "g_2805",
+      canonical_grade: "Makrolon 2805",
+      polymer_family: "PC",
+      property_category: "Flame",
+      property_name_std: "ul94_rating",
+      raw_value_str: "V-0",
+      enum_value_std: "V-0",
+      si_unit: "enum",
+      si_lower: null,
+      si_upper: null,
+      match_certainty: "strict_guaranteed",
+      conditions: {
+        test_standard_raw: "UL 94",
+        test_standard_family: "UL 94",
+        specimen_code: null,
+        condition_state: "unspecified",
+        condition_temp_c: null,
+        condition_humidity_pct: null,
+        condition_load_mpa: null,
+        condition_thickness_mm: 3.0,
+        condition_frequency_hz: null,
+        condition_extra_json: {},
+      },
+    });
+    const m2405_16 = makeFact({
+      prop_id: "prop_2405_16",
+      predicate_idx: 0,
+      grade_id: "g_2405",
+      canonical_grade: "Makrolon 2405",
+      polymer_family: "PC",
+      property_category: "Flame",
+      property_name_std: "ul94_rating",
+      raw_value_str: "V-0",
+      enum_value_std: "V-0",
+      si_unit: "enum",
+      si_lower: null,
+      si_upper: null,
+      match_certainty: "strict_guaranteed",
+      conditions: {
+        test_standard_raw: "UL 94",
+        test_standard_family: "UL 94",
+        specimen_code: null,
+        condition_state: "unspecified",
+        condition_temp_c: null,
+        condition_humidity_pct: null,
+        condition_load_mpa: null,
+        condition_thickness_mm: 1.6,
+        condition_frequency_hz: null,
+        condition_extra_json: {},
+      },
+    });
+
+    const payload = {
+      query: "PC UL94 V-0",
+      route: {
+        mode: "A",
+        triggered_mode_a: true,
+        trigger_reasons: ["enum_constraint"],
+        has_mechanism_intent: false,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "",
+      structured_answer_text: "命中 3 条 UL94 事实",
+      mechanism_answer_text: null,
+      citations: [],
+      warnings: [],
+      query_response: {
+        query: "PC UL94 V-0",
+        route: {
+          mode: "A",
+          triggered_mode_a: true,
+          trigger_reasons: ["enum_constraint"],
+          has_mechanism_intent: false,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: {
+          abstained: false,
+          abstention_reason: null,
+          allow_cross_doc_join: false,
+          cross_document_synthesis_warning: false,
+          multi_source_values: false,
+          multi_condition_bucket_warning: true,
+          allowed_block_ids: ["blk_tds_1"],
+          buckets: [
+            {
+              grade_id: "g_2805",
+              canonical_grade: "Makrolon 2805",
+              property_name_std: "ul94_rating",
+              value_role_bucket: "typical_or_nominal",
+              conditions: m2805_16_strict.conditions,
+              facts: [m2805_16_strict],
+              multi_source_values: false,
+            },
+            {
+              grade_id: "g_2805",
+              canonical_grade: "Makrolon 2805",
+              property_name_std: "ul94_rating",
+              value_role_bucket: "typical_or_nominal",
+              conditions: m2805_30.conditions,
+              facts: [m2805_30],
+              multi_source_values: false,
+            },
+            {
+              grade_id: "g_2405",
+              canonical_grade: "Makrolon 2405",
+              property_name_std: "ul94_rating",
+              value_role_bucket: "typical_or_nominal",
+              conditions: m2405_16.conditions,
+              facts: [m2405_16],
+              multi_source_values: false,
+            },
+          ],
+          rows: [m2805_16_strict, m2805_16_overlap_dup, m2805_30, m2405_16],
+        },
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes([{ event: "done", data: payload }]);
+      }
+      if (url.includes("/api/v1/answer")) {
+        return jsonRes(payload);
+      }
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), { target: { value: "PC UL94 V-0" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+
+    // Dynamic thickness warning replaces old hardcoded string
+    expect(
+      await screen.findByText(
+        "多条件桶提示：Makrolon 2805 的 UL94 阻燃等级命中不同试样厚度（1.6 mm、3 mm），请勿直接混比。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/干湿态\/温度\/标准桶/)).not.toBeInTheDocument();
+
+    // 4 input rows deduplicated to 3 unique prop_id rows
+    const rows = container.querySelectorAll("tbody tr");
+    expect(rows.length).toBe(3);
+
+    // Conservative certainty merge: prop_2805_16 keeps "区间重叠"
+    expect(within(rows[0] as HTMLElement).getByText("区间重叠")).toBeInTheDocument();
+
+    // Diff highlighting applies ONLY to Makrolon 2805 thickness pills (NOT Makrolon 2405)
+    expect(within(rows[0] as HTMLElement).getByText("1.6 mm")).toHaveClass("cond-tag-diff");
+    expect(within(rows[1] as HTMLElement).getByText("3 mm")).toHaveClass("cond-tag-diff");
+    expect(within(rows[2] as HTMLElement).getByText("1.6 mm")).not.toHaveClass("cond-tag-diff");
+
+    // Safe extra JSON shown while stat_* hidden
+    expect(within(rows[0] as HTMLElement).getByText("老化: 1000h @ 85°C")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("stat_mean_si");
+  });
+
+  it("renders dynamic multi-condition warning inside live structured streaming preview before done", async () => {
+    const encoder = new TextEncoder();
+    let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const emit = (event: string, data: unknown) => {
+      ctrl?.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    };
+
+    const row16 = makeFact({
+      prop_id: "live_2805_16",
+      grade_id: "g_2805",
+      canonical_grade: "Makrolon 2805",
+      polymer_family: "PC",
+      property_category: "Flame",
+      property_name_std: "ul94_rating",
+      raw_value_str: "V-0",
+      enum_value_std: "V-0",
+      si_unit: "enum",
+      si_lower: null,
+      si_upper: null,
+      conditions: {
+        test_standard_raw: "UL 94",
+        test_standard_family: "UL 94",
+        specimen_code: null,
+        condition_state: "unspecified",
+        condition_temp_c: null,
+        condition_humidity_pct: null,
+        condition_load_mpa: null,
+        condition_thickness_mm: 1.6,
+        condition_frequency_hz: null,
+        condition_extra_json: {},
+      },
+    });
+    const row30 = makeFact({
+      ...row16,
+      prop_id: "live_2805_30",
+      conditions: { ...row16.conditions, condition_thickness_mm: 3.0 },
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            ctrl = controller;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream", "X-Request-ID": "req_live_mc_7f" },
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), {
+      target: { value: "列出阻燃等级为 UL94 V-0 的 PC 牌号并解释阻燃机理" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+
+    emit("structured", {
+      route: {
+        mode: "C",
+        triggered_mode_a: true,
+        trigger_reasons: ["enum_constraint"],
+        has_mechanism_intent: true,
+        routing_enabled: true,
+      },
+      gated_structured_facts: {
+        abstained: false,
+        abstention_reason: null,
+        allow_cross_doc_join: false,
+        cross_document_synthesis_warning: false,
+        multi_source_values: false,
+        multi_condition_bucket_warning: true,
+        allowed_block_ids: ["blk_tds_1"],
+        buckets: [
+          {
+            grade_id: "g_2805",
+            canonical_grade: "Makrolon 2805",
+            property_name_std: "ul94_rating",
+            value_role_bucket: "typical_or_nominal",
+            conditions: row16.conditions,
+            facts: [row16],
+            multi_source_values: false,
+          },
+          {
+            grade_id: "g_2805",
+            canonical_grade: "Makrolon 2805",
+            property_name_std: "ul94_rating",
+            value_role_bucket: "typical_or_nominal",
+            conditions: row30.conditions,
+            facts: [row30],
+            multi_source_values: false,
+          },
+        ],
+        rows: [row16, row30],
+      },
+      structured_answer_text: "命中 2 条 UL94 事实",
+      citations: [],
+      warnings: ["multi_condition_bucket_warning"],
+      elapsed_ms: 15.2,
+    });
+
+    const preview = await screen.findByLabelText("硬门控先出结果");
+    expect(
+      within(preview).getByText(
+        "多条件桶提示：Makrolon 2805 的 UL94 阻燃等级命中不同试样厚度（1.6 mm、3 mm），请勿直接混比。",
+      ),
+    ).toBeInTheDocument();
+    expect(within(preview).getByText("1.6 mm")).toHaveClass("cond-tag-diff");
+    expect(within(preview).getByText("3 mm")).toHaveClass("cond-tag-diff");
+    expect(container.querySelector(".stream-preview-shell .warnings-strip")).not.toBeNull();
+    ctrl?.close();
+  });
 });

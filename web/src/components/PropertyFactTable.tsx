@@ -1,8 +1,14 @@
 import React, { useMemo, useState } from "react";
-import type { EvidenceTarget, GatedPropertyFact } from "../api/types";
+import type { ConditionBucketGroup, EvidenceTarget, GatedPropertyFact } from "../api/types";
+import {
+  analyzeMultiConditionDiffs,
+  dedupeGatedFacts,
+  formatConditionTagItems,
+  makeConditionGroupKey,
+  ownLookup,
+} from "../utils/conditions";
 import { VALUE_ROLE_LABELS } from "../utils/constants";
 import {
-  formatConditionTags,
   formatFactValue,
   formatPropertyLabel,
   getFactNumericValue,
@@ -13,6 +19,7 @@ export type SortDir = "asc" | "desc";
 
 export interface PropertyFactTableProps {
   facts: GatedPropertyFact[];
+  buckets?: ConditionBucketGroup[] | null;
   onInspect: (target: EvidenceTarget) => void;
   showBucketMeta?: boolean;
   sortable?: boolean;
@@ -29,6 +36,7 @@ function conditionRank(state: string | null | undefined): number {
 
 export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
   facts,
+  buckets,
   onInspect,
   sortable = false,
   defaultSortKey = null,
@@ -36,6 +44,13 @@ export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
 }) => {
   const [sortKey, setSortKey] = useState<FactSortKey | null>(defaultSortKey);
   const [sortDir, setSortDir] = useState<SortDir>(defaultSortDir);
+
+  const dedupedFacts = useMemo(() => dedupeGatedFacts(facts), [facts]);
+
+  const diffDimsByGroup = useMemo(() => {
+    const diffs = analyzeMultiConditionDiffs({ buckets, facts: dedupedFacts });
+    return new Map(diffs.map((d) => [d.groupKey, d.diffDimensions]));
+  }, [buckets, dedupedFacts]);
 
   const toggleSort = (key: FactSortKey) => {
     if (!sortable) return;
@@ -48,8 +63,8 @@ export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
   };
 
   const sortedFacts = useMemo(() => {
-    if (!sortable || !sortKey) return facts;
-    const copy = [...facts];
+    if (!sortable || !sortKey) return dedupedFacts;
+    const copy = [...dedupedFacts];
     copy.sort((a, b) => {
       if (sortKey === "value") {
         const av = getFactNumericValue(a);
@@ -67,9 +82,9 @@ export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
       return sortDir === "asc" ? cr : -cr;
     });
     return copy;
-  }, [facts, sortable, sortKey, sortDir]);
+  }, [dedupedFacts, sortable, sortKey, sortDir]);
 
-  if (!facts || facts.length === 0) return null;
+  if (dedupedFacts.length === 0) return null;
 
   const ariaSortFor = (key: FactSortKey): "ascending" | "descending" | "none" | undefined => {
     if (!sortable) return undefined;
@@ -134,13 +149,16 @@ export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
           </tr>
         </thead>
         <tbody>
-          {sortedFacts.map((fact) => {
+          {sortedFacts.map((fact, rowIdx) => {
             const val = formatFactValue(fact);
-            const condTags = formatConditionTags(fact.conditions);
+            const diffDims = diffDimsByGroup.get(
+              makeConditionGroupKey(fact.grade_id, fact.property_name_std, fact.canonical_grade),
+            );
+            const condTags = formatConditionTagItems(fact.conditions, diffDims);
             const isStrict = fact.match_certainty === "strict_guaranteed";
-            const roleLabel = VALUE_ROLE_LABELS[fact.value_role] ?? fact.value_role;
+            const roleLabel = ownLookup(VALUE_ROLE_LABELS, fact.value_role) ?? fact.value_role;
             return (
-              <tr key={`${fact.prop_id}-${fact.predicate_idx}`}>
+              <tr key={fact.prop_id || `row-${rowIdx}`}>
                 <td style={{ minWidth: 165 }}>
                   <div style={{ fontWeight: 620 }}>{fact.canonical_grade}</div>
                   <div className="section-note">
@@ -168,8 +186,12 @@ export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
                   <div className="cond-line">
                     {condTags.length > 0 ? (
                       condTags.map((tag, idx) => (
-                        <span className="cond-tag" key={`${tag}-${idx}`}>
-                          {tag}
+                        <span
+                          className={tag.isDiff ? "cond-tag cond-tag-diff" : "cond-tag"}
+                          title={tag.isDiff ? "同牌号同物性下该测试条件存在差异" : undefined}
+                          key={`${tag.dimKey ?? "extra"}-${tag.label}-${idx}`}
+                        >
+                          {tag.label}
                         </span>
                       ))
                     ) : (

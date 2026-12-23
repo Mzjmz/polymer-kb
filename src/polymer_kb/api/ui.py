@@ -456,6 +456,35 @@ summary { cursor: pointer; font-weight: 650; color: #245c59; }
 .md-table th { background: #f2f7f8; font-weight: 650; color: var(--ink); }
 .abstain-badge, .tag.warning { background: #f8efe2; color: #8a5710; }
 .tag { background: var(--teal-soft); color: #0f5c59; }
+.cond-tags { display: flex; flex-wrap: wrap; gap: 0.28rem; align-items: center; }
+.cond-tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.1rem 0.48rem;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  background: var(--teal-soft);
+  border: 1px solid #cce3e1;
+  color: #0f5c59;
+  white-space: nowrap;
+}
+.cond-tag-diff {
+  background: #fdf3df;
+  border-color: #ecd3a1;
+  color: #8a5710;
+  font-weight: 650;
+}
+.multi-condition-note {
+  margin: 0.45rem 0 0.65rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid #ead3aa;
+  background: #fdf6ea;
+  color: #7c4d0d;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
 .meta { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
 .query-echo { margin: 0.7rem 0 0; font-weight: 650; }
 .abstain-card, .error-card {
@@ -877,6 +906,7 @@ pre, .evidence-text {
               <h3>结构化物性</h3>
               <span id="liveStructuredBadge" class="badge">硬门控物性已先出</span>
             </div>
+            <div id="liveMultiConditionNote" class="multi-condition-note" hidden></div>
             <div id="liveStructuredTableWrap" class="table-wrap">
               <table>
                 <thead>
@@ -927,6 +957,7 @@ pre, .evidence-text {
           </div>
           <div id="facts-section" class="section-gap" hidden>
             <h3>结构化物性</h3>
+            <div id="multi-condition-note" class="multi-condition-note" hidden></div>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -1889,22 +1920,447 @@ pre, .evidence-text {
     return (row.is_approximate ? "≈ " : "") + left + lo + ", " + hi + right + unit;
   }
 
-  function formatConditions(conditions) {
-    if (!conditions || typeof conditions !== "object") return "—";
-    var stateMap = { dry: "干态", conditioned: "调节态", unspecified: "未注明" };
-    var parts = [];
-    if (conditions.condition_state) {
-      parts.push(stateMap[conditions.condition_state] || String(conditions.condition_state));
+  function dedupeFactRows(rows) {
+    if (!Array.isArray(rows) || rows.length === 0) return [];
+    var result = [];
+    var indexByPropId = Object.create(null);
+    for (var i = 0; i < rows.length; i += 1) {
+      var raw = rows[i];
+      var row = (raw && typeof raw === "object") ? raw : {};
+      var propId = row.prop_id == null ? "" : String(row.prop_id).trim();
+      if (!propId) {
+        result.push(Object.assign({}, row));
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(indexByPropId, propId)) {
+        var existingIdx = indexByPropId[propId];
+        var existing = result[existingIdx];
+        if (
+          row.match_certainty === "possible_overlap"
+          && existing.match_certainty !== "possible_overlap"
+        ) {
+          result[existingIdx] = Object.assign({}, existing, { match_certainty: "possible_overlap" });
+        }
+        continue;
+      }
+      indexByPropId[propId] = result.length;
+      result.push(Object.assign({}, row));
     }
-    if (conditions.test_standard_raw) parts.push(String(conditions.test_standard_raw));
-    else if (conditions.test_standard_family) parts.push(String(conditions.test_standard_family));
-    if (conditions.specimen_code) parts.push("试样 " + conditions.specimen_code);
-    if (conditions.condition_temp_c != null) parts.push(String(conditions.condition_temp_c) + " °C");
-    if (conditions.condition_humidity_pct != null) parts.push(String(conditions.condition_humidity_pct) + "% RH");
-    if (conditions.condition_load_mpa != null) parts.push(String(conditions.condition_load_mpa) + " MPa");
-    if (conditions.condition_thickness_mm != null) parts.push(String(conditions.condition_thickness_mm) + " mm");
-    if (conditions.condition_frequency_hz != null) parts.push(String(conditions.condition_frequency_hz) + " Hz");
-    return parts.length ? parts.join(" · ") : "—";
+    return result;
+  }
+
+  function toNullableFiniteNumber(val) {
+    if (val == null || typeof val === "boolean") return null;
+    if (typeof val === "string" && val.trim() === "") return null;
+    var num = Number(val);
+    return Number.isFinite(num) ? num : null;
+  }
+
+  function normalizeConditionKey(conditions) {
+    var cond = (conditions && typeof conditions === "object") ? conditions : {};
+    var state = cond.condition_state == null
+      ? "unspecified"
+      : (String(cond.condition_state).trim() || "unspecified");
+    var specimen = cond.specimen_code == null
+      ? null
+      : (String(cond.specimen_code).trim() || null);
+    var standardFamily = cond.test_standard_family == null
+      ? null
+      : (String(cond.test_standard_family).trim() || null);
+    return {
+      condition_state: state,
+      condition_temp_c: toNullableFiniteNumber(cond.condition_temp_c),
+      condition_humidity_pct: toNullableFiniteNumber(cond.condition_humidity_pct),
+      condition_thickness_mm: toNullableFiniteNumber(cond.condition_thickness_mm),
+      condition_load_mpa: toNullableFiniteNumber(cond.condition_load_mpa),
+      condition_frequency_hz: toNullableFiniteNumber(cond.condition_frequency_hz),
+      specimen_code: specimen,
+      test_standard_family: standardFamily
+    };
+  }
+
+  function condFieldEqual(fieldName, a, b) {
+    if (fieldName === "condition_state") {
+      var leftState = a == null ? "unspecified" : (String(a).trim() || "unspecified");
+      var rightState = b == null ? "unspecified" : (String(b).trim() || "unspecified");
+      return leftState === rightState;
+    }
+    if (fieldName === "specimen_code" || fieldName === "test_standard_family") {
+      var leftText = a == null ? null : (String(a).trim() || null);
+      var rightText = b == null ? null : (String(b).trim() || null);
+      if (leftText === null && rightText === null) return true;
+      if (leftText === null || rightText === null) return false;
+      return leftText === rightText;
+    }
+    var left = toNullableFiniteNumber(a);
+    var right = toNullableFiniteNumber(b);
+    if (left === null && right === null) return true;
+    if (left === null || right === null) return false;
+    if (fieldName === "condition_frequency_hz") {
+      var scale = Math.max(Math.abs(left), Math.abs(right));
+      return Math.abs(left - right) <= 0.05 * scale + 1e-12;
+    }
+    var tolerances = Object.assign(Object.create(null), {
+      condition_temp_c: 2.0,
+      condition_humidity_pct: 5.0,
+      condition_thickness_mm: 0.05,
+      condition_load_mpa: 0.05
+    });
+    var tolerance = tolerances[fieldName];
+    if (tolerance === undefined) return left === right;
+    return Math.abs(left - right) <= tolerance + 1e-9;
+  }
+
+  function conditionsEqual(c1, c2) {
+    var k1 = normalizeConditionKey(c1);
+    var k2 = normalizeConditionKey(c2);
+    var fields = [
+      "condition_state",
+      "condition_temp_c",
+      "condition_humidity_pct",
+      "condition_thickness_mm",
+      "condition_load_mpa",
+      "condition_frequency_hz",
+      "specimen_code",
+      "test_standard_family"
+    ];
+    for (var i = 0; i < fields.length; i += 1) {
+      if (!condFieldEqual(fields[i], k1[fields[i]], k2[fields[i]])) return false;
+    }
+    return true;
+  }
+
+  function formatConditionDiffValue(fieldName, value) {
+    if (fieldName === "condition_state") {
+      var stateMap = Object.assign(Object.create(null), {
+        dry: "干态",
+        conditioned: "调节态",
+        unspecified: "未注明"
+      });
+      var key = value == null ? "unspecified" : (String(value).trim() || "unspecified");
+      return stateMap[key] || key;
+    }
+    if (fieldName === "specimen_code" || fieldName === "test_standard_family") {
+      var text = value == null ? "" : String(value).trim();
+      if (!text) return "未标注";
+      return fieldName === "specimen_code" ? ("试样 " + text) : text;
+    }
+    var num = toNullableFiniteNumber(value);
+    if (num === null) return "未标注";
+    if (fieldName === "condition_temp_c") return String(num) + " °C";
+    if (fieldName === "condition_humidity_pct") return String(num) + "% RH";
+    if (fieldName === "condition_thickness_mm") return String(num) + " mm";
+    if (fieldName === "condition_load_mpa") return String(num) + " MPa";
+    if (fieldName === "condition_frequency_hz") return String(num) + " Hz";
+    return String(num);
+  }
+
+  function analyzeMultiConditionDiffs(buckets, fallbackRows) {
+    var source = (Array.isArray(buckets) && buckets.length > 0)
+      ? buckets
+      : (Array.isArray(fallbackRows) ? fallbackRows : []);
+    var fields = [
+      "condition_state",
+      "condition_temp_c",
+      "condition_humidity_pct",
+      "condition_thickness_mm",
+      "condition_load_mpa",
+      "condition_frequency_hz",
+      "specimen_code",
+      "test_standard_family"
+    ];
+    var dimLabels = Object.assign(Object.create(null), {
+      condition_state: "状态",
+      condition_temp_c: "温度",
+      condition_humidity_pct: "湿度",
+      condition_thickness_mm: "试样厚度",
+      condition_load_mpa: "载荷",
+      condition_frequency_hz: "频率",
+      specimen_code: "试样",
+      test_standard_family: "标准"
+    });
+    var groups = Object.create(null);
+    var groupOrder = [];
+    for (var i = 0; i < source.length; i += 1) {
+      var item = source[i];
+      if (!item || typeof item !== "object") continue;
+      var gradeKey = String(item.grade_id || item.canonical_grade || "");
+      var propName = String(item.property_name_std || "");
+      var groupKey = gradeKey + "\u0001" + propName;
+      if (!Object.prototype.hasOwnProperty.call(groups, groupKey)) {
+        groups[groupKey] = {
+          groupKey: groupKey,
+          grade: String(item.canonical_grade || item.grade_id || ""),
+          grade_id: String(item.grade_id || ""),
+          property_name_std: propName,
+          distinct: []
+        };
+        groupOrder.push(groupKey);
+      }
+      var group = groups[groupKey];
+      var current = normalizeConditionKey(item.conditions);
+      var matched = false;
+      for (var d = 0; d < group.distinct.length; d += 1) {
+        if (conditionsEqual(current, group.distinct[d])) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) group.distinct.push(current);
+    }
+    var diffs = [];
+    var diffDimsMap = Object.create(null);
+    for (var g = 0; g < groupOrder.length; g += 1) {
+      var entry = groups[groupOrder[g]];
+      if (entry.distinct.length < 2) continue;
+      var diffDims = [];
+      var dimDetails = [];
+      var dimLookup = Object.create(null);
+      for (var f = 0; f < fields.length; f += 1) {
+        var fieldName = fields[f];
+        var differs = false;
+        for (var a = 0; a < entry.distinct.length && !differs; a += 1) {
+          for (var b = a + 1; b < entry.distinct.length; b += 1) {
+            if (!condFieldEqual(fieldName, entry.distinct[a][fieldName], entry.distinct[b][fieldName])) {
+              differs = true;
+              break;
+            }
+          }
+        }
+        if (!differs) continue;
+        diffDims.push(fieldName);
+        dimLookup[fieldName] = true;
+        var seenVals = Object.create(null);
+        var formattedVals = [];
+        for (var v = 0; v < entry.distinct.length; v += 1) {
+          var valText = formatConditionDiffValue(fieldName, entry.distinct[v][fieldName]);
+          if (!Object.prototype.hasOwnProperty.call(seenVals, valText)) {
+            seenVals[valText] = true;
+            formattedVals.push(valText);
+          }
+        }
+        dimDetails.push({
+          field: fieldName,
+          label: dimLabels[fieldName] || fieldName,
+          values: formattedVals
+        });
+      }
+      if (!diffDims.length) continue;
+      diffDimsMap[entry.groupKey] = dimLookup;
+      diffs.push({
+        groupKey: entry.groupKey,
+        grade: entry.grade,
+        grade_id: entry.grade_id,
+        property_name_std: entry.property_name_std,
+        diffDims: diffDims,
+        dimDetails: dimDetails
+      });
+    }
+    return { diffs: diffs, diffDimsMap: diffDimsMap };
+  }
+
+  function formatMultiConditionWarning(diffs) {
+    if (!Array.isArray(diffs) || diffs.length === 0) return "";
+    var limit = Math.min(3, diffs.length);
+    var parts = [];
+    for (var i = 0; i < limit; i += 1) {
+      var item = diffs[i] || {};
+      var dimParts = [];
+      var details = Array.isArray(item.dimDetails) ? item.dimDetails : [];
+      for (var j = 0; j < details.length; j += 1) {
+        var det = details[j] || {};
+        var vals = Array.isArray(det.values) ? det.values.join("、") : "";
+        dimParts.push(String(det.label || det.field || "") + "（" + vals + "）");
+      }
+      var target = String(item.grade || item.grade_id || "未知牌号")
+        + " 的 "
+        + String(item.property_name_std || "未知物性");
+      parts.push(target + " 命中不同" + dimParts.join("、"));
+    }
+    if (diffs.length > 3) {
+      return "多条件桶提示：" + parts.join("；") + " … 等 " + String(diffs.length) + " 组，请勿直接混比。";
+    }
+    return "多条件桶提示：" + parts.join("；") + "，请勿直接混比。";
+  }
+
+  function extractSafeExtraConditionItems(extra) {
+    if (!extra || typeof extra !== "object" || Array.isArray(extra)) return [];
+    var labelMap = Object.assign(Object.create(null), {
+      aging: "老化",
+      aging_condition: "老化",
+      direction: "方向",
+      orientation: "方向",
+      color: "颜色",
+      colour: "颜色",
+      rate: "速率",
+      speed: "速率",
+      strain_rate: "速率",
+      test_speed: "速率",
+      medium: "介质",
+      media: "介质",
+      environment: "介质"
+    });
+    var blockedExact = Object.assign(Object.create(null), {
+      stat_mean_si: true,
+      stat_sd_si: true,
+      stat_unit: true,
+      stat_basis: true
+    });
+    var keys = Object.keys(extra);
+    var items = [];
+    for (var i = 0; i < keys.length; i += 1) {
+      var key = keys[i];
+      if (!key) continue;
+      var lowerKey = key.toLowerCase();
+      if (blockedExact[lowerKey] || lowerKey.indexOf("stat_") === 0 || key.charAt(0) === "_") continue;
+      var val = extra[key];
+      if (val == null || val === "") continue;
+      var textVal = "";
+      if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+        textVal = String(val).trim();
+      } else if (Array.isArray(val)) {
+        if (!val.length || val.length > 6) continue;
+        var allPrim = true;
+        var parts = [];
+        for (var j = 0; j < val.length; j += 1) {
+          var elem = val[j];
+          if (elem == null || elem === "") continue;
+          if (typeof elem !== "string" && typeof elem !== "number" && typeof elem !== "boolean") {
+            allPrim = false;
+            break;
+          }
+          var s = String(elem).trim();
+          if (s) parts.push(s);
+        }
+        if (!allPrim || !parts.length) continue;
+        textVal = parts.join("/");
+      } else {
+        continue;
+      }
+      if (!textVal) continue;
+      var friendly = labelMap[key] || labelMap[lowerKey] || key;
+      var combined = friendly + ": " + textVal;
+      if (combined.length > 48) combined = combined.slice(0, 47) + "…";
+      items.push({ field: "extra:" + key, text: combined, isDiff: false });
+    }
+    return items;
+  }
+
+  function formatConditionItems(conditions, diffDims) {
+    var diffLookup = Object.create(null);
+    if (Array.isArray(diffDims)) {
+      for (var d = 0; d < diffDims.length; d += 1) {
+        if (diffDims[d]) diffLookup[String(diffDims[d])] = true;
+      }
+    } else if (diffDims && typeof diffDims === "object") {
+      var dKeys = Object.keys(diffDims);
+      for (var k = 0; k < dKeys.length; k += 1) {
+        if (diffDims[dKeys[k]]) diffLookup[dKeys[k]] = true;
+      }
+    }
+    var hasCond = Boolean(conditions && typeof conditions === "object");
+    var cond = hasCond ? conditions : {};
+    var stateMap = Object.assign(Object.create(null), {
+      dry: "干态",
+      conditioned: "调节态",
+      unspecified: "未注明"
+    });
+    var items = [];
+    var stateText = cond.condition_state == null ? "" : String(cond.condition_state).trim();
+    if (stateText) {
+      items.push({
+        field: "condition_state",
+        text: stateMap[stateText] || stateText,
+        isDiff: Boolean(diffLookup.condition_state)
+      });
+    } else if (diffLookup.condition_state) {
+      items.push({ field: "condition_state", text: "未注明", isDiff: true });
+    }
+    var stdDiff = Boolean(diffLookup.test_standard_family);
+    var stdRaw = cond.test_standard_raw == null ? "" : String(cond.test_standard_raw).trim();
+    var stdFam = cond.test_standard_family == null ? "" : String(cond.test_standard_family).trim();
+    if (stdRaw) {
+      items.push({ field: "test_standard_family", text: stdRaw, isDiff: stdDiff });
+    } else if (stdFam) {
+      items.push({ field: "test_standard_family", text: stdFam, isDiff: stdDiff });
+    } else if (stdDiff) {
+      items.push({ field: "test_standard_family", text: "标准未标注", isDiff: true });
+    }
+    var specimenText = cond.specimen_code == null ? "" : String(cond.specimen_code).trim();
+    if (specimenText) {
+      items.push({
+        field: "specimen_code",
+        text: "试样 " + specimenText,
+        isDiff: Boolean(diffLookup.specimen_code)
+      });
+    } else if (diffLookup.specimen_code) {
+      items.push({ field: "specimen_code", text: "试样未标注", isDiff: true });
+    }
+    var tempVal = toNullableFiniteNumber(cond.condition_temp_c);
+    if (tempVal !== null) {
+      items.push({
+        field: "condition_temp_c",
+        text: String(tempVal) + " °C",
+        isDiff: Boolean(diffLookup.condition_temp_c)
+      });
+    } else if (diffLookup.condition_temp_c) {
+      items.push({ field: "condition_temp_c", text: "温度未标注", isDiff: true });
+    }
+    var humVal = toNullableFiniteNumber(cond.condition_humidity_pct);
+    if (humVal !== null) {
+      items.push({
+        field: "condition_humidity_pct",
+        text: String(humVal) + "% RH",
+        isDiff: Boolean(diffLookup.condition_humidity_pct)
+      });
+    } else if (diffLookup.condition_humidity_pct) {
+      items.push({ field: "condition_humidity_pct", text: "湿度未标注", isDiff: true });
+    }
+    var loadVal = toNullableFiniteNumber(cond.condition_load_mpa);
+    if (loadVal !== null) {
+      items.push({
+        field: "condition_load_mpa",
+        text: String(loadVal) + " MPa",
+        isDiff: Boolean(diffLookup.condition_load_mpa)
+      });
+    } else if (diffLookup.condition_load_mpa) {
+      items.push({ field: "condition_load_mpa", text: "载荷未标注", isDiff: true });
+    }
+    var thickVal = toNullableFiniteNumber(cond.condition_thickness_mm);
+    if (thickVal !== null) {
+      items.push({
+        field: "condition_thickness_mm",
+        text: String(thickVal) + " mm",
+        isDiff: Boolean(diffLookup.condition_thickness_mm)
+      });
+    } else if (diffLookup.condition_thickness_mm) {
+      items.push({ field: "condition_thickness_mm", text: "厚度未标注", isDiff: true });
+    }
+    var freqVal = toNullableFiniteNumber(cond.condition_frequency_hz);
+    if (freqVal !== null) {
+      items.push({
+        field: "condition_frequency_hz",
+        text: String(freqVal) + " Hz",
+        isDiff: Boolean(diffLookup.condition_frequency_hz)
+      });
+    } else if (diffLookup.condition_frequency_hz) {
+      items.push({ field: "condition_frequency_hz", text: "频率未标注", isDiff: true });
+    }
+    if (hasCond) {
+      var extraItems = extractSafeExtraConditionItems(cond.condition_extra_json);
+      for (var e = 0; e < extraItems.length; e += 1) {
+        items.push(extraItems[e]);
+      }
+    }
+    return items;
+  }
+
+  function formatConditions(conditions) {
+    var items = formatConditionItems(conditions, null);
+    if (!items.length) return "—";
+    var parts = [];
+    for (var i = 0; i < items.length; i += 1) parts.push(items[i].text);
+    return parts.join(" · ");
   }
 
   function formatTrust(row) {
@@ -1915,20 +2371,42 @@ pre, .evidence-text {
     return parts.join(" · ");
   }
 
-  function appendFactRow(body, row, fileNames) {
+  function appendFactRow(body, row, fileNames, diffDimsMap) {
     var tr = document.createElement("tr");
     var values = [
       row.canonical_grade,
       row.property_name_std,
       formatRaw(row),
-      formatSi(row),
-      formatConditions(row.conditions)
+      formatSi(row)
     ];
     for (var i = 0; i < values.length; i += 1) {
       var td = document.createElement("td");
       td.textContent = values[i] == null || values[i] === "" ? "—" : String(values[i]);
       tr.appendChild(td);
     }
+    var condTd = document.createElement("td");
+    var groupKey = String(row.grade_id || row.canonical_grade || "") + "\u0001" + String(row.property_name_std || "");
+    var diffDims = (diffDimsMap && Object.prototype.hasOwnProperty.call(diffDimsMap, groupKey))
+      ? diffDimsMap[groupKey]
+      : null;
+    var condItems = formatConditionItems(row.conditions, diffDims);
+    if (!condItems.length) {
+      condTd.textContent = "—";
+    } else {
+      var wrap = document.createElement("div");
+      wrap.className = "cond-tags";
+      for (var c = 0; c < condItems.length; c += 1) {
+        var chip = document.createElement("span");
+        chip.className = condItems[c].isDiff ? "cond-tag cond-tag-diff" : "cond-tag";
+        chip.textContent = condItems[c].text;
+        if (condItems[c].isDiff) {
+          chip.title = "同牌号同物性下该测试条件存在差异";
+        }
+        wrap.appendChild(chip);
+      }
+      condTd.appendChild(wrap);
+    }
+    tr.appendChild(condTd);
     var source = document.createElement("td");
     var trust = document.createElement("div");
     trust.textContent = formatTrust(row) || "—";
@@ -2032,14 +2510,38 @@ pre, .evidence-text {
       card.hidden = true;
       clearNode(document.getElementById("abstain-text"));
     }
-    var facts = payload.query_response
-      && payload.query_response.gated_structured_facts
-      && payload.query_response.gated_structured_facts.rows;
+    var gatedFacts = payload.query_response && payload.query_response.gated_structured_facts;
+    var rawFacts = gatedFacts && Array.isArray(gatedFacts.rows) ? gatedFacts.rows : [];
+    var facts = dedupeFactRows(rawFacts);
+    var buckets = gatedFacts && Array.isArray(gatedFacts.buckets) ? gatedFacts.buckets : [];
+    var diffAnalysis = analyzeMultiConditionDiffs(buckets, facts);
+    var hasMultiWarning = Boolean(
+      (gatedFacts && gatedFacts.multi_condition_bucket_warning)
+      || (Array.isArray(payload.warnings) && payload.warnings.indexOf("multi_condition_bucket_warning") !== -1)
+    );
+    var multiNote = document.getElementById("multi-condition-note");
+    if (multiNote) {
+      var multiWarnText = (hasMultiWarning || diffAnalysis.diffs.length > 0)
+        ? formatMultiConditionWarning(diffAnalysis.diffs)
+        : "";
+      if (hasMultiWarning && !multiWarnText) {
+        multiWarnText = "多条件桶提示：同牌号同物性命中不同测试条件，请勿直接混比。";
+      }
+      if (multiWarnText) {
+        multiNote.hidden = false;
+        multiNote.textContent = multiWarnText;
+      } else {
+        multiNote.hidden = true;
+        multiNote.textContent = "";
+      }
+    }
     var factsBody = document.getElementById("facts-body");
     clearNode(factsBody);
-    if (Array.isArray(facts) && facts.length) {
+    if (facts.length) {
       document.getElementById("facts-section").hidden = false;
-      for (var i = 0; i < facts.length; i += 1) appendFactRow(factsBody, facts[i] || {}, fileNames);
+      for (var i = 0; i < facts.length; i += 1) {
+        appendFactRow(factsBody, facts[i] || {}, fileNames, diffAnalysis.diffDimsMap);
+      }
     } else {
       document.getElementById("facts-section").hidden = true;
     }
@@ -2381,6 +2883,11 @@ pre, .evidence-text {
     if (structTableWrap) structTableWrap.hidden = false;
     var structBody = document.getElementById("liveStructuredBody");
     if (structBody) clearNode(structBody);
+    var structMultiNote = document.getElementById("liveMultiConditionNote");
+    if (structMultiNote) {
+      structMultiNote.hidden = true;
+      structMultiNote.textContent = "";
+    }
     var structFallback = document.getElementById("liveStructuredFallback");
     if (structFallback) {
       clearNode(structFallback);
@@ -2422,9 +2929,11 @@ pre, .evidence-text {
   }
 
   function renderLiveStructured(data) {
-    var rows = data && data.gated_structured_facts && Array.isArray(data.gated_structured_facts.rows)
-      ? data.gated_structured_facts.rows
-      : [];
+    var gated = data && data.gated_structured_facts;
+    var rawRows = gated && Array.isArray(gated.rows) ? gated.rows : [];
+    var rows = dedupeFactRows(rawRows);
+    var buckets = gated && Array.isArray(gated.buckets) ? gated.buckets : [];
+    var diffAnalysis = analyzeMultiConditionDiffs(buckets, rows);
     var fallbackText = data && typeof data.structured_answer_text === "string"
       ? data.structured_answer_text.trim()
       : "";
@@ -2434,6 +2943,7 @@ pre, .evidence-text {
     var wrap = document.getElementById("liveStructuredWrap");
     var tableWrap = document.getElementById("liveStructuredTableWrap");
     var tbody = document.getElementById("liveStructuredBody");
+    var multiNote = document.getElementById("liveMultiConditionNote");
     var fallbackEl = document.getElementById("liveStructuredFallback");
     var badge = document.getElementById("liveStructuredBadge");
     if (!preview || !wrap || !tbody) return;
@@ -2441,6 +2951,22 @@ pre, .evidence-text {
     document.getElementById("answer-error").hidden = true;
     document.getElementById("answer-result").hidden = true;
     clearNode(tbody);
+    if (multiNote) {
+      var hasLiveMultiWarning = Boolean(gated && gated.multi_condition_bucket_warning);
+      var liveWarnText = (hasLiveMultiWarning || diffAnalysis.diffs.length > 0)
+        ? formatMultiConditionWarning(diffAnalysis.diffs)
+        : "";
+      if (hasLiveMultiWarning && !liveWarnText) {
+        liveWarnText = "多条件桶提示：同牌号同物性命中不同测试条件，请勿直接混比。";
+      }
+      if (liveWarnText) {
+        multiNote.hidden = false;
+        multiNote.textContent = liveWarnText;
+      } else {
+        multiNote.hidden = true;
+        multiNote.textContent = "";
+      }
+    }
     if (fallbackEl) {
       clearNode(fallbackEl);
       fallbackEl.hidden = true;
@@ -2448,7 +2974,7 @@ pre, .evidence-text {
     if (rows.length) {
       if (tableWrap) tableWrap.hidden = false;
       for (var i = 0; i < rows.length; i += 1) {
-        appendFactRow(tbody, rows[i] || {}, liveDraftFileNames);
+        appendFactRow(tbody, rows[i] || {}, liveDraftFileNames, diffAnalysis.diffDimsMap);
       }
     } else if (fallbackEl) {
       if (tableWrap) tableWrap.hidden = true;

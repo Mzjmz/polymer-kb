@@ -1113,6 +1113,13 @@ tbody tr:hover td:first-child {
   white-space: nowrap;
 }
 
+.cond-tag-diff {
+  color: var(--sem-warn);
+  background: color-mix(in srgb, var(--sem-warn) 13%, var(--surface));
+  border-color: color-mix(in srgb, var(--sem-warn) 45%, var(--border));
+  font-weight: 600;
+}
+
 .link-action {
   border: 1px solid transparent;
   background: transparent;

@@ -19,6 +19,17 @@ import { IconAlert, IconX } from "../components/Icons";
 import { PropertyFactTable } from "../components/PropertyFactTable";
 import { usePortal } from "../state/PortalContext";
 import {
+  analyzeMultiConditionDiffs,
+  conditionsEqual,
+  dedupeGatedFacts,
+  formatConditionTagItems,
+  formatMultiConditionWarning,
+  makeConditionGroupKey,
+  ownLookup,
+  valueRoleBucket,
+  type ConditionDimKey,
+} from "../utils/conditions";
+import {
   COMPARATORS,
   CONDITION_STATES,
   POLYMER_FAMILY_LABELS,
@@ -29,7 +40,6 @@ import {
   VALUE_ROLE_LABELS,
 } from "../utils/constants";
 import {
-  formatConditionTags,
   formatDisplayUnit,
   formatMatchKind,
   formatPropertyLabel,
@@ -96,20 +106,6 @@ interface ConditionBucket {
   valueRole: string;
   conditions: ConditionEcho;
   facts: GatedPropertyFact[];
-}
-
-function buildConditionBucketKey(fact: GatedPropertyFact): string {
-  const c = fact.conditions;
-  return [
-    fact.property_name_std,
-    fact.value_role,
-    c.condition_state ?? "unspecified",
-    c.test_standard_raw ?? c.test_standard_family ?? "",
-    c.condition_temp_c ?? "",
-    c.condition_humidity_pct ?? "",
-    c.condition_load_mpa ?? "",
-    c.condition_thickness_mm ?? "",
-  ].join("|");
 }
 
 interface ExplorerLocationState {
@@ -520,43 +516,59 @@ export const ExplorerPage: React.FC = () => {
     void handleRunFilter(undefined, nextGrades, nextPredicates);
   };
 
+  const dedupedRows = useMemo(() => dedupeGatedFacts(filterResult?.rows ?? []), [filterResult]);
+
+  const multiConditionDiffs = useMemo(
+    () => analyzeMultiConditionDiffs({ buckets: filterResult?.buckets, facts: dedupedRows }),
+    [filterResult, dedupedRows],
+  );
+
+  const diffDimsByGroup = useMemo(
+    () => new Map(multiConditionDiffs.map((d) => [d.groupKey, d.diffDimensions])),
+    [multiConditionDiffs],
+  );
+
   const hasUnspecifiedState = useMemo(() => {
-    if (!filterResult?.rows) return false;
-    return filterResult.rows.some(
+    return dedupedRows.some(
       (r) => !r.conditions.condition_state || r.conditions.condition_state === "unspecified",
     );
-  }, [filterResult]);
+  }, [dedupedRows]);
 
   const visibleRows = useMemo(() => {
-    if (!filterResult?.rows) return [];
-    if (resultStateFilter === "all") return filterResult.rows;
+    if (resultStateFilter === "all") return dedupedRows;
     if (resultStateFilter === "unspecified") {
-      return filterResult.rows.filter(
+      return dedupedRows.filter(
         (r) => !r.conditions.condition_state || r.conditions.condition_state === "unspecified",
       );
     }
-    return filterResult.rows.filter((r) => r.conditions.condition_state === resultStateFilter);
-  }, [filterResult, resultStateFilter]);
+    return dedupedRows.filter((r) => r.conditions.condition_state === resultStateFilter);
+  }, [dedupedRows, resultStateFilter]);
 
-  // Group visibleRows strictly by test condition bucket so grades under the same condition stay together
+  // Group visibleRows strictly using tolerance-aware conditionsEqual & valueRoleBucket
+  // (mirrors backend pg_gate.py:_bucket_facts across grades for the same property/role/condition).
   const conditionBuckets = useMemo<ConditionBucket[]>(() => {
-    const map = new Map<string, ConditionBucket>();
+    const groups: ConditionBucket[] = [];
     for (const row of visibleRows) {
-      const key = buildConditionBucketKey(row);
-      const existing = map.get(key);
-      if (existing) {
-        existing.facts.push(row);
+      const roleBucket = valueRoleBucket(row.value_role);
+      const matched = groups.find(
+        (g) =>
+          g.propertyName === row.property_name_std &&
+          g.valueRole === roleBucket &&
+          conditionsEqual(g.conditions, row.conditions),
+      );
+      if (matched) {
+        matched.facts.push(row);
       } else {
-        map.set(key, {
-          key,
+        groups.push({
+          key: `bucket-${groups.length}-${row.property_name_std}-${roleBucket}`,
           propertyName: row.property_name_std,
-          valueRole: row.value_role,
+          valueRole: roleBucket,
           conditions: row.conditions,
           facts: [row],
         });
       }
     }
-    return Array.from(map.values());
+    return groups;
   }, [visibleRows]);
 
   return (
@@ -1203,6 +1215,7 @@ export const ExplorerPage: React.FC = () => {
           <div style={{ marginTop: 18 }}>
             {filterResult.cross_document_synthesis_warning ||
             filterResult.multi_condition_bucket_warning ||
+            multiConditionDiffs.length > 0 ||
             filterResult.multi_source_values ? (
               <div className="warnings-strip" role="status" style={{ marginBottom: 14 }}>
                 {filterResult.cross_document_synthesis_warning ? (
@@ -1211,10 +1224,10 @@ export const ExplorerPage: React.FC = () => {
                     <span>跨文档拼接警示：当前交集由不同文档拼合而成，请核对样本一致性。</span>
                   </div>
                 ) : null}
-                {filterResult.multi_condition_bucket_warning ? (
+                {filterResult.multi_condition_bucket_warning || multiConditionDiffs.length > 0 ? (
                   <div className="warning-item">
                     <IconAlert size={14} />
-                    <span>多条件桶警示：结果跨多个测试条件桶，请核对干湿态与标准后横向对比。</span>
+                    <span>{formatMultiConditionWarning(multiConditionDiffs)}</span>
                   </div>
                 ) : null}
                 {filterResult.multi_source_values ? (
@@ -1226,7 +1239,7 @@ export const ExplorerPage: React.FC = () => {
               </div>
             ) : null}
 
-            {filterResult.abstained || filterResult.rows.length === 0 ? (
+            {filterResult.abstained || dedupedRows.length === 0 ? (
               <div className="empty-state" role="status">
                 <div className="empty-state-title">当前条件下未找到匹配记录</div>
                 <div className="empty-state-desc">
@@ -1264,7 +1277,7 @@ export const ExplorerPage: React.FC = () => {
                     <span className="section-note mono">
                       {resultStateFilter === "all"
                         ? `共 ${visibleRows.length} 条放行记录`
-                        : `共 ${visibleRows.length} / ${filterResult.rows.length} 条放行记录`}
+                        : `共 ${visibleRows.length} / ${dedupedRows.length} 条放行记录`}
                     </span>
                     <div className="filter-pill-group" role="group" aria-label="按干湿态快速过滤">
                       {(
@@ -1312,7 +1325,7 @@ export const ExplorerPage: React.FC = () => {
                   <div className="empty-state" role="status">
                     <div className="empty-state-title">当前干湿态下暂无记录</div>
                     <div className="empty-state-desc">
-                      原查询共返回 {filterResult.rows.length} 条放行记录，可切回“全部”查看完整结果。
+                      原查询共返回 {dedupedRows.length} 条放行记录，可切回“全部”查看完整结果。
                     </div>
                     <button
                       type="button"
@@ -1330,6 +1343,7 @@ export const ExplorerPage: React.FC = () => {
                       <PropertyFactTable
                         key={isSingleProperty ? "unified-single" : "unified-multi"}
                         facts={visibleRows}
+                        buckets={filterResult.buckets}
                         onInspect={openEvidence}
                         sortable
                         defaultSortKey={isSingleProperty ? "value" : "grade"}
@@ -1339,7 +1353,20 @@ export const ExplorerPage: React.FC = () => {
                   })()
                 ) : (
                   conditionBuckets.map((bucket) => {
-                    const condTags = formatConditionTags(bucket.conditions);
+                    const bucketDiffDims = new Set<ConditionDimKey>();
+                    for (const fact of bucket.facts) {
+                      const dims = diffDimsByGroup.get(
+                        makeConditionGroupKey(
+                          fact.grade_id,
+                          fact.property_name_std,
+                          fact.canonical_grade,
+                        ),
+                      );
+                      if (dims) {
+                        for (const dim of dims) bucketDiffDims.add(dim);
+                      }
+                    }
+                    const condTags = formatConditionTagItems(bucket.conditions, bucketDiffDims);
                     return (
                       <div key={bucket.key} style={{ marginBottom: 14 }}>
                         <div className="bucket-header">
@@ -1348,11 +1375,15 @@ export const ExplorerPage: React.FC = () => {
                               {formatPropertyLabel(bucket.propertyName)}
                             </strong>
                             <span className="cond-tag" title={bucket.valueRole}>
-                              {VALUE_ROLE_LABELS[bucket.valueRole] ?? bucket.valueRole}
+                              {ownLookup(VALUE_ROLE_LABELS, bucket.valueRole) ?? bucket.valueRole}
                             </span>
-                            {condTags.map((t, tagIdx) => (
-                              <span className="cond-tag" key={`${t}-${tagIdx}`}>
-                                {t}
+                            {condTags.map((tag, tagIdx) => (
+                              <span
+                                className={tag.isDiff ? "cond-tag cond-tag-diff" : "cond-tag"}
+                                title={tag.isDiff ? "同牌号同物性下该测试条件存在差异" : undefined}
+                                key={`${tag.label}-${tagIdx}`}
+                              >
+                                {tag.label}
                               </span>
                             ))}
                           </div>
@@ -1360,6 +1391,7 @@ export const ExplorerPage: React.FC = () => {
                         </div>
                         <PropertyFactTable
                           facts={bucket.facts}
+                          buckets={filterResult.buckets}
                           onInspect={openEvidence}
                           sortable
                           defaultSortKey="value"

@@ -466,6 +466,38 @@ _KIND_QTYS = {
     "enum": frozenset(),
     "dielectric": frozenset(),
 }
+# Benign apposition connectors between adjacent bilingual synonyms of the same
+# property (never newlines, digits, comparators, clause splitters, or condition states).
+_SYNONYM_CONNECTOR_RE = re.compile(r"^(?:[ \t\u3000()（）/:：]|为|是|标准|等级|即)*$")
+# Unambiguous single-purpose test standard families to prevent cross-property
+# contamination (e.g., UL 94 must never bind to glass_transition_temp).
+_STANDARD_PROPERTY_ALLOWLIST: dict[str, frozenset[str]] = {
+    "UL 94": frozenset({"ul94_rating"}),
+    "ISO 527": frozenset({"tensile_strength", "tensile_modulus", "elongation_at_break"}),
+    "ASTM D638": frozenset({"tensile_strength", "tensile_modulus", "elongation_at_break"}),
+    "ISO 178": frozenset({"flexural_strength", "flexural_modulus"}),
+    "ASTM D790": frozenset({"flexural_strength", "flexural_modulus"}),
+    "ISO 75": frozenset({"hdt"}),
+    "ASTM D648": frozenset({"hdt"}),
+    "ISO 179": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
+    "ISO 180": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
+    "ASTM D256": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
+    "ISO 1183": frozenset({"density"}),
+    "ASTM D792": frozenset({"density"}),
+    "ISO 11357": frozenset({"glass_transition_temp", "melting_temp"}),
+    "ASTM D3418": frozenset({"glass_transition_temp", "melting_temp"}),
+    "ISO 11359": frozenset({"cte"}),
+    "ASTM D696": frozenset({"cte"}),
+    "ISO 62": frozenset({"water_absorption_24h"}),
+    "ASTM D570": frozenset({"water_absorption_24h"}),
+    "ISO 294": frozenset({"mold_shrinkage"}),
+    "ASTM D955": frozenset({"mold_shrinkage"}),
+    "IEC 60093": frozenset({"volume_resistivity"}),
+    "IEC 62631": frozenset({"volume_resistivity"}),
+    "ASTM D257": frozenset({"volume_resistivity"}),
+    "IEC 60250": frozenset({"dielectric_constant"}),
+    "ASTM D150": frozenset({"dielectric_constant"}),
+}
 
 
 class StructuredParseError(ValueError):
@@ -728,15 +760,38 @@ def _greedy_spans(matches: list[tuple[int, int, Any]]) -> list[tuple[int, int, A
     return chosen
 
 
+def _merge_adjacent_synonym_props(text: str, props: list[_Prop]) -> list[_Prop]:
+    """Collapse adjacent bilingual/apposition synonyms for the same property."""
+
+    if len(props) < 2:
+        return props
+    merged: list[_Prop] = [props[0]]
+    for curr in props[1:]:
+        prev = merged[-1]
+        if prev.name == curr.name and prev.kind == curr.kind and curr.start >= prev.end:
+            between = text[prev.end : curr.start]
+            if len(between) <= 8 and _SYNONYM_CONNECTOR_RE.fullmatch(between) is not None:
+                merged[-1] = _Prop(
+                    start=prev.start,
+                    end=curr.end,
+                    name=prev.name,
+                    kind=prev.kind,
+                )
+                continue
+        merged.append(curr)
+    return merged
+
+
 def _find_properties(text: str) -> list[_Prop]:
     matches: list[tuple[int, int, Any]] = []
     for pattern, name, kind in _PROPERTY_SPECS:
         for found in pattern.finditer(text):
             matches.append((found.start(), found.end(), (name, kind)))
-    return [
+    props = [
         _Prop(start=start, end=end, name=name, kind=kind)
         for start, end, (name, kind) in _greedy_spans(matches)
     ]
+    return _merge_adjacent_synonym_props(text, props)
 
 
 def _unit_key(unit: str) -> str:
@@ -1329,12 +1384,95 @@ def _bare_number(text: str, consumed: list[_Span]) -> bool:
     return False
 
 
-def _nearest_standard(prop: _Prop, standards: list[_Standard]) -> _Standard | None:
-    if not standards:
+def _standard_compatible(prop: _Prop, standard: _Standard) -> bool:
+    family = standard.family
+    if family is None:
+        return True
+    allowed = _STANDARD_PROPERTY_ALLOWLIST.get(family)
+    if allowed is None:
+        return True
+    resolved = _resolve_name(prop, None)
+    return resolved in allowed or prop.name in allowed
+
+
+def _standard_edge_distance(prop: _Prop, standard: _Standard) -> tuple[int, int, int]:
+    """Span-edge distance, breaking ties in favor of a preceding standard."""
+
+    if standard.start >= prop.end:
+        return (standard.start - prop.end, 1, standard.start)
+    if prop.start >= standard.end:
+        return (prop.start - standard.end, 0, standard.start)
+    return (0, 0, standard.start)
+
+
+def _clause_index(pos: int, clauses: list[tuple[int, int]]) -> int | None:
+    for idx, (c_start, c_end) in enumerate(clauses):
+        if c_start <= pos < c_end:
+            return idx
+    return None
+
+
+def _nearest_standard(
+    prop: _Prop,
+    standards: list[_Standard],
+    *,
+    clauses: list[tuple[int, int]] | None = None,
+    properties: list[_Prop] | None = None,
+) -> _Standard | None:
+    compatible = [item for item in standards if _standard_compatible(prop, item)]
+    if not compatible:
         return None
-    if len(standards) == 1:
-        return standards[0]
-    return min(standards, key=lambda item: abs(item.start - prop.start))
+    if clauses:
+        prop_clause = _clause_index(prop.start, clauses)
+        if prop_clause is not None:
+            same_clause = [
+                item for item in compatible if _clause_index(item.start, clauses) == prop_clause
+            ]
+            if same_clause:
+                return min(same_clause, key=lambda item: _standard_edge_distance(prop, item))
+            if len(clauses) > 1 and properties is not None:
+                unowned: list[_Standard] = []
+                for item in compatible:
+                    std_clause = _clause_index(item.start, clauses)
+                    if std_clause is None or std_clause == prop_clause:
+                        unowned.append(item)
+                        continue
+                    clause_owns = any(
+                        _clause_index(other.start, clauses) == std_clause
+                        and _standard_compatible(other, item)
+                        for other in properties
+                    )
+                    if not clause_owns:
+                        unowned.append(item)
+                compatible = unowned
+                if not compatible:
+                    return None
+    if len(compatible) == 1:
+        return compatible[0]
+    return min(compatible, key=lambda item: _standard_edge_distance(prop, item))
+
+
+def _normalize_canonical_value(value: Any) -> Any:
+    if isinstance(value, float):
+        return 0.0 if value == 0.0 else value
+    if isinstance(value, dict):
+        return {k: _normalize_canonical_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_canonical_value(item) for item in value]
+    return value
+
+
+def _dedupe_predicates(predicates: list[PropertyPredicate]) -> list[PropertyPredicate]:
+    deduped: list[PropertyPredicate] = []
+    seen: set[str] = set()
+    for pred in predicates:
+        normalized = _normalize_canonical_value(pred.model_dump(mode="json"))
+        key = json.dumps(normalized, sort_keys=True, ensure_ascii=False)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(pred)
+    return deduped
 
 
 def _screening(text: str) -> bool:
@@ -1422,7 +1560,12 @@ def _parse_deterministic(
         raise _Incomplete
     predicates: list[PropertyPredicate] = []
     for prop in selected:
-        standard = _nearest_standard(prop, standards)
+        standard = _nearest_standard(
+            prop,
+            standards,
+            clauses=clauses,
+            properties=properties,
+        )
         kwargs: dict[str, Any] = {"property_name_std": _resolve_name(prop, None)}
         if prop.comparator == "between":
             kwargs["comparator"] = "between"
@@ -1450,6 +1593,7 @@ def _parse_deterministic(
             if standard.specimen_code is not None:
                 kwargs["specimen_code"] = standard.specimen_code
         predicates.append(PropertyPredicate(**kwargs))
+    predicates = _dedupe_predicates(predicates)
     if not predicates:
         raise _Incomplete
     return MultiPropertyFilterQuery(
@@ -1527,6 +1671,9 @@ def dashscope_structured_query_parser(
             return None
         if not parsed.predicates:
             return None
+        deduped = _dedupe_predicates(parsed.predicates)
+        if len(deduped) != len(parsed.predicates):
+            parsed = parsed.model_copy(update={"predicates": deduped})
         return parsed
 
     return parse

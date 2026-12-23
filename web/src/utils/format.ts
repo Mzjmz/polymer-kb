@@ -1,5 +1,8 @@
 import type { ConditionEcho, EntityMatchKind, GatedPropertyFact } from "../api/types";
+import { formatConditionTagItems, ownLookup } from "./conditions";
 import { PROPERTY_LABELS } from "./constants";
+
+export { formatConditionTagItems, type ConditionDimKey, type ConditionTagItem } from "./conditions";
 
 export function shortenFileName(name: string | null | undefined, maxLen = 28): string {
   if (!name) return "未命名文档";
@@ -9,7 +12,7 @@ export function shortenFileName(name: string | null | undefined, maxLen = 28): s
 }
 
 export function formatPropertyLabel(name: string): string {
-  return PROPERTY_LABELS[name] ?? name;
+  return ownLookup(PROPERTY_LABELS, name) ?? name;
 }
 
 export function formatDisplayUnit(unit: string | null | undefined): string {
@@ -175,31 +178,7 @@ export function formatFactValue(fact: GatedPropertyFact): { display: string; uni
 }
 
 export function formatConditionTags(cond: ConditionEcho): string[] {
-  const tags: string[] = [];
-  if (cond.condition_state === "dry") tags.push("干态");
-  else if (cond.condition_state === "conditioned") tags.push("调湿态");
-  else if (cond.condition_state === "unspecified") tags.push("状态未注明");
-
-  if (cond.test_standard_raw) tags.push(cond.test_standard_raw);
-  else if (cond.test_standard_family) tags.push(cond.test_standard_family);
-
-  if (cond.condition_temp_c !== null && cond.condition_temp_c !== undefined) {
-    tags.push(`${cond.condition_temp_c} °C`);
-  }
-  if (cond.condition_humidity_pct !== null && cond.condition_humidity_pct !== undefined) {
-    tags.push(`${cond.condition_humidity_pct}% RH`);
-  }
-  if (cond.condition_load_mpa !== null && cond.condition_load_mpa !== undefined) {
-    tags.push(`${cond.condition_load_mpa} MPa`);
-  }
-  if (cond.condition_thickness_mm !== null && cond.condition_thickness_mm !== undefined) {
-    tags.push(`${cond.condition_thickness_mm} mm`);
-  }
-  if (cond.condition_frequency_hz !== null && cond.condition_frequency_hz !== undefined) {
-    tags.push(`${cond.condition_frequency_hz} Hz`);
-  }
-  if (cond.specimen_code) tags.push(`试样 ${cond.specimen_code}`);
-  return tags;
+  return formatConditionTagItems(cond).map((item) => item.label);
 }
 
 export function formatDateTime(value: string | null | undefined): string {
