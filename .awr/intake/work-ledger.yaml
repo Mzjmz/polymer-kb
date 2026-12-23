@@ -1044,3 +1044,32 @@ work_items:
   next_action: "Await user trigger; then claim W7E-03 via AWR, extend GW-06's postAnswerStream in web/ and ui.py with structured/evidence/token rendering and verification badges, rebuild web/dist, and verify live."
   "evidence": [".awr/artifacts/w7e-03-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+
+# ==================== Wave 7F：Mode A 同义词谓词去重、全表格保守合并与多条件桶动态差异高亮 ====================
+- id: W7F-01
+  goal: evolution-goal
+  tags:
+  - wave-7f
+  - router
+  - mode-a
+  - frontend
+  - ux
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - W7E-03
+  title: Wave 7F.1：Mode A 同义词谓词去重、全表格按 prop_id 保守合并、多条件桶动态差异高亮与安全扩展条件展示
+  summary: |-
+    基于会话 77582f9a 实测与对抗复核落地三项精准修复：(1) router.py 合并相邻同属性双语同义词（修复“列出阻燃等级为 UL94 V-0”重复谓词及“热变形温度 HDT > 200 °C”解析失败），
+    精确去重相同 PropertyPredicate，并阻止 UL 94 标准串扰非阻燃物性（不改动 pg_gate.py 既定 rows/buckets 契约）；
+    (2) React V3 门户（QaStudioPage/ExplorerPage/PropertyFactTable/EvidenceDrawer）与纯 DOM api/ui.py 统一按 prop_id 保守合并重复行（冲突确定性保留 possible_overlap），
+    基于 buckets 按 8 维条件容差语义动态生成具体差异说明（点明具体牌号、物性与厚度/温度/湿度/载荷/标准等差异值）并在表格内高亮有差异的条件标签；
+    (3) formatConditionTags 与 api/ui.py 安全渲染 condition_extra_json 中非 stat_* 扩展条件（严守不将原始 condition_extra_json 纳入 conditions_equal 以防破坏冲突门控）。
+  acceptance:
+  - router.py 合并相邻同属性双语同义词并精确去重相同 PropertyPredicate（UL 94 标准不串扰非阻燃物性），pg_gate.py 保持原有 rows/buckets 契约不变，修复“列出阻燃等级为 UL94 V-0”双倍行与“热变形温度 HDT > 200 °C”解析失败。
+  - web/（QaStudioPage/ExplorerPage/PropertyFactTable/EvidenceDrawer）与 api/ui.py 全部实现按 prop_id 保守去重（保留更保守的 possible_overlap）、基于 buckets 的多条件桶动态差异说明与差异标签高亮、及过滤 stat_* 的 condition_extra_json 安全展示，全量 ruff + pytest + web build + 冻结 v1 对账 + Helium XHigh 终审通过并完成 AWR 归档。
+  next_action: "Complete W7F-01 with verified evidence report .awr/artifacts/w7f-01-report.json"
+  "evidence": [".awr/artifacts/w7f-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+

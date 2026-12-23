@@ -3,12 +3,12 @@
 > **维护规则（最高治理铁律）**：
 > 1. **AWR 全流程闭环强制令**：无论是每一次的**版本优化、性能优化、Bug 修复还是前端建设**，全部必须通过 **AWR**（`.awr/intake/work-ledger.yaml` 建单 → `awr work prepare/claim` 认领 → 实施与实测 → 落盘 `.awr/artifacts/*-report.json` 验收证据 → `awr work prepare-completion` / `awr work complete` 关单）进行全生命周期闭环管理，同时严守 `src/polymer_kb/` 与 `eval/` **零 `import awr`** 的物理隔离红线。
 > 2. **三层协作开发模式铁律**：严格执行 **「`Neon (XHigh)` 做大脑 + `Helium (High)` 并发开发 + `Helium (XHigh)` 挑刺复审」**（疑难架构决策交 `Neon (XHigh)` 拍板），每次大改必须全量 `ruff` + `pytest` + 冻结 `v1` 对账 `total_diff=0` 后提交。
-> 3. **双账同步**：每次验收提交前，必须同步更新本文档与 `.awr/intake/work-ledger.yaml`（对应工作项 ID：`W7B-01..03`、`W7C-01..04`、`W6D-01`、`GW-01..06`、`W7D-01..03`、`W7E-01..03`）。
-> 4. **当前最新基线**：`main @ 5f2f7b0`（`2026-12-23`，全量单测 **`1074 passed, 1 skipped`** + `web 24 passed`、`ruff` 0 告警、冻结 `v1` 账本 `1055 + 22 / total_diff=0`、`stress100` 账本 `19384 + 174 / total_diff=0`）。
+> 3. **双账同步**：每次验收提交前，必须同步更新本文档与 `.awr/intake/work-ledger.yaml`（对应工作项 ID：`W7B-01..03`、`W7C-01..04`、`W6D-01`、`GW-01..06`、`W7D-01..03`、`W7E-01..03`、`W7F-01`）。
+> 4. **当前最新基线**：`main @ b377d44`（`2026-12-23`，全量单测 **`1085 passed, 1 skipped`** + `web 36 passed`、`ruff` 0 告警、冻结 `v1` 账本 `1055 + 22 / total_diff=0`、`stress100` 账本 `19384 + 174 / total_diff=0`）。
 
 ---
 
-## 一、历次重大改动与验收台账（Wave 1 → Wave 7E 全量路线图 100% 完成）
+## 一、历次重大改动与验收台账（Wave 1 → Wave 7F 全量路线图 100% 完成）
 
 ### 全景进度总览
 
@@ -30,6 +30,7 @@
 | **Wave 7D**（`W7D-01/02/03`，优先级 4 技术债清零 + Mode C 100% 机理与引用 + 因果极性防线） | `37d35db` | 2026-12-23 | **3 路 `Helium High` 并发开发 + 3 路 `Helium High` 并发修复 + `Helium XHigh` 两轮挑刺复审终审 `APPROVE`（清零全部 7 项 P1 缺陷与 P2 细节）**：(1) `W7D-01`：`advisor.py` 精修 Markdown 表格跨列/跨句 `wt%` 隔离（防历史对比绕过与 col-0 红线作用域）、拆列 `phr` 表格校验与 `PE wax` 防误报、裸 `C` 牌号 vs 前后文温控关键词精判；`cli.py` `exp-import --sync` 精确按导入课题 `LAB_EXPERIMENT` `doc_ids` drain outbox（保留 `_bind_api_classes` 垫片）；`api/schemas.py` `QueryText` 前后去空白并拦截 `\x00` 与零宽空白（422）；`ingestion/pipeline.py` 放宽 `_DOC_TYPES` 至 `LAB_EXPERIMENT/PROJECT_REPORT` 与 `scope_tag` 64 字节上限（严拒空/全空白降级为 `public`）；(2) `W7D-02`：`query/sql_builder.py` 严格正则 `_is_explicit_project_scope` 仅在合法 `project:<code>` 且 `min_trust_level=None` 时为 Mode A 放行 `raw_fact`（23 组对抗探针全拦截 `public/internal/通配符/注入`）；`eval/stress100.py` 全量 Section 3 审计 SQL 与 `_noise_forensics` 补齐 `is_latest_revision IS TRUE` 并独立展示 `historical_superseded_count`；(3) `W7D-03`：`query/retriever.py` 为 Mode C 新增 `extract_mechanism_subquery` + 三阶机理回退（`[带家族前缀 -> 纯机理子句 -> 原问句]`）+ 强制 `include_property_cards=False` + 统一单次 `reranking` SSE 阶段包装；`query/answerer.py` 升级 `answer-v6` / `answer-verify-v6` 多变量反向极性（中间量+终态量）与禁止虚构括号举例防线 | **`1008 passed`** | `stress100` 活库端到端实测：**Mode C 4/4 路由、4/4 牌号、`mechanism_present` 由 `2/4 → 4/4 (100%)`、`verified_citations` 由 `19/23 (82.6%) → 27/27 (100.0%)`**；`project:pa66_fr_demo` Mode A 实查 `3` 条 `raw_fact`（`public`/`model_extracted` 严格 `0` 条）；活跃统计 `superseded=0`（`auto_approved=580`，历史 `915` 独立归档）；`005` 无缓存实测彻底消除核心 SME 因果反转（正确输出“增大转速或减小加料量可提高 SME”）；全仓突破千测 **`1008 passed`**、冻结 `v1` `1055+22 / total_diff=0` |
 | **统一公共入口精修**（`GW-06`，毒舌甲方实机对抗 14 项问题清零） | `98a0142` | 2026-12-23 | **3 路 `Helium High` 并发精修 + `Helium XHigh` 两轮挑刺复审 `NO_P0_P1_FOUND`（清零 6 项 P1）+ `Helium XHigh` 毒舌甲方实机多轮复测打分**：(1) **后端**：`list_catalog_grades` 厂商过滤升级为安全转义 `ILIKE`（`BASF` 命中 `BASF-Bench`）并新增可选 `has_manufacturer` 真后端全局分页筛选（`商业 TDS 牌号` vs `论文试样`）；`answerer.py` 核验差分删句后自动清洗孤立标点与孤立引用行；(2) **问答与溯源**：替换必拒答示例为 `v1` 必命中双轨示例（`Mode C · 环氧物性与阻燃机理` + `Mode B · PC 无卤阻燃机理`）；Mode A 7 列表置顶并折叠原始键值回显；引用清单去重（`×N`）并严格分离绿色 `硬门控放行` 与紫色 `原文出处已核对`；接入 `POST /api/v1/answer/stream` 真实 5 阶段进度条（优雅 EOF 零 `ERR_ABORTED` + 404/405 自动降级同步）；`EvidenceDrawer` 扩宽 `860/1160px`（关闭复位）、自动居中滚动高亮、去重 `1)1`/`2)2` 脚注并清洗 `$g/cm^{3}$`/`kJ/m2` 单位；(3) **工作台与暗黑质感**：画布扩宽至 `1140px`/`1340px`（正文 `78ch`）；`/explorer` 合并统一可排序对比表 + 干湿态快捷过滤 + 5 组 17 物性 `<optgroup>` + 消除静默锁家族；`/catalog` 17 族活跃置顶并折叠 13 项零文档族 + 中文解析/审核态 + URL 带参跳筛选；`/integrations` 均衡双列 + Tab 代码块（动态端口与零截断换行）+ 可展开 4 MCP 原子工具 Schema；`碳纤` 暗黑主题 `color-scheme: dark` 与暗色细滚动条 | **`1011 passed`**（+ `web 21 passed`） | **`Helium XHigh` 毒舌甲方实机逐页复测总分由 `54/100 → 84/100 → 92/100`（+38 分，跨越 90 分交付线）**：0 HTTP 4xx/5xx、0 `ERR_ABORTED`、0 Console Errors；Mode C 双轨绿/紫同屏分离；`/catalog` 真后端全局分页 `9 + 60 = 69` 与 KPI 严丝合缝；全仓 `ruff 0`、`tsc 0`、`vite build 0`、零 CDN / 零 `innerHTML` / 零科技蓝 / 零 `import awr`；冻结 `v1` `1055+22 / total_diff=0` |
 | **Wave 7E**（`W7E-01/02/03`，零精度损失极速响应 + 全模式真 Token 流式） | `66e9bf9` / `57d9aa7` / `5f2f7b0` | 2026-12-23 | **三子波段每波 2 路 `Helium High` 并发 + `Helium XHigh` 独立对抗复审终审全 `APPROVE`（累计拦截并清零 13 项 P1：W7E-01 2 项 + W7E-02 4 项 + W7E-03 7 项）**：(1) `W7E-01`：`AnswerRequest` 默认懒加载 Mode A 补充上下文（保留 `RoutedQueryRequest=True` 兼容）；Mode C 解析门控前置 + 有界线程池（`max_workers=4`）PG 硬门控与文献机理检索真并行（拒答非阻塞 detach）+ Tier-1/2 单次 Batch Embedding + 提前 `on_structured` 回调；DashScope 连接池 Keep-Alive + 有界内存 Embedding LRU（2048）；大小写敏感 NFKC+空格规范化严格精确回答缓存（512，绑定 `scope_tag` + 四表 `corpus_gen_id` + 全请求判别因子）；(2) `W7E-02`：`DashScopeClient.stream_chat`（`stream=True` + `temperature=0` + 四重脏缓存门控 + 截断/HTML 200 抛错）；`< 1 ms` 确定性符号预检 Linter（数值/千分位/区间/括号举例/化学式/程度升级词喂给 Stage 2）与零 LLM 原文句窗直摘（自动带尾随转折条件句）；升级 `/api/v1/answer/stream`（兼容 `stage/done/error`，新增 `structured/evidence/token` 与 `verification_status`/`verification_patch_count`）、OpenAI `/v1/chat/completions` 真流式与新增 Mode D 流式 `/api/v1/projects/{code}/advise/stream`（404 作用域一致 + 预检 `public` 权限降级 + 断连安全释放槽位）；(3) `W7E-03`：React V3 门户 `web/` 与纯 DOM `api/ui.py` 全量接入 Mode A/C 物性秒出、可折叠原文直摘、真逐字流式渲染、琥珀「待二阶段事实核验」→「已通过/已自动纠偏 N 处/回退/快速」徽章与 Mode D 流式 + 待护栏警示徽章（含跨 Key/跨课题/取消/RAF/半途断流全套防串写护栏） | **`1074 passed`**（+ `web 24 passed`） | **`stress100` 无缓存实机测速（原 27.02s 截图原题）**：Mode A 冷查 **`86.0 ms`**（复查 **`~15 ms`**）；Mode C 首包 `4.2 ms`、**硬门控物性首屏 `18.8 ms`（`1437×` 提速）**、原文直摘 `2.85 s`、**机理首字 `3.65 s`（检索后 LLM TTFT `807 ms`，90 帧实时增量，`verified_patched` 自动纠偏 1 处）**、精确缓存命中 **`14.7 ms`**；Mode D `/advise/stream` 首屏快照+DoE **`37.1 ms`**、首字 **`2.21 s`**（418 帧）；**严守 `qwen-plus` + `temperature=0` + 完整二阶段事实核验（零精度损失）**；OpenAPI 严守 15 路径、FastMCP 4 工具、`/healthz` 零 IO、零 CDN/零 `innerHTML`/零科技蓝/零 `import awr`；冻结 `v1` `1055+22 / total_diff=0` |
+| **Wave 7F**（`W7F-01`，Mode A 同义词谓词去重 + 全表格保守合并 + 多条件桶动态差异高亮） | `b377d44` | 2026-12-23 | **3 路 `Helium High` 并发 + `Helium XHigh` 两轮挑刺复审终审 `APPROVE`（清零全部 7 项 P1 + P2 细节）**：(1) `query/router.py` 新增相邻同属性双语同义词合并（禁止跨换行）、单一用途标准族白名单（`UL 94`/`IEC 62631`/`ISO 294`/`ASTM D955` 等）、跨度边界距离与分句归属约束的 `_nearest_standard` 及 `-0.0` 规范化 `_dedupe_predicates`（确定性与 LLM 解析器双覆盖），严格保留 `pg_gate.py`/`conditions.py` 既定契约不变；(2) React V3 `web/`（新增 `utils/conditions.ts`，升级 `PropertyFactTable`/`QaStudioPage` 含流式预览/`ExplorerPage` 容差与角色分桶/`EvidenceDrawer`）与纯 DOM `api/ui.py` 全量落地按 `prop_id` 保守去重（`possible_overlap` 优先）、8 维 NULL 感知容差多条件动态差异说明（忽略纯角色拆分）、表格差异标签琥珀高亮 + 缺失维度 `未标注` 标签、原型链安全查表，以及严格过滤 `stat_*`（大小写不敏感）/`_*`/嵌套对象的 `condition_extra_json` 安全展示并重建 `web/dist` | **`1085 passed`**（+ `web 36 passed`） | 冻结 `v1` 活库实测：**`列出阻燃等级为 UL94 V-0 的 PC 牌号` 由 2 重复谓词/6 行收敛为 1 谓词/3 条唯一放行行**（动态点明 `Makrolon 2805` 试样厚度 `1.6 mm` vs `3 mm` 差异并仅高亮该牌号厚度标签）；**`筛选热变形温度 HDT 高于 200 °C 的 PA66 牌号` 从解析失败修复为精准命中 8 条**；`Tg + UL94` 零标准串扰；`ruff 0`、`tsc 0`、`vite build 0`、零 CDN/零 `innerHTML`/零科技蓝/零 `import awr`；冻结 `v1` `1055+22 / total_diff=0`；AWR **45/45** 全部闭环 |
 
 > 注：Wave 1–4 详尽基准与消融表见 [TEST_AND_OPTIMIZATION_REPORT.md](./TEST_AND_OPTIMIZATION_REPORT.md)；Wave 6 架构设计背景见 [PROJECT_EXPERIMENT_DATA_PLAN.md](./PROJECT_EXPERIMENT_DATA_PLAN.md)。
 
@@ -88,13 +89,19 @@
 
 ---
 
+### ~~优先级 6：Wave 7F — Mode A 同义词谓词去重、全表格保守合并与多条件桶动态差异高亮~~（✅ `W7F-01` 已闭环验收 @ `b377d44`！全仓 **45/45 AWR 工作项 100% 完成**）
+
+- ~~**`W7F-01`**~~ ✅ **已完成 @ `b377d44`**（源自会话 `77582f9a` 实机排查与对抗复核：`router.py` 双语同义词合并 + 单一用途标准族防串扰 + 跨度/分句感知 `_nearest_standard` + 谓词去重；`web/` 含流式预览与 `/explorer` 分桶及 `api/ui.py` 全量落地 `prop_id` 保守去重、8 维 NULL 感知容差多条件动态差异说明与差异标签高亮、过滤 `stat_*` 的 `condition_extra_json` 安全展示；严守不将原始 `condition_extra_json` 纳入 `conditions_equal` 红线；经 `Helium XHigh` 两轮终审 `APPROVE` 清零全部 7 项 P1）。
+
+---
+
 ## 三、下次开工速查命令（PowerShell）
 
 ```powershell
 cd D:\codeSpace\BigModel\polymer-kb
 $env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; $env:MKL_NUM_THREADS='1'
 
-# 全量静态检查 + 回归 + 冻结基线核对（基线 1074 passed + web 24 passed）
+# 全量静态检查 + 回归 + 冻结基线核对（基线 1085 passed + web 36 passed）
 .\.venv\Scripts\python.exe -m ruff check src tests eval
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m polymer_kb.sync.reconcile --check
