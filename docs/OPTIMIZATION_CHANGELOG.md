@@ -3,12 +3,12 @@
 > **维护规则（最高治理铁律）**：
 > 1. **AWR 全流程闭环强制令**：无论是每一次的**版本优化、性能优化、Bug 修复还是前端建设**，全部必须通过 **AWR**（`.awr/intake/work-ledger.yaml` 建单 → `awr work prepare/claim` 认领 → 实施与实测 → 落盘 `.awr/artifacts/*-report.json` 验收证据 → `awr work prepare-completion` / `awr work complete` 关单）进行全生命周期闭环管理，同时严守 `src/polymer_kb/` 与 `eval/` **零 `import awr`** 的物理隔离红线。
 > 2. **三层协作开发模式铁律**：严格执行 **「`Neon (XHigh)` 做大脑 + `Helium (High)` 并发开发 + `Helium (XHigh)` 挑刺复审」**（疑难架构决策交 `Neon (XHigh)` 拍板），每次大改必须全量 `ruff` + `pytest` + 冻结 `v1` 对账 `total_diff=0` 后提交。
-> 3. **双账同步**：每次验收提交前，必须同步更新本文档与 `.awr/intake/work-ledger.yaml`（对应工作项 ID：`W7B-01..03`、`W7C-01..04`、`W6D-01`、`GW-01..05`）。
-> 4. **当前最新基线**：`main @ fc7ec00`（`2026-12-23`，全量单测 **`956 passed, 1 skipped`**、`ruff` 0 告警、冻结 `v1` 账本 `1055 + 22 / total_diff=0`、`stress100` 账本 `19384 + 174 / total_diff=0`）。
+> 3. **双账同步**：每次验收提交前，必须同步更新本文档与 `.awr/intake/work-ledger.yaml`（对应工作项 ID：`W7B-01..03`、`W7C-01..04`、`W6D-01`、`GW-01..05`、`W7D-01..03`）。
+> 4. **当前最新基线**：`main @ 37d35db`（`2026-12-23`，全量单测 **`1008 passed, 1 skipped`**、`ruff` 0 告警、冻结 `v1` 账本 `1055 + 22 / total_diff=0`、`stress100` 账本 `19384 + 174 / total_diff=0`）。
 
 ---
 
-## 一、历次重大改动与验收台账（Wave 1 → Wave 6D & 统一公共入口 全部完成）
+## 一、历次重大改动与验收台账（Wave 1 → Wave 7D 全量路线图 100% 完成）
 
 ### 全景进度总览
 
@@ -27,6 +27,7 @@
 | **Wave 7C Phase 2**（`W7C-03`，Web 模板/上传导入 & 人工审核工作台） | `72f1c5b` | 2026-12-22 | **2 路 `Helium High` 并发 + `Helium XHigh` 两轮挑刺复审终审 `APPROVE`（拦截并清零全部 3 项 P0 + 7 项 P1 必修缺陷与 P2 细节）**：(1) 新增零 IO `api/workflows.py` 暴露 4 个工作流接口（`include_in_schema=False` 严守 15 路径 OpenAPI）：`GET /api/v1/projects/template.xlsx`（示例/空白模板下载）、`POST /api/v1/projects/import`（`.xlsx`/`.json` 分块限流 10 MiB、30 MiB Zip-Bomb + 路径穿越 + UTF-8/UTF-16 DTD/ENTITY 拦截 + 迭代 XML 解析 + NUL 检查 + 前置 RBAC + `psycopg.conninfo` 冻结 `v1` 写保护与 admin 覆盖 + `run_in_threadpool` 异步卸载 + 按导入 `doc_ids` 精确 drain outbox）、`GET /api/v1/review/queue`（作用域隔离分页筛选）、`POST /api/v1/review/{review_id}/decision`（复用 `review_cli` 事务与 Defense B、拦截 `supersede_existing` 跨作用域 IDOR 与外域冲突 ID 泄露、`dismiss` 仅限非物性行）；(2) 升级纯 DOM `api/ui.py` 新增内存 API Key 透传、Mode D 授权课题下拉选择器、模板一键下载、拖拽上传两步预检入库与第 3 页签「人工审核工作台」（0 `innerHTML` / 0 CDN / 0 `localStorage` / `node --check` 0 错） | **`915 passed`** | `stress100` 活库实测：模板下载 `9269B`/`5486B`、`.xlsx` 预检 `valid=True`、开放审核队列实时读取 **`total=1090`**、`reader→403`、跨课题 IDOR `→404`、冻结 `v1` 写入 `→409 FROZEN_V1_WRITE_BLOCKED`；15 路径 OpenAPI 与 `GW-04` 零冲突、冻结 `v1` `total_diff=0` |
 | **统一公共入口**（`GW-01..GW-05`，Single-Port Gateway & React Portal） | `GW-01 @ 7e2e2fd` / `GW-02 @ 92296ba` / `GW-03 @ b7f05c3` / `GW-04 @ 71dfaa5` / `GW-05 @ a4ed9f2` | 2026-12-23 | **五步演进交付单端口统一公共入口（全程 `Neon XHigh` 大脑 + `Helium High` 并发 + `Helium XHigh` 挑刺复审 + AWR 证据闭环）**：(1) `GW-01` 统一运行时容器 `runtime.py`、网关配置项与全生命周期 `polymer-kb` CLI；(2) `GW-02` 单端口 REST + Streamable HTTP `/mcp`（严格 4 原子工具）、API Key/Role/Scope 鉴权与 Fail-Closed 非回环绑定护栏、纯 ASGI 治理中间件（`X-Request-ID`、统一 `error_envelope`、CORS、并发信号量、审计日志、密钥脱敏）；(3) `GW-03` 3 个只读目录接口 `/api/v1/catalog/{overview,documents,grades}` 与默认关闭的可选 OpenAI 兼容层 `/v1/{models,chat/completions}`（`stream=false/true`）；(4) `GW-04` 独立 `web/` React+TS+Vite V3 聚合物科技门户 SPA（`/`、`/explorer`、`/catalog`、`/integrations`，`钛白/碳纤/偏光` 3 套零蓝可切换色板，API Key 仅存 `sessionStorage`，缺失 `web/dist` 自动回退 `ui.py`，`HEAD`/`GET` 静态安全托管）；(5) `GW-05` 多阶段 `Dockerfile`（非 root UID/GID `10001` + `/healthz`）、`.dockerignore`、`docker-compose.gateway.yml` 叠加编排（保留 `docker-compose.yml` 4 容器基线）、`deploy/Caddyfile` & `deploy/nginx.conf` 流式无缓冲反代模板、`.env.example` 与 `docs/GATEWAY_GUIDE.md` / `USAGE_GUIDE.md` 交付手册 | **`921 passed`**（+ `web 13 passed`） | 冻结 `v1` 对账 `1055+22 / total_diff=0`；全仓 `ruff` 0 告警、零 `import awr`、零 CDN / 零 `innerHTML` / 零科技蓝；单端口 `8019` 活库全协议冒烟全通（Web SPA `GET/HEAD` + 401/403/200 鉴权与 Scope + Catalog 17 族/17 词表 + 真实 `fastmcp.Client` HTTP `/mcp` 4 工具 + OpenAI `/v1` 同步与 SSE）；真实浏览器 4 页交互 0 报错；`docker compose config` 退出码 `0` |
 | **Wave 6D**（`W6D-01`，统计 DoE 融合 + Web 复制批次微调 + 非标周报人工确认流） | `fc7ec00` | 2026-12-23 | **3 路 `Helium High` 并发开发 + 3 路 `Helium High` 并发修复 + `Helium XHigh` 独立对抗复审终审 `APPROVE`（清零 1 项 P0 + 8 项 P1 + 1 项 UI 回归与多项 P2）**：(1) 新增确定性统计 DoE 引擎 `experiments/doe.py`（正交表 L4/L8/L9、响应面 RSM CCD、最速上升，纯 stdlib + numpy，支持 `wt%`/`phr` 归一化折算、不兼容单位跳过不补零、`°C/K/°F` 温控上限原生单位钳制、配方守恒与 `wt%`/`phr` 红线避让）并深度融合进 Mode D（`advisor.py`）；(2) 新增 `experiments/clone_and_draft.py` 与零 IO `api/wave6d.py`（4 个 `include_in_schema=False` 端点：`/doe`、`/runs/clone`、`/report-drafts/extract`、`/report-drafts/{review_id}/confirm`），支持基于历史 Run 复制微调自动维护 `parent_run_id` 与 `changed_variables` diff、配方守恒与 `sql/003` `VARCHAR` 长度校验、严防 `NaN`/`Infinity`/`NUL` 注入 PG JSONB、冻结 `v1` 写保护（`409`）与 `DashScopeClient` 上下文管理器防泄漏；(3) 支持 `.docx`（流式防 Zip-Bomb/XXE `ET.iterparse`）/ `.pdf`（`pypdf` 页数与字符双上限）/ `.md`/`.txt` 非标实验周报抽取，严格遵守暂存零写 L5 铁律（仅落 `raw_documents(PROJECT_REPORT)` + `parsed_blocks` + `review_queue(status='open')`），经人工 JSON 复核修改并重新计算 diff 后方可确认入库；(4) 升级纯 DOM `api/ui.py` 新增 DoE 推荐表格与「一键预填至克隆表单」、克隆微调编辑器（实时 `wt%` 守恒与 `si_value` 保留）及周报暂存/人工确认/驳回面板（0 `innerHTML`/CDN/`localStorage`，`node --check` 0 错） | **`956 passed`** | `stress100` 活库 PG16 端到端实测：`pa66_fr_demo` 产出 `orthogonal_l8` 4 候选（`wt_sum=100%` 且避开 `Run-02` `16 wt%` ADP 红线）、克隆预检精准 diff 与 `90%` 守恒拦截、冻结 `v1` 写入返回 `409 FROZEN_V1_WRITE_BLOCKED`、事务回滚实测暂存 `experiment_runs +0`（零写 L5）且人工确认写入 `+1` + `review_queue='resolved'`；15 路径 OpenAPI 与 `GW-04` SPA 零冲突、冻结 `v1` `1055+22 / total_diff=0` |
+| **Wave 7D**（`W7D-01/02/03`，优先级 4 技术债清零 + Mode C 100% 机理与引用 + 因果极性防线） | `37d35db` | 2026-12-23 | **3 路 `Helium High` 并发开发 + 3 路 `Helium High` 并发修复 + `Helium XHigh` 两轮挑刺复审终审 `APPROVE`（清零全部 7 项 P1 缺陷与 P2 细节）**：(1) `W7D-01`：`advisor.py` 精修 Markdown 表格跨列/跨句 `wt%` 隔离（防历史对比绕过与 col-0 红线作用域）、拆列 `phr` 表格校验与 `PE wax` 防误报、裸 `C` 牌号 vs 前后文温控关键词精判；`cli.py` `exp-import --sync` 精确按导入课题 `LAB_EXPERIMENT` `doc_ids` drain outbox（保留 `_bind_api_classes` 垫片）；`api/schemas.py` `QueryText` 前后去空白并拦截 `\x00` 与零宽空白（422）；`ingestion/pipeline.py` 放宽 `_DOC_TYPES` 至 `LAB_EXPERIMENT/PROJECT_REPORT` 与 `scope_tag` 64 字节上限（严拒空/全空白降级为 `public`）；(2) `W7D-02`：`query/sql_builder.py` 严格正则 `_is_explicit_project_scope` 仅在合法 `project:<code>` 且 `min_trust_level=None` 时为 Mode A 放行 `raw_fact`（23 组对抗探针全拦截 `public/internal/通配符/注入`）；`eval/stress100.py` 全量 Section 3 审计 SQL 与 `_noise_forensics` 补齐 `is_latest_revision IS TRUE` 并独立展示 `historical_superseded_count`；(3) `W7D-03`：`query/retriever.py` 为 Mode C 新增 `extract_mechanism_subquery` + 三阶机理回退（`[带家族前缀 -> 纯机理子句 -> 原问句]`）+ 强制 `include_property_cards=False` + 统一单次 `reranking` SSE 阶段包装；`query/answerer.py` 升级 `answer-v6` / `answer-verify-v6` 多变量反向极性（中间量+终态量）与禁止虚构括号举例防线 | **`1008 passed`** | `stress100` 活库端到端实测：**Mode C 4/4 路由、4/4 牌号、`mechanism_present` 由 `2/4 → 4/4 (100%)`、`verified_citations` 由 `19/23 (82.6%) → 27/27 (100.0%)`**；`project:pa66_fr_demo` Mode A 实查 `3` 条 `raw_fact`（`public`/`model_extracted` 严格 `0` 条）；活跃统计 `superseded=0`（`auto_approved=580`，历史 `915` 独立归档）；`005` 无缓存实测彻底消除核心 SME 因果反转（正确输出“增大转速或减小加料量可提高 SME”）；全仓突破千测 **`1008 passed`**、冻结 `v1` `1055+22 / total_diff=0` |
 
 > 注：Wave 1–4 详尽基准与消融表见 [TEST_AND_OPTIMIZATION_REPORT.md](./TEST_AND_OPTIMIZATION_REPORT.md)；Wave 6 架构设计背景见 [PROJECT_EXPERIMENT_DATA_PLAN.md](./PROJECT_EXPERIMENT_DATA_PLAN.md)。
 
@@ -57,20 +58,19 @@
 
 ---
 
-### 优先级 4：零星技术债与边缘打磨（顺手清零队列）
+### ~~优先级 4：零星技术债与边缘打磨~~（✅ 已全部清零 @ `37d35db`，AWR `W7D-01/02/03` 已全部闭环验收！项目 40/40 工作项达成 100% 完成）
 
-以下为 Wave 7A `Helium XHigh` 复审记下的非阻断小项，可在对应 Wave 顺手清理：
-1. `src/polymer_kb/experiments/advisor.py`：精修多行表格设计逻辑列偶发的跨句 `wt%` 误合并（如 `[16.0, 48.5, 5.0]` 这种引用历史红线对比的段落）；避免 `GF 305C grade`（牌号后缀 `C`）误触温度护栏；支持倒装 `120 phr PA66` 校验。
-2. `src/polymer_kb/cli.py`：`exp-import --sync` 支持仅按当前导入课题的 `doc_id` 前缀 drain outbox（避免顺带 drain 全库其他文档）；清理早期并行过渡遗留的 `_bind_api_classes()` / `_load_api_without_ui()` 脚手架。
+1. ~~`src/polymer_kb/experiments/advisor.py`：表格跨列/跨句 `wt%` 隔离、防 `GF 305C grade` 误触温控护栏、倒装/拆列 `phr` 校验~~ ✅ 已在 Wave 7D (`W7D-01 @ 37d35db`) 完成。
+2. ~~`src/polymer_kb/cli.py`：`exp-import --sync` 精确按当前导入课题 `LAB_EXPERIMENT` `doc_ids` drain outbox（`_load_api_without_ui` 已移除，`_bind_api_classes` 保留为兼容垫片）~~ ✅ 已在 Wave 7D (`W7D-01 @ 37d35db`) 完成。
 3. ~~`src/polymer_kb/clients/dashscope.py`：`_atomic_write_text` / `_load` 退避 `time.sleep` 移出 `_CACHE_IO_LOCK` 之外~~ ✅ 已在 Wave 7C (`fb1181d`) 完成。
-4. `src/polymer_kb/api/schemas.py`：对 `query` 增加前后空白裁剪校验（防止纯空格 `"   "` 绕过 `min_length=1`）。
-5. `src/polymer_kb/ingestion/pipeline.py`：同步放宽 PDF 管线的 `_DOC_TYPES` 与 `scope_tag` 64 字节上限，支持把课题 PDF 检测报告直接走 PDF 管线归档到 `project:<code>`。
-6. `src/polymer_kb/experiments/analytics.py`：`raw_fact` 实验物性如需支持在授权课题域内走 Mode A 精准查表，需在 `query/sql_builder.py` 中为显式 `project:*` 作用域放开 `raw_fact` 白名单（保持 `public` 域不变）。
-7. **Wave 7B 实测透明遗留项（3 项非阻断长尾）**：
-   - `Mode C` 复合压测引用核验为 `19/23 (82.6%)`、`mechanism_present=2/4`，需排查 4 条未核验引用来源（疑为综合答复中复述结构化块或未带页码）及增强复合查询的机理召回深度；
-   - `eval/stress100.py` Section 3 统计 SQL 建议补上 `WHERE is_latest_revision = TRUE` 过滤，避免重抽后旧版本（`superseded=915`）的历史脏行拉高审计报表中的历史状态计数；
-   - Mode B `005` 样本因果反转（当前 `11/12 = 91.7%`，英文 `3/3 = 100%`）仍待引入异构核验模型或专项因果反转校验攻克 `12/12`。
-8. **统一公共入口演进同步说明**：`GW-01..GW-05` 已全部合入 `main`（`7e2e2fd`、`92296ba`、`b7f05c3`、`71dfaa5`、`a4ed9f2`）并完成 AWR 证据归档与闭环验收；与 `W6D-01` 并行域严格隔离、互不干扰。
+4. ~~`src/polymer_kb/api/schemas.py`：`QueryText` 前后空白裁剪并拦截纯空白 / `\x00` / 零宽字符~~ ✅ 已在 Wave 7D (`W7D-01 @ 37d35db`) 完成。
+5. ~~`src/polymer_kb/ingestion/pipeline.py`：放宽 `_DOC_TYPES` 至 `LAB_EXPERIMENT`/`PROJECT_REPORT` 与 `scope_tag` 64 字节上限，严拒空/全空白降级为 `public`~~ ✅ 已在 Wave 7D (`W7D-01 @ 37d35db`) 完成。
+6. ~~`src/polymer_kb/query/sql_builder.py`：显式合法 `project:<code>` 作用域放开 Mode A `raw_fact` 白名单（`public`/`internal`/通配符/`min_trust_level` 保持严锁）~~ ✅ 已在 Wave 7D (`W7D-02 @ 37d35db`) 完成。
+7. ~~**Wave 7B 实测透明遗留项（3 项长尾）**~~ ✅ 已在 Wave 7D (`W7D-02/03 @ 37d35db`) 闭环：
+   - **Mode C 复合查询**：三阶机理子查询回退 + 强制 `include_property_cards=False`，`stress100` 活库实测 `mechanism_present` **`2/4 → 4/4 (100%)`**、`verified_citations` **`19/23 (82.6%) → 27/27 (100.0%)`**；
+   - **`eval/stress100.py` Section 3 审计 SQL**：全量补齐 `is_latest_revision IS TRUE`（含 `_noise_forensics`），活跃 `superseded=0` 且历史 `915` 独立归档至 `historical_superseded_count`；
+   - **Mode B `005` 因果反转**：升级 `answer-v6` / `answer-verify-v6` 后无缓存活库实测已彻底消除核心 SME 因果反转（正确表述“增大转速或减小加料量可提高 SME”）；透明记录极微小残余点——LLM 偶将正文中“实验因素水平列表（100/200/300/400 rad/min）”映射为定性过高区间举例，留作后续提示词符号化（用 `N` 替代具体数字占位）微调项。
+8. **统一公共入口演进同步说明**：`GW-01..GW-05` 已全部合入 `main`（`7e2e2fd`、`92296ba`、`b7f05c3`、`71dfaa5`、`a4ed9f2`）并完成 AWR 证据归档与闭环验收。
 
 ---
 
@@ -80,7 +80,7 @@
 cd D:\codeSpace\BigModel\polymer-kb
 $env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; $env:MKL_NUM_THREADS='1'
 
-# 全量静态检查 + 回归 + 冻结基线核对（基线 956 passed）
+# 全量静态检查 + 回归 + 冻结基线核对（基线 1008 passed）
 .\.venv\Scripts\python.exe -m ruff check src tests eval
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m polymer_kb.sync.reconcile --check

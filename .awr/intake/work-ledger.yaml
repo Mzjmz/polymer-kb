@@ -861,3 +861,75 @@ work_items:
   next_action: "Complete GW-05 with verified evidence report .awr/artifacts/gw-05-report.json"
   "evidence": [".awr\\artifacts\\gw-05-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+
+# ==================== Wave 7D：优先级 4 技术债清零与 Mode B/C 精度打磨 ====================
+- id: W7D-01
+  goal: evolution-goal
+  tags:
+  - wave-7d
+  - hardening
+  - experiments
+  - cli
+  - pipeline
+  priority: P2
+  required: true
+  status: completed
+  depends_on:
+  - W6D-01
+  title: Wave 7D.1：Mode D 护栏精修、CLI 课题域同步、空白问句校验与 PDF 课题域归档
+  summary: |-
+    清零优先级 4 核心工程技术债：(1) advisor.py 精修表格跨列/跨句 wt% 误合并、防止 GF 305C 牌号误触温控护栏并支持倒装 phr 基体校验；
+    (2) cli.py exp-import --sync 仅按当前导入课题的 doc_ids 精确 drain outbox（保留兼容垫片）；(3) api/schemas.py 问句字段前后去空白并拦截纯空格绕过；
+    (4) ingestion/pipeline.py 同步放宽 _DOC_TYPES 与 scope_tag 64 字节上限，支持课题 PDF 检测报告直接归档至 project:<code>。
+  acceptance:
+  - advisor.py、cli.py、api/schemas.py、ingestion/pipeline.py 四项技术债全部修复并通过 tests/test_wave7d_hardening.py 回归验证。
+  - 通过 Helium XHigh 挑刺复审清零 P0/P1、全量 ruff + pytest 绿灯并完成 AWR 证据归档。
+  next_action: "Implement W7D-01 guardrail fixes, scoped CLI exp-import sync, query whitespace validation, and PDF pipeline project scope support."
+  "evidence": [".awr/artifacts/w7d-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W7D-02
+  goal: evolution-goal
+  tags:
+  - wave-7d
+  - query
+  - security
+  - eval
+  priority: P2
+  required: true
+  status: completed
+  depends_on:
+  - W6D-01
+  title: Wave 7D.2：显式课题域 Mode A raw_fact 白名单与 stress100 最新版本审计统计修正
+  summary: |-
+    在严守 public/internal 域与 min_trust_level 隔离红线前提下，在 query/sql_builder.py 为显式合法 project:<code> 作用域放开 raw_fact 查表白名单；
+    同步修正 eval/stress100.py Section 3 审计统计 SQL 补齐 is_latest_revision 过滤，消除历史 superseded 旧版脏行干扰。
+  acceptance:
+  - sql_builder.py 仅在显式合法 project:<code> 且未指定更高 min_trust_level 时放行 raw_fact，public/internal/通配符/expert_verified/model_extracted 严格拦截。
+  - eval/stress100.py Section 3 统计 SQL 全部过滤 is_latest_revision，新增 tests/test_wave7d_scoped_mode_a.py 并通过 Helium XHigh 挑刺复审与 AWR 归档。
+  next_action: "Implement W7D-02 explicit project scope raw_fact whitelist in sql_builder.py and latest-revision filtering in eval/stress100.py."
+  "evidence": [".awr/artifacts/w7d-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W7D-03
+  goal: evolution-goal
+  tags:
+  - wave-7d
+  - retrieval
+  - answerer
+  - quality
+  priority: P2
+  required: true
+  status: completed
+  depends_on:
+  - W6D-01
+  title: Wave 7D.3：Mode C 复合机理子查询与 100% 引用核验 + Mode B 多变量因果反转防线升级
+  summary: |-
+    攻克 Wave 7B 实测透明遗留的两大质量长尾：(1) query/retriever.py 为 Mode C 增加确定性机理子查询剥离并排除冗余 property_card 占位，
+    提升 Mode C 机理召回深度并使引用全部落盘可核验 parsed_blocks；(2) query/answerer.py 升级 answer-v6 / answer-verify-v6 多变量因果极性逐项核验规则，攻克 005 因果反转问题。
+  acceptance:
+  - Mode C 复合查询支持机理子查询拆解与纯 parsed_blocks 文献机理召回，活库 stress100 4 用例机理召回与引用核验率显著提升。
+  - answerer.py 升级多变量因果方向与自相矛盾防线，活库复测 005 与全量 pytest + ruff + Helium XHigh 复审通过并完成 AWR 证据归档。
+  next_action: "Implement W7D-03 Mode C mechanism sub-query & parsed_blocks retrieval in retriever.py and multi-variable causal polarity hardening in answerer.py."
+  "evidence": [".awr/artifacts/w7d-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
