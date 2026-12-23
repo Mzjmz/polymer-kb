@@ -108,7 +108,9 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
         return False
     if path in _HEAVY_EXACT_POST_PATHS:
         return True
-    return path.startswith("/api/v1/projects/") and path.endswith("/advise")
+    return path.startswith("/api/v1/projects/") and path.endswith(
+        ("/advise", "/report-drafts/extract")
+    )
 
 
 _GET_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
@@ -129,7 +131,9 @@ def _is_get_scope_bearing_path(path: str) -> bool:
         return True
     if path.startswith("/api/v1/documents/") and path.endswith("/revisions"):
         return True
-    return path.startswith("/api/v1/projects/") and path.endswith("/snapshot")
+    return path.startswith("/api/v1/projects/") and path.endswith(
+        ("/snapshot", "/doe")
+    )
 
 
 def _is_post_scope_bearing_path(path: str) -> bool:

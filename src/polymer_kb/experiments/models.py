@@ -829,6 +829,46 @@ class ExternalLiteratureRef(BaseModel):
     excerpt: str = ""
 
 
+class DoeFactorSummary(BaseModel):
+    factor_key: str
+    factor_kind: Literal["formulation", "process"]
+    label: str
+    unit: str = ""
+    observed_min: float
+    observed_max: float
+    best_run_value: float | None = None
+    sensitivity_by_target: dict[str, float] = Field(default_factory=dict)
+    effect_direction: str = "neutral"
+
+
+class DoeCandidateRun(BaseModel):
+    candidate_code: str
+    strategy: str
+    factor_settings: dict[str, float] = Field(default_factory=dict)
+    formulation_wt_pct: dict[str, float] = Field(default_factory=dict)
+    process_settings: dict[str, float] = Field(default_factory=dict)
+    desirability_score: float = 0.0
+    rationale: str = ""
+    avoids_blockers: bool = True
+    wt_sum_ok: bool = True
+
+
+class DoeRecommendation(BaseModel):
+    method: Literal[
+        "orthogonal_l4",
+        "orthogonal_l8",
+        "orthogonal_l9",
+        "rsm_ccd",
+        "steepest_ascent",
+        "insufficient_data",
+    ]
+    confidence: Literal["low", "medium", "high"]
+    n_runs_used: int = 0
+    active_factors: list[DoeFactorSummary] = Field(default_factory=list)
+    candidates: list[DoeCandidateRun] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
 class ExperimentAdviseResult(BaseModel):
     project_code: str
     query: str
@@ -839,3 +879,49 @@ class ExperimentAdviseResult(BaseModel):
     snapshot: ProjectAnalysisSnapshot
     literature_refs: list[ExternalLiteratureRef] = Field(default_factory=list)
     guardrail_warnings: list[ProposalGuardrailWarning] = Field(default_factory=list)
+    doe_recommendation: DoeRecommendation | None = None
+
+
+__all__ = [
+    "AMOUNT_UNITS",
+    "COMPONENT_ROLES",
+    "FAILURE_CATEGORIES",
+    "OUTCOME_SEVERITIES",
+    "OUTCOME_TYPES",
+    "PROCESS_STAGES",
+    "PROJECT_STATUSES",
+    "RUN_STATUSES",
+    "TARGET_OPS",
+    "DoeCandidateRun",
+    "DoeFactorSummary",
+    "DoeRecommendation",
+    "ExperimentAdviseResult",
+    "ExperimentRunInput",
+    "ExperimentWorkbook",
+    "ExternalLiteratureRef",
+    "FormulationComponentInput",
+    "OutcomeNoteInput",
+    "ProcessParamInput",
+    "ProjectAnalysisSnapshot",
+    "ProjectSpecInput",
+    "ProposalGuardrailWarning",
+    "RedlineItem",
+    "RunDelta",
+    "RunPropertySummary",
+    "RunSummary",
+    "TargetGapItem",
+    "TargetSpecItem",
+    "TestResultInput",
+    "ValidationIssue",
+    "ValidationReport",
+    "canonical_exp_grade",
+    "deterministic_exp_block_id",
+    "deterministic_exp_doc_id",
+    "deterministic_exp_grade_id",
+    "deterministic_exp_prop_id",
+    "deterministic_project_id",
+    "deterministic_run_id",
+    "normalize_project_code",
+    "project_scope_tag",
+    "validate_workbook",
+]

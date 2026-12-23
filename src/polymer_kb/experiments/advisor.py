@@ -9,7 +9,12 @@ from collections.abc import Callable, Sequence
 
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.experiments.analytics import _evaluate_target_gap
+from polymer_kb.experiments.doe import (
+    generate_doe_recommendation,
+    render_doe_markdown_section,
+)
 from polymer_kb.experiments.models import (
+    DoeRecommendation,
     ExperimentAdviseResult,
     ExternalLiteratureRef,
     ProjectAnalysisSnapshot,
@@ -770,6 +775,8 @@ def audit_proposal_guardrails(
 def render_deterministic_snapshot_brief(
     snapshot: ProjectAnalysisSnapshot,
     literature_refs: Sequence[ExternalLiteratureRef],
+    *,
+    doe_recommendation: DoeRecommendation | None = None,
 ) -> str:
     """Render a concise deterministic Markdown brief of project state and public literature."""
 
@@ -862,6 +869,9 @@ def render_deterministic_snapshot_brief(
     else:
         lines.append("- 无显式约束配置。")
 
+    if doe_recommendation is not None:
+        lines.extend(["", render_doe_markdown_section(doe_recommendation)])
+
     return "\n".join(lines)
 
 
@@ -893,7 +903,8 @@ def advise_next_experiment(
         except Exception:  # noqa: BLE001 - degrade gracefully if external literature search fails
             refs = []
 
-    brief = render_deterministic_snapshot_brief(snapshot, refs)
+    doe = generate_doe_recommendation(snapshot)
+    brief = render_deterministic_snapshot_brief(snapshot, refs, doe_recommendation=doe)
 
     if synthesize_fn is not None:
         user_prompt = (
@@ -917,4 +928,5 @@ def advise_next_experiment(
         snapshot=snapshot,
         literature_refs=refs,
         guardrail_warnings=warnings,
+        doe_recommendation=doe,
     )

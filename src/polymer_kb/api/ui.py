@@ -641,6 +641,71 @@ pre, .evidence-text {
   font-size: 0.88rem;
 }
 .payload-pre { max-height: 14rem; overflow: auto; }
+.clone-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.65rem 0.85rem;
+  margin-bottom: 0.75rem;
+}
+.clone-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0.85rem 0 0.45rem;
+}
+.clone-subhead h3 { margin: 0; }
+.clone-table input, .clone-table select {
+  width: 100%;
+  min-width: 5.5rem;
+  padding: 0.28rem 0.45rem;
+  font-size: 0.86rem;
+}
+.wt-meter-ok { background: #e5f6ee; color: #0d6a45; font-weight: 650; }
+.wt-meter-bad { background: #fbeae8; color: #9c2b23; font-weight: 650; }
+.draft-file-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.9rem;
+}
+.draft-file-row input[type="file"] {
+  padding: 0.35rem 0.5rem;
+  font-size: 0.86rem;
+  max-width: 100%;
+}
+.draft-json-area {
+  min-height: 13rem;
+  font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  background: #f6fafb;
+}
+.doe-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.btn-xs {
+  font: inherit;
+  font-size: 0.78rem;
+  border: 1px solid #b7d4d2;
+  background: #f3faf9;
+  color: #0f5c59;
+  border-radius: 999px;
+  padding: 0.16rem 0.6rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-xs:hover:not(:disabled) { background: #e3f3f1; border-color: var(--teal); }
+.btn-xs.is-danger {
+  border-color: #dfb7b2;
+  background: #fdf2f0;
+  color: #9c2b23;
+}
+.btn-xs.is-danger:hover:not(:disabled) { background: #f8e1dd; border-color: #c78b83; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }
   .top-actions { margin-left: 0; }
@@ -894,6 +959,162 @@ pre, .evidence-text {
           <div id="expRedlinesList" class="redline-list"></div>
         </div>
       </section>
+      <section class="card" id="expDoeSection" aria-labelledby="exp-doe-heading">
+        <div class="exp-summary-head">
+          <h2 id="exp-doe-heading">确定性实验设计建议 (DoE)</h2>
+          <div class="doe-badge-row">
+            <span class="badge" id="expDoeMethod">—</span>
+            <span class="badge" id="expDoeConfidence">—</span>
+            <button type="button" class="btn-secondary" id="expLoadDoeBtn">生成确定性 DoE 建议</button>
+          </div>
+        </div>
+        <p id="expDoeStatus" class="hint" hidden></p>
+        <div id="expDoeError" class="error-card" hidden></div>
+        <p id="expDoeRationale" class="muted" hidden></p>
+        <div class="section-gap">
+          <h3>因子敏感度分析</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">因子</th>
+                  <th scope="col">取值区间</th>
+                  <th scope="col">估计效应 / 敏感度</th>
+                  <th scope="col">建议方向 / 说明</th>
+                </tr>
+              </thead>
+              <tbody id="expDoeFactorsBody">
+                <tr><td colspan="4" class="muted">点击“生成确定性 DoE 建议”或运行 Mode D 建议后自动填充。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="section-gap">
+          <h3>候选 DoE 试验点</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">候选编号</th>
+                  <th scope="col">配方 (wt%)</th>
+                  <th scope="col">工艺设定</th>
+                  <th scope="col">策略 / 评分 / 说明</th>
+                  <th scope="col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="expDoeCandidatesBody">
+                <tr><td colspan="5" class="muted">暂无候选 DoE 试验点。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+      <section class="card" id="expCloneCard" aria-labelledby="exp-clone-heading">
+        <div class="exp-summary-head">
+          <h2 id="exp-clone-heading">克隆与微调历史批次 (Clone &amp; Tweak)</h2>
+          <span id="expCloneWtSum" class="badge">当前 wt% 合计：0.00%</span>
+        </div>
+        <div class="clone-meta-grid">
+          <label class="field" for="expCloneParentSelect">父批次 (parent_run_code)
+            <select id="expCloneParentSelect" aria-label="父批次">
+              <option value="">— 选择历史批次（可选） —</option>
+            </select>
+          </label>
+          <label class="field" for="expCloneNewCode">新批次编号 (new_run_code)
+            <input id="expCloneNewCode" type="text" placeholder="如 Run-04" spellcheck="false">
+          </label>
+          <label class="field" for="expCloneStatus">批次状态 (overall_status)
+            <select id="expCloneStatus">
+              <option value="pending_test" selected>pending_test</option>
+              <option value="completed">completed</option>
+              <option value="passed">passed</option>
+              <option value="partial">partial</option>
+              <option value="failed">failed</option>
+              <option value="aborted">aborted</option>
+            </select>
+          </label>
+          <label class="field" for="expCloneHypothesis">优化假设 (hypothesis_text)
+            <input id="expCloneHypothesis" type="text" placeholder="如：小幅下调阻燃剂并微调注塑温度" spellcheck="false">
+          </label>
+        </div>
+        <div class="clone-subhead">
+          <h3>配方组分 (Formulation)</h3>
+          <button type="button" class="btn-secondary" id="expCloneAddCompBtn">+ 添加组分</button>
+        </div>
+        <div class="table-wrap">
+          <table class="clone-table">
+            <thead>
+              <tr>
+                <th scope="col">角色</th>
+                <th scope="col">物料名称</th>
+                <th scope="col">用量</th>
+                <th scope="col">单位</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody id="expCloneFormBody"></tbody>
+          </table>
+        </div>
+        <div class="clone-subhead">
+          <h3>工艺参数 (Process Params)</h3>
+          <button type="button" class="btn-secondary" id="expCloneAddProcBtn">+ 添加工艺</button>
+        </div>
+        <div class="table-wrap">
+          <table class="clone-table">
+            <thead>
+              <tr>
+                <th scope="col">工段</th>
+                <th scope="col">参数名</th>
+                <th scope="col">设定值</th>
+                <th scope="col">单位</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody id="expCloneProcBody"></tbody>
+          </table>
+        </div>
+        <div class="import-actions">
+          <span class="hint">修改配方或工艺后请先预检谱系与配方守恒，再提交新批次。</span>
+          <div class="action-group">
+            <button type="button" class="btn-secondary" id="expCloneDryRunBtn">预检谱系与配方守恒</button>
+            <button type="button" class="primary" id="expCloneSubmitBtn" disabled>确认提交新批次</button>
+          </div>
+        </div>
+        <p id="expCloneStatusMsg" class="hint" hidden></p>
+        <div id="expCloneError" class="error-card" hidden></div>
+        <div id="expCloneResult" class="section-gap" hidden></div>
+      </section>
+      <section class="card" id="expReportDraftCard" aria-labelledby="exp-report-heading">
+        <div class="exp-summary-head">
+          <h2 id="exp-report-heading">非标周报半自动抽取（进入待审队列）</h2>
+          <span class="badge">支持 .docx / .pdf / .txt / .md</span>
+        </div>
+        <div class="draft-file-row">
+          <input id="expReportFileInput" type="file" accept=".docx,.pdf,.txt,.md" aria-label="选择非标实验周报文件">
+          <label class="exp-inline-check" for="expReportUseLlm">
+            <input id="expReportUseLlm" type="checkbox" checked>
+            启用 LLM 抽取（离线自动降级为启发式）
+          </label>
+          <button type="button" class="primary" id="expReportExtractBtn">抽取候选实验草稿（进入待审队列）</button>
+        </div>
+        <p id="expReportStatus" class="hint" hidden></p>
+        <div id="expReportError" class="error-card" hidden></div>
+        <div id="expReportDraftPreview" class="section-gap" hidden>
+          <div class="import-summary-row" id="expReportDraftBadges"></div>
+          <div id="expReportDraftIssues" class="tag-row" hidden></div>
+          <label class="field section-gap" for="expReportDraftJson">候选草稿 JSON（请人工核对并可直接修改）
+            <textarea id="expReportDraftJson" class="draft-json-area" spellcheck="false"></textarea>
+          </label>
+          <label class="field section-gap" for="expReportConfirmNote">人工复核备注 (reviewer_note)
+            <input id="expReportConfirmNote" type="text" placeholder="可选：记录核对说明或驳回原因" spellcheck="false">
+          </label>
+          <div class="review-action-buttons">
+            <button type="button" class="primary" id="expReportConfirmBtn">人工确认并正式入库</button>
+            <button type="button" class="btn-danger" id="expReportDismissBtn">驳回/放弃草稿</button>
+          </div>
+          <div id="expReportActionStatus" class="ok-banner" hidden></div>
+        </div>
+      </section>
       <section class="card" aria-labelledby="exp-advise-heading">
         <h2 id="exp-advise-heading">生成下轮实验方案</h2>
         <form id="expAdviseForm">
@@ -1109,6 +1330,22 @@ pre, .evidence-text {
   var selectedReviewItem = null;
   var pendingConflictIds = [];
   var reviewQueueSeq = 0;
+  var loadedSnapshotRuns = [];
+  var cloneDryRunPassed = false;
+  var cloneBusy = false;
+  var reportDraftReviewId = null;
+  var reportDraftProjectCode = "";
+  var reportDraftScopeTag = "";
+  var reportDraftBusy = false;
+  var COMPONENT_ROLES = [
+    "matrix", "filler", "flame_retardant", "toughener", "compatibilizer",
+    "antioxidant", "lubricant", "curing_agent", "catalyst", "nucleating_agent", "other"
+  ];
+  var AMOUNT_UNITS = ["wt%", "phr", "mol%", "vol%", "g"];
+  var PROCESS_STAGES = [
+    "drying", "compounding", "injection", "molding",
+    "annealing", "curing", "post_curing", "other"
+  ];
 
   function buildAuthHeaders(baseHeaders) {
     var headers = {};
@@ -2675,6 +2912,1072 @@ pre, .evidence-text {
     } else {
       litSection.hidden = true;
     }
+
+    if (payload.doe_recommendation && typeof payload.doe_recommendation === "object") {
+      renderDoeRecommendation(payload.doe_recommendation);
+    }
+  }
+
+  function showNodeMsg(id, message) {
+    var node = document.getElementById(id);
+    if (!node) return;
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = String(message);
+    }
+  }
+
+  function invalidateCloneDryRun() {
+    cloneDryRunPassed = false;
+    var submitBtn = document.getElementById("expCloneSubmitBtn");
+    if (submitBtn) submitBtn.disabled = true;
+  }
+
+  function updateCloneWtSum() {
+    var tbody = document.getElementById("expCloneFormBody");
+    var meter = document.getElementById("expCloneWtSum");
+    if (!tbody || !meter) return;
+    var rows = tbody.querySelectorAll("tr");
+    var sum = 0;
+    var wtCount = 0;
+    for (var i = 0; i < rows.length; i += 1) {
+      var valInput = rows[i].querySelector(".clone-comp-val");
+      var unitSel = rows[i].querySelector(".clone-comp-unit");
+      if (!valInput || !unitSel) continue;
+      if (unitSel.value === "wt%") {
+        var num = Number(valInput.value);
+        if (Number.isFinite(num)) {
+          sum += num;
+          wtCount += 1;
+        }
+      }
+    }
+    var fixed = sum.toFixed(2);
+    if (wtCount === 0) {
+      meter.className = "badge";
+      meter.textContent = "当前 wt% 合计：" + fixed + "%";
+    } else if (sum >= 99.5 && sum <= 100.5) {
+      meter.className = "badge wt-meter-ok";
+      meter.textContent = "当前 wt% 合计：" + fixed + "% ✓";
+    } else {
+      meter.className = "badge wt-meter-bad";
+      meter.textContent = "当前 wt% 合计：" + fixed + "%（需在 99.5~100.5%）";
+    }
+  }
+
+  function makeSelect(options, selectedValue, className) {
+    var sel = document.createElement("select");
+    if (className) sel.className = className;
+    var target = selectedValue == null ? "" : String(selectedValue);
+    var matched = false;
+    for (var i = 0; i < options.length; i += 1) {
+      var opt = document.createElement("option");
+      opt.value = options[i];
+      opt.textContent = options[i];
+      if (options[i] === target) {
+        opt.selected = true;
+        matched = true;
+      }
+      sel.appendChild(opt);
+    }
+    if (target && !matched) {
+      var extra = document.createElement("option");
+      extra.value = target;
+      extra.textContent = target;
+      extra.selected = true;
+      sel.appendChild(extra);
+    }
+    return sel;
+  }
+
+  function appendCloneFormulationRow(item) {
+    var tbody = document.getElementById("expCloneFormBody");
+    if (!tbody) return;
+    var comp = item && typeof item === "object" ? item : {};
+    var tr = document.createElement("tr");
+
+    var tdRole = document.createElement("td");
+    var roleSel = makeSelect(COMPONENT_ROLES, comp.component_role || "other", "clone-comp-role");
+    roleSel.addEventListener("change", invalidateCloneDryRun);
+    tdRole.appendChild(roleSel);
+    tr.appendChild(tdRole);
+
+    var tdName = document.createElement("td");
+    var nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "clone-comp-name";
+    nameInput.placeholder = "物料名称";
+    nameInput.spellcheck = false;
+    nameInput.value = comp.material_name == null ? "" : String(comp.material_name);
+    nameInput.addEventListener("input", invalidateCloneDryRun);
+    tdName.appendChild(nameInput);
+    tr.appendChild(tdName);
+
+    var tdVal = document.createElement("td");
+    var valInput = document.createElement("input");
+    valInput.type = "number";
+    valInput.step = "0.01";
+    valInput.className = "clone-comp-val";
+    valInput.value = comp.amount_value != null ? String(comp.amount_value) : "";
+    valInput.addEventListener("input", function () {
+      updateCloneWtSum();
+      invalidateCloneDryRun();
+    });
+    tdVal.appendChild(valInput);
+    tr.appendChild(tdVal);
+
+    var tdUnit = document.createElement("td");
+    var unitSel = makeSelect(AMOUNT_UNITS, comp.amount_unit || "wt%", "clone-comp-unit");
+    unitSel.addEventListener("change", function () {
+      updateCloneWtSum();
+      invalidateCloneDryRun();
+    });
+    tdUnit.appendChild(unitSel);
+    tr.appendChild(tdUnit);
+
+    var tdOp = document.createElement("td");
+    var delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-xs is-danger";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", function () {
+      if (tr.parentNode) tr.parentNode.removeChild(tr);
+      updateCloneWtSum();
+      invalidateCloneDryRun();
+    });
+    tdOp.appendChild(delBtn);
+    tr.appendChild(tdOp);
+
+    tbody.appendChild(tr);
+    updateCloneWtSum();
+  }
+
+  function parseLeadingFloat(raw) {
+    var text = String(raw == null ? "" : raw).trim();
+    if (!text) return null;
+    if (/\d\s*[-~–—±]\s*\d/.test(text) || /[+-]?(?:\d+\.?\d*|\.\d+)\s*(?:to|至)\s*[+-]?(?:\d+\.?\d*|\.\d+)/i.test(text)) {
+      return null;
+    }
+    var m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*[^\d\s].*)?$/.exec(text);
+    if (!m) return null;
+    var num = Number(m[1]);
+    return Number.isFinite(num) ? num : null;
+  }
+
+  function appendCloneProcessRow(item) {
+    var tbody = document.getElementById("expCloneProcBody");
+    if (!tbody) return;
+    var param = item && typeof item === "object" ? item : {};
+    var tr = document.createElement("tr");
+    if (param.si_value != null && param.si_value !== "" && Number.isFinite(Number(param.si_value))) {
+      tr.dataset.siValue = String(Number(param.si_value));
+    } else {
+      tr.dataset.siValue = "";
+    }
+
+    var tdStage = document.createElement("td");
+    var stageSel = makeSelect(PROCESS_STAGES, param.stage || "compounding", "clone-proc-stage");
+    stageSel.addEventListener("change", invalidateCloneDryRun);
+    tdStage.appendChild(stageSel);
+    tr.appendChild(tdStage);
+
+    var tdName = document.createElement("td");
+    var nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "clone-proc-name";
+    nameInput.placeholder = "如 melt_temp";
+    nameInput.spellcheck = false;
+    nameInput.value = param.param_name_std == null ? "" : String(param.param_name_std);
+    nameInput.addEventListener("input", invalidateCloneDryRun);
+    tdName.appendChild(nameInput);
+    tr.appendChild(tdName);
+
+    var tdVal = document.createElement("td");
+    var valInput = document.createElement("input");
+    valInput.type = "text";
+    valInput.className = "clone-proc-val";
+    valInput.placeholder = "如 280";
+    valInput.spellcheck = false;
+    valInput.value = param.raw_value_str == null ? "" : String(param.raw_value_str);
+    valInput.addEventListener("input", function () {
+      var parsed = parseLeadingFloat(valInput.value);
+      tr.dataset.siValue = parsed != null ? String(parsed) : "";
+      invalidateCloneDryRun();
+    });
+    tdVal.appendChild(valInput);
+    tr.appendChild(tdVal);
+
+    var tdUnit = document.createElement("td");
+    var unitInput = document.createElement("input");
+    unitInput.type = "text";
+    unitInput.className = "clone-proc-unit";
+    unitInput.placeholder = "可选";
+    unitInput.spellcheck = false;
+    unitInput.value = param.si_unit == null ? "" : String(param.si_unit);
+    unitInput.addEventListener("input", invalidateCloneDryRun);
+    tdUnit.appendChild(unitInput);
+    tr.appendChild(tdUnit);
+
+    var tdOp = document.createElement("td");
+    var delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-xs is-danger";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", function () {
+      if (tr.parentNode) tr.parentNode.removeChild(tr);
+      invalidateCloneDryRun();
+    });
+    tdOp.appendChild(delBtn);
+    tr.appendChild(tdOp);
+
+    tbody.appendChild(tr);
+  }
+
+  function suggestNextRunCode(runs) {
+    var maxNum = 0;
+    var prefix = "Run-";
+    var padLen = 2;
+    if (Array.isArray(runs)) {
+      for (var i = 0; i < runs.length; i += 1) {
+        var code = String((runs[i] && runs[i].run_code) || "").trim();
+        var m = /^([A-Za-z_-]*?)(\d+)$/.exec(code);
+        if (m) {
+          var n = Number(m[2]);
+          if (Number.isFinite(n) && n > maxNum) {
+            maxNum = n;
+            prefix = m[1] || "Run-";
+            padLen = Math.max(m[2].length, 2);
+          }
+        }
+      }
+    }
+    var nextStr = String(maxNum + 1);
+    while (nextStr.length < padLen) nextStr = "0" + nextStr;
+    return prefix + nextStr;
+  }
+
+  function findRunByCode(runCode) {
+    var target = String(runCode || "").trim();
+    if (!target) return null;
+    for (var i = 0; i < loadedSnapshotRuns.length; i += 1) {
+      var r = loadedSnapshotRuns[i];
+      if (r && String(r.run_code || "") === target) return r;
+    }
+    return null;
+  }
+
+  function populateCloneFromRun(runObj) {
+    var formBody = document.getElementById("expCloneFormBody");
+    var procBody = document.getElementById("expCloneProcBody");
+    clearNode(formBody);
+    clearNode(procBody);
+    if (runObj && Array.isArray(runObj.formulation)) {
+      for (var i = 0; i < runObj.formulation.length; i += 1) {
+        appendCloneFormulationRow(runObj.formulation[i]);
+      }
+    }
+    if (runObj && Array.isArray(runObj.process_params)) {
+      for (var p = 0; p < runObj.process_params.length; p += 1) {
+        appendCloneProcessRow(runObj.process_params[p]);
+      }
+    }
+    updateCloneWtSum();
+    invalidateCloneDryRun();
+  }
+
+  function syncCloneParentOptions(runs) {
+    loadedSnapshotRuns = Array.isArray(runs) ? runs : [];
+    var sel = document.getElementById("expCloneParentSelect");
+    if (!sel) return;
+    var prev = sel.value;
+    clearNode(sel);
+    var emptyOpt = document.createElement("option");
+    emptyOpt.value = "";
+    emptyOpt.textContent = "— 选择历史批次（可选） —";
+    sel.appendChild(emptyOpt);
+    var latestCode = "";
+    for (var i = 0; i < loadedSnapshotRuns.length; i += 1) {
+      var r = loadedSnapshotRuns[i] || {};
+      var code = String(r.run_code || "").trim();
+      if (!code) continue;
+      latestCode = code;
+      var opt = document.createElement("option");
+      opt.value = code;
+      opt.textContent = code + (r.overall_status ? " · " + String(r.overall_status) : "");
+      sel.appendChild(opt);
+    }
+    var newCodeInput = document.getElementById("expCloneNewCode");
+    if (newCodeInput && !newCodeInput.value.trim()) {
+      newCodeInput.value = suggestNextRunCode(loadedSnapshotRuns);
+    }
+    if (prev && findRunByCode(prev)) {
+      sel.value = prev;
+    } else if (latestCode) {
+      sel.value = latestCode;
+      if (!document.getElementById("expCloneFormBody").children.length) {
+        populateCloneFromRun(findRunByCode(latestCode));
+      }
+    }
+  }
+
+  function applyDoeCandidateToCloneForm(cand) {
+    if (!cand || typeof cand !== "object") return;
+    var formBody = document.getElementById("expCloneFormBody");
+    var procBody = document.getElementById("expCloneProcBody");
+    var parentSel = document.getElementById("expCloneParentSelect");
+    var parentCode = parentSel ? parentSel.value : "";
+    var baseRun = findRunByCode(parentCode);
+
+    var roleMap = Object.create(null);
+    for (var ri = 0; ri < loadedSnapshotRuns.length; ri += 1) {
+      var runItem = loadedSnapshotRuns[ri];
+      if (!runItem || !Array.isArray(runItem.formulation)) continue;
+      for (var rc = 0; rc < runItem.formulation.length; rc += 1) {
+        var compItem = runItem.formulation[rc];
+        if (compItem && compItem.material_name) {
+          var normMat = String(compItem.material_name).trim().toLowerCase();
+          if (normMat && compItem.component_role) {
+            roleMap[normMat] = compItem.component_role;
+          }
+        }
+      }
+    }
+    if (baseRun && Array.isArray(baseRun.formulation)) {
+      for (var r = 0; r < baseRun.formulation.length; r += 1) {
+        var bc = baseRun.formulation[r];
+        if (bc && bc.material_name) {
+          var baseKey = String(bc.material_name).trim().toLowerCase();
+          if (baseKey && bc.component_role) {
+            roleMap[baseKey] = bc.component_role;
+          }
+        }
+      }
+    }
+
+    if (cand.formulation_wt_pct && typeof cand.formulation_wt_pct === "object") {
+      var fKeys = Object.keys(cand.formulation_wt_pct);
+      if (fKeys.length) {
+        clearNode(formBody);
+        for (var i = 0; i < fKeys.length; i += 1) {
+          var matName = fKeys[i];
+          var matKey = String(matName || "").trim().toLowerCase();
+          appendCloneFormulationRow({
+            component_role: roleMap[matKey] || "other",
+            material_name: matName,
+            amount_value: cand.formulation_wt_pct[matName],
+            amount_unit: "wt%"
+          });
+        }
+      }
+    }
+
+    if (cand.process_settings && typeof cand.process_settings === "object") {
+      var pKeys = Object.keys(cand.process_settings);
+      if (pKeys.length) {
+        clearNode(procBody);
+        var used = Object.create(null);
+        if (baseRun && Array.isArray(baseRun.process_params)) {
+          for (var bp = 0; bp < baseRun.process_params.length; bp += 1) {
+            var pCopy = Object.assign({}, baseRun.process_params[bp]);
+            var pname = String(pCopy.param_name_std || "");
+            var stageName = String(pCopy.stage || "other");
+            var matchedKey = null;
+            if (Object.prototype.hasOwnProperty.call(cand.process_settings, pname)) matchedKey = pname;
+            else if (Object.prototype.hasOwnProperty.call(cand.process_settings, stageName + "." + pname)) matchedKey = stageName + "." + pname;
+            if (matchedKey !== null) {
+              var candVal = cand.process_settings[matchedKey];
+              var existingRaw = String(pCopy.raw_value_str == null ? "" : pCopy.raw_value_str).trim();
+              var siUnit = String(pCopy.si_unit == null ? "" : pCopy.si_unit).trim();
+              if (!siUnit && existingRaw) {
+                var uMatch = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s+([^\d\s].*)$/.exec(existingRaw);
+                if (uMatch) siUnit = uMatch[1].trim();
+              }
+              var numCand = (typeof candVal === "number") ? candVal : Number(candVal);
+              if (candVal !== "" && candVal != null && Number.isFinite(numCand)) {
+                pCopy.si_value = numCand;
+                pCopy.raw_value_str = siUnit ? (String(numCand) + " " + siUnit) : String(numCand);
+              } else {
+                pCopy.raw_value_str = String(candVal);
+                pCopy.si_value = parseLeadingFloat(pCopy.raw_value_str);
+              }
+              used[matchedKey] = true;
+            }
+            appendCloneProcessRow(pCopy);
+          }
+        }
+        for (var k = 0; k < pKeys.length; k += 1) {
+          var pk = pKeys[k];
+          if (!used[pk]) {
+            var dotIdx = pk.indexOf(".");
+            var st = dotIdx > 0 ? pk.slice(0, dotIdx) : "other";
+            var nm = dotIdx > 0 ? pk.slice(dotIdx + 1) : pk;
+            if (PROCESS_STAGES.indexOf(st) === -1) {
+              st = "other";
+              nm = pk;
+            }
+            var unmatchedVal = cand.process_settings[pk];
+            var unmatchedNum = (typeof unmatchedVal === "number") ? unmatchedVal : Number(unmatchedVal);
+            var unmatchedSi = (unmatchedVal !== "" && unmatchedVal != null && Number.isFinite(unmatchedNum))
+              ? unmatchedNum
+              : parseLeadingFloat(unmatchedVal);
+            appendCloneProcessRow({
+              stage: st,
+              param_name_std: nm,
+              raw_value_str: String(unmatchedVal),
+              si_value: unmatchedSi
+            });
+          }
+        }
+      }
+    }
+
+    var hypInput = document.getElementById("expCloneHypothesis");
+    if (hypInput) {
+      var label = cand.candidate_code || "DoE";
+      hypInput.value = cand.rationale ? (String(label) + ": " + String(cand.rationale)) : ("来自 DoE 候选 " + String(label));
+    }
+    updateCloneWtSum();
+    invalidateCloneDryRun();
+    showNodeMsg("expCloneStatusMsg", "已从 DoE 候选 " + String(cand.candidate_code || "") + " 预填配方与工艺，请检查 wt% 合计并先执行预检校验。");
+    var cloneCard = document.getElementById("expCloneCard");
+    if (cloneCard && typeof cloneCard.scrollIntoView === "function") {
+      cloneCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  function formatKvList(items, suffix) {
+    if (!items || typeof items !== "object") return "—";
+    var keys = Object.keys(items);
+    if (!keys.length) return "—";
+    var out = [];
+    for (var k = 0; k < keys.length; k += 1) {
+      var val = items[keys[k]];
+      out.push(keys[k] + ": " + String(val) + (suffix ? " " + suffix : ""));
+    }
+    return out.join("；");
+  }
+
+  function renderDoeRecommendation(doe) {
+    if (!doe || typeof doe !== "object") return;
+    var doeSection = document.getElementById("expDoeSection");
+    if (doeSection) doeSection.hidden = false;
+    document.getElementById("expDoeMethod").textContent = doe.method || "—";
+    var confParts = [];
+    if (doe.confidence) confParts.push("confidence: " + String(doe.confidence));
+    if (doe.n_runs_used != null) confParts.push("n=" + String(doe.n_runs_used));
+    document.getElementById("expDoeConfidence").textContent = confParts.length ? confParts.join(" · ") : "—";
+    var notesText = Array.isArray(doe.notes) ? doe.notes.join("；") : "";
+    showNodeMsg("expDoeRationale", notesText);
+
+    var factorsBody = document.getElementById("expDoeFactorsBody");
+    clearNode(factorsBody);
+    var factors = Array.isArray(doe.active_factors) ? doe.active_factors : [];
+    if (!factors.length) {
+      appendEmptyRow(factorsBody, 4, "暂无可用因子敏感度统计。");
+    } else {
+      for (var i = 0; i < factors.length; i += 1) {
+        var f = factors[i] || {};
+        var ftr = document.createElement("tr");
+        var tdName = document.createElement("td");
+        tdName.textContent = (f.label || f.factor_key || "—") + (f.factor_kind ? " (" + String(f.factor_kind) + ")" : "");
+        ftr.appendChild(tdName);
+
+        var tdRange = document.createElement("td");
+        var rangeText = String(f.observed_min != null ? f.observed_min : "?")
+          + " ~ " + String(f.observed_max != null ? f.observed_max : "?")
+          + (f.unit ? " " + String(f.unit) : "");
+        if (f.best_run_value != null) rangeText += "（最优: " + String(f.best_run_value) + "）";
+        tdRange.textContent = rangeText;
+        ftr.appendChild(tdRange);
+
+        var tdEffect = document.createElement("td");
+        tdEffect.textContent = formatKvList(f.sensitivity_by_target, "");
+        ftr.appendChild(tdEffect);
+
+        var tdDir = document.createElement("td");
+        tdDir.textContent = f.effect_direction || "—";
+        ftr.appendChild(tdDir);
+
+        factorsBody.appendChild(ftr);
+      }
+    }
+
+    var candsBody = document.getElementById("expDoeCandidatesBody");
+    clearNode(candsBody);
+    var candidates = Array.isArray(doe.candidates) ? doe.candidates : [];
+    if (!candidates.length) {
+      appendEmptyRow(candsBody, 5, "暂无候选 DoE 试验点。");
+    } else {
+      for (var c = 0; c < candidates.length; c += 1) {
+        (function (cand, idx) {
+          var ctr = document.createElement("tr");
+          var tdId = document.createElement("td");
+          tdId.textContent = cand.candidate_code || ("DoE-" + String(idx + 1));
+          ctr.appendChild(tdId);
+
+          var tdForm = document.createElement("td");
+          tdForm.textContent = formatKvList(cand.formulation_wt_pct, "wt%");
+          if (cand.wt_sum_ok === false) {
+            var badWt = makeBadge("wt%需核对", "badge-error");
+            badWt.style.marginLeft = "0.3rem";
+            tdForm.appendChild(badWt);
+          }
+          ctr.appendChild(tdForm);
+
+          var tdProc = document.createElement("td");
+          tdProc.textContent = formatKvList(cand.process_settings, "");
+          ctr.appendChild(tdProc);
+
+          var tdNote = document.createElement("td");
+          var noteParts = [];
+          if (cand.strategy) noteParts.push("[" + String(cand.strategy) + "]");
+          if (cand.desirability_score != null) noteParts.push("D=" + Number(cand.desirability_score).toFixed(2));
+          if (cand.avoids_blockers === false) noteParts.push("⚠ 接近红线");
+          if (cand.rationale) noteParts.push(String(cand.rationale));
+          tdNote.textContent = noteParts.length ? noteParts.join(" ") : "—";
+          ctr.appendChild(tdNote);
+
+          var tdOp = document.createElement("td");
+          var fillBtn = document.createElement("button");
+          fillBtn.type = "button";
+          fillBtn.className = "btn-xs";
+          fillBtn.textContent = "带入微调表单";
+          fillBtn.addEventListener("click", function () { applyDoeCandidateToCloneForm(cand); });
+          tdOp.appendChild(fillBtn);
+          ctr.appendChild(tdOp);
+
+          candsBody.appendChild(ctr);
+        })(candidates[c] || {}, c);
+      }
+    }
+  }
+
+  function loadProjectDoe() {
+    var code = normalizeProjectCode(document.getElementById("expProjectCode").value);
+    if (!code) {
+      showNodeMsg("expDoeError", "请先输入课题代号（如 pa66_fr_demo）。");
+      return;
+    }
+    var doeSection = document.getElementById("expDoeSection");
+    if (doeSection) doeSection.hidden = false;
+    var btn = document.getElementById("expLoadDoeBtn");
+    btn.disabled = true;
+    showNodeMsg("expDoeError", "");
+    showNodeMsg("expDoeStatus", "正在计算确定性 DoE 建议…");
+    var scope = "project:" + code;
+    var url = "/api/v1/projects/" + encodeURIComponent(code)
+      + "/doe?caller_scope_filter=" + encodeURIComponent(scope);
+    fetch(url, { headers: buildAuthHeaders({ Accept: "application/json" }) })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          showNodeMsg("expDoeStatus", "");
+          showNodeMsg("expDoeError", describeError(result.data, result.status));
+          return;
+        }
+        renderDoeRecommendation(result.data);
+        showNodeMsg("expDoeStatus", "已生成 DoE 建议（方法：" + String(result.data.method || "—") + "）。");
+      })
+      .catch(function () {
+        showNodeMsg("expDoeStatus", "");
+        showNodeMsg("expDoeError", "无法连接 DoE 建议接口。");
+      })
+      .then(function () {
+        btn.disabled = false;
+      });
+  }
+
+  function collectClonePayload(dryRun) {
+    var formulation = [];
+    var fRows = document.getElementById("expCloneFormBody").querySelectorAll("tr");
+    for (var i = 0; i < fRows.length; i += 1) {
+      var name = fRows[i].querySelector(".clone-comp-name").value.trim();
+      var rawVal = fRows[i].querySelector(".clone-comp-val").value;
+      var numVal = Number(rawVal);
+      if (!name || rawVal === "" || !Number.isFinite(numVal)) continue;
+      formulation.push({
+        component_role: fRows[i].querySelector(".clone-comp-role").value,
+        material_name: name,
+        amount_value: numVal,
+        amount_unit: fRows[i].querySelector(".clone-comp-unit").value
+      });
+    }
+    var processParams = [];
+    var pRows = document.getElementById("expCloneProcBody").querySelectorAll("tr");
+    for (var p = 0; p < pRows.length; p += 1) {
+      var pname = pRows[p].querySelector(".clone-proc-name").value.trim();
+      var pval = pRows[p].querySelector(".clone-proc-val").value.trim();
+      if (!pname || !pval) continue;
+      var punit = pRows[p].querySelector(".clone-proc-unit").value.trim();
+      var storedSi = pRows[p].dataset ? pRows[p].dataset.siValue : "";
+      var siVal = null;
+      if (storedSi !== "" && storedSi != null && Number.isFinite(Number(storedSi))) {
+        siVal = Number(storedSi);
+      } else {
+        var parsedSi = parseLeadingFloat(pval);
+        if (parsedSi != null) siVal = parsedSi;
+      }
+      var entry = {
+        stage: pRows[p].querySelector(".clone-proc-stage").value,
+        param_name_std: pname,
+        raw_value_str: pval,
+        si_value: siVal
+      };
+      if (punit) entry.si_unit = punit;
+      processParams.push(entry);
+    }
+    var parentCode = document.getElementById("expCloneParentSelect").value.trim();
+    var newCode = document.getElementById("expCloneNewCode").value.trim();
+    var hyp = document.getElementById("expCloneHypothesis").value.trim();
+    var payload = {
+      new_run_code: newCode,
+      parent_run_code: parentCode,
+      overall_status: document.getElementById("expCloneStatus").value,
+      hypothesis_text: hyp || null,
+      formulation: formulation,
+      process_params: processParams,
+      dry_run: Boolean(dryRun),
+      enqueue_outbox: true,
+      sync: false,
+      allow_v1_write: false
+    };
+    return payload;
+  }
+
+  function renderValidationIssues(host, issues) {
+    if (!Array.isArray(issues) || !issues.length) return;
+    var heading = document.createElement("h3");
+    heading.className = "section-gap";
+    heading.textContent = "校验问题 (" + String(issues.length) + ")";
+    host.appendChild(heading);
+    var wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+    var table = document.createElement("table");
+    var thead = document.createElement("thead");
+    var headTr = document.createElement("tr");
+    var cols = ["severity", "field", "message"];
+    for (var c = 0; c < cols.length; c += 1) {
+      var th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = cols[c];
+      headTr.appendChild(th);
+    }
+    thead.appendChild(headTr);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    for (var i = 0; i < issues.length; i += 1) {
+      var issue = issues[i] || {};
+      var tr = document.createElement("tr");
+      var tdSev = document.createElement("td");
+      var pill = document.createElement("span");
+      var sev = String(issue.severity || "warning");
+      pill.className = (sev === "error" || sev === "blocker") ? "tag pill-blocker" : "tag pill-warning";
+      pill.textContent = sev;
+      tdSev.appendChild(pill);
+      tr.appendChild(tdSev);
+      var tdField = document.createElement("td");
+      tdField.textContent = issue.field || "—";
+      tr.appendChild(tdField);
+      var tdMsg = document.createElement("td");
+      tdMsg.textContent = issue.message || "—";
+      tr.appendChild(tdMsg);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    host.appendChild(wrap);
+  }
+
+  function renderCloneResult(data) {
+    var host = document.getElementById("expCloneResult");
+    clearNode(host);
+    if (!data || typeof data !== "object") {
+      host.hidden = true;
+      return;
+    }
+    host.hidden = false;
+    var row = document.createElement("div");
+    row.className = "import-summary-row";
+    row.appendChild(makeBadge(data.dry_run ? "Dry-Run 预检" : "已提交入库", data.dry_run ? "" : "badge-safe"));
+    row.appendChild(makeBadge(data.valid ? "校验通过" : "校验未通过", data.valid ? "badge-safe" : "badge-error"));
+    if (data.new_run_code) row.appendChild(makeBadge("new_run_code: " + String(data.new_run_code)));
+    if (data.outbox_enqueued != null) row.appendChild(makeBadge("outbox: " + String(data.outbox_enqueued)));
+    host.appendChild(row);
+    var changes = Array.isArray(data.changed_variables) ? data.changed_variables : [];
+    if (changes.length) {
+      var p = document.createElement("p");
+      p.className = "hint";
+      p.textContent = "谱系变更变量 (changed_variables)：" + changes.join("；");
+      host.appendChild(p);
+    }
+    renderValidationIssues(host, data.issues);
+  }
+
+  function runCloneRequest(dryRun) {
+    if (cloneBusy) return;
+    if (!dryRun && !cloneDryRunPassed) return;
+    var code = normalizeProjectCode(document.getElementById("expProjectCode").value);
+    if (!code) {
+      showNodeMsg("expCloneError", "请先输入课题代号（如 pa66_fr_demo）。");
+      return;
+    }
+    var payload = collectClonePayload(dryRun);
+    if (!payload.parent_run_code) {
+      showNodeMsg("expCloneError", "请先选择父批次 (parent_run_code)。");
+      return;
+    }
+    if (!payload.new_run_code) {
+      showNodeMsg("expCloneError", "请填写新批次编号 (new_run_code)。");
+      return;
+    }
+    cloneBusy = true;
+    document.getElementById("expCloneDryRunBtn").disabled = true;
+    document.getElementById("expCloneSubmitBtn").disabled = true;
+    showNodeMsg("expCloneError", "");
+    showNodeMsg("expCloneStatusMsg", dryRun ? "正在预检谱系与配方守恒…" : "正在提交新批次…");
+    var url = "/api/v1/projects/" + encodeURIComponent(code) + "/runs/clone";
+    fetch(url, {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
+      body: JSON.stringify(payload)
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          if (dryRun) invalidateCloneDryRun();
+          showNodeMsg("expCloneStatusMsg", "");
+          showNodeMsg("expCloneError", describeError(result.data, result.status));
+          return;
+        }
+        renderCloneResult(result.data);
+        if (dryRun) {
+          cloneDryRunPassed = Boolean(result.data.valid);
+          showNodeMsg(
+            "expCloneStatusMsg",
+            cloneDryRunPassed
+              ? "预检通过，可点击“确认提交新批次”。"
+              : "预检未通过，请修正下方校验问题后重试。"
+          );
+        } else if (result.data.valid) {
+          cloneDryRunPassed = false;
+          showNodeMsg("expCloneStatusMsg", "新批次已提交：" + String(result.data.new_run_code || ""));
+          document.getElementById("expCloneNewCode").value = "";
+          loadProjectSnapshot();
+        } else {
+          showNodeMsg("expCloneStatusMsg", "提交未完成，请检查校验问题。");
+        }
+      })
+      .catch(function () {
+        if (dryRun) invalidateCloneDryRun();
+        showNodeMsg("expCloneStatusMsg", "");
+        showNodeMsg("expCloneError", "无法连接克隆微调接口。");
+      })
+      .then(function () {
+        cloneBusy = false;
+        document.getElementById("expCloneDryRunBtn").disabled = false;
+        document.getElementById("expCloneSubmitBtn").disabled = !cloneDryRunPassed;
+      });
+  }
+
+  function renderReportDraftPreview(data) {
+    var preview = document.getElementById("expReportDraftPreview");
+    var badges = document.getElementById("expReportDraftBadges");
+    var issuesHost = document.getElementById("expReportDraftIssues");
+    clearNode(badges);
+    clearNode(issuesHost);
+    showNodeMsg("expReportActionStatus", "");
+    if (!data || typeof data !== "object") {
+      reportDraftReviewId = null;
+      reportDraftProjectCode = "";
+      reportDraftScopeTag = "";
+      var draftJsonEl = document.getElementById("expReportDraftJson");
+      if (draftJsonEl) draftJsonEl.value = "";
+      var confirmNoteEl = document.getElementById("expReportConfirmNote");
+      if (confirmNoteEl) confirmNoteEl.value = "";
+      showNodeMsg("expReportStatus", "");
+      showNodeMsg("expReportError", "");
+      issuesHost.hidden = true;
+      preview.hidden = true;
+      var confirmBtn = document.getElementById("expReportConfirmBtn");
+      if (confirmBtn) confirmBtn.disabled = true;
+      var dismissBtn = document.getElementById("expReportDismissBtn");
+      if (dismissBtn) dismissBtn.disabled = true;
+      return;
+    }
+    reportDraftReviewId = data.review_id != null ? data.review_id : null;
+    reportDraftProjectCode = normalizeProjectCode(data.project_code || "");
+    reportDraftScopeTag = data.scope_tag || (reportDraftProjectCode ? ("project:" + reportDraftProjectCode) : "");
+    preview.hidden = false;
+    badges.appendChild(makeBadge("review_id: " + String(reportDraftReviewId != null ? reportDraftReviewId : "—")));
+    badges.appendChild(makeBadge("待人工确认 pending_review", "badge-error"));
+    if (data.extractor_mode) badges.appendChild(makeBadge("extractor_mode: " + String(data.extractor_mode)));
+    if (typeof data.valid === "boolean") {
+      badges.appendChild(makeBadge(data.valid ? "草稿预检通过" : "草稿待补全", data.valid ? "badge-safe" : "badge-error"));
+    }
+    var issues = Array.isArray(data.issues) ? data.issues : [];
+    issuesHost.hidden = issues.length === 0;
+    for (var i = 0; i < issues.length; i += 1) {
+      var iss = issues[i] || {};
+      var chip = document.createElement("span");
+      chip.className = (iss.severity === "error" || iss.severity === "blocker") ? "tag pill-blocker" : "tag pill-warning";
+      chip.textContent = (iss.field ? String(iss.field) + ": " : "") + String(iss.message || iss);
+      issuesHost.appendChild(chip);
+    }
+    var draftObj = data.draft != null ? data.draft : {};
+    document.getElementById("expReportDraftJson").value = prettyJsonText(draftObj);
+    document.getElementById("expReportConfirmBtn").disabled = reportDraftReviewId == null;
+    document.getElementById("expReportDismissBtn").disabled = reportDraftReviewId == null;
+  }
+
+  function extractReportDraft() {
+    if (reportDraftBusy) return;
+    var code = normalizeProjectCode(document.getElementById("expProjectCode").value);
+    if (!code) {
+      showNodeMsg("expReportError", "请先输入课题代号（如 pa66_fr_demo）。");
+      return;
+    }
+    var input = document.getElementById("expReportFileInput");
+    var file = input && input.files && input.files.length > 0 ? input.files[0] : null;
+    if (!file) {
+      showNodeMsg("expReportError", "请先选择 .docx、.pdf、.txt 或 .md 周报文件。");
+      return;
+    }
+    reportDraftBusy = true;
+    document.getElementById("expReportExtractBtn").disabled = true;
+    showNodeMsg("expReportError", "");
+    showNodeMsg("expReportStatus", "正在抽取候选实验草稿并写入待审队列…");
+    var formData = new FormData();
+    formData.append("file", file);
+    formData.append("use_llm", document.getElementById("expReportUseLlm").checked ? "true" : "false");
+    formData.append("allow_v1_write", "false");
+    var url = "/api/v1/projects/" + encodeURIComponent(code) + "/report-drafts/extract";
+    fetch(url, {
+      method: "POST",
+      headers: buildAuthHeaders({ Accept: "application/json" }),
+      body: formData
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          showNodeMsg("expReportStatus", "");
+          showNodeMsg("expReportError", describeError(result.data, result.status));
+          return;
+        }
+        renderReportDraftPreview(result.data);
+        showNodeMsg("expReportStatus", "已抽取草稿进入待审队列（review_id=" + String(result.data.review_id) + "），请人工核对后确认入库。");
+      })
+      .catch(function () {
+        showNodeMsg("expReportStatus", "");
+        showNodeMsg("expReportError", "无法连接周报草稿抽取接口。");
+      })
+      .then(function () {
+        reportDraftBusy = false;
+        document.getElementById("expReportExtractBtn").disabled = false;
+      });
+  }
+
+  function confirmReportDraft() {
+    if (reportDraftBusy || reportDraftReviewId == null) return;
+    var code = reportDraftProjectCode;
+    if (!code) {
+      showNodeMsg("expReportError", "草稿缺少关联课题代号，请重新抽取草稿。");
+      return;
+    }
+    var rawJson = document.getElementById("expReportDraftJson").value;
+    var parsedDraft = null;
+    try {
+      parsedDraft = JSON.parse(rawJson);
+    } catch (err) {
+      showNodeMsg("expReportError", "草稿 JSON 格式无效，请修正后再确认入库。");
+      return;
+    }
+    if (!parsedDraft || typeof parsedDraft !== "object" || Array.isArray(parsedDraft)) {
+      showNodeMsg("expReportError", "草稿 JSON 必须是合法的对象（不能为 null 或数组）。");
+      return;
+    }
+    reportDraftBusy = true;
+    document.getElementById("expReportConfirmBtn").disabled = true;
+    document.getElementById("expReportDismissBtn").disabled = true;
+    showNodeMsg("expReportError", "");
+    showNodeMsg("expReportActionStatus", "");
+    showNodeMsg("expReportStatus", "正在人工确认并正式入库…");
+    var payload = {
+      draft: parsedDraft,
+      reviewer_note: document.getElementById("expReportConfirmNote").value.trim(),
+      enqueue_outbox: true,
+      sync: false,
+      allow_v1_write: false
+    };
+    var url = "/api/v1/projects/" + encodeURIComponent(code)
+      + "/report-drafts/" + encodeURIComponent(String(reportDraftReviewId)) + "/confirm";
+    fetch(url, {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
+      body: JSON.stringify(payload)
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok) {
+          showNodeMsg("expReportStatus", "");
+          if (result.status === 422 && result.data && Array.isArray(result.data.issues)) {
+            var issuesHost = document.getElementById("expReportDraftIssues");
+            clearNode(issuesHost);
+            issuesHost.hidden = false;
+            for (var i = 0; i < result.data.issues.length; i += 1) {
+              var iss = result.data.issues[i] || {};
+              var chip = document.createElement("span");
+              var sev = String(iss.severity || "warning").toLowerCase();
+              chip.className = (sev === "error" || sev === "blocker") ? "tag pill-blocker" : "tag pill-warning";
+              chip.textContent = (iss.field ? String(iss.field) + ": " : "") + String(iss.message || iss);
+              issuesHost.appendChild(chip);
+            }
+          }
+          if (result.status === 409) {
+            var errCode = result.data && result.data.error ? result.data.error.code : (result.data && result.data.code);
+            if (errCode === "REVIEW_ALREADY_CLOSED") {
+              reportDraftReviewId = null;
+              reportDraftProjectCode = "";
+              reportDraftScopeTag = "";
+            }
+          }
+          showNodeMsg("expReportError", describeError(result.data, result.status));
+          return;
+        }
+        showNodeMsg("expReportStatus", "");
+        showNodeMsg("expReportActionStatus", "已人工确认并正式入库：" + String((result.data && result.data.new_run_code) || ""));
+        reportDraftReviewId = null;
+        reportDraftProjectCode = "";
+        reportDraftScopeTag = "";
+        if (normalizeProjectCode(document.getElementById("expProjectCode").value) === code) {
+          loadProjectSnapshot();
+        }
+      })
+      .catch(function () {
+        showNodeMsg("expReportStatus", "");
+        showNodeMsg("expReportError", "无法连接草稿确认入库接口。");
+      })
+      .then(function () {
+        reportDraftBusy = false;
+        document.getElementById("expReportConfirmBtn").disabled = reportDraftReviewId == null;
+        document.getElementById("expReportDismissBtn").disabled = reportDraftReviewId == null;
+      });
+  }
+
+  function dismissReportDraft() {
+    if (reportDraftBusy || reportDraftReviewId == null) return;
+    var code = reportDraftProjectCode;
+    var scope = reportDraftScopeTag || (code ? ("project:" + code) : "");
+    if (!scope) {
+      showNodeMsg("expReportError", "草稿缺少作用域信息，请重新抽取草稿。");
+      return;
+    }
+    reportDraftBusy = true;
+    document.getElementById("expReportConfirmBtn").disabled = true;
+    document.getElementById("expReportDismissBtn").disabled = true;
+    showNodeMsg("expReportError", "");
+    showNodeMsg("expReportActionStatus", "");
+    showNodeMsg("expReportStatus", "正在驳回候选草稿…");
+    var url = "/api/v1/review/" + encodeURIComponent(String(reportDraftReviewId)) + "/decision";
+    fetch(url, {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
+      body: JSON.stringify({
+        action: "dismiss",
+        caller_scope_filter: scope,
+        reviewer_note: document.getElementById("expReportConfirmNote").value.trim() || "dismissed from report draft panel"
+      })
+    })
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok) {
+          showNodeMsg("expReportStatus", "");
+          showNodeMsg("expReportError", describeError(result.data, result.status));
+          return;
+        }
+        showNodeMsg("expReportStatus", "");
+        showNodeMsg("expReportActionStatus", "已驳回候选草稿（review_id=" + String(reportDraftReviewId) + "）。");
+        reportDraftReviewId = null;
+        reportDraftProjectCode = "";
+        reportDraftScopeTag = "";
+      })
+      .catch(function () {
+        showNodeMsg("expReportStatus", "");
+        showNodeMsg("expReportError", "无法连接审核驳回接口。");
+      })
+      .then(function () {
+        reportDraftBusy = false;
+        document.getElementById("expReportConfirmBtn").disabled = reportDraftReviewId == null;
+        document.getElementById("expReportDismissBtn").disabled = reportDraftReviewId == null;
+      });
+  }
+
+  function resetProjectWorkbenchSubpanels() {
+    var doeMethod = document.getElementById("expDoeMethod");
+    if (doeMethod) doeMethod.textContent = "—";
+    var doeConf = document.getElementById("expDoeConfidence");
+    if (doeConf) doeConf.textContent = "—";
+    showNodeMsg("expDoeStatus", "");
+    showNodeMsg("expDoeError", "");
+    showNodeMsg("expDoeRationale", "");
+    clearNode(document.getElementById("expDoeFactorsBody"));
+    clearNode(document.getElementById("expDoeCandidatesBody"));
+
+    loadedSnapshotRuns = [];
+    syncCloneParentOptions([]);
+    var newCodeInput = document.getElementById("expCloneNewCode");
+    if (newCodeInput) newCodeInput.value = "";
+    var hypInput = document.getElementById("expCloneHypothesis");
+    if (hypInput) hypInput.value = "";
+    clearNode(document.getElementById("expCloneFormBody"));
+    clearNode(document.getElementById("expCloneProcBody"));
+    updateCloneWtSum();
+    cloneDryRunPassed = false;
+    var submitBtn = document.getElementById("expCloneSubmitBtn");
+    if (submitBtn) submitBtn.disabled = true;
+    var cloneResult = document.getElementById("expCloneResult");
+    if (cloneResult) {
+      clearNode(cloneResult);
+      cloneResult.hidden = true;
+    }
+    showNodeMsg("expCloneStatusMsg", "");
+    showNodeMsg("expCloneError", "");
+
+    renderReportDraftPreview(null);
+    var reportFileInput = document.getElementById("expReportFileInput");
+    if (reportFileInput) reportFileInput.value = "";
   }
 
   var expSnapshotSeq = 0;
@@ -2690,6 +3993,7 @@ pre, .evidence-text {
     if (code !== loadedProjectCode) {
       document.getElementById("expResultCard").hidden = true;
       showExpAdviseError("");
+      resetProjectWorkbenchSubpanels();
     }
     showExpError("");
     showExpStatus("正在加载课题看板…");
@@ -2729,6 +4033,9 @@ pre, .evidence-text {
         }
         showExpStatus("已加载课题：" + (result.data.project_code || code));
         renderProjectSnapshot(result.data);
+        var doeSection = document.getElementById("expDoeSection");
+        if (doeSection) doeSection.hidden = false;
+        syncCloneParentOptions(result.data.runs);
       })
       .catch(function () {
         if (seq !== expSnapshotSeq) return;
@@ -3598,6 +4905,7 @@ pre, .evidence-text {
     showExpStatus("");
     showExpError("");
     showExpAdviseError("");
+    resetProjectWorkbenchSubpanels();
     reviewItems = [];
     reviewTotal = 0;
     reviewOffset = 0;
@@ -3664,6 +4972,28 @@ pre, .evidence-text {
   document.getElementById("expDryRunBtn").addEventListener("click", function () { runProjectImport(true); });
   document.getElementById("expConfirmImportBtn").addEventListener("click", function () { runProjectImport(false); });
   document.getElementById("expLoadBtn").addEventListener("click", loadProjectSnapshot);
+  document.getElementById("expLoadDoeBtn").addEventListener("click", loadProjectDoe);
+  document.getElementById("expCloneParentSelect").addEventListener("change", function () {
+    var chosen = findRunByCode(this.value);
+    if (chosen) populateCloneFromRun(chosen);
+  });
+  document.getElementById("expCloneNewCode").addEventListener("input", invalidateCloneDryRun);
+  document.getElementById("expCloneStatus").addEventListener("change", invalidateCloneDryRun);
+  document.getElementById("expCloneHypothesis").addEventListener("input", invalidateCloneDryRun);
+  document.getElementById("expCloneAddCompBtn").addEventListener("click", function () {
+    appendCloneFormulationRow({});
+    invalidateCloneDryRun();
+  });
+  document.getElementById("expCloneAddProcBtn").addEventListener("click", function () {
+    appendCloneProcessRow({});
+    invalidateCloneDryRun();
+  });
+  document.getElementById("expCloneDryRunBtn").addEventListener("click", function () { runCloneRequest(true); });
+  document.getElementById("expCloneSubmitBtn").addEventListener("click", function () { runCloneRequest(false); });
+  document.getElementById("expReportExtractBtn").addEventListener("click", extractReportDraft);
+  document.getElementById("expReportConfirmBtn").addEventListener("click", confirmReportDraft);
+  document.getElementById("expReportDismissBtn").addEventListener("click", dismissReportDraft);
+  updateCloneWtSum();
   document.getElementById("reviewLoadBtn").addEventListener("click", function () { loadReviewQueue(0); });
   document.getElementById("reviewPrevBtn").addEventListener("click", function () { loadReviewQueue(Math.max(0, reviewOffset - reviewLimit)); });
   document.getElementById("reviewNextBtn").addEventListener("click", function () { loadReviewQueue(reviewOffset + reviewLimit); });
