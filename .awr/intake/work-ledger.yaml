@@ -1347,5 +1347,33 @@ work_items:
   "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-09-report.json"]
   "verification": {"evidence_level":"locally_verified"}
 
+# ==================== Wave 8.7：双「新建检索」入口 Material-Tech 视觉重构与排版精修 ====================
+- id: W8-10
+  goal: evolution-goal
+  tags:
+  - wave-8.7
+  - frontend
+  - ui
+  - ux
+  - polish
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W8-09
+  title: Wave 8.7.1：双「新建检索」按钮 Material-Tech 视觉重构（侧栏命令条与主画布底线锚定控件）
+  summary: |-
+    基于用户实机红框反馈，彻底重构 W8-09 引入的两处突兀“新建”按钮，使其完全融入 Polymer-KB V3 光学仪器与高分子材料科技视觉语言（严守一级 4 大导航栏一像素不动、三套零蓝主题 WCAG AA 达标、零 XSS/零 CDN）：
+    (1) 侧边栏（AppShell.tsx）：将原本挤压在「本页历史 (N)」与「收起」之间的突兀白底圆胶囊「+ 新建」移出标题行，还原历史栏纯净双端排布；在分割线下方与历史标题上方落地与导航等宽、等节奏的精密命令条（.sidebar-new-btn：圆角 9px、微光顶边、低饱和材质底、22×22 主题色微光图标槽 + 精致撰写图标 IconCompose + 右侧精细引导箭头，三套主题高对比悬停点亮）；
+    (2) 问答主画布（QaStudioPage.tsx）：重构 .page-lead 为整块底线对齐布局（.page-lead-split，align-items: flex-end），将原本漂浮在标题行半空的白框「+ 新建检索」降落锚定至主标题块右下底线、与下方光学提问框右缘严格齐平，采用同源材质科技控件（.qa-new-btn：34px 统一控件高度、1.5px 顶沿渐变高光线、主题色微光图标槽 + IconCompose、平滑出现动效与 prefers-reduced-motion 兼容）；
+    (3) 补齐响应式（<=900px / <=680px）、暗黑碳纤与偏光石英三套主题精调、更新单元测试并重建 web/dist，经 Helium XHigh 挑刺复审与本地实机多主题/多视口视觉验收达标。
+  acceptance:
+  - 侧边栏「本页历史」标题行恢复纯净无挤压，独立全宽「新建检索」命令条与主画布右下底线锚定「新建检索」控件共享 Polymer-KB Material-Tech 光学仪器语言（IconCompose + 主题色微光图标槽 + 顶沿高光线），一级 4 大导航保持严格 4 项不变，三套零蓝主题与 <=900px 移动端均无错位/低对比度。
+  - 通过 web tsc/vitest/vite build、全量 ruff + pytest、静态红线（零 CDN/零 innerHTML/零科技蓝/零 import awr）、冻结 v1 对账 total_diff=0、Helium XHigh 代码复审清零 P0/P1 及本地实机截图视觉终验并完成 AWR 闭环归档。
+  next_action: "Implement redesigned sidebar command strip and baseline-anchored QA canvas action button, pass Helium XHigh code review and live multi-theme visual verification"
+  "evidence": [".awr/artifacts/w8-10-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+
 
 
