@@ -2583,12 +2583,41 @@ describe("Polymer-KB Portal pages & shared shell", () => {
 
     const { container } = renderPortal("/");
 
-    // 1. Primary workspace nav has strictly 4 links and NO "新建" button
+    // 1. Primary workspace nav has strictly 4 links and NO "新建" button;
+    //    sidebar command strip sits outside nav.nav-group and before .history-header;
+    //    .history-header contains ONLY title + collapse toggle.
     const nav = container.querySelector("nav.nav-group");
     expect(nav).not.toBeNull();
     const navLinks = nav!.querySelectorAll("a.nav-link");
     expect(navLinks).toHaveLength(4);
     expect(nav!.textContent).not.toContain("新建");
+
+    const sidebar = container.querySelector("aside.sidebar");
+    const sidebarNewBtn = sidebar?.querySelector("button.sidebar-new-btn") as HTMLButtonElement | null;
+    const historyHeader = sidebar?.querySelector(".history-header") as HTMLElement | null;
+    expect(sidebarNewBtn).not.toBeNull();
+    expect(historyHeader).not.toBeNull();
+    expect(nav!.contains(sidebarNewBtn)).toBe(false);
+    expect(historyHeader!.contains(sidebarNewBtn)).toBe(false);
+    expect(
+      Boolean(
+        sidebarNewBtn &&
+          historyHeader &&
+          sidebarNewBtn.compareDocumentPosition(historyHeader) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(historyHeader!.querySelectorAll("button")).toHaveLength(1);
+    expect(historyHeader!.textContent).toContain("本页历史 (0)");
+    expect(historyHeader!.textContent).toContain("收起");
+    expect(historyHeader!.textContent).not.toContain("新建");
+
+    // Collapsing history hides .history-list while .sidebar-new-btn remains visible and enabled
+    fireEvent.click(within(historyHeader!).getByRole("button", { name: "收起" }));
+    expect(sidebar?.querySelector(".history-list")).toBeNull();
+    expect(sidebarNewBtn).toBeVisible();
+    expect(sidebarNewBtn).not.toBeDisabled();
+    fireEvent.click(within(historyHeader!).getByRole("button", { name: "展开" }));
+    expect(sidebar?.querySelector(".history-list")).not.toBeNull();
 
     // 2. Initially no page-lead "新建检索" button and no "清空" button
     expect(screen.queryByRole("button", { name: "新建检索窗口" })).not.toBeInTheDocument();
@@ -2607,6 +2636,18 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(await screen.findByText(/结晶度与冷却速率相关/)).toBeInTheDocument();
     expect(screen.queryByText("历史记录")).not.toBeInTheDocument();
     expect(screen.getByText("本页历史 (1)")).toBeInTheDocument();
+
+    // Main canvas .qa-new-btn sits inside .page-lead-split > .page-lead-actions alongside .page-lead-copy
+    const leadSplit = container.querySelector(".page-lead.page-lead-split");
+    const leadCopy = leadSplit?.querySelector(".page-lead-copy");
+    const leadActions = leadSplit?.querySelector(".page-lead-actions");
+    const qaNewBtn = leadActions?.querySelector("button.qa-new-btn");
+    expect(leadSplit).not.toBeNull();
+    expect(leadCopy?.querySelector(".lead-kicker")).not.toBeNull();
+    expect(leadCopy?.querySelector("h2.page-h1")).not.toBeNull();
+    expect(leadCopy?.querySelector("p.page-desc")).not.toBeNull();
+    expect(qaNewBtn).not.toBeNull();
+    expect(qaNewBtn).toHaveAttribute("aria-label", "新建检索窗口");
 
     // 5. EvidenceDrawer displays kicker label, id chip, and working copy button
     fireEvent.click(screen.getByRole("button", { name: /引用 \[1\]：PA66_Cryst\.pdf/ }));
@@ -2636,7 +2677,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(screen.getByText("历史记录")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "新建检索窗口" })).toBeInTheDocument();
 
-    // 8. Navigate to /explorer then click sidebar history "新建" -> navigates to / with clean state & focus
+    // 8. Navigate to /explorer then click sidebar command strip "新建检索" -> navigates to / with clean state & focus
     fireEvent.click(within(nav as HTMLElement).getByRole("link", { name: "牌号与物性筛选" }));
     expect(await screen.findByRole("heading", { name: "牌号与物性筛选" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "新建检索" }));
@@ -2660,5 +2701,46 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(await screen.findByText(/结晶度与冷却速率相关/)).toBeInTheDocument();
     expect(screen.getByText("历史记录")).toBeInTheDocument();
     expect(document.activeElement).not.toBe(document.getElementById("qa-query-input"));
+  });
+
+  it("W8-10: disables sidebar command strip while qaRunning and shows qa-new-btn to reset qaError state", async () => {
+    let rejectRequest: ((reason?: unknown) => void) | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return Promise.resolve(jsonRes(READY_PAYLOAD));
+      if (url.includes("/api/v1/catalog/overview")) return Promise.resolve(jsonRes(OVERVIEW_PAYLOAD));
+      if (url.includes("/api/v1/answer")) {
+        return new Promise((_resolve, reject) => {
+          rejectRequest = reject;
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      return Promise.resolve(jsonRes({}, 404));
+    });
+
+    renderPortal("/");
+    const sidebarNewBtn = screen.getByRole("button", { name: "新建检索" });
+    expect(sidebarNewBtn).not.toBeDisabled();
+
+    // Start in-flight Q&A -> sidebar command strip is disabled while running
+    const textarea = screen.getByLabelText("输入材料问题") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "触发失败的查询" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByRole("button", { name: /停止等待/ })).toBeInTheDocument();
+    expect(sidebarNewBtn).toBeDisabled();
+
+    // Fail the request -> qaError renders and .qa-new-btn appears to reset error state
+    rejectRequest?.(new TypeError("Failed to fetch"));
+    expect(await screen.findByRole("button", { name: "新建检索窗口" })).toBeInTheDocument();
+    expect(sidebarNewBtn).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "新建检索窗口" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "新建检索窗口" })).not.toBeInTheDocument();
+    });
+    expect(textarea).toHaveValue("");
+    expect(document.activeElement).toBe(textarea);
   });
 });

@@ -205,6 +205,24 @@ export const IconX: React.FC<IconProps> = ({ size = 14, className }) => (
   </svg>
 );
 
+export const IconCompose: React.FC<IconProps> = ({ size = 13, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+    <path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.375-9.375z" />
+  </svg>
+);
+
 export const IconPlus: React.FC<IconProps> = ({ size = 12, className }) => (
   <svg
     width={size}
@@ -212,7 +230,7 @@ export const IconPlus: React.FC<IconProps> = ({ size = 12, className }) => (
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    strokeWidth="2"
+    strokeWidth="1.9"
     strokeLinecap="round"
     className={className}
     aria-hidden="true"

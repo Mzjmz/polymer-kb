@@ -7,7 +7,7 @@ import type {
   VerificationStatus,
 } from "../api/types";
 import { FourElementCallout } from "../components/FourElementCallout";
-import { IconAlert, IconCheck, IconCopy, IconPlus, IconX } from "../components/Icons";
+import { IconAlert, IconCheck, IconCompose, IconCopy, IconX } from "../components/Icons";
 import { PropertyFactTable } from "../components/PropertyFactTable";
 import { usePortal } from "../state/PortalContext";
 import {
@@ -433,28 +433,33 @@ export const QaStudioPage: React.FC = () => {
 
   return (
     <main className="canvas-editorial" aria-label="智能问答">
-      <div className="page-lead">
-        <div className="lead-kicker mono">
-          <span className="dot dot-hybrid" aria-hidden="true" />
-          <span>POLYMER INTELLIGENCE WORKBENCH // MODE A·B·C</span>
-        </div>
-        <div className="page-lead-row">
+      <div className="page-lead page-lead-split">
+        <div className="page-lead-copy">
+          <div className="lead-kicker mono">
+            <span className="dot dot-hybrid" aria-hidden="true" />
+            <span>POLYMER INTELLIGENCE WORKBENCH // MODE A·B·C</span>
+          </div>
           <h2 className="page-h1">高分子材料知识库问答</h2>
-          {!qaRunning && (qaResult !== null || qaError !== null || activeHistoryId !== null) ? (
+          <p className="page-desc">
+            结构化物性由 PostgreSQL 硬门控严格放行；机理与文献综合标注可信边界并支持单元格级溯源。
+          </p>
+        </div>
+        {!qaRunning && (qaResult !== null || qaError !== null || activeHistoryId !== null) ? (
+          <div className="page-lead-actions">
             <button
               type="button"
-              className="btn btn-sm"
+              className="qa-new-btn"
+              title="开启新的空白检索窗口"
               onClick={startNewQa}
               aria-label="新建检索窗口"
             >
-              <IconPlus size={13} />
+              <span className="qa-new-btn-icon" aria-hidden="true">
+                <IconCompose size={12} />
+              </span>
               <span>新建检索</span>
             </button>
-          ) : null}
-        </div>
-        <p className="page-desc">
-          结构化物性由 PostgreSQL 硬门控严格放行；机理与文献综合标注可信边界并支持单元格级溯源。
-        </p>
+          </div>
+        ) : null}
       </div>
 
       <form

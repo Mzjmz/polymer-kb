@@ -30,6 +30,7 @@
   --primary-fg: #fafaf8;
   --primary-hover: #29292e;
   --accent: #bf4014;
+  --accent-fg: #ffffff;
   --accent-text: #9d2f0a;
   --accent-soft: rgba(191, 64, 20, 0.09);
   --accent-line: linear-gradient(90deg, transparent 0%, rgba(191, 64, 20, 0.65) 50%, transparent 100%);
@@ -71,6 +72,7 @@
   --primary-fg: #0b0b0d;
   --primary-hover: #ff7947;
   --accent: #f26430;
+  --accent-fg: #0b0b0d;
   --accent-text: #ff946b;
   --accent-soft: rgba(242, 100, 48, 0.14);
   --accent-line: linear-gradient(90deg, transparent 0%, rgba(242, 100, 48, 0.85) 50%, transparent 100%);
@@ -112,6 +114,7 @@
   --primary-fg: #ffffff;
   --primary-hover: #2c253d;
   --accent: #6222c4;
+  --accent-fg: #ffffff;
   --accent-text: #5b21b6;
   --accent-soft: rgba(98, 34, 196, 0.09);
   --accent-line: linear-gradient(90deg, transparent 0%, rgba(98, 34, 196, 0.72) 45%, rgba(219, 39, 119, 0.52) 65%, transparent 100%);
