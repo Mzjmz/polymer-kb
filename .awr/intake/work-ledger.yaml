@@ -1293,5 +1293,59 @@ work_items:
   "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-07-report.json"]
   "verification": {"evidence_level":"locally_verified"}
 
+# ==================== Wave 8.6：双语改写切 qwen-flash 修复、方案 A 新建检索交互与全站微字号可读性升级 ====================
+- id: W8-08
+  goal: evolution-goal
+  tags:
+  - wave-8.6
+  - bilingual
+  - retrieval
+  - bugfix
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W8-02
+  - W8-03
+  title: Wave 8.6.1：双语改写切换可用模型 qwen-flash（含 qwen-plus 回退）与词表空格兼容扩展
+  summary: |-
+    根治实机图 1（PA6 退役消防服芳纶回收多层结构与界面结合挑战）误拒答根因：
+    (1) 当前百炼接口 qwen-turbo 返回 404 Model not exist 而 qwen-flash/qwen-plus 正常可用，将 domain/bilingual.py
+    dashscope_bilingual_query_rewriter 默认 model_id 切换为 qwen-flash，并支持 fallback_model_id="qwen-plus" 失败回退后再降级词表兜底；
+    (2) 词表匹配兼容中英文数字间空格写法（如“聚酰胺 6”、“聚酰胺 66”、“尼龙 6”）并补齐回收/多层结构/消防防护服/相容化/脱粘/纤维拔出等高分子高频术语；
+    (3) 升级改写提示词版本（bilingual-rewrite-v2）与 service.py 缓存键（answer-v7|answer-verify-v7|bilingual-v2），彻底清除旧 404 降级产生的失效缓存。
+  acceptance:
+  - dashscope_bilingual_query_rewriter 默认使用 qwen-flash（支持 fallback_model_id 回退），空格写法“聚酰胺 6”正确命中词表；活库复测图 1 问句精准召回 081 论文多层回收与界面结合段落并返回通过二阶段核验的完整回答。
+  - 通过全量 ruff + pytest，经 Helium XHigh 挑刺复审清零 P0/P1 并完成 AWR 归档。
+  next_action: "Implement W8-08 and prepare for Helium XHigh adversarial review."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-08-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W8-09
+  goal: evolution-goal
+  tags:
+  - wave-8.6
+  - frontend
+  - ux
+  - typography
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W8-06
+  title: Wave 8.6.2：方案 A「新建检索」交互闭环与证据抽屉/全站微字号可读性升级
+  summary: |-
+    落地用户评审通过的方案 A 与字号可读性升级（严守一级 4 大导航栏一像素不动、零 XSS/零 CDN/零科技蓝）：
+    (1) PortalContext 新增 startNewQa()、qaViewingHistory 与 qaFocusNonce：保留历史列表不丢，一键清空当前输入/结果/报错与历史高亮并自动聚焦提问框；
+    (2) AppShell 在分割线下方「本页历史 (N)」标题栏右侧新增紧凑「+ 新建」按钮（全站任意页点击均可回到 / 开启全新检索，绝不混入上方 4 个一级目录）；
+    (3) QaStudioPage 在已有结果/报错/历史态时于标题右侧条件显示「+ 新建检索」、在输入框有内容时提供「清空」按钮、在回看历史态标注「历史记录」轻徽章；
+    (4) EvidenceDrawer 顶部「原文证据溯源 · block_id」由 10.5px 升级至 12px + var(--ink-2) + 易读等宽芯片与一键复制、标题 15px->16px，并同步将全站 10.5px/11px 过小微字号（.section-micro、th、.metric-top、.fam-sub、.lead-kicker 等）上调至 12px，重建 web/dist。
+  acceptance:
+  - 方案 A 双入口（历史栏顶栏 + 新建 / 画布条件 + 新建检索 / 输入框清空）交互流畅且一级 4 大导航栏完全纯净；证据抽屉顶部溯源行与全站辅助字号可读性显著提升；npm typecheck/test/build 全绿且零 XSS/零 CDN/零科技蓝。
+  - 经 Helium XHigh 挑刺复审清零 P0/P1 并完成 AWR 归档。
+  next_action: "Implement W8-09 and prepare for Helium XHigh adversarial review."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-09-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
 
 
