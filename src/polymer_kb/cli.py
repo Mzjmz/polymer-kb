@@ -1010,11 +1010,47 @@ def _cmd_exp_template(args: argparse.Namespace) -> int:
     return 0
 
 
-def _sync_outbox_for_target(target: ProfileTarget, *, direct: bool = False) -> Any:
+def _load_project_exp_doc_ids(database_url: str, scope_tag: str) -> list[str]:
+    """Return all ``LAB_EXPERIMENT`` document IDs belonging to ``scope_tag``."""
+
+    if not isinstance(scope_tag, str) or not scope_tag.startswith("project:"):
+        return []
+
+    from polymer_kb.db import connect
+
+    with connect(database_url) as conn:
+        rows = conn.execute(
+            """
+            SELECT doc_id
+            FROM raw_documents
+            WHERE scope_tag = %(scope_tag)s
+              AND doc_type = 'LAB_EXPERIMENT'
+            ORDER BY doc_id
+            """,
+            {"scope_tag": scope_tag},
+        ).fetchall()
+    return [str(row["doc_id"] if isinstance(row, dict) else row[0]) for row in rows]
+
+
+def _sync_outbox_for_target(
+    target: ProfileTarget,
+    *,
+    direct: bool = False,
+    doc_ids: Sequence[str] | None = None,
+) -> Any:
     """Drain pending outbox items for ``target`` using ``MilvusSyncWorker``."""
 
     from polymer_kb.sync import create_index_store
-    from polymer_kb.sync.worker import MilvusSyncWorker, dashscope_embedder
+    from polymer_kb.sync.worker import MilvusSyncWorker, SyncBatchSummary, dashscope_embedder
+
+    if doc_ids is not None:
+        normalized_doc_ids: tuple[str, ...] | None = tuple(
+            str(doc_id).strip() for doc_id in doc_ids if str(doc_id).strip()
+        )
+        if not normalized_doc_ids:
+            return SyncBatchSummary()
+    else:
+        normalized_doc_ids = None
 
     settings = get_settings()
     client = DashScopeClient(
@@ -1034,6 +1070,8 @@ def _sync_outbox_for_target(target: ProfileTarget, *, direct: bool = False) -> A
             store,
             dashscope_embedder(client),
         )
+        if normalized_doc_ids is not None:
+            return worker.drain(doc_ids=normalized_doc_ids)
         return worker.drain()
     finally:
         try:
@@ -1080,8 +1118,24 @@ def _cmd_exp_import(args: argparse.Namespace) -> int:
         and not args.no_outbox
     )
     sync_summary: Any = None
-    if should_sync:
-        sync_summary = _sync_outbox_for_target(target, direct=bool(getattr(args, "direct", False)))
+    if should_sync and int(getattr(result, "outbox_enqueued", 0) or 0) > 0:
+        sync_sig = inspect.signature(_sync_outbox_for_target)
+        if "doc_ids" in sync_sig.parameters:
+            project_doc_ids = _load_project_exp_doc_ids(
+                target.database_url,
+                result.scope_tag,
+            )
+            if project_doc_ids:
+                sync_summary = _sync_outbox_for_target(
+                    target,
+                    direct=bool(getattr(args, "direct", False)),
+                    doc_ids=project_doc_ids,
+                )
+        else:
+            sync_summary = _sync_outbox_for_target(
+                target,
+                direct=bool(getattr(args, "direct", False)),
+            )
     if args.json:
         if sync_summary is not None:
             payload = result.model_dump(mode="json")

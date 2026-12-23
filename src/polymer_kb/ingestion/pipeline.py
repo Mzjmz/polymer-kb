@@ -51,10 +51,10 @@ from polymer_kb.ingestion.grade_resolver import (
 )
 from polymer_kb.ingestion.verifier import VerifiedPropertyDraft, verify_block_extraction
 
-DocType = Literal["TDS", "PAPER", "PATENT"]
+DocType = Literal["TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPORT"]
 TextExtractMode = Literal["auto", "all", "none"]
 
-_DOC_TYPES = frozenset({"TDS", "PAPER", "PATENT"})
+_DOC_TYPES = frozenset({"TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPORT"})
 _FAMILIES = POLYMER_FAMILIES
 _TEXT_MODES = frozenset({"auto", "all", "none"})
 _GENERIC_HEADER_KEYS = frozenset(
@@ -126,6 +126,14 @@ class DocumentMetadata:
             raise ValueError(f"unsupported doc_type: {self.doc_type!r}")
         if self.polymer_family not in _FAMILIES:
             raise ValueError(f"unsupported polymer_family: {self.polymer_family!r}")
+        if not isinstance(self.scope_tag, str):
+            raise TypeError("scope_tag must be a string")
+        if "\x00" in self.scope_tag:
+            raise ValueError("scope_tag must not contain NUL bytes")
+        if len(self.scope_tag) > 64:
+            raise ValueError("scope_tag exceeds 64 characters")
+        if not self.scope_tag.strip():
+            raise ValueError("scope_tag must not be blank")
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,6 +423,9 @@ def _ingest_mineru_payload(
     extracted: int,
     candidates: int,
 ) -> IngestionResult:
+    clean_scope_tag = _optional_text(metadata.scope_tag, limit=64)
+    if not clean_scope_tag:
+        raise ValueError("scope_tag must not be blank")
     _upsert_document(
         conn,
         doc_id=doc_id,
@@ -424,7 +435,7 @@ def _ingest_mineru_payload(
         doc_type=metadata.doc_type,
         polymer_family=metadata.polymer_family,
         manufacturer=_optional_text(metadata.manufacturer, limit=100),
-        scope_tag=_optional_text(metadata.scope_tag, limit=32) or "public",
+        scope_tag=clean_scope_tag,
         parser_fingerprint=fingerprint,
         source_url=metadata.source_url,
         file_name=metadata.file_name,
@@ -1149,7 +1160,7 @@ def _run_ingest(args: argparse.Namespace) -> int:
         doc_type=args.doc_type,
         polymer_family=args.polymer_family,
         manufacturer=_blank(args.manufacturer),
-        scope_tag=args.scope_tag or "public",
+        scope_tag="public" if args.scope_tag is None else args.scope_tag,
         primary_canonical_grade=_blank(args.primary_grade),
     )
     with connect(args.database_url) as conn:

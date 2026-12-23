@@ -971,11 +971,12 @@ def _corpus_forensics(conn: Any) -> dict[str, Any]:
     block_rows = _fetchall(
         conn,
         """
-        SELECT block_type, COUNT(*)::int AS n
-        FROM parsed_blocks
-        WHERE is_active_parse
-        GROUP BY block_type
-        ORDER BY block_type
+        SELECT pb.block_type, COUNT(*)::int AS n
+        FROM parsed_blocks pb
+        JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+        WHERE pb.is_active_parse AND rd.is_latest_revision IS TRUE
+        GROUP BY pb.block_type
+        ORDER BY pb.block_type
         """,
     )
     doc_rows = _fetchall(
@@ -983,6 +984,7 @@ def _corpus_forensics(conn: Any) -> dict[str, Any]:
         """
         SELECT doc_type, parse_status, COUNT(*)::int AS n
         FROM raw_documents
+        WHERE is_latest_revision IS TRUE
         GROUP BY doc_type, parse_status
         ORDER BY doc_type, parse_status
         """,
@@ -1010,7 +1012,8 @@ def _overflow_rates(conn: Any) -> dict[str, Any]:
         SELECT pb.block_id, pb.block_type, pb.section_path, pb.content_text,
                pb.content_latex, pb.bbox, pb.linked_footnote_text, pb.table_grid_json
         FROM parsed_blocks pb
-        WHERE pb.is_active_parse
+        JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+        WHERE pb.is_active_parse AND rd.is_latest_revision IS TRUE
         """,
     )
     limits = {
@@ -1061,34 +1064,35 @@ def _table_forensics(conn: Any) -> dict[str, Any]:
         conn,
         """
         SELECT
-            COUNT(*) FILTER (WHERE block_type = 'table')::int AS tables,
+            COUNT(*) FILTER (WHERE pb.block_type = 'table')::int AS tables,
             COUNT(*) FILTER (
-                WHERE block_type = 'table'
-                  AND table_grid_json->>'has_valid_header' = 'true'
+                WHERE pb.block_type = 'table'
+                  AND pb.table_grid_json->>'has_valid_header' = 'true'
             )::int AS valid_header,
             COUNT(*) FILTER (
-                WHERE block_type = 'table'
-                  AND COALESCE(table_grid_json->>'has_valid_header', 'false') <> 'true'
+                WHERE pb.block_type = 'table'
+                  AND COALESCE(pb.table_grid_json->>'has_valid_header', 'false') <> 'true'
             )::int AS invalid_header,
             COUNT(*) FILTER (
-                WHERE block_type = 'table' AND is_cross_page_merged
+                WHERE pb.block_type = 'table' AND pb.is_cross_page_merged
             )::int AS cross_page_merged,
             COUNT(*) FILTER (
-                WHERE block_type = 'table'
-                  AND btrim(COALESCE(linked_footnote_text, '')) <> ''
+                WHERE pb.block_type = 'table'
+                  AND btrim(COALESCE(pb.linked_footnote_text, '')) <> ''
             )::int AS linked_footnote,
             COUNT(*) FILTER (
-                WHERE block_type = 'table'
-                  AND is_cross_page_merged IS FALSE
+                WHERE pb.block_type = 'table'
+                  AND pb.is_cross_page_merged IS FALSE
                   AND (
-                    COALESCE(content_text, '') ~* '(continued|续表|（[[:space:]]*续[[:space:]]*）)'
-                    OR COALESCE(content_html, '') ~* '(continued|续表|（[[:space:]]*续[[:space:]]*）)'
-                    OR COALESCE(section_path, '') ~* '(continued|续表)'
-                    OR COALESCE(table_grid_json->>'caption', '') ~* '(continued|续表|（[[:space:]]*续[[:space:]]*）)'
+                    COALESCE(pb.content_text, '') ~* '(continued|续表|（[[:space:]]*续[[:space:]]*）)'
+                    OR COALESCE(pb.content_html, '') ~* '(continued|续表|（[[:space:]]*续[[:space:]]*）)'
+                    OR COALESCE(pb.section_path, '') ~* '(continued|续表)'
+                    OR COALESCE(pb.table_grid_json->>'caption', '') ~* '(continued|续表|（[[:space:]]*续[[:space:]]*）)'
                   )
             )::int AS continuation_unmerged
-        FROM parsed_blocks
-        WHERE is_active_parse
+        FROM parsed_blocks pb
+        JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+        WHERE pb.is_active_parse AND rd.is_latest_revision IS TRUE
         """,
     ) or {}
     footnote_keys = _fetchone(
@@ -1096,6 +1100,7 @@ def _table_forensics(conn: Any) -> dict[str, Any]:
         """
         SELECT COUNT(*)::int AS n
         FROM parsed_blocks pb
+        JOIN raw_documents rd ON rd.doc_id = pb.doc_id
         CROSS JOIN LATERAL jsonb_object_keys(
             CASE
                 WHEN jsonb_typeof(pb.table_grid_json->'footnote_map') = 'object'
@@ -1103,7 +1108,9 @@ def _table_forensics(conn: Any) -> dict[str, Any]:
                 ELSE '{}'::jsonb
             END
         ) AS map_key
-        WHERE pb.is_active_parse AND pb.block_type = 'table'
+        WHERE pb.is_active_parse
+          AND rd.is_latest_revision IS TRUE
+          AND pb.block_type = 'table'
         """,
     ) or {"n": 0}
     markers = _fetchone(
@@ -1111,7 +1118,8 @@ def _table_forensics(conn: Any) -> dict[str, Any]:
         """
         SELECT COUNT(*)::int AS n
         FROM material_properties
-        WHERE jsonb_typeof(bound_footnote_markers) = 'array'
+        WHERE is_latest_revision IS TRUE
+          AND jsonb_typeof(bound_footnote_markers) = 'array'
           AND jsonb_array_length(bound_footnote_markers) > 0
         """,
     ) or {"n": 0}
@@ -1139,7 +1147,9 @@ def _extraction_forensics(conn: Any) -> dict[str, Any]:
                COUNT(mp.prop_id)::int AS prop_count,
                COUNT(*) FILTER (WHERE mp.review_status = 'conflict')::int AS conflict_count
         FROM material_grades mg
-        LEFT JOIN material_properties mp ON mp.grade_id = mg.grade_id
+        LEFT JOIN material_properties mp
+          ON mp.grade_id = mg.grade_id
+         AND mp.is_latest_revision IS TRUE
         GROUP BY mg.canonical_grade
         ORDER BY doc_count DESC, conflict_count DESC, mg.canonical_grade
         """,
@@ -1156,6 +1166,7 @@ def _extraction_forensics(conn: Any) -> dict[str, Any]:
         FROM material_properties mp
         JOIN material_grades mg ON mg.grade_id = mp.grade_id
         WHERE mp.conflict_group_id IS NOT NULL
+          AND mp.is_latest_revision IS TRUE
         GROUP BY mp.conflict_group_id
         ORDER BY doc_count DESC, row_count DESC
         """,
@@ -1197,15 +1208,25 @@ def _extraction_forensics(conn: Any) -> dict[str, Any]:
         JOIN raw_documents rd ON rd.doc_id = mp.doc_id
         WHERE mp.review_status = 'auto_approved'
           AND rd.doc_type = 'PAPER'
+          AND rd.is_latest_revision IS TRUE
           AND mp.is_latest_revision IS TRUE
         ORDER BY mp.property_name_std, mp.doc_id, mp.prop_id
         """,
     )
+    superseded = _fetchone(
+        conn,
+        """
+        SELECT COUNT(*)::int AS n
+        FROM material_properties
+        WHERE is_latest_revision IS FALSE
+        """,
+    ) or {"n": 0}
     return {
         "by_review_status": _count_column(conn, "review_status"),
         "by_value_relation": _count_column(conn, "value_relation"),
         "by_value_role": _count_column(conn, "value_role"),
         "by_property_name_std": _count_column(conn, "property_name_std"),
+        "historical_superseded_count": int(superseded.get("n") or 0),
         "reason_codes_top20": _reason_codes(conn),
         "material_grades": len(grade_rows),
         "colliding_grade_count": len(colliding),
@@ -1231,7 +1252,7 @@ def _noise_forensics(conn: Any) -> dict[str, Any]:
                rd.doc_type, rd.polymer_family, rd.scope_tag
         FROM parsed_blocks pb
         JOIN raw_documents rd ON rd.doc_id = pb.doc_id
-        WHERE pb.is_active_parse
+        WHERE pb.is_active_parse AND rd.is_latest_revision IS TRUE
         """,
     )
     caught = 0
@@ -1826,6 +1847,11 @@ def _render_markdown(payload: Mapping[str, Any]) -> str:
         (
             f"Material grades: {extraction['material_grades']}. "
             f"Grades on >= 2 documents: {extraction['colliding_grade_count']}."
+            + (
+                f" Historical superseded rows (excluded): {extraction['historical_superseded_count']}."
+                if extraction.get("historical_superseded_count") is not None
+                else ""
+            )
         ),
         "",
         "Top colliding grades:",
@@ -2187,6 +2213,7 @@ def _count_column(conn: Any, column: str) -> dict[str, int]:
         f"""
         SELECT {column} AS key, COUNT(*)::int AS n
         FROM material_properties
+        WHERE is_latest_revision IS TRUE
         GROUP BY {column}
         ORDER BY n DESC, {column}
         """,
@@ -2207,9 +2234,12 @@ def _reason_codes(conn: Any) -> list[dict[str, Any]]:
                 ELSE '[]'::jsonb
             END
         ) AS code
-        WHERE mp.review_status IN ('pending_review', 'conflict', 'rejected')
-           OR COALESCE(mp.verifier_report_json->>'is_safe_deferral', 'false') = 'true'
-           OR COALESCE(mp.verifier_report_json->>'passed', 'true') = 'false'
+        WHERE mp.is_latest_revision IS TRUE
+          AND (
+            mp.review_status IN ('pending_review', 'conflict', 'rejected')
+            OR COALESCE(mp.verifier_report_json->>'is_safe_deferral', 'false') = 'true'
+            OR COALESCE(mp.verifier_report_json->>'passed', 'true') = 'false'
+          )
         GROUP BY code
         ORDER BY n DESC, code
         LIMIT 20

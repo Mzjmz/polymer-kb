@@ -15,6 +15,10 @@ from polymer_kb.domain.intervals import compute_tol
 from polymer_kb.query.models import MultiPropertyFilterQuery, PropertyPredicate
 
 _GRADE_MARKS = ("®", "™", "©")
+_EXPLICIT_PROJECT_SCOPE_RE = re.compile(
+    r"project:[a-z0-9][a-z0-9_-]{0,55}",
+    re.ASCII,
+)
 _CERTAINTY = {
     "strict_guaranteed": "strict_guaranteed",
     "overlap_candidate": "possible_overlap",
@@ -147,6 +151,16 @@ def _grade_targets(query: MultiPropertyFilterQuery) -> list[str]:
     return targets
 
 
+def _is_explicit_project_scope(scope_tag: str) -> bool:
+    """Return True only for an exact lowercase ``project:<code>`` scope tag."""
+
+    return (
+        isinstance(scope_tag, str)
+        and len(scope_tag) <= 64
+        and _EXPLICIT_PROJECT_SCOPE_RE.fullmatch(scope_tag) is not None
+    )
+
+
 def _shared_clauses(
     query: MultiPropertyFilterQuery,
     params: dict[str, Any],
@@ -155,8 +169,17 @@ def _shared_clauses(
     clauses = ["v.scope_tag = %(caller_scope_filter)s"]
     if query.min_trust_level == "expert_verified":
         clauses.append("v.trust_level = 'expert_verified'")
+    elif query.min_trust_level == "model_extracted":
+        clauses.append("v.trust_level IN ('model_extracted', 'expert_verified')")
+    elif _is_explicit_project_scope(query.caller_scope_filter):
+        # PRD §3.2 keeps raw_fact out of public/internal and invalid/wildcard
+        # routes; only an exact project:<code> scope admits auto-approved
+        # LAB_EXPERIMENT raw_fact rows.
+        clauses.append(
+            "v.trust_level IN ('raw_fact', 'model_extracted', 'expert_verified')"
+        )
     else:
-        # raw_fact stays out of every route (PRD §3.2).
+        # raw_fact stays out of public, internal, and invalid/wildcard routes (PRD §3.2).
         clauses.append("v.trust_level IN ('model_extracted', 'expert_verified')")
     if query.polymer_family is not None:
         params["polymer_family"] = query.polymer_family

@@ -6,10 +6,11 @@ only describe transport fields the gate and the retriever do not own.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from polymer_kb.experiments.models import ExperimentAdviseResult, ProjectAnalysisSnapshot
 from polymer_kb.query.models import GatedPropertyFact, GatedQueryResult, MultiPropertyFilterQuery
@@ -19,6 +20,23 @@ from polymer_kb.query.router import RouteMode
 TrustLevelName = Literal["model_extracted", "expert_verified"]
 DocTypeName = Literal["TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPORT"]
 EntityMatchKind = Literal["exact_canonical", "approved_alias", "exact_token"]
+
+_INVISIBLE_FORMAT_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]+")
+
+
+def _validate_query_text(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("query must not contain NUL bytes")
+    if not _INVISIBLE_FORMAT_RE.sub("", value).strip():
+        raise ValueError("query must not be empty or contain only invisible characters")
+    return value
+
+
+QueryText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=4000),
+    AfterValidator(_validate_query_text),
+]
 
 
 class EntityRelationSummary(BaseModel):
@@ -95,7 +113,7 @@ class RouteDecisionPayload(BaseModel):
 class LiteratureSearchRequest(BaseModel):
     """Mode B literature search. Routing stays off for this body."""
 
-    query: str = Field(..., min_length=1, max_length=4000)
+    query: QueryText
     caller_scope_filter: str = "public"
     polymer_family: str | None = None
     doc_type: DocTypeName | None = None
@@ -118,7 +136,7 @@ class LiteratureSearchResponse(BaseModel):
 class RoutedQueryRequest(BaseModel):
     """One routed question. Explicit overrides win over the experiment row."""
 
-    query: str = Field(..., min_length=1, max_length=4000)
+    query: QueryText
     structured_query: MultiPropertyFilterQuery | None = None
     caller_scope_filter: str = "public"
     allow_cross_doc_join: bool = False
@@ -245,7 +263,7 @@ class AnswerCitationPayload(BaseModel):
 class ConversationTurnPayload(BaseModel):
     """One compact historical turn sent for stateless multi-turn follow-ups."""
 
-    query: str = Field(..., min_length=1, max_length=4000)
+    query: QueryText
     answer_summary: str = Field(default="", max_length=500)
     mode: str | None = None
     grades: list[str] = Field(default_factory=list, max_length=20)
@@ -302,7 +320,7 @@ class ProjectListResponse(BaseModel):
 class ExperimentAdviseRequest(BaseModel):
     """Mode D request asking for the next experiment proposal."""
 
-    query: str = Field(..., min_length=1, max_length=4000)
+    query: QueryText
     caller_scope_filter: str = "public"
     include_literature: bool = True
     top_k: int = Field(default=5, ge=1, le=20)

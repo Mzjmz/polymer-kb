@@ -13,10 +13,11 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
 from polymer_kb.db.connection import connect
+from polymer_kb.domain.families import infer_polymer_family
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 from polymer_kb.query.pg_gate import execute_pg_gate
 from polymer_kb.query.reranker import RerankFn, rerank_hits
@@ -111,6 +112,93 @@ _EXPERIMENT_FLAGS: dict[str, dict[str, bool]] = {
     },
 }
 _RERANK_REQUIRED = "rerank_fn is required when use_rerank is true"
+
+
+_MECH_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[，,；;。？?]\s*(?:(?:并且?|同时|再|然后)\s*)?(?:请\s*)?(?:解释|阐明|说明)(?:一下)?\s*|"
+    r"(?:并|同时)(?:请\s*)?(?:解释|阐明|说明)(?:一下)?\s*|"
+    r"[，,；;]\s*(?:并且?|同时)\s*(?=(?:为什么|为何|如何|怎样))|"
+    r"[。？?；;]\s*(?=(?:为什么|为何|如何|怎样|解释|阐明|说明))|"
+    r"[,;.]?\s+\band\s+(?:also\s+)?(?:please\s+)?(?:explain|describe|clarify|discuss)\s+|"
+    r"[,;.]?\s+\band\s+(?=(?:why|how)\b)|"
+    r"[?;.]\s+(?=(?:explain|describe|clarify|discuss|why|how)\b)|"
+    r",\s+(?=(?:explain|describe|clarify|discuss|why|how)\b))",
+    re.IGNORECASE,
+)
+_LEADING_EN_EXPLAIN_RE = re.compile(
+    r"^(?:(?:please\s+)?(?:explain|describe|clarify|discuss)\s+)",
+    re.IGNORECASE,
+)
+_MATERIAL_MENTION_RE = re.compile(
+    r"聚酰胺|尼龙|聚碳酸酯|环氧|聚乳酸|聚醚醚酮|热塑性聚氨酯|聚氨酯|聚砜|"
+    r"聚乙烯|聚丙烯|聚酰亚胺|聚偏氟乙烯|硅橡胶|聚对苯二甲酸丁二醇酯|聚甲醛|"
+    r"聚苯硫醚|聚醚酰亚胺|聚甲基丙烯酸甲酯|聚苯乙烯|"
+    r"polyamide|nylon|polycarbonate|epoxy|polylact\w*|polyurethane|polysulfone|"
+    r"polyethersulfone|polyethylene|polypropylene|polyimide|silicone|polysiloxane|"
+    r"(?<![A-Za-z0-9])(?:PA\s*66|PA\s*6(?!6)|PC|EPOXY|PLLA|PDLA|PLA|PEEK|TPU|PU|"
+    r"PSU|PES|PBAT|PETG|rPET|PET|PBT|ABS|POM|PPS|PEI|PMMA|PS(?!U)|"
+    r"LLDPE|UHMWPE|HDPE|LDPE|PE(?!EK|S|T|I)|PP(?!O|S)|PI|PDMS|PVDF)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_PREFIX_MECH_RE = re.compile(
+    r"为什么|为何|如何|怎样|怎么|机理|机制|\b(?:explain|why|how|describe|mechanism)\b",
+    re.IGNORECASE,
+)
+_PREFIX_FILTER_CUE_RE = re.compile(
+    r"筛选|推荐|找出|列出|牌号|是多少|数值|物性|参数|"
+    r"\b(?:filter|recommend|find|screen|grades?|what\s+is|value\s+of)\b",
+    re.IGNORECASE,
+)
+_TRAILING_ABBREV_RE = re.compile(
+    r"\b(?:e\.g|i\.e|etc|vs|fig|tab|eq|no|al|ca|wt|vol)\.$",
+    re.IGNORECASE,
+)
+_TRIVIAL_MECH_TOKENS_RE = re.compile(
+    r"为什么|为何|如何|怎样|怎么|机理|机制|原因|原理|解释|阐明|说明|请|一下|的|是|吗|呢|"
+    r"\b(?:why|how|what|explain|describe|clarify|discuss|mechanism|the|of|behind|is|are|does|do)\b|"
+    r"[\s，,。！？?!；;、：:.]+",
+    re.IGNORECASE,
+)
+
+
+def _extract_mechanism_subquery_parts(query_text: str) -> tuple[str, str]:
+    """Return ``(with_family_carryover, raw_clause_without_carryover)``."""
+
+    raw = query_text.strip()
+    if not raw:
+        return raw, raw
+    match = _MECH_CLAUSE_SPLIT_RE.search(raw)
+    if match is None:
+        return raw, raw
+    prefix = raw[: match.start()].strip(" ，,；;。？?!")
+    mech_raw = _LEADING_EN_EXPLAIN_RE.sub("", raw[match.end() :].strip()).strip()
+    if mech_raw.endswith(".") and not _TRAILING_ABBREV_RE.search(mech_raw):
+        mech_raw = re.sub(r"\.+$", "", mech_raw).rstrip()
+    if not prefix or not mech_raw:
+        return raw, raw
+    if _PREFIX_MECH_RE.search(prefix) and not _PREFIX_FILTER_CUE_RE.search(prefix):
+        return raw, raw
+    if len(_TRIVIAL_MECH_TOKENS_RE.sub("", mech_raw)) < 4:
+        return raw, raw
+    with_family = mech_raw
+    if not _MATERIAL_MENTION_RE.search(mech_raw):
+        family = infer_polymer_family(prefix)
+        if family != "MULTI":
+            with_family = f"{family} {mech_raw}"
+    return with_family, mech_raw
+
+
+def extract_mechanism_subquery(query_text: str) -> str:
+    """Strip the structured filter prefix from a compound Mode C query.
+
+    Preserves the mechanism clause and carries over the canonical polymer
+    family from the prefix when the mechanism clause does not already mention
+    a specific polymer family or resin name. Returns ``query_text.strip()``
+    when no clean mechanism clause can be isolated.
+    """
+
+    with_family, _raw_clause = _extract_mechanism_subquery_parts(query_text)
+    return with_family
 
 
 def classify_evidence_role(hit: SearchHit) -> EvidenceRole:
@@ -629,6 +717,16 @@ class HybridRetriever:
                 canonical_grade=canonical_grade,
                 on_stage=on_stage,
             )
+        rerank_emitted = False
+
+        def _stage_once(stage: str, detail: dict[str, Any]) -> None:
+            nonlocal rerank_emitted
+            if stage == "reranking":
+                if rerank_emitted:
+                    return
+                rerank_emitted = True
+            _emit_stage(on_stage, stage, detail)
+
         gated = self._run_gate(
             query_text,
             decision=decision,
@@ -641,21 +739,35 @@ class HybridRetriever:
             polymer_family=polymer_family,
             doc_type=doc_type,
             canonical_grade=canonical_grade,
-            on_stage=on_stage,
+            on_stage=_stage_once,
         )
         if gated.abstained or decision.mode == "A":
             return gated
-        literature = self._search_literature_impl(
-            query_text,
-            caller_scope_filter=caller_scope_filter,
-            config=cfg,
-            alias_registry=aliases,
-            polymer_family=polymer_family,
-            doc_type=doc_type,
-            canonical_grade=canonical_grade,
-            on_stage=on_stage,
-            emit_retrieving=False,
+        mech_with_family, raw_mech_clause = _extract_mechanism_subquery_parts(query_text)
+        mech_cfg = replace(cfg, include_property_cards=False)
+        candidates: list[str] = []
+        for candidate in (mech_with_family, raw_mech_clause, query_text.strip()):
+            if candidate and candidate not in candidates:
+                candidates.append(candidate)
+        literature = LiteratureSearchResult(
+            items=[],
+            abstained=True,
+            abstention_reason="no_evidence",
         )
+        for candidate in candidates:
+            literature = self._search_literature_impl(
+                candidate,
+                caller_scope_filter=caller_scope_filter,
+                config=mech_cfg,
+                alias_registry=aliases,
+                polymer_family=polymer_family,
+                doc_type=doc_type,
+                canonical_grade=canonical_grade,
+                on_stage=_stage_once,
+                emit_retrieving=False,
+            )
+            if not literature.abstained and literature.items:
+                break
         mechanism = [] if literature.abstained else literature.items
         return _response(
             query=query_text,
@@ -1096,6 +1208,7 @@ __all__ = [
     "RetrievalConfig",
     "StageCallback",
     "classify_evidence_role",
+    "extract_mechanism_subquery",
     "is_literature_noise_hit",
     "select_diverse_ranked_hits",
 ]

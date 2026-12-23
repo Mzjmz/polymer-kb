@@ -55,6 +55,15 @@ _SYSTEM_PROMPT = (
     "low shrinkage to no shrinkage, or decreased to significantly decreased, and "
     "never claim an improvement over a baseline unless the passage makes that "
     "comparison. "
+    "When a passage relates multiple variables to an intermediate or final effect "
+    "(especially when one variable increases and another decreases to produce the "
+    "same outcome), verify each variable's direction (increase/decrease, higher/lower) "
+    "independently and preserve each variable's exact verb/direction from the passage. "
+    "NEVER combine oppositely-acting variables under a single verb (e.g., do not "
+    "write 'increasing A or B raises Y' when the passage states 'increasing A and "
+    "decreasing B raises Y'), NEVER invent parenthetical numeric examples "
+    "(e.g., '（如 400 ...）') not printed in the passage, and check that your own "
+    "clauses do not contradict each other. "
     "Keep each mechanism attributed strictly to the exact material, formulation, "
     "or condition stated in its passage. Do not blend or generalize mechanisms "
     "across different materials or regimes. "
@@ -82,14 +91,24 @@ _DIFF_VERIFIER_SYSTEM_PROMPT = (
     'multi-sentence explanations in "issues", and NEVER nitpick harmless synonym '
     "wording (e.g., '良好尺寸稳定性' vs '能很好地保持尺寸稳定性'). "
     "Check specifically for these defects: "
-    "(i) causal direction inversions (增大 vs 减小, 加料量 vs 转速, screw speed "
-    "versus feed rate, increase versus decrease, positive versus negative correlation); "
+    "(i) causal direction inversions AND multi-variable sign conflation "
+    "(增大 vs 减小, 加料量 vs 转速, screw speed versus feed rate, increase versus "
+    "decrease, positive versus negative correlation): for ANY segment mentioning "
+    "two or more input variables affecting an intermediate or final outcome "
+    "(e.g., 'A or B increases Y', '提高 A 或增大 B 可提升 Y'), check EACH variable's "
+    "sign (+ / -) independently against BOTH intermediate and final outcomes in "
+    "the cited Passage; if the passage specifies opposite directions (e.g., "
+    "increasing A and decreasing B raises Y), merging them under one verb or "
+    "flipping an intermediate sign inside a long bullet is a CRITICAL factual defect "
+    "that MUST be patched! Also check for intra-sentence self-contradictions (e.g., "
+    "first claiming increasing B raises Y, then claiming high B lowers Y); "
     "(ii) degree or scope upgrades (e.g., 良好 upgraded to 最优, >90% plus oligomers "
     "upgraded to 完全转化为单体, ordinary step upgraded to 关键步骤, 'primarily' when "
     "passage does not say primarily, most, second, smallest, no shrinkage, "
     "significantly, superior); "
     "(iii) unstated chemical formulas or bond structures, or unstated numeric "
-    "thresholds or parenthetical illustrative examples; "
+    "thresholds or parenthetical illustrative examples (e.g., '（如400 ...）' or "
+    "'(e.g., 5 ...)' not printed in Passages); "
     "(iv) overstating or extending a mechanism or property change to a component, "
     "material, or regime whose passage does not specify it (e.g., claiming 'both "
     "materials increase X' or '均增大' when passage only states A > B, or turning "
@@ -231,7 +250,7 @@ def dashscope_answer_synthesizer(
     client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "answer-v5",
+    prompt_version: str = "answer-v6",
 ) -> SynthesizeFn:
     """Build a temperature-0 synthesizer cached by the query and passages."""
 
@@ -258,7 +277,7 @@ def dashscope_answer_verifier(
     client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "answer-verify-v5",
+    prompt_version: str = "answer-verify-v6",
 ) -> VerifyAnswerFn:
     """Build a temperature-0 diff-based verifier cached by draft, passages, and query."""
 

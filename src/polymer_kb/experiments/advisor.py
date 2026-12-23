@@ -40,7 +40,7 @@ _SCHEME_LINE_RE = re.compile(
 )
 _WT_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)", re.IGNORECASE)
 _PHR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*phr\b", re.IGNORECASE)
-_TEMP_C_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,3}(?:\.\d+)?)\s*(?:°C|℃|C(?![A-Za-z0-9]))")
+_TEMP_C_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,3}(?:\.\d+)?)(\s*(?:°C|℃|C(?![A-Za-z0-9])))")
 _TEMP_K_RE = re.compile(r"(?<![A-Za-z0-9])(\d{3,4}(?:\.\d+)?)\s*K(?![A-Za-z0-9])")
 _DELTA_PREFIX_RE = re.compile(
     r"(?:(?:[±~～–—]|\bto\b|至|增加|减少|提高|降低|上调|下调)\s*"
@@ -56,6 +56,76 @@ _RANGE_SUFFIX_RE = re.compile(
 )
 _NON_RECIPE_LINE_RE = re.compile(
     r"(?:红线|blocker|warning|禁用|禁止|避免|切勿|失败|redline|avoid|do not|不得重复)",
+    re.IGNORECASE,
+)
+_TABLE_SEPARATOR_RE = re.compile(r"^[\s:|\-]+$")
+_SENTENCE_SPLIT_RE = re.compile(r"[。；;]")
+_HISTORICAL_REF_RE = re.compile(
+    r"(?:(?:较|相比|对比|对照|原|历史|基于)\s*Run[-\s]?\d+"
+    r"|Run[-\s]?\d+\s*(?:中|为|采用|配方|实测|失败|曾|使用)"
+    r"|compared\s+(?:to|with)\s+Run[-\s]?\d+"
+    r"|vs\.?\s*Run[-\s]?\d+)",
+    re.IGNORECASE,
+)
+_PAREN_SPAN_RE = re.compile(r"[（(][^（）()]*[）)]")
+_PAREN_RATIONALE_RE = re.compile(
+    r"(?:(?:较|相比|对比|对照|原|历史|基于)\s*Run[-\s]?\d+"
+    r"|Run[-\s]?\d+\s*(?:中|为|采用|配方|实测|失败|曾|使用)"
+    r"|红线|避坑|避免|防止|起霜|warning|blocker|redline|avoid|blooming)",
+    re.IGNORECASE,
+)
+_PRECEDED_BY_RUN_RE = re.compile(r"Run[-\s]?\d+\s*$", re.IGNORECASE)
+_HISTORICAL_LEADIN_COLON_RE = re.compile(
+    r"^(?:[-*+]\s*|\d+[.)]\s*)?[^:：]{0,40}?(?:较|相比|对比|对照|基于|参考|沿用)\s*Run[-\s]?\d+[^:：]{0,30}[:：]\s*",
+    re.IGNORECASE,
+)
+_TRAILING_COMPARISON_RE = re.compile(
+    r"(?:"
+    r"[,，]\s*(?:较|相比|对比|对照|基于|为避免|避免|以防|(?:vs\.?|compared\s+(?:to|with)|to\s+avoid)\b)"
+    r"|\s+(?:(?:vs\.?|compared\s+(?:to|with)|to\s+avoid)\b|为避免|避免)"
+    r").*$",
+    re.IGNORECASE,
+)
+_SCHEME_LABEL_CELL_RE = re.compile(
+    r"^(?:方案|候选方案|实验方案|Scheme|Candidate|Option)[-\s]*[A-Za-z0-9一二三四五六七八九十]+",
+    re.IGNORECASE,
+)
+_REDLINE_LABEL_CELL_RE = re.compile(
+    r"^(?:红线|避坑红线|redline|blocker|warning|禁用|禁止)$",
+    re.IGNORECASE,
+)
+_ADDITIVE_AFTER_MATRIX_RE = re.compile(
+    r"^(?:\s*(?:wax|oil|powder|grease|emulsion)\b|\s*(?:蜡|粉|油|分散液|乳液))",
+    re.IGNORECASE,
+)
+_PHR_PREP_BEFORE_MATRIX_RE = re.compile(
+    r"(?:\b(?:to|into|in|onto)\s+|(?:加入|至|于|中|到|进)\s*)$",
+    re.IGNORECASE,
+)
+_INVERTED_PHR_PREFIX_STRIP_RE = re.compile(
+    r"^(?:of\s+|的\s*|[:：]\s*)",
+    re.IGNORECASE,
+)
+_INVERTED_PHR_BLOCK_PREFIX_RE = re.compile(
+    r"^(?:[\(\[（]|(?:to|into|in|onto)\b|加入|至|于|中|到|进)",
+    re.IGNORECASE,
+)
+_GRADE_WORD_SUFFIX_RE = re.compile(
+    r"^\s*(?:grade|grades|series|resin|牌号|型号|系列)\b",
+    re.IGNORECASE,
+)
+_GRADE_HYPHEN_SUFFIX_RE = re.compile(r"^-[A-Z]{1,4}(?![A-Za-z0-9])")
+_GRADE_HYPHEN_PREFIX_RE = re.compile(
+    r"(?:\b(?:GF|CF|PA66|PA6|PC|ABS|PBT|PET|PP|PEEK|PPS|TPU|POM|Zytel|Ultramid|Makrolon|E-?glass|type|model)|牌号|型号)\s*[-/]\s*$",
+    re.IGNORECASE,
+)
+_GRADE_BRAND_PREFIX_RE = re.compile(
+    r"(?:\b(?:GF|CF|Zytel|Ultramid|Makrolon|E-?glass|grade|type|model)|牌号|型号)\s+$",
+    re.IGNORECASE,
+)
+_TEMP_KEYWORD_RE = re.compile(
+    r"(?:温度|熔体|机筒|模温|料筒|加工|挤出|注塑|固化|热处理|退火|烘干|烘烤|温区|段"
+    r"|(?<![a-z])(?:temp|temperature|melt|barrel|mold|mould|cure|anneal|dry|drying|extrusion|injection|heating|transition|tg|tm|zone)(?![a-z]))",
     re.IGNORECASE,
 )
 _NON_RECIPE_HEADING_RE = re.compile(
@@ -289,10 +359,21 @@ def _has_matrix_mention(text: str, matrix_tokens: set[str]) -> bool:
         if not tok:
             continue
         if tok.isascii() and len(tok) <= 3 and tok.isalnum():
-            if re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", lowered):
+            pattern = re.compile(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])")
+            for match in pattern.finditer(lowered):
+                if _ADDITIVE_AFTER_MATRIX_RE.match(lowered[match.end() :]):
+                    continue
                 return True
-        elif tok in lowered:
-            return True
+        else:
+            start = 0
+            while True:
+                idx = lowered.find(tok, start)
+                if idx < 0:
+                    break
+                end = idx + len(tok)
+                if not _ADDITIVE_AFTER_MATRIX_RE.match(lowered[end:]):
+                    return True
+                start = end
     return False
 
 
@@ -328,6 +409,25 @@ def _extract_wt_amounts(text: str) -> list[float]:
     return values
 
 
+def _starts_with_matrix_head(trail: str, matrix_tokens: set[str]) -> bool:
+    if not trail or _INVERTED_PHR_BLOCK_PREFIX_RE.match(trail):
+        return False
+    cleaned = _INVERTED_PHR_PREFIX_STRIP_RE.sub("", trail).strip()
+    if not cleaned or _INVERTED_PHR_BLOCK_PREFIX_RE.match(cleaned):
+        return False
+    lowered = cleaned.lower()
+    for tok in sorted(matrix_tokens, key=len, reverse=True):
+        if not tok:
+            continue
+        if tok.isascii() and tok[-1].isalnum():
+            match = re.match(rf"{re.escape(tok)}(?![a-z0-9-])", lowered)
+            if match and not _ADDITIVE_AFTER_MATRIX_RE.match(lowered[match.end() :]):
+                return True
+        elif lowered.startswith(tok) and not _ADDITIVE_AFTER_MATRIX_RE.match(lowered[len(tok) :]):
+            return True
+    return False
+
+
 def _extract_phr_matrix_amounts(text: str, matrix_tokens: set[str]) -> list[float]:
     matrix_values: list[float] = []
     for segment in re.split(r"[+,，;；|、]", text):
@@ -343,11 +443,113 @@ def _extract_phr_matrix_amounts(text: str, matrix_tokens: set[str]) -> list[floa
             if _RANGE_SUFFIX_RE.search(suffix):
                 continue
             lead = seg[:start].strip()
-            if not lead or _PHR_ACTION_VERB_RE.search(lead):
+            if _PHR_ACTION_VERB_RE.search(lead):
                 continue
-            if _has_matrix_mention(lead, matrix_tokens):
+            if lead and _has_matrix_mention(lead, matrix_tokens):
+                matrix_values.append(float(match.group(1)))
+                continue
+            trail = seg[end:].strip()
+            if trail and _starts_with_matrix_head(trail, matrix_tokens):
                 matrix_values.append(float(match.group(1)))
     return matrix_values
+
+
+def _split_markdown_table_cells(line: str) -> list[str]:
+    text = line.strip().removeprefix("|")
+    if text.endswith("|") and not text.endswith(r"\|"):
+        text = text[:-1]
+    cells: list[str] = []
+    buf: list[str] = []
+    in_code = False
+    bracket_depth = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text) and text[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
+        if ch == "`":
+            in_code = not in_code
+            buf.append(ch)
+        elif not in_code and ch == "[":
+            bracket_depth += 1
+            buf.append(ch)
+        elif not in_code and ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+            buf.append(ch)
+        elif ch == "|" and not in_code and bracket_depth == 0:
+            cells.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return cells
+
+
+def _strip_historical_parentheticals(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        span = match.group(0)
+        if _PAREN_RATIONALE_RE.search(span):
+            return ""
+        prefix = text[max(0, match.start() - 16) : match.start()]
+        if _PRECEDED_BY_RUN_RE.search(prefix):
+            return ""
+        return span
+
+    return _PAREN_SPAN_RE.sub(_replace, text)
+
+
+def _extract_auditable_recipe_text(text: str) -> str:
+    """Return candidate recipe text after removing historical notes/rationales."""
+
+    cleaned = _strip_historical_parentheticals(text).strip()
+    if not cleaned:
+        return ""
+    # Do not strip leading clauses if they are explicit redline/warning sentences.
+    if _HISTORICAL_LEADIN_COLON_RE.match(cleaned):
+        cleaned = _HISTORICAL_LEADIN_COLON_RE.sub("", cleaned, count=1).strip()
+    cleaned = _TRAILING_COMPARISON_RE.sub("", cleaned).strip()
+    return cleaned
+
+
+def _is_historical_comparison(text: str) -> bool:
+    if not text:
+        return True
+    if _NON_RECIPE_LINE_RE.search(text):
+        return True
+    return bool(_HISTORICAL_REF_RE.search(text))
+
+
+def _cell_has_standalone_matrix(text: str, matrix_tokens: set[str]) -> bool:
+    if not text or _PHR_ACTION_VERB_RE.search(text) or _INVERTED_PHR_BLOCK_PREFIX_RE.match(text):
+        return False
+    lowered = text.lower()
+    for tok in sorted(matrix_tokens, key=len, reverse=True):
+        if not tok:
+            continue
+        if tok.isascii() and len(tok) <= 3 and tok.isalnum():
+            pattern = re.compile(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])")
+            for match in pattern.finditer(lowered):
+                if _ADDITIVE_AFTER_MATRIX_RE.match(lowered[match.end() :]):
+                    continue
+                if _PHR_PREP_BEFORE_MATRIX_RE.search(text[: match.start()]):
+                    continue
+                return True
+        else:
+            start = 0
+            while True:
+                idx = lowered.find(tok, start)
+                if idx < 0:
+                    break
+                end = idx + len(tok)
+                if not _ADDITIVE_AFTER_MATRIX_RE.match(
+                    lowered[end:]
+                ) and not _PHR_PREP_BEFORE_MATRIX_RE.search(text[:idx]):
+                    return True
+                start = end
+    return False
 
 
 def _audit_wt_sum(
@@ -421,36 +623,140 @@ def _audit_wt_sum(
             single_phr_matrix_amounts = []
             single_phr_count = 0
 
+        in_table = False
         for line in lines:
             if not line or _SEPARATOR_LINE_RE.match(line):
+                in_table = False
                 if label == "proposal" or _SEPARATOR_LINE_RE.match(line):
                     _flush_accumulators()
                 continue
-            if _NON_RECIPE_LINE_RE.search(line):
+
+            if line.startswith("|"):
+                if _TABLE_SEPARATOR_RE.match(line):
+                    continue
+                if not in_table:
+                    _flush_accumulators()
+                in_table = True
+                cells = _split_markdown_table_cells(line)
+                if cells and _REDLINE_LABEL_CELL_RE.match(cells[0]):
+                    continue
+                line_label = label if label != "proposal" else line[:40].strip()
+                row_is_scheme = bool(cells and _SCHEME_LABEL_CELL_RE.match(cells[0]))
+                row_wt_singles: list[tuple[float, str]] = []
+                row_has_multi_wt = False
+                row_phr_singles: list[float] = []
+                row_phr_single_count = 0
+                row_phr_single_cell_idx: int | None = None
+                row_phr_single_value: float | None = None
+                row_phr_single_text = ""
+                row_has_multi_phr = False
+                non_skipped_cells: list[str] = []
+
+                for cell in cells:
+                    cell_sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(cell) if s.strip()]
+                    kept_sentences: list[str] = []
+                    for sent in cell_sentences:
+                        cleaned_sent = _extract_auditable_recipe_text(sent)
+                        if not cleaned_sent or _is_historical_comparison(cleaned_sent):
+                            continue
+                        kept_sentences.append(cleaned_sent)
+                    if not kept_sentences:
+                        continue
+                    cell_idx = len(non_skipped_cells)
+                    non_skipped_cells.append(" ".join(kept_sentences))
+                    for sent in kept_sentences:
+                        amounts = _extract_wt_amounts(sent)
+                        if len(amounts) >= 2:
+                            row_has_multi_wt = True
+                            _check_amounts(line_label, sent, amounts)
+                        elif len(amounts) == 1 and not _INLINE_ARROW_RE.search(sent):
+                            row_wt_singles.append((amounts[0], sent))
+
+                        phr_hits = _PHR_RE.findall(sent)
+                        if phr_hits:
+                            phr_matrix = _extract_phr_matrix_amounts(sent, matrix_tokens)
+                            if len(phr_hits) >= 2 and phr_matrix:
+                                row_has_multi_phr = True
+                                _check_phr_amounts(line_label, phr_matrix)
+                            elif len(phr_hits) == 1:
+                                row_phr_single_count += 1
+                                row_phr_single_cell_idx = cell_idx
+                                row_phr_single_value = float(phr_hits[0])
+                                row_phr_single_text = sent
+                                row_phr_singles.extend(phr_matrix)
+
+                if (
+                    row_phr_single_count == 1
+                    and not row_phr_singles
+                    and row_phr_single_value is not None
+                    and row_phr_single_cell_idx is not None
+                    and not _PHR_ACTION_VERB_RE.search(row_phr_single_text)
+                ):
+                    phr_match = _PHR_RE.search(row_phr_single_text)
+                    phr_prefix = (
+                        row_phr_single_text[: phr_match.start()] if phr_match else ""
+                    )
+                    phr_suffix = (
+                        row_phr_single_text[phr_match.end() :] if phr_match else ""
+                    )
+                    if not _DELTA_PREFIX_RE.search(
+                        phr_prefix[-12:]
+                    ) and not _RANGE_SUFFIX_RE.search(phr_suffix[:16]):
+                        phr_residue = _PHR_RE.sub("", row_phr_single_text).strip(" :：-—")
+                        if not phr_residue or phr_residue.lower() in {"用量", "amount", "phr"}:
+                            for idx, other in enumerate(non_skipped_cells):
+                                if idx == row_phr_single_cell_idx:
+                                    continue
+                                if _cell_has_standalone_matrix(other, matrix_tokens):
+                                    row_phr_singles.append(row_phr_single_value)
+                                    break
+
+                if row_has_multi_wt or row_has_multi_phr:
+                    _flush_accumulators()
+                elif row_is_scheme:
+                    if row_phr_single_count == 1 and row_phr_singles:
+                        _check_phr_amounts(line_label, row_phr_singles)
+                else:
+                    if len(row_wt_singles) == 1:
+                        single_component_amounts.append(row_wt_singles[0][0])
+                        single_component_text.append(" ".join(non_skipped_cells))
+                    if row_phr_single_count == 1:
+                        single_phr_count += 1
+                        single_phr_matrix_amounts.extend(row_phr_singles)
                 continue
 
-            amounts = _extract_wt_amounts(line)
-            if len(amounts) >= 2:
-                line_label = label if label != "proposal" else line[:40].strip()
-                _check_amounts(line_label, line, amounts)
-            elif (
-                len(amounts) == 1
-                and not line.startswith("|")
-                and not _INLINE_ARROW_RE.search(line)
-                and (_SCHEME_LINE_RE.match(line) or ":" in line or "：" in line)
-            ):
-                single_component_amounts.append(amounts[0])
-                single_component_text.append(line)
+            if in_table:
+                in_table = False
+                _flush_accumulators()
 
-            phr_hits = _PHR_RE.findall(line)
-            if phr_hits:
-                phr_matrix = _extract_phr_matrix_amounts(line, matrix_tokens)
-                if len(phr_hits) >= 2 and phr_matrix:
-                    line_label = label if label != "proposal" else line[:40].strip()
-                    _check_phr_amounts(line_label, phr_matrix)
-                elif len(phr_hits) == 1 and (_SCHEME_LINE_RE.match(line) or ":" in line or "：" in line):
-                    single_phr_count += 1
-                    single_phr_matrix_amounts.extend(phr_matrix)
+            sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(line) if s.strip()]
+            if not sentences:
+                continue
+            allow_single = bool(_SCHEME_LINE_RE.match(line) or ":" in line or "：" in line)
+            line_label = label if label != "proposal" else line[:40].strip()
+            for sent in sentences:
+                cleaned_frag = _extract_auditable_recipe_text(sent)
+                if not cleaned_frag or _is_historical_comparison(cleaned_frag):
+                    continue
+                amounts = _extract_wt_amounts(cleaned_frag)
+                if len(amounts) >= 2:
+                    _check_amounts(line_label, cleaned_frag, amounts)
+                elif (
+                    len(amounts) == 1
+                    and allow_single
+                    and not _INLINE_ARROW_RE.search(cleaned_frag)
+                ):
+                    single_component_amounts.append(amounts[0])
+                    single_component_text.append(cleaned_frag)
+
+                phr_hits = _PHR_RE.findall(cleaned_frag)
+                if phr_hits:
+                    phr_matrix = _extract_phr_matrix_amounts(cleaned_frag, matrix_tokens)
+                    if len(phr_hits) >= 2 and phr_matrix:
+                        _check_phr_amounts(line_label, phr_matrix)
+                    elif len(phr_hits) == 1 and allow_single:
+                        single_phr_count += 1
+                        single_phr_matrix_amounts.extend(phr_matrix)
 
         _flush_accumulators()
 
@@ -472,15 +778,40 @@ def _audit_temp_constraints(
     warnings: list[ProposalGuardrailWarning] = []
     seen: set[tuple[str, float]] = set()
 
-    def _has_skip_prefix(start: int) -> bool:
-        prefix = proposal_text[max(0, start - 20) : start]
-        for sep in (",", "，", "。", ".", "；", ";", "\n"):
+    def _clause_prefix(start: int, limit_chars: int = 24) -> str:
+        prefix = proposal_text[max(0, start - limit_chars) : start]
+        for sep in (",", "，", "。", ".", "；", ";", "\n", "|"):
             if sep in prefix:
                 prefix = prefix.rsplit(sep, 1)[-1]
-        return bool(_TEMP_SKIP_PREFIX_RE.search(prefix))
+        return prefix
+
+    def _clause_suffix(end: int, limit_chars: int = 16) -> str:
+        suffix = proposal_text[end : min(len(proposal_text), end + limit_chars)]
+        for sep in (",", "，", "。", ".", "；", ";", "\n", "|"):
+            if sep in suffix:
+                suffix = suffix.split(sep, 1)[0]
+        return suffix
+
+    def _has_skip_prefix(start: int) -> bool:
+        return bool(_TEMP_SKIP_PREFIX_RE.search(_clause_prefix(start, 20)))
+
+    def _is_bare_grade_code(match: re.Match[str]) -> bool:
+        if match.group(2) != "C":
+            return False
+        suffix = _clause_suffix(match.end(), 20)
+        if _GRADE_WORD_SUFFIX_RE.search(suffix) or _GRADE_HYPHEN_SUFFIX_RE.search(suffix):
+            return True
+        prefix = _clause_prefix(match.start(), 24)
+        if _TEMP_KEYWORD_RE.search(prefix) or _TEMP_KEYWORD_RE.search(suffix):
+            return False
+        return bool(
+            _GRADE_HYPHEN_PREFIX_RE.search(prefix) or _GRADE_BRAND_PREFIX_RE.search(prefix)
+        )
 
     for match in _TEMP_C_RE.finditer(proposal_text):
         temp = float(match.group(1))
+        if _is_bare_grade_code(match):
+            continue
         if _has_skip_prefix(match.start()):
             continue
         for key, limit in limits:
