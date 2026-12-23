@@ -723,7 +723,7 @@ work_items:
   - doe
   priority: P2
   required: true
-  status: in_progress
+  status: completed
   depends_on:
   - W7C-03
   title: Wave 6D：Web 复制批次微调表单、非标周报半自动抽取（人工确认）与统计 DoE 融合
@@ -734,6 +734,8 @@ work_items:
   - Web 端支持复制历史批次微调提交并自动维护谱系与配方守恒校验，非标实验报告抽取严格走 pending_review 人工确认流。
   - 集成确定性统计 DoE 建议模块并与 Mode D 融合，全量 pytest + ruff + Helium XHigh 挑刺复审通过并完成 AWR 证据归档。
   next_action: "Implement Web clone-and-tweak run form, semi-auto Word/PDF/text report RunDraft extractor with mandatory human confirmation, and deterministic statistical DoE fused into Mode D; then Helium XHigh review & AWR closure."
+  "evidence": [".awr/artifacts/w6d-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== 统一公共入口建设队列：GW-01 ~ GW-05（单端口融合网关 + V3 现代前端 + 容器交付） ====================
 - id: GW-01
