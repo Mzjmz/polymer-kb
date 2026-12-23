@@ -933,3 +933,108 @@ work_items:
   next_action: "Implement W7D-03 Mode C mechanism sub-query & parsed_blocks retrieval in retriever.py and multi-variable causal polarity hardening in answerer.py."
   "evidence": [".awr/artifacts/w7d-03-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+
+# ==================== 统一公共入口体验精修：GW-06（毒舌甲方实机对抗评审发现清零） ====================
+- id: GW-06
+  goal: evolution-goal
+  tags:
+  - gateway
+  - frontend
+  - ui
+  - ux
+  - polish
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - GW-05
+  title: 统一公共入口 Step 6：毒舌甲方实机对抗问题清零（宽屏减噪、统一排序表、抽屉扩宽、厂商模糊匹配、暗黑滚动条与 SSE 阶段流）
+  summary: |-
+    集中清零 2026-12-23 毒舌甲方在 http://127.0.0.1:8000/ 实机逐页评审（54/100）发现的 14 项痛点（4 P0 + 7 P1 + 3 P2）：
+    (1) P0：替换必拒答的 PLA 首页示例芯片为当前库必命中示例；清洗 Mode B/C 核验删句残留孤立标点、引用清单按 (doc_id, block_id, page_no) 去重并区分数值放行与文献出处徽章；
+    /explorer 合并 8 张独立单行小表为固定列宽统一可排序主表；后端 catalog/grades 厂商过滤升级为大小写不敏感子串 ILIKE（搜 BASF 命中 BASF-Bench）；
+    (2) P1：Mode A 有表时默认折叠原始 key=value null 机器回显；EvidenceDrawer 扩宽至 min(860px, 68vw) + 自动滚动居中高亮 + 修复 1)1 脚注重复渲染；
+    问答页与宽画布扩宽至 1140px / 1340px（正文内部保 78ch 易读行宽）；/explorer 17 物性按 5 大物理类 optgroup 分组并修复重复单位/degC/dimensionless/Ohm*cm、取消“加入下方筛选”静默锁定家族；
+    /catalog 17 族按文档数降序并将 13 张 0 篇空卡折叠为底部一行紧凑芯片；/integrations 取消强制等高死白并升级语言 Tab 代码块与 MCP 参数示例；
+    (3) P2：业务状态中文标签化、去除双符号叠加、碳纤暗黑模式加 color-scheme: dark + 暗色滚动条 + 提亮次要文本、空态去重重置按钮、接入 POST /api/v1/answer/stream 实时阶段进度（失败自动降级同步）。
+  acceptance:
+  - 4 项 P0 与 7 项 P1 全部闭环修复（含后端 list_catalog_grades 厂商 ILIKE 模糊过滤与单测），零回归（ruff 0、pytest 全绿、web typecheck/vitest/build 全绿、零 CDN/零 innerHTML/零科技蓝）。
+  - 经 Helium XHigh 挑刺复审清零 P0/P1，并由毒舌甲方在本地实机逐页二次对抗复测打分达标（目标 >= 88/100）后完成 AWR 证据归档与双账同步。
+  next_action: "Implement all 14 UX/UI & backend catalog/punctuation fixes across parallel Helium High tracks, pass Helium XHigh review, and re-score live on localhost"
+  "evidence": [".awr/artifacts/gw-06-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+# ==================== 待开工队列：Wave 7E（零精度损失极速响应与全模式真流式体验包） ====================
+- id: W7E-01
+  goal: evolution-goal
+  tags:
+  - wave-7e
+  - performance
+  - retrieval
+  - latency
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - W7D-01
+  - W7D-02
+  - W7D-03
+  title: Wave 7E.1：检索链路零精度损失瘦身与并行化（Mode A 毫秒秒出 + Mode C 并发与 Batch Embedding）
+  summary: |-
+    在不牺牲一分科学精度前提下彻底消除检索阶段冗余云端往返：(1) Mode C 下 _run_gate() 严禁触发多余的 _supplementary()；
+    (2) Mode C 将 PostgreSQL 硬门控与文献机理检索并发执行，并将 Tier-1/Tier-2 子问句合并为单次 Batch Embedding（检索耗时 3.7~4.7s -> <0.8s）；
+    (3) Mode A 默认跳过云端补充上下文检索（改为前端按需懒加载，同时保留显式请求参数兼容），将 Mode A 冷延迟由 0.5~2.5s 压至 <50ms；
+    (4) DashScope HTTP 长连接 Keep-Alive / 连接池预热，消除冷启动首次 TLS 2s 尖刺。
+  acceptance:
+  - Mode C 不再执行冗余 _supplementary() 且 Mode A 查表与 Mode B 文献检索并发+Batch Embedding，召回证据与引用核验 100% 等价无精度回退。
+  - Mode A 默认冷查询 < 50ms（保留显式 fetch_mode_a_supplementary_context=true 兼容），新增 tests/test_wave7e_retrieval_speed.py 并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Await user trigger; then claim W7E-01 via AWR, remove Mode C redundant supplementary search, parallelize Mode C gate+literature with batch embedding, and optimize Mode A default latency."
+
+- id: W7E-02
+  goal: evolution-goal
+  tags:
+  - wave-7e
+  - streaming
+  - llm
+  - backend
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - W7E-01
+  title: Wave 7E.2：DashScope 真 Token 级流式（stream=True）与全模式增量 SSE 协议（Mode A/B/C/D + OpenAI /v1）
+  summary: |-
+    补齐真正的 LLM Token 级逐字流式（坚守 qwen-plus 默认模型与 temperature=0、绝不降级小模型、不弱化二阶段事实核验）：
+    (1) clients/dashscope.py 新增 stream_chat(...)（stream=True、严格 temperature=0、与磁盘缓存完全读写一致）；
+    (2) 升级 POST /api/v1/answer/stream（100% 向下兼容 stage/done/error）：新增 structured 帧（<50ms 率先推送 Mode A/C 已验证物性表）、
+    新增 token 帧（TTFT <1.2s 实时逐字推送 Stage 1 机理草稿）、最终 done 帧附带 Stage 2 二阶段核验终稿与 verification_status（verified_pass/verified_patched/skipped/fallback）；
+    (3) OpenAI 兼容层 /v1/chat/completions (stream=true) 升级为真 Token 级流式；
+    (4) 新增 Mode D 流式接口 POST /api/v1/projects/{project_code}/advise/stream（include_in_schema=False），<50ms 先吐课题快照+确定性 DoE，再逐字吐出 4 章节方案并挂载 4 道硬护栏结果。
+  acceptance:
+  - DashScopeClient.stream_chat 与 /api/v1/answer/stream（structured + token + verifying + done）在零精度妥协（坚守 qwen-plus + Stage 2 完整核验）下实测 Mode C 首屏物性 < 100ms、首字 TTFT < 1.5s。
+  - OpenAI /v1 与 Mode D 流式接口均通过单测与活库实测，严守 15 路径 OpenAPI 与零 import awr 红线，新增 tests/test_wave7e_token_streaming.py 并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Await user trigger; then claim W7E-02 via AWR, implement DashScopeClient.stream_chat with disk cache parity, upgrade SSE protocol with structured+token frames, and wire OpenAI /v1 + Mode D streaming."
+
+- id: W7E-03
+  goal: evolution-goal
+  tags:
+  - wave-7e
+  - frontend
+  - streaming
+  - ux
+  priority: P1
+  required: true
+  status: ready
+  depends_on:
+  - W7E-02
+  title: Wave 7E.3：新版 React V3 门户（web/）与旧版控制台（ui.py）接入真流式与渐进事实核验状态交互
+  summary: |-
+    打通前后端流式最后一公里（注意与 GW-06 协同合并 web/ 变更）：
+    (1) 新版 React V3 门户 web/ 由同步 POST /api/v1/answer 升级为消费 POST /api/v1/answer/stream（支持 AbortController 取消与自动降级同步）；
+    (2) Mode C 首屏 <100ms 率先渲染 Mode A 硬门控物性表，下方机理区逐字流式展示并醒目挂出黄色徽章「机理草稿生成中 · 待二阶段核验」；
+    Stage 2 核验完成后平滑切换为绿色「已通过二阶段事实核验」或醒目提示「已自动纠偏 N 处」（杜绝未核验文本被误当定论）；
+    (3) 同步升级旧版纯 DOM 控制台 api/ui.py 消费 structured 与 token 帧（严守 0 innerHTML / 0 CDN / 0 localStorage 与 node --check 0 错），并重建 web/dist。
+  acceptance:
+  - web/ React V3 门户与 api/ui.py 均完整支持 Mode A 秒出、Token 逐字流式渲染及「待核验 -> 已核验/已纠偏」清晰状态标识，取消与降级回退稳健。
+  - web npm typecheck/test/build 全绿、零 CDN/零 dangerouslySetInnerHTML/零科技蓝、全量 pytest + ruff + Helium XHigh 复审通过并完成 AWR 证据归档。
+  next_action: "Await user trigger; then claim W7E-03 via AWR, wire React web/ and legacy ui.py to structured+token SSE stream with explicit verification status badges, rebuild web/dist, and verify end-to-end."
