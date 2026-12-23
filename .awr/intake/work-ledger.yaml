@@ -723,7 +723,7 @@ work_items:
   - doe
   priority: P2
   required: true
-  status: ready
+  status: in_progress
   depends_on:
   - W7C-03
   title: Wave 6D：Web 复制批次微调表单、非标周报半自动抽取（人工确认）与统计 DoE 融合
@@ -733,4 +733,129 @@ work_items:
   acceptance:
   - Web 端支持复制历史批次微调提交并自动维护谱系与配方守恒校验，非标实验报告抽取严格走 pending_review 人工确认流。
   - 集成确定性统计 DoE 建议模块并与 Mode D 融合，全量 pytest + ruff + Helium XHigh 挑刺复审通过并完成 AWR 证据归档。
-  next_action: "Claim W6D-01 via AWR after W7C-03; Neon XHigh designs DoE/form contracts, Helium High implements concurrently, Helium XHigh reviews."
+  next_action: "Implement Web clone-and-tweak run form, semi-auto Word/PDF/text report RunDraft extractor with mandatory human confirmation, and deterministic statistical DoE fused into Mode D; then Helium XHigh review & AWR closure."
+
+# ==================== 统一公共入口建设队列：GW-01 ~ GW-05（单端口融合网关 + V3 现代前端 + 容器交付） ====================
+- id: GW-01
+  goal: evolution-goal
+  tags:
+  - gateway
+  - runtime
+  - cli
+  - mcp
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W7A-01
+  title: 统一公共入口 Step 1：唯一 Runtime 运行时容器、网关配置与全生命周期 CLI 收口
+  summary: |-
+    建立零 IO 导入的唯一运行时装配模块 runtime.py，扩展 config.py 网关/鉴权/CORS/并发/前端托管配置项，
+    为 PolymerKBService 补齐线程安全 RLock 与关闭后防复活保护，清除 cli.py 遗留动态导入 hack 并将
+    status/mcp/db/ingest/review/sync 全生命周期命令收口至 polymer-kb CLI（同时升级 mcp.server 支持 stdio/http 与 profile）。
+  acceptance:
+  - 新增 runtime.py 与 config.py 网关配置项，PolymerKBService 懒加载线程安全且 close 后严禁复活泄漏，密钥脱敏覆盖 JSON/Dict 与全部配置密钥。
+  - polymer-kb CLI 收口全部 12 个全生命周期子命令并支持 mcp stdio/http + profile/direct，FastMCP 严格保持 4 工具与零 IO 导入。
+  - 新增 test_runtime_container.py 与 test_unified_cli_lifecycle.py，通过 Helium XHigh 挑刺复审清零全部 P0/P1 且 ruff + 回归测试全绿。
+  next_action: "Complete GW-01 with gw-01-evidence and start GW-02"
+  "evidence": [".awr/artifacts/gw-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: GW-02
+  goal: evolution-goal
+  tags:
+  - gateway
+  - security
+  - auth
+  - mcp
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - GW-01
+  title: 统一公共入口 Step 2：单端口融合网关（REST + HTTP /mcp + 鉴权与 Scope 强绑定 + 治理中间件）
+  summary: |-
+    将 FastAPI REST 与 FastMCP 4.2 Streamable HTTP (/mcp) 通过 AsyncExitStack 正确融合 lifespan 挂载在单端口，
+    落地 api/auth.py（API Key 鉴权、caller_scope_filter 服务端强绑定防越权、0.0.0.0 Fail-Closed 护栏）与
+    api/middleware.py（X-Request-ID、CORS 白名单、统一脱敏错误信封、JSON 访问审计日志、LLM 并发信号量限流）。
+  acceptance:
+  - 单端口同时承载 REST、Web 与 Streamable HTTP /mcp（正确合并 FastMCP lifespan 且严格保持 4 个原子工具），/healthz 保持零 IO。
+  - 启用 api_key 鉴权时强制校验 Authorization/X-API-Key 与 allowed_scopes（覆盖 REST 与 /mcp），非回环无鉴权默认 Fail-Closed 拒启。
+  - 新增 test_gateway_auth_and_mcp_http.py（含真实 fastmcp.Client HTTP 实测），通过 Helium XHigh 挑刺复审清零 P0/P1 且全量 ruff + pytest 绿灯。
+  next_action: "Implement auth.py, middleware.py, app.py HTTP /mcp mount, mcp/server.py scope enforcement, cli.py serve flags, and test_gateway_auth_and_mcp_http.py; then run Helium XHigh review"
+  "evidence": [".awr/artifacts/gw-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: GW-03
+  goal: evolution-goal
+  tags:
+  - gateway
+  - catalog
+  - openai-compat
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - GW-02
+  title: 统一公共入口 Step 3：资产目录只读 API 与可选 OpenAI 兼容适配层（/v1/*）
+  summary: |-
+    新增 3 个受作用域与鉴权强约束的只读目录端点（/api/v1/catalog/overview、/api/v1/catalog/documents、/api/v1/catalog/grades），
+    直接暴露 17 族材料分布、17 标准物性权威词表与网关能力状态；同步实现可选项 api/openai_compat.py（/v1/models 与 /v1/chat/completions，
+    支持流式/非流式 SSE，默认关闭按配置启用）。
+  acceptance:
+  - 3 个只读目录接口完整返回作用域隔离的统计/文档/牌号分页与权威词表，严格不修改 sql/001~003 Schema，并同步锁定 OpenAPI 契约测试。
+  - OpenAI 兼容层默认关闭；启用后支持 /v1/models 与 /v1/chat/completions（stream=false/true）并受同一鉴权与 Scope 策略保护。
+  - 新增 test_catalog_and_openai_compat.py，通过 Helium XHigh 挑刺复审清零 P0/P1 且全量 ruff + pytest 绿灯。
+  next_action: "Implement catalog schemas/service/routes, openai_compat.py, cli serve --enable-openai-compat, and test_catalog_and_openai_compat.py; then run Helium XHigh review"
+  "evidence": [".awr/artifacts/gw-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: GW-04
+  goal: evolution-goal
+  tags:
+  - gateway
+  - frontend
+  - ui
+  - ux
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - GW-03
+  title: 统一公共入口 Step 4：独立现代前端工程（Vite + React + TS V3 材料科技门户）与网关静态托管
+  summary: |-
+    严格按已批准 UX V1.5 规格书与 V3 材料时尚科技视觉稿（钛白/碳纤/偏光三套零科技蓝主题、两栏极简排版、
+    4 大工作区、全局证据原文抽屉、凭证与版次弹窗）建设独立 web/ 工程；构建产物由 FastAPI 公共网关托管于 /，
+    未构建时自动回退至既有 ui.py。严守零外部 CDN、零危险 HTML 注入与零硬编码密钥。
+  acceptance:
+  - web/ 工程完整交付 4 大工作区（智能问答/牌号物性筛选/资产目录/接入中心）、全局证据抽屉、三套零科技蓝主题与四要素错误/取消三态，npm typecheck/test/build 全绿。
+  - 构建产物零外部 http/https CDN、零 dangerouslySetInnerHTML/innerHTML；FastAPI 托管 web/dist 与优雅回退 ui.py 均由 test_web_dist_hosting.py 验证。
+  - 通过 Helium XHigh 挑刺复审清零 P0/P1，并通过本地真实运行与浏览器点检验证视觉和交互。
+  next_action: "Scaffold & build web/ React+TS app matching approved UX V1.5 and V3 Polymer Tech design, wire FastAPI SPA hosting with fallback to ui.py, run Helium XHigh review & live browser check"
+  "evidence": [".awr/artifacts/gw-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: GW-05
+  goal: evolution-goal
+  tags:
+  - gateway
+  - deploy
+  - docker
+  - docs
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - GW-04
+  title: 统一公共入口 Step 5：多阶段 Docker 交付、反代模板、文档双账同步与全链路终验
+  summary: |-
+    补齐生产级多阶段 Dockerfile（Node 编前端 + Python 跑非 root 网关 + /healthz 探针）、.dockerignore、
+    docker-compose.yml 可选 app profile 编排（不破坏现有 4 容器默认行为）、deploy/Caddyfile 与 deploy/nginx.conf 反代模板、
+    .env.example 与 GATEWAY_GUIDE.md / USAGE_GUIDE.md / OPTIMIZATION_CHANGELOG.md 更新，执行全量回归与单端口全协议终验。
+  acceptance:
+  - Dockerfile、docker-compose.yml（保留既有 4 容器约束并通过 test_s1_01）、deploy 反代模板、.env.example 与交付手册全部落地。
+  - 全仓 ruff 0 告警、全量 pytest 全绿、web 构建全绿、冻结 v1 reconcile --check total_diff=0、本机单端口 REST+HTTP MCP+Web+Auth+OpenAI 冒烟实测全通。
+  - 通过 Helium XHigh 终审，完成 GW-01..GW-05 全部 AWR 证据归档、关单与 OPTIMIZATION_CHANGELOG.md 双账同步。
+  next_action: "Complete GW-05 with verified evidence report .awr/artifacts/gw-05-report.json"
+  "evidence": [".awr\\artifacts\\gw-05-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
