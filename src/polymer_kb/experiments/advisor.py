@@ -5,13 +5,20 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import logging
 import re
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from typing import Any
 
+logger = logging.getLogger(__name__)
+
 from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.domain.bilingual import (
+    build_glossary_fallback_en_query,
+    match_glossary_terms,
+)
 from polymer_kb.experiments.analytics import _evaluate_target_gap
 from polymer_kb.experiments.doe import (
     generate_doe_recommendation,
@@ -341,6 +348,61 @@ _ROLE_SEARCH_HINTS: dict[str, str] = {
     "curing_agent": "固化交联 curing",
 }
 
+_REDLINE_SEARCH_HINTS: tuple[tuple[str, str], ...] = (
+    ("blooming", "blooming 起霜"),
+    ("起霜", "blooming 起霜"),
+    ("migration", "migration 迁移"),
+    ("迁移", "migration 迁移"),
+    ("exudation", "exudation 析出"),
+    ("析出", "exudation 析出"),
+    ("thermal decomposition", "thermal decomposition 热分解"),
+    ("热分解", "thermal decomposition 热分解"),
+    ("brittle_fracture", "brittle fracture 脆裂"),
+    ("brittle fracture", "brittle fracture 脆裂"),
+    ("脆裂", "brittle fracture 脆裂"),
+    ("cracking", "cracking 开裂"),
+    ("开裂", "cracking 开裂"),
+    ("compatibil", "compatibilization 相容性"),
+    ("相容性", "compatibilization 相容性"),
+    ("dispersion_poor", "dispersion 分散"),
+    ("dispersion", "dispersion 分散"),
+    ("分散", "dispersion 分散"),
+    ("crazing", "crazing 银纹"),
+    ("银纹", "crazing 银纹"),
+    ("void", "void 空洞"),
+    ("空洞", "void 空洞"),
+    ("warpage", "warpage 翘曲"),
+    ("翘曲", "warpage 翘曲"),
+    ("delamination", "delamination 分层"),
+    ("分层", "delamination 分层"),
+)
+
+_EXT_CITATION_TAG_RE = re.compile(
+    r"\[外部文献\s*\|\s*([^|\]]+?)\s*\|\s*([^|\]]+?)\s*\|\s*[pP]\.\s*(\d+)\s*\]"
+)
+_BRACKETED_RUN_REF_RE = re.compile(
+    r"\[Run[-\s]?\d+(?:\s*(?:->|→)\s*Run[-\s]?\d+)*\]",
+    re.IGNORECASE,
+)
+_RUN_TOKEN_RE = re.compile(r"Run[-\s]?\d+", re.IGNORECASE)
+_CANONICAL_RUN_RE = re.compile(r"^RUN[-\s]?(\d+)$", re.IGNORECASE)
+_HIST_RUN_REF_CUE_RE = re.compile(
+    r"(?:参考|对比|对照|基于|沿用|较|相比|实测|失败|历史|原|"
+    r"\bcompared\b|\bvs\.?|\bbased\s+on\b|\bfrom\s+)",
+    re.IGNORECASE,
+)
+_PROPOSED_RUN_BEFORE_RE = re.compile(
+    r"(?:建议|新增|新批次|下一轮|拟定?|方案|planned|proposed|candidate|next)\s*[:：]?\s*$",
+    re.IGNORECASE,
+)
+_PROPOSED_RUN_AFTER_RE = re.compile(
+    r"^\s*(?:[（(]\s*(?:建议|新增|新批次|下一轮|拟定?|方案|planned|proposed|candidate|next)"
+    r"|(?:建议|新增|新批次|下一轮|拟定?|方案)|(?:planned|proposed|candidate|next)\b)",
+    re.IGNORECASE,
+)
+_PROPOSAL_TABLE_RUN_ROW_RE = re.compile(r"^\|\s*(\[Run[-\s]?\d+\])\s*\|", re.IGNORECASE)
+_MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
+
 _INTERNAL_QUERY_NOISE_RE = re.compile(
     r"(?:"
     r"\bRun[-\s]?\d+\b"
@@ -415,8 +477,92 @@ def build_external_literature_query(
     cleaned_query = re.sub(r"[，。、；;：:\s]+", " ", cleaned_query).strip()
     if cleaned_query:
         parts.append(cleaned_query[:80])
+        en_fallback = build_glossary_fallback_en_query(cleaned_query)
+        if en_fallback:
+            existing_lower = " ".join(parts).lower()
+            extra_terms = [
+                tok
+                for tok in en_fallback.split()
+                if tok.lower() not in existing_lower
+            ]
+            if extra_terms:
+                parts.append(" ".join(extra_terms)[:80])
 
     return " ".join(parts).strip()
+
+
+def _token_in_text(tok: str, text_lower: str) -> bool:
+    """Word-boundary check for ASCII tokens so 'void' is not suppressed by 'avoid'."""
+
+    tok_l = tok.lower()
+    if not tok_l:
+        return True
+    if tok_l.isascii() and any(ch.isalnum() for ch in tok_l):
+        return (
+            re.search(rf"(?<![a-z0-9]){re.escape(tok_l)}(?![a-z0-9])", text_lower)
+            is not None
+        )
+    return tok_l in text_lower
+
+
+def build_external_literature_queries(
+    snapshot: ProjectAnalysisSnapshot,
+    user_query: str,
+) -> list[str]:
+    """Return 1–2 targeted bilingual external-literature queries (gap + optional redline)."""
+
+    primary = build_external_literature_query(snapshot, user_query)
+    queries: list[str] = [primary] if primary else []
+
+    redline_phrases: list[str] = []
+    seen_phrases: set[str] = set()
+    matched_redline = False
+    for redline in snapshot.redlines:
+        if redline.severity not in ("blocker", "warning"):
+            continue
+        blob = f"{redline.failure_category or ''} {redline.summary_text or ''}"
+        blob_lower = blob.lower()
+        row_hit = False
+        for keyword, phrase in _REDLINE_SEARCH_HINTS:
+            if keyword in blob_lower:
+                row_hit = True
+                if phrase not in seen_phrases:
+                    seen_phrases.add(phrase)
+                    redline_phrases.append(phrase)
+        if row_hit:
+            matched_redline = True
+            for _zh, en_terms in match_glossary_terms(blob):
+                if not en_terms:
+                    continue
+                term = en_terms[0]
+                if not _token_in_text(term, " ".join(redline_phrases).lower()):
+                    redline_phrases.append(term)
+        if len(redline_phrases) >= 4:
+            break
+
+    if matched_redline and redline_phrases:
+        family = snapshot.polymer_family.strip()
+        deduped_tokens: list[str] = []
+        seen_tok: set[str] = set()
+        for phrase in redline_phrases[:4]:
+            for tok in phrase.split():
+                low = tok.lower()
+                if low not in seen_tok:
+                    seen_tok.add(low)
+                    deduped_tokens.append(tok)
+        term_str = " ".join(deduped_tokens)[:100].strip()
+        q2 = f"{family} {term_str}".strip() if family else term_str
+        primary_lower = primary.lower()
+        family_lower = family.lower()
+        q2_novel = [
+            tok
+            for tok in q2.split()
+            if tok.lower() != family_lower and not _token_in_text(tok, primary_lower)
+        ]
+        if q2 and q2.lower() != primary_lower and q2_novel:
+            queries.append(q2)
+
+    return queries[:2]
 
 
 def _matrix_tokens(snapshot: ProjectAnalysisSnapshot) -> set[str]:
@@ -1165,9 +1311,136 @@ def _audit_redline_overlap(
     return warnings
 
 
+def _canonical_run_code(raw: str) -> str:
+    cleaned = raw.strip().upper()
+    match = _CANONICAL_RUN_RE.match(cleaned)
+    if match is not None:
+        return f"RUN-{int(match.group(1))}"
+    return cleaned
+
+
+def _audit_external_citations(
+    proposal_text: str,
+    literature_refs: Sequence[ExternalLiteratureRef] | None,
+) -> list[ProposalGuardrailWarning]:
+    if literature_refs is None:
+        return []
+    valid_refs = {
+        (ref.doc_id.strip(), ref.block_id.strip(), int(ref.page_no))
+        for ref in literature_refs
+    }
+    warnings: list[ProposalGuardrailWarning] = []
+    seen_unknown: set[tuple[str, str, int]] = set()
+    for match in _EXT_CITATION_TAG_RE.finditer(proposal_text):
+        doc_id = match.group(1).strip()
+        block_id = match.group(2).strip()
+        page_no = int(match.group(3))
+        key = (doc_id, block_id, page_no)
+        if key in valid_refs or key in seen_unknown:
+            continue
+        seen_unknown.add(key)
+        warnings.append(
+            ProposalGuardrailWarning(
+                code="unknown_external_citation_warning",
+                severity="warning",
+                message=(
+                    f"Proposal cites unknown external literature reference "
+                    f"[外部文献|{doc_id}|{block_id}|p.{page_no}] not present in retrieved literature_refs."
+                ),
+            )
+        )
+    return warnings
+
+
+def _audit_run_references(
+    proposal_text: str,
+    snapshot: ProjectAnalysisSnapshot,
+) -> list[ProposalGuardrailWarning]:
+    valid_canonical = {
+        _canonical_run_code(r.run_code)
+        for r in snapshot.runs
+        if r.run_code.strip()
+    }
+    valid_exact = {
+        r.run_code.strip().upper()
+        for r in snapshot.runs
+        if r.run_code.strip()
+    }
+    warnings: list[ProposalGuardrailWarning] = []
+    seen_unknown: set[str] = set()
+
+    in_section = False
+    non_recipe_level: int | None = None
+
+    for raw_line in proposal_text.splitlines():
+        line = raw_line.strip()
+        md_heading = _MD_HEADING_RE.match(line)
+        if md_heading is not None:
+            level = len(md_heading.group(1))
+            heading_text = md_heading.group(2)
+            if non_recipe_level is not None and level <= non_recipe_level:
+                non_recipe_level = None
+            if _NON_RECIPE_HEADING_RE.search(heading_text):
+                non_recipe_level = level
+            in_section = True
+            continue
+        if _SCHEME_HEADING_RE.match(line):
+            non_recipe_level = None
+            in_section = True
+
+        table_row_match = (
+            _PROPOSAL_TABLE_RUN_ROW_RE.match(line)
+            if in_section and non_recipe_level is None
+            else None
+        )
+
+        for bracket_match in _BRACKETED_RUN_REF_RE.finditer(line):
+            tokens = _RUN_TOKEN_RE.findall(bracket_match.group(0))
+            if len(tokens) == 1:
+                start, end = bracket_match.span()
+                before = line[max(0, start - 32) : start]
+                after = line[end : min(len(line), end + 24)]
+                for sep in ("。", "；", ";", "，", ",", "、", "|"):
+                    if sep in before:
+                        before = before.rsplit(sep, 1)[-1]
+                    if sep in after:
+                        after = after.split(sep, 1)[0]
+                if not _HIST_RUN_REF_CUE_RE.search(before):
+                    is_table_first_cell = (
+                        table_row_match is not None
+                        and bracket_match.span() == table_row_match.span(1)
+                    )
+                    is_label_before = _PROPOSED_RUN_BEFORE_RE.search(before) is not None
+                    is_label_after = (
+                        _PROPOSED_RUN_AFTER_RE.search(after) is not None
+                        and _HIST_RUN_REF_CUE_RE.search(after[:8]) is None
+                    )
+                    if is_table_first_cell or is_label_before or is_label_after:
+                        continue
+            for tok in tokens:
+                norm = _canonical_run_code(tok)
+                exact = tok.strip().upper()
+                if norm in valid_canonical or exact in valid_exact or norm in seen_unknown:
+                    continue
+                seen_unknown.add(norm)
+                warnings.append(
+                    ProposalGuardrailWarning(
+                        code="unknown_run_reference_warning",
+                        severity="warning",
+                        message=(
+                            f"Proposal references unknown run [{tok.strip()}] "
+                            f"not present in project snapshot."
+                        ),
+                    )
+                )
+    return warnings
+
+
 def audit_proposal_guardrails(
     proposal_text: str,
     snapshot: ProjectAnalysisSnapshot,
+    *,
+    literature_refs: Sequence[ExternalLiteratureRef] | None = None,
 ) -> list[ProposalGuardrailWarning]:
     """Deterministically audit Mode D proposal text for physical, constraint, and epistemic hazards."""
 
@@ -1177,6 +1450,8 @@ def audit_proposal_guardrails(
     warnings.extend(_audit_temp_constraints(proposal_text, snapshot))
     warnings.extend(_audit_fabricated_predictions(proposal_text))
     warnings.extend(_audit_redline_overlap(proposal_text, snapshot, matrix_tokens))
+    warnings.extend(_audit_external_citations(proposal_text, literature_refs))
+    warnings.extend(_audit_run_references(proposal_text, snapshot))
     return warnings
 
 
@@ -1326,11 +1601,21 @@ def advise_next_experiment(
 
     refs: list[ExternalLiteratureRef] = []
     if literature_search_fn is not None:
-        search_query = build_external_literature_query(snapshot, query)
-        try:
-            refs = list(literature_search_fn(search_query))
-        except Exception:  # noqa: BLE001 - degrade gracefully if external literature search fails
-            refs = []
+        seen_ref_keys: set[tuple[str, str]] = set()
+        for search_query in build_external_literature_queries(snapshot, query):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            try:
+                batch = list(literature_search_fn(search_query))
+            except Exception as exc:  # noqa: BLE001 - degrade gracefully if external literature search fails
+                logger.warning("Mode D external literature search failed for query=%r: %s", search_query, exc)
+                continue
+            for ref in batch:
+                ref_key = (ref.doc_id, ref.block_id)
+                if ref_key in seen_ref_keys:
+                    continue
+                seen_ref_keys.add(ref_key)
+                refs.append(ref)
 
     if on_literature is not None:
         with suppress(Exception):
@@ -1390,7 +1675,11 @@ def advise_next_experiment(
         proposal_text = brief
         _emit_token(proposal_text)
 
-    warnings = audit_proposal_guardrails(proposal_text, snapshot)
+    warnings = audit_proposal_guardrails(
+        proposal_text,
+        snapshot,
+        literature_refs=refs,
+    )
 
     return ExperimentAdviseResult(
         project_code=snapshot.project_code,

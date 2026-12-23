@@ -68,6 +68,7 @@ from polymer_kb.experiments.models import (
     normalize_project_code,
     project_scope_tag,
 )
+from polymer_kb.query.answerer import extract_evidence_highlights
 
 _audit_logger = logging.getLogger("polymer_kb.gateway.audit")
 
@@ -628,16 +629,24 @@ def create_wave6d_router(
                     if callable(lookup_fn)
                     else {}
                 )
-                return [
-                    ExternalLiteratureRef(
-                        doc_id=item.doc_id,
-                        block_id=item.block_id or item.chunk_id,
-                        page_no=item.page_no,
-                        file_name=file_names.get(item.doc_id),
-                        excerpt=(item.body_text or "").strip()[:320],
+                refs: list[ExternalLiteratureRef] = []
+                for item in lit_resp.results:
+                    highlights = extract_evidence_highlights([item], lit_q, max_items=1)
+                    excerpt = (
+                        str(highlights[0]["excerpt"])
+                        if highlights and highlights[0].get("excerpt")
+                        else (item.body_text or "").strip()[:320]
                     )
-                    for item in lit_resp.results
-                ]
+                    refs.append(
+                        ExternalLiteratureRef(
+                            doc_id=item.doc_id,
+                            block_id=item.block_id or item.chunk_id,
+                            page_no=item.page_no,
+                            file_name=file_names.get(item.doc_id),
+                            excerpt=excerpt,
+                        )
+                    )
+                return refs
 
             literature_search_fn = _search_public_literature
 

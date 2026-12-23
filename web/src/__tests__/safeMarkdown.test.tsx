@@ -379,6 +379,144 @@ describe("renderSafeMarkdown", () => {
     expect(validBtn).not.toHaveClass("is-unverified");
     expect(badPageBtn).toHaveClass("is-unverified");
   });
+
+  it("renders inline and display LaTeX while keeping code spans isolated", () => {
+    const md = [
+      "微胶囊质量为 $W_{1}$、$W_{2}$，且含量 $\\leqslant$ 6.0%，**关键变量 $m_{MC1}$**[doc_m|blk_m|p.4]。",
+      "",
+      "代码示例：`$W_{raw}$` 不应渲染公式，价格 $50 to $100 保持原样，转义 \\$20 保持美元符号。",
+      "",
+      "$$",
+      "\\frac{W_2 - W_1}{W_2} \\times 100\\%",
+      "$$",
+    ].join("\n");
+
+    const { container } = render(
+      <>
+        {renderSafeMarkdown(md, {
+          citations: [
+            {
+              doc_id: "doc_m",
+              block_id: "blk_m",
+              page_no: 4,
+              evidence_role: "mechanism_evidence",
+              verified: true,
+              file_name: "Microcapsule_2025.pdf",
+            },
+          ],
+        })}
+      </>,
+    );
+
+    const inlineMaths = container.querySelectorAll("span.math-inline");
+    expect(inlineMaths.length).toBe(4);
+    expect(container.querySelector("strong")?.textContent).toContain("mMC1");
+    expect(container.querySelector("strong sub")?.textContent).toBe("MC1");
+    expect(container.querySelector("code")?.textContent).toBe("$W_{raw}$");
+    expect(container.textContent).toContain("$50 to $100");
+    expect(container.textContent).toContain("$20");
+    expect(container.textContent).toContain("≤");
+    expect(container.textContent).not.toContain("\\leqslant");
+
+    const displayMath = container.querySelector("div.math-display");
+    expect(displayMath).not.toBeNull();
+    expect(displayMath?.getAttribute("role")).toBe("math");
+    expect(displayMath?.querySelector(".math-frac-num")?.textContent).toBe("W2 - W1");
+    expect(displayMath?.querySelector(".math-frac-den")?.textContent).toBe("W2");
+    expect(displayMath?.textContent).toContain("× 100%");
+    expect(screen.getByRole("button", { name: /引用 \[1\].*Microcapsule_2025\.pdf/ })).toBeInTheDocument();
+  });
+
+  it("P2-2: keeps headings, bullets, and orphan cleanup intact on unclosed $$ and escaped \\$$", () => {
+    const truncated = [
+      "$$",
+      "a + b",
+      "### 截断后的标题",
+      "- 。",
+      "- 有效条目",
+      "\\$$",
+      "### 转义后标题",
+    ].join("\n");
+
+    const { container } = render(<>{renderSafeMarkdown(truncated)}</>);
+    expect(container.querySelector("div.math-display")).toBeNull();
+    const headings = Array.from(container.querySelectorAll("h3")).map((h) => h.textContent);
+    expect(headings).toEqual(["截断后的标题", "转义后标题"]);
+    const items = Array.from(container.querySelectorAll("li")).map((li) => li.textContent);
+    expect(items).toEqual(["有效条目"]);
+  });
+
+  it("P2-2: renders multi-line $$...$$ followed by trailing citation badge on closing line", () => {
+    const md = [
+      "$$",
+      "a + b",
+      "$$ [doc_1|blk_1|p.1]",
+    ].join("\n");
+
+    const { container } = render(
+      <>
+        {renderSafeMarkdown(md, {
+          citations: [
+            {
+              doc_id: "doc_1",
+              block_id: "blk_1",
+              page_no: 1,
+              evidence_role: "mechanism_evidence",
+              verified: true,
+              file_name: "Formula_Paper.pdf",
+            },
+          ],
+        })}
+      </>,
+    );
+
+    const displayMath = container.querySelector("div.math-display");
+    expect(displayMath).not.toBeNull();
+    expect(displayMath?.getAttribute("role")).toBe("math");
+    expect(displayMath?.getAttribute("aria-label")).toBe("$$\na + b\n$$");
+    expect(displayMath?.textContent).toBe("a + b");
+    expect(container.textContent).not.toContain("$$");
+
+    const citeBtn = screen.getByRole("button", { name: /引用 \[1\].*Formula_Paper\.pdf.*第 1 页/ });
+    expect(citeBtn).toBeInTheDocument();
+    expect(citeBtn).not.toHaveClass("is-unverified");
+  });
+
+  it("P2-2: does not let escaped \\$$ close a real multi-line display math block early", () => {
+    const md = [
+      "$$",
+      "a + b",
+      "\\$$",
+      "c + d",
+      "$$",
+      "### 后续标题",
+    ].join("\n");
+
+    const { container } = render(<>{renderSafeMarkdown(md)}</>);
+    const displayMath = container.querySelector("div.math-display");
+    expect(displayMath).not.toBeNull();
+    expect(displayMath?.textContent).toContain("a + b");
+    expect(displayMath?.textContent).toContain("c + d");
+    expect(container.querySelector("h3")?.textContent).toBe("后续标题");
+  });
+
+  it("P2-3: handles even backslash \\\\$W_1$ and bold **$W^{*}$** (and inline code with *) cleanly", () => {
+    const md = "\\\\$W_1$ 与 \\$100 与 **$W^{*}$** 与 **`a*b` $x^{*}$**";
+    const { container } = render(<>{renderSafeMarkdown(md)}</>);
+
+    const inlineMaths = container.querySelectorAll("span.math-inline");
+    expect(inlineMaths.length).toBe(3);
+    expect(inlineMaths[0].getAttribute("title")).toBe("$W_1$");
+    expect(inlineMaths[0].querySelector("sub")?.textContent).toBe("1");
+
+    const strongs = container.querySelectorAll("strong");
+    expect(strongs.length).toBe(2);
+    expect(strongs[0].querySelector("span.math-inline")?.getAttribute("title")).toBe("$W^{*}$");
+    expect(strongs[0].querySelector("sup")?.textContent).toBe("*");
+    expect(strongs[1].querySelector("code")?.textContent).toBe("a*b");
+    expect(strongs[1].querySelector("span.math-inline")?.getAttribute("title")).toBe("$x^{*}$");
+    expect(container.textContent).toContain("\\\\W1 与 $100");
+  });
 });
 
 describe("shortenFileName", () => {

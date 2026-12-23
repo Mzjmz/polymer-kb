@@ -18,6 +18,7 @@ import {
 } from "../utils/conditions";
 import { EXPERIMENT_IDS, QA_EXAMPLES, TRIGGER_REASON_LABELS, WARNING_LABELS } from "../utils/constants";
 import { copyToClipboard, formatRouteMode, normalizeRouteMode, shortenFileName } from "../utils/format";
+import { renderSafeLatex } from "../utils/safeLatex";
 import { extractCitationKeys, makeCitationKey, renderSafeMarkdown } from "../utils/safeMarkdown";
 
 const SSE_STAGES: Array<{ key: string; label: string }> = [
@@ -157,7 +158,9 @@ const EvidenceHighlightsStrip: React.FC<EvidenceHighlightsStripProps> = ({
               <span className="pill pill-subtle mono">p.{item.page_no}</span>
               <span className="section-note">点击查看原文</span>
             </div>
-            <div className="evidence-highlight-excerpt">{item.excerpt}</div>
+            <div className="evidence-highlight-excerpt">
+              {renderSafeLatex(item.excerpt, `hl-${idx}`)}
+            </div>
           </button>
         ))}
       </div>

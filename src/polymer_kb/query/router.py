@@ -57,7 +57,7 @@ _BETWEEN_RE = re.compile(
     re.IGNORECASE,
 )
 _RANGE_RE = re.compile(
-    rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:~|～|至|到)\s*(\d+(?:\.\d+)?)\s*({_UNIT_SRC})",
+    rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:({_UNIT_SRC})\s*)?(?:~|～|至|到)\s*(\d+(?:\.\d+)?)\s*({_UNIT_SRC})",
     re.IGNORECASE,
 )
 _UL_RE = re.compile(r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", re.IGNORECASE)
@@ -117,6 +117,82 @@ _CLAUSE_SPLIT = re.compile(
     r"并且|且|；|;|？|\?|\band\b",
     re.IGNORECASE,
 )
+_MODE_C_FILTER_FIRST_SPLIT = re.compile(
+    r"[，,；;]\s*(?:(?:并|且|同时)\s*)?(?:请\s*)?(?:解释|阐明|为什么|为何|如何)|"
+    r"[，,；;]\s*(?:(?:并|且|同时)\s*(?:请\s*)?|请\s*)说明|"
+    r"(?:(?:并|且|同时)\s*(?:请\s*)?|请\s*)(?:解释|说明|阐明)|"
+    r"[。？?]\s*(?:(?:并|且|同时)\s*)?(?:请\s*)?(?:解释|说明|阐明|为什么|为何|如何)|"
+    r"[,;]\s*and\s+(?:please\s+)?(?:explain|describe|clarify|discuss|why|how)\b|"
+    r"\s+and\s+(?:please\s+)?(?:explain|describe|clarify|discuss|why|how)\b|"
+    r"[,;]\s*(?:please\s+)?(?:explain|describe|clarify|discuss|why|how|what\s+causes)\b|"
+    r"\s+please\s+(?:explain|describe|clarify|discuss)\b|"
+    r"[.?]\s+(?:please\s+)?(?:explain|describe|clarify|discuss|why|how|what\s+causes)\b",
+    re.IGNORECASE,
+)
+_MODE_C_PURE_MECH_START = re.compile(
+    r"^\s*(?:请问\s*|请\s*)?"
+    r"(?:为什么|为何|解释|阐明|说明|如何|why\b|how\b|explain\b|describe\b|clarify\b|discuss\b)",
+    re.IGNORECASE,
+)
+_MODE_C_MECH_FIRST_ZH = re.compile(
+    r"(?:[，,；;。？?]\s*(?:(?:并且?|同时|再|然后)\s*)?|(?:并|同时))"
+    r"(?=(?:请\s*)?(?:筛选|推荐|找出|列出))"
+)
+_MODE_C_MECH_FIRST_EN = re.compile(
+    r"(?:[,;.?]\s+(?:and\s+(?:also\s+)?)?)"
+    r"(?=(?:please\s+)?(?:filter|recommend|find|screen)\b)",
+    re.IGNORECASE,
+)
+_TEMP_COND_CUE_RE = re.compile(
+    r"温度|测试温度|在|于|条件下|\bat\b|@",
+    re.IGNORECASE,
+)
+_LOAD_COND_CUE_RE = re.compile(
+    r"载荷|负荷|负载|弯曲载荷|\bload\b",
+    re.IGNORECASE,
+)
+_ORPHAN_COND_NEG_PREFIX_RE = re.compile(
+    r"!=|≠|不等于|非|不为|不是|除了|高于|低于|大于|小于|超过|不低于|不超过|至少|至多|"
+    r"\b(?:above|below|over|under|not\s+equal|except)\b",
+    re.IGNORECASE,
+)
+_ORPHAN_COND_BAD_SUFFIX_RE = re.compile(
+    r"^\s*(?:以上|以下|及以上|及以下|以内|以外|左右|上下|起|"
+    r"(?:or\s+more|or\s+less|and\s+above|and\s+below)\b)",
+    re.IGNORECASE,
+)
+_THICKNESS_COND_CUE_RE = re.compile(
+    r"厚度|试样厚度|壁厚|薄壁|\bthickness\b|\bwall\b",
+    re.IGNORECASE,
+)
+_LENGTH_CONFLICT_CUE_RE = re.compile(
+    r"长度|纤维长度|直径|粒径|宽度|高度|间距|长径比|"
+    r"\b(?:length|diameter|width|height|size|radius)\b",
+    re.IGNORECASE,
+)
+_FREQ_COND_CUE_RE = re.compile(
+    r"频率|测试频率|\bfrequency\b|\bfreq\b",
+    re.IGNORECASE,
+)
+_FREQ_COND_PREFIX_CUE_RE = re.compile(
+    r"在|于|\bat\b|@",
+    re.IGNORECASE,
+)
+_FREQ_CONFLICT_CUE_RE = re.compile(
+    r"转速|搅拌|超声|振动|旋转|\b(?:rpm|stir\w*|ultrason\w*|oscillat\w*|rotat\w*|spin\w*)\b",
+    re.IGNORECASE,
+)
+_TEMP_PROCESS_VERB_RE = re.compile(
+    r"干燥|烘干|烘烤|退火|固化|烧结|挤出|注塑|模压|加工|预处理|热处理|熔融|"
+    r"\b(?:dry|drying|dried|anneal\w*|cur(?:e|ing|ed)|sinter\w*|extrud\w*|"
+    r"inject\w*|mold\w*|process\w*|bake|baking)\b",
+    re.IGNORECASE,
+)
+_ORPHAN_PREFERRED_PROPS: dict[str, frozenset[str]] = {
+    "stress": frozenset({"hdt"}),
+    "length": frozenset({"ul94_rating", "notched_impact_kj_m2", "notched_impact_j_m", "impact"}),
+    "freq": frozenset({"dielectric_constant", "dissipation_factor", "dielectric_strength"}),
+}
 # Optional hyphenated prefixes stay inside the brand, so ``e2e-Zytel 70G33L``
 # is one grade. A bare ``Zytel 70G33L`` still matches with zero prefixes.
 _BRAND_RE = re.compile(
@@ -635,6 +711,74 @@ def route_query(
     )
 
 
+def _has_structured_cue(
+    text: str,
+    alias_registry: Mapping[str, Any] | None = None,
+) -> bool:
+    prepared = _prepare(text)
+    if _TRIGGER_COMPARATOR.search(prepared) is not None:
+        return True
+    if _has_value_or_enum(prepared):
+        return True
+    if _SCREEN_CN.search(prepared) is not None or _SCREEN_EN.search(prepared) is not None:
+        return True
+    if _find_grade(prepared, alias_registry) is not None:
+        return True
+    return bool(_find_properties(prepared))
+
+
+def _strip_mode_c_filter_first(
+    text: str,
+    alias_registry: Mapping[str, Any] | None = None,
+) -> str | None:
+    found = _MODE_C_FILTER_FIRST_SPLIT.search(text)
+    if found is None:
+        return None
+    prefix = text[: found.start()].strip()
+    if not prefix:
+        return None
+    if _MODE_C_PURE_MECH_START.search(prefix) is not None:
+        return None
+    if not _has_structured_cue(prefix, alias_registry):
+        return None
+    return prefix
+
+
+def _extract_structured_filter_prefix(
+    query_text: str,
+    alias_registry: Mapping[str, Any] | None = None,
+) -> str:
+    stripped = query_text.strip()
+    if not stripped:
+        return stripped
+    prefix = _strip_mode_c_filter_first(stripped, alias_registry)
+    if prefix is not None:
+        return prefix
+    for pattern in (_MODE_C_MECH_FIRST_ZH, _MODE_C_MECH_FIRST_EN):
+        for found in pattern.finditer(stripped):
+            lead = stripped[: found.start()].strip()
+            if not lead or not _has_mechanism(lead):
+                continue
+            tail = stripped[found.end() :].strip()
+            if not tail:
+                continue
+            nested = _strip_mode_c_filter_first(tail, alias_registry)
+            candidate = nested if nested is not None else tail
+            if _MODE_C_PURE_MECH_START.search(candidate) is not None:
+                continue
+            if _has_structured_cue(candidate, alias_registry):
+                return candidate
+    return stripped
+
+
+def extract_structured_filter_prefix(query_text: str) -> str:
+    """Isolate the structured filter clause from a compound Mode C query."""
+
+    if not isinstance(query_text, str):
+        raise TypeError("query_text must be a string")
+    return _extract_structured_filter_prefix(query_text)
+
+
 def parse_structured_query(
     query_text: str,
     *,
@@ -653,7 +797,13 @@ def parse_structured_query(
 
     if not isinstance(query_text, str):
         raise TypeError("query_text must be a string")
-    prepared = _prepare(query_text)
+    decision = route_query(query_text, alias_registry=alias_registry)
+    candidate = (
+        _extract_structured_filter_prefix(query_text, alias_registry=alias_registry)
+        if decision.mode == "C"
+        else query_text
+    )
+    prepared = _prepare(candidate)
     if (
         _has_unsupported_family(prepared)
         and not _find_grades(prepared, alias_registry)
@@ -662,7 +812,7 @@ def parse_structured_query(
         raise StructuredParseError("unsupported_polymer_family")
     try:
         parsed = _parse_deterministic(
-            query_text,
+            candidate,
             caller_scope_filter=caller_scope_filter,
             allow_cross_doc_join=allow_cross_doc_join,
             min_trust_level=min_trust_level,
@@ -679,7 +829,7 @@ def parse_structured_query(
         )
     if llm_parser is not None:
         try:
-            alternative = llm_parser(query_text)
+            alternative = llm_parser(candidate)
         except StructuredParseError:
             raise
         except Exception as exc:
@@ -857,23 +1007,41 @@ def _comparator_before(text: str, number_start: int) -> str | None:
 
 def _find_betweens(text: str) -> list[_Between]:
     matches: list[tuple[int, int, Any]] = []
-    for pattern in (_BETWEEN_RE, _RANGE_RE):
-        for found in pattern.finditer(text):
-            unit = found.group(3)
-            matches.append(
-                (
-                    found.start(),
-                    found.end(),
-                    _Between(
-                        start=found.start(),
-                        end=found.end(),
-                        left_text=found.group(1),
-                        right_text=found.group(2),
-                        unit=unit,
-                        kind=_kind_of_unit(unit),
-                    ),
-                )
+    for found in _BETWEEN_RE.finditer(text):
+        unit = found.group(3)
+        matches.append(
+            (
+                found.start(),
+                found.end(),
+                _Between(
+                    start=found.start(),
+                    end=found.end(),
+                    left_text=found.group(1),
+                    right_text=found.group(2),
+                    unit=unit,
+                    kind=_kind_of_unit(unit),
+                ),
             )
+        )
+    for found in _RANGE_RE.finditer(text):
+        left_unit = found.group(2)
+        right_unit = found.group(4)
+        if left_unit is not None and _unit_key(left_unit) != _unit_key(right_unit):
+            continue
+        matches.append(
+            (
+                found.start(),
+                found.end(),
+                _Between(
+                    start=found.start(),
+                    end=found.end(),
+                    left_text=found.group(1),
+                    right_text=found.group(3),
+                    unit=right_unit,
+                    kind=_kind_of_unit(right_unit),
+                ),
+            )
+        )
     return [payload for _start, _end, payload in _greedy_spans(matches)]
 
 
@@ -1328,6 +1496,78 @@ def _one_number(values: list[float]) -> float | None:
     return first
 
 
+def _is_valid_orphan_condition(
+    text: str,
+    clause_start: int,
+    clause_end: int,
+    qty: _Qty,
+) -> bool:
+    if qty.op not in (None, "eq"):
+        return False
+    prefix = text[max(clause_start, qty.number_start - 12) : qty.number_start]
+    if _ORPHAN_COND_NEG_PREFIX_RE.search(prefix) is not None:
+        return False
+    suffix = text[qty.end : min(clause_end, qty.end + 10)]
+    if _ORPHAN_COND_BAD_SUFFIX_RE.search(suffix) is not None:
+        return False
+    if qty.kind == "length":
+        clause = text[clause_start:clause_end]
+        if _LENGTH_CONFLICT_CUE_RE.search(clause) is not None:
+            return False
+        local = text[max(clause_start, qty.start - 16) : min(clause_end, qty.end + 16)]
+        return _THICKNESS_COND_CUE_RE.search(local) is not None
+    if qty.kind == "freq":
+        clause = text[clause_start:clause_end]
+        if _FREQ_CONFLICT_CUE_RE.search(clause) is not None:
+            return False
+        local = text[max(clause_start, qty.start - 16) : min(clause_end, qty.end + 16)]
+        return (
+            _FREQ_COND_CUE_RE.search(local) is not None
+            or _FREQ_COND_PREFIX_CUE_RE.search(prefix) is not None
+        )
+    if qty.kind == "temp":
+        clause = text[clause_start:clause_end]
+        if _TEMP_PROCESS_VERB_RE.search(clause) is not None:
+            return False
+        return _TEMP_COND_CUE_RE.search(prefix) is not None
+    if qty.kind == "stress":
+        return _LOAD_COND_CUE_RE.search(prefix) is not None
+    return False
+
+
+def _select_orphan_targets(
+    orphan_idx: int,
+    qty_kind: str,
+    clause_props: list[list[_Prop]],
+) -> list[_Prop] | None:
+    preferred = _ORPHAN_PREFERRED_PROPS.get(qty_kind)
+    if preferred is not None:
+        for prev_idx in range(orphan_idx - 1, -1, -1):
+            matches = [
+                prop
+                for prop in clause_props[prev_idx]
+                if prop.name in preferred or _resolve_name(prop, None) in preferred
+            ]
+            if matches:
+                return matches
+    for prev_idx in range(orphan_idx - 1, -1, -1):
+        if clause_props[prev_idx]:
+            return clause_props[prev_idx]
+    if preferred is not None:
+        for next_idx in range(orphan_idx + 1, len(clause_props)):
+            matches = [
+                prop
+                for prop in clause_props[next_idx]
+                if prop.name in preferred or _resolve_name(prop, None) in preferred
+            ]
+            if matches:
+                return matches
+    for next_idx in range(orphan_idx + 1, len(clause_props)):
+        if clause_props[next_idx]:
+            return clause_props[next_idx]
+    return None
+
+
 def _apply_leftovers(props: list[_Prop], leftovers: list[_Qty]) -> None:
     loads: list[float] = []
     temps: list[float] = []
@@ -1361,10 +1601,22 @@ def _apply_leftovers(props: list[_Prop], leftovers: list[_Qty]) -> None:
     thickness = _one_number(thick)
     frequency = _one_number(freqs)
     for prop in props:
-        prop.load_mpa = load
-        prop.temp_c = temp
-        prop.thickness_mm = thickness
-        prop.frequency_hz = frequency
+        if load is not None:
+            if prop.load_mpa is not None and abs(prop.load_mpa - load) > 1e-6:
+                raise _Incomplete
+            prop.load_mpa = load
+        if temp is not None:
+            if prop.temp_c is not None and abs(prop.temp_c - temp) > 1e-6:
+                raise _Incomplete
+            prop.temp_c = temp
+        if thickness is not None:
+            if prop.thickness_mm is not None and abs(prop.thickness_mm - thickness) > 1e-6:
+                raise _Incomplete
+            prop.thickness_mm = thickness
+        if frequency is not None:
+            if prop.frequency_hz is not None and abs(prop.frequency_hz - frequency) > 1e-6:
+                raise _Incomplete
+            prop.frequency_hz = frequency
 
 
 def _bare_number(text: str, consumed: list[_Span]) -> bool:
@@ -1516,10 +1768,18 @@ def _parse_deterministic(
     standards = _find_standards(text)
     protected = blocked
     clauses = _split_clauses(text, protected)
-    for start, end in clauses:
+    clause_props: list[list[_Prop]] = []
+    orphan_conditions: list[tuple[int, list[_Qty]]] = []
+    for idx, (start, end) in enumerate(clauses):
         local_props = [prop for prop in properties if start <= prop.start < end]
         local_qtys = [qty for qty in quantities if start <= qty.start < end]
         local_between = [span for span in betweens if start <= span.start < end]
+        clause_props.append(local_props)
+        if not local_props and not local_between and local_qtys:
+            if not all(_is_valid_orphan_condition(text, start, end, qty) for qty in local_qtys):
+                raise _Incomplete
+            orphan_conditions.append((idx, local_qtys))
+            continue
         taken: set[int] = set()
         for span in local_between:
             prop = _assign_between(local_props, span)
@@ -1544,6 +1804,12 @@ def _parse_deterministic(
                     prop.enum_value = rating
                     prop.valued = True
         _apply_leftovers(local_props, leftovers)
+    for orphan_idx, leftovers in orphan_conditions:
+        for qty in leftovers:
+            target_props = _select_orphan_targets(orphan_idx, qty.kind, clause_props)
+            if not target_props:
+                raise _Incomplete
+            _apply_leftovers(target_props, [qty])
     if rating is not None:
         for prop in properties:
             if prop.name == "ul94_rating":
@@ -1685,6 +1951,7 @@ __all__ = [
     "RouteMode",
     "StructuredParseError",
     "dashscope_structured_query_parser",
+    "extract_structured_filter_prefix",
     "parse_structured_query",
     "route_query",
 ]

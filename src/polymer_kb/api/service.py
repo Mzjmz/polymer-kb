@@ -56,6 +56,7 @@ from polymer_kb.api.schemas import (
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
+from polymer_kb.domain.bilingual import dashscope_bilingual_query_rewriter
 from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
@@ -101,7 +102,7 @@ from polymer_kb.sync.worker import dashscope_embedder
 
 _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
-_ANSWER_CACHE_PROMPT_VERSIONS = "answer-v7|answer-verify-v7"
+_ANSWER_CACHE_PROMPT_VERSIONS = "answer-v7|answer-verify-v7|bilingual-v1"
 _ANSWER_CACHE_SKIP_WARNINGS = frozenset(
     {
         "answer_verification_fallback",
@@ -158,6 +159,7 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         database_url=url,
         conn=None,
         llm_parser=dashscope_structured_query_parser(client),
+        bilingual_rewriter=dashscope_bilingual_query_rewriter(client),
     )
     retriever._owned_dashscope_client = client
     return retriever
@@ -473,6 +475,7 @@ class PolymerKBService:
                         highlights = extract_evidence_highlights(
                             cached.query_response.mechanism_context,  # type: ignore[arg-type]
                             cached_highlight_query,
+                            en_query=None,
                             doc_file_names=cached_names,
                         )
                         if highlights:
@@ -535,6 +538,7 @@ class PolymerKBService:
             highlights = extract_evidence_highlights(
                 response.mechanism_context,
                 highlight_query,
+                en_query=getattr(response, "bilingual_en_query", None),
                 doc_file_names=mech_doc_names,
             )
             if highlights:
@@ -1393,16 +1397,24 @@ class PolymerKBService:
                 )
                 doc_ids = [item.doc_id for item in lit_resp.results if item.doc_id]
                 file_names = self._lookup_doc_file_names(doc_ids, caller_scope_filter="public")
-                return [
-                    ExternalLiteratureRef(
-                        doc_id=item.doc_id,
-                        block_id=item.block_id or item.chunk_id,
-                        page_no=item.page_no,
-                        file_name=file_names.get(item.doc_id),
-                        excerpt=(item.body_text or "").strip()[:320],
+                refs: list[ExternalLiteratureRef] = []
+                for item in lit_resp.results:
+                    highlights = extract_evidence_highlights([item], lit_q, max_items=1)
+                    excerpt = (
+                        str(highlights[0]["excerpt"])
+                        if highlights and highlights[0].get("excerpt")
+                        else (item.body_text or "").strip()[:320]
                     )
-                    for item in lit_resp.results
-                ]
+                    refs.append(
+                        ExternalLiteratureRef(
+                            doc_id=item.doc_id,
+                            block_id=item.block_id or item.chunk_id,
+                            page_no=item.page_no,
+                            file_name=file_names.get(item.doc_id),
+                            excerpt=excerpt,
+                        )
+                    )
+                return refs
 
             literature_search_fn = _search_public_literature
 

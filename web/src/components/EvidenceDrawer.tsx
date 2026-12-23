@@ -12,6 +12,7 @@ import {
   formatReviewStatus,
   shortenFileName,
 } from "../utils/format";
+import { formatUnitDisplayText, renderSafeLatex } from "../utils/safeLatex";
 import { FourElementCallout } from "./FourElementCallout";
 import { IconX } from "./Icons";
 
@@ -67,24 +68,6 @@ function deduplicateMarkers(text: string, rawMarkers: string[]): string[] {
   return out;
 }
 
-function formatCellDisplayText(text: string): string {
-  if (!text) return text;
-  return text
-    .replace(/\$\s*\^\s*\{\s*(\[\d+(?:[-,–]\d+)*\])\s*\}\s*\$/g, "$1")
-    .replace(/\\~/g, "~")
-    .replace(/\$\s*([A-Za-z0-9/·*.\-\s]+?)\s*\^\s*\{?\s*3\s*\}?\s*\$/g, "$1³")
-    .replace(/\$\s*([A-Za-z0-9/·*.\-\s]+?)\s*\^\s*\{?\s*2\s*\}?\s*\$/g, "$1²")
-    .replace(/\s*\$\s*\^\s*\{?\s*3\s*\}?\s*\$/g, "³")
-    .replace(/\s*\$\s*\^\s*\{?\s*2\s*\}?\s*\$/g, "²")
-    .replace(/\s*\$\s*\^\s*\{?\s*\\circ\s*\}?\s*\$/g, "°")
-    .replace(/\bg\/cm\s*\^\s*\{?\s*3\s*\}?/g, "g/cm³")
-    .replace(/\bkJ\/m\s*\^\s*\{?\s*2\s*\}?/g, "kJ/m²")
-    .replace(/\bg\/cm3\b/g, "g/cm³")
-    .replace(/\bkJ\/m2\b/g, "kJ/m²")
-    .replace(/\bdegC\b/g, "°C")
-    .replace(/\bOhm\*cm\b/g, "Ω·cm");
-}
-
 function parseCell(raw: unknown): ParsedCell {
   if (raw === null || raw === undefined) {
     return { text: "", footnoteMarkers: [] };
@@ -93,7 +76,7 @@ function parseCell(raw: unknown): ParsedCell {
     const rec = raw as Record<string, unknown>;
     const textVal = rec.text ?? rec.value ?? rec.raw_text ?? "";
     const rawText = textVal === null || textVal === undefined ? "" : String(textVal);
-    const text = formatCellDisplayText(rawText);
+    const text = formatUnitDisplayText(rawText);
     const markers = Array.isArray(rec.footnote_markers)
       ? deduplicateMarkers(
           text,
@@ -104,7 +87,7 @@ function parseCell(raw: unknown): ParsedCell {
       : [];
     return { text, footnoteMarkers: markers };
   }
-  return { text: formatCellDisplayText(String(raw)), footnoteMarkers: [] };
+  return { text: formatUnitDisplayText(String(raw)), footnoteMarkers: [] };
 }
 
 function normalizeGridRows(raw: unknown): ParsedCell[][] {
@@ -512,7 +495,7 @@ export const EvidenceDrawer: React.FC = () => {
                                   ref={isHl ? hlCellRef : undefined}
                                   className={isHl ? "hl-cell" : undefined}
                                 >
-                                  {cell.text}
+                                  {renderSafeLatex(cell.text, `cell-${rIdx}-${cIdx}`)}
                                   {cell.footnoteMarkers.length > 0 ? (
                                     <sup className="mono" style={{ marginLeft: 3 }}>
                                       {cell.footnoteMarkers.join(",")}
@@ -531,7 +514,9 @@ export const EvidenceDrawer: React.FC = () => {
                 <div className="drawer-section">
                   <div className="drawer-section-title">原文内容</div>
                   <div className="drawer-text-box">
-                    {data.content_text ? formatCellDisplayText(data.content_text) : "（该块无纯文本内容）"}
+                    {data.content_text
+                      ? renderSafeLatex(formatUnitDisplayText(data.content_text), "drawer-content")
+                      : "（该块无纯文本内容）"}
                   </div>
                 </div>
               )}
@@ -539,7 +524,12 @@ export const EvidenceDrawer: React.FC = () => {
               {data.linked_footnote_text ? (
                 <div className="drawer-section">
                   <div className="drawer-section-title">绑定脚注</div>
-                  <div className="drawer-text-box">{data.linked_footnote_text}</div>
+                  <div className="drawer-text-box">
+                    {renderSafeLatex(
+                      formatUnitDisplayText(data.linked_footnote_text),
+                      "drawer-footnote",
+                    )}
+                  </div>
                 </div>
               ) : null}
 

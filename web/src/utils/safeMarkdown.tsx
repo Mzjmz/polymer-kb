@@ -1,5 +1,11 @@
 import React from "react";
 import type { AnswerCitationPayload, EvidenceTarget } from "../api/types";
+import {
+  isEscapedAt,
+  matchDisplayMathAt,
+  matchInlineMathAt,
+  renderMathExpression,
+} from "./safeLatex";
 
 export interface SafeMarkdownOptions {
   citations?: AnswerCitationPayload[];
@@ -8,8 +14,8 @@ export interface SafeMarkdownOptions {
 }
 
 const CITATION_TOKEN_RE = /\[([^|\]]+)\|([^|\]]+)\|p\.(\d+)\]/g;
+const CITATION_AT_RE = /^\[([^|\]]+)\|([^|\]]+)\|p\.(\d+)\]/;
 const ENDS_WITH_CITE_RE = /\[[^|\]]+\|[^|\]]+\|p\.\d+\]\s*$/;
-const INLINE_TOKEN_RE = /(\[[^|\]]+\|[^|\]]+\|p\.\d+\]|\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
 const TRAILING_PUNCT_RE = /^(?:[）)】》」』”’)\]]+[。，；、：！？,.;:!?]*|[。，；、：！？,.;:!?]+)/;
 const HEADING_LINE_RE = /^(#{1,4})\s+(.*)$/;
 const BULLET_LINE_RE = /^(\s*)[-*•]\s+(.*)$/;
@@ -128,6 +134,52 @@ function renderCitationButton(
   );
 }
 
+function findClosingBacktick(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i += 1) {
+    if (text[i] === "\n") return -1;
+    if (text[i] === "`") return i;
+  }
+  return -1;
+}
+
+function findClosingBold(text: string, start: number): number {
+  let i = start + 2;
+  while (i < text.length - 1) {
+    const ch = text[i];
+    if (ch === "\n") return -1;
+
+    // Skip inline code spans so `*` or `**` inside backticks cannot terminate bold early.
+    if (ch === "`") {
+      const closeTick = findClosingBacktick(text, i);
+      if (closeTick > i + 1) {
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    // Skip inline/display math spans so `*` inside e.g. `$W^{*}$` cannot terminate bold early.
+    if (ch === "$" && !isEscapedAt(text, i)) {
+      const displayMatch = matchDisplayMathAt(text, i);
+      if (displayMatch && !displayMatch.raw.includes("\n")) {
+        i = displayMatch.end;
+        continue;
+      }
+      const inlineMatch = matchInlineMathAt(text, i);
+      if (inlineMatch) {
+        i = inlineMatch.end;
+        continue;
+      }
+    }
+
+    if (ch === "*" && text[i + 1] === "*") {
+      return i;
+    }
+    if (ch === "*") return -1;
+    i += 1;
+  }
+  return -1;
+}
+
 function renderInline(
   text: string,
   opts: SafeMarkdownOptions,
@@ -140,47 +192,41 @@ function renderInline(
   if (depth > MAX_INLINE_DEPTH) return [text + externalTrailingPunct];
 
   const pieces: InlinePiece[] = [];
-  let lastIndex = 0;
-  const re = new RegExp(INLINE_TOKEN_RE.source, "g");
-  let match: RegExpExecArray | null;
+  let textBuf = "";
+  let pos = 0;
   let tokenIdx = 0;
 
-  while ((match = re.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      pieces.push({ kind: "text", value: text.slice(lastIndex, match.index) });
+  const flushText = () => {
+    if (textBuf) {
+      pieces.push({ kind: "text", value: textBuf });
+      textBuf = "";
     }
-    const token = match[0];
-    const key = `${keyPrefix}-${tokenIdx++}`;
-    let consumedExtra = 0;
+  };
 
-    if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
-      const inner = token.slice(2, -2);
-      let boldTrailingPunct = "";
-      if (ENDS_WITH_CITE_RE.test(inner)) {
-        const afterToken = text.slice(match.index + token.length);
-        const punctMatch = TRAILING_PUNCT_RE.exec(afterToken);
-        if (punctMatch) {
-          boldTrailingPunct = punctMatch[0];
-          consumedExtra = boldTrailingPunct.length;
-        }
+  while (pos < text.length) {
+    const ch = text[pos];
+
+    // Inline code takes highest priority so `$`, `**`, and citations inside backticks stay literal.
+    if (ch === "`") {
+      const closeIdx = findClosingBacktick(text, pos);
+      if (closeIdx > pos + 1) {
+        flushText();
+        const key = `${keyPrefix}-${tokenIdx++}`;
+        pieces.push({
+          kind: "node",
+          node: <code key={key}>{text.slice(pos + 1, closeIdx)}</code>,
+        });
+        pos = closeIdx + 1;
+        continue;
       }
-      pieces.push({
-        kind: "node",
-        node: (
-          <strong key={key}>
-            {renderInline(inner, opts, indexMap, `${key}-b`, depth + 1, boldTrailingPunct)}
-          </strong>
-        ),
-      });
-    } else if (token.startsWith("`") && token.endsWith("`") && token.length > 2) {
-      pieces.push({
-        kind: "node",
-        node: <code key={key}>{token.slice(1, -1)}</code>,
-      });
-    } else {
-      CITATION_TOKEN_RE.lastIndex = 0;
-      const citeMatch = CITATION_TOKEN_RE.exec(token);
+    }
+
+    // Citation token [doc|block|p.N]
+    if (ch === "[") {
+      const citeMatch = CITATION_AT_RE.exec(text.slice(pos));
       if (citeMatch) {
+        flushText();
+        const key = `${keyPrefix}-${tokenIdx++}`;
         pieces.push({
           kind: "cite",
           node: renderCitationButton(
@@ -192,20 +238,109 @@ function renderInline(
             key,
           ),
         });
-      } else {
-        pieces.push({ kind: "text", value: token });
+        pos += citeMatch[0].length;
+        continue;
       }
     }
 
-    lastIndex = match.index + token.length + consumedExtra;
-    if (consumedExtra > 0) {
-      re.lastIndex = lastIndex;
+    // Bold **...** (supports nested citations, code, and inline LaTeX)
+    if (ch === "*" && text[pos + 1] === "*") {
+      const closeIdx = findClosingBold(text, pos);
+      if (closeIdx > pos + 2) {
+        flushText();
+        const key = `${keyPrefix}-${tokenIdx++}`;
+        const inner = text.slice(pos + 2, closeIdx);
+        let boldTrailingPunct = "";
+        let consumedExtra = 0;
+        if (ENDS_WITH_CITE_RE.test(inner)) {
+          const afterToken = text.slice(closeIdx + 2);
+          const punctMatch = TRAILING_PUNCT_RE.exec(afterToken);
+          if (punctMatch) {
+            boldTrailingPunct = punctMatch[0];
+            consumedExtra = boldTrailingPunct.length;
+          }
+        }
+        pieces.push({
+          kind: "node",
+          node: (
+            <strong key={key}>
+              {renderInline(inner, opts, indexMap, `${key}-b`, depth + 1, boldTrailingPunct)}
+            </strong>
+          ),
+        });
+        pos = closeIdx + 2 + consumedExtra;
+        continue;
+      }
     }
+
+    // Backslash runs before `$`: odd escapes `$` (literal `$`), even emits literal backslashes and leaves `$` as delimiter.
+    if (ch === "\\") {
+      let end = pos;
+      while (end < text.length && text[end] === "\\") {
+        end += 1;
+      }
+      if (end < text.length && text[end] === "$") {
+        if (isEscapedAt(text, end)) {
+          textBuf += text.slice(pos, end - 1) + "$";
+          pos = end + 1;
+        } else {
+          textBuf += text.slice(pos, end);
+          pos = end;
+        }
+        continue;
+      }
+      if (end > pos + 1) {
+        textBuf += text.slice(pos, end);
+        pos = end;
+        continue;
+      }
+    }
+
+    // Inline or embedded display math
+    if (ch === "$") {
+      const displayMatch = matchDisplayMathAt(text, pos);
+      if (displayMatch) {
+        flushText();
+        const key = `${keyPrefix}-${tokenIdx++}`;
+        pieces.push({
+          kind: "node",
+          node: (
+            <span
+              key={key}
+              className="math-display"
+              role="math"
+              aria-label={displayMatch.raw}
+            >
+              {renderMathExpression(displayMatch.body, key, true)}
+            </span>
+          ),
+        });
+        pos = displayMatch.end;
+        continue;
+      }
+
+      const inlineMatch = matchInlineMathAt(text, pos);
+      if (inlineMatch) {
+        flushText();
+        const key = `${keyPrefix}-${tokenIdx++}`;
+        pieces.push({
+          kind: "node",
+          node: (
+            <span key={key} className="math-inline" title={inlineMatch.raw}>
+              {renderMathExpression(inlineMatch.body, key, false)}
+            </span>
+          ),
+        });
+        pos = inlineMatch.end;
+        continue;
+      }
+    }
+
+    textBuf += ch;
+    pos += 1;
   }
 
-  if (lastIndex < text.length) {
-    pieces.push({ kind: "text", value: text.slice(lastIndex) });
-  }
+  flushText();
 
   // Group ONLY adjacent citation badges with immediately following closing brackets/quotes
   // and sentence punctuation (plus any externalTrailingPunct forwarded from a parent bold
@@ -281,6 +416,15 @@ function normalizeIndent(rawPrefix: string): string {
   return rawPrefix.replace(/\t/g, "  ");
 }
 
+function findUnescapedDisplayDelimiter(line: string, from = 0): number {
+  for (let i = from; i < line.length - 1; i += 1) {
+    if (line[i] === "$" && line[i + 1] === "$" && !isEscapedAt(line, i)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 function preprocessMarkdownLines(raw: string): string[] {
   const normalized = raw
     .replace(/\r\n/g, "\n")
@@ -291,9 +435,40 @@ function preprocessMarkdownLines(raw: string): string[] {
 
   const rawLines = normalized.split("\n");
   const cleanedLines: string[] = [];
+  let inDisplayMath = false;
 
-  for (const line of rawLines) {
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx += 1) {
+    const line = rawLines[lineIdx];
     const trimmed = line.trim();
+
+    if (inDisplayMath) {
+      cleanedLines.push(line);
+      if (findUnescapedDisplayDelimiter(trimmed, 0) !== -1) {
+        inDisplayMath = false;
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith("$$")) {
+      const singleLineMatch = matchDisplayMathAt(trimmed, 0);
+      if (singleLineMatch) {
+        cleanedLines.push(trimmed);
+        continue;
+      }
+      let hasClosing = false;
+      for (let k = lineIdx + 1; k < rawLines.length; k += 1) {
+        if (findUnescapedDisplayDelimiter(rawLines[k], 0) !== -1) {
+          hasClosing = true;
+          break;
+        }
+      }
+      if (hasClosing) {
+        inDisplayMath = true;
+      }
+      cleanedLines.push(line);
+      continue;
+    }
+
     if (!trimmed) {
       cleanedLines.push("");
       continue;
@@ -450,10 +625,57 @@ function parseListBlock(
   return { node: listNode, nextIndex: i };
 }
 
+interface ParsedDisplayMathBlock {
+  raw: string;
+  body: string;
+  trailing: string;
+  nextIndex: number;
+}
+
+function tryParseDisplayMathBlock(
+  lines: string[],
+  startIndex: number,
+): ParsedDisplayMathBlock | null {
+  const firstTrimmed = lines[startIndex].trim();
+  if (!firstTrimmed.startsWith("$$")) return null;
+
+  // Single-line standalone `$$...$$`
+  const singleMatch = matchDisplayMathAt(firstTrimmed, 0);
+  if (singleMatch && singleMatch.end === firstTrimmed.length) {
+    return {
+      raw: singleMatch.raw,
+      body: singleMatch.body,
+      trailing: "",
+      nextIndex: startIndex + 1,
+    };
+  }
+
+  // Only attempt multi-line accumulation if the opening line didn't already close `$$`.
+  if (singleMatch) return null;
+
+  for (let j = startIndex + 1; j < lines.length; j += 1) {
+    if (findUnescapedDisplayDelimiter(lines[j], 0) !== -1) {
+      const candidate = lines.slice(startIndex, j + 1).join("\n").trim();
+      const multiMatch = matchDisplayMathAt(candidate, 0);
+      if (multiMatch) {
+        return {
+          raw: multiMatch.raw,
+          body: multiMatch.body,
+          trailing: candidate.slice(multiMatch.end).trim(),
+          nextIndex: j + 1,
+        };
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 /**
  * Pure React AST Markdown renderer.
  * Supports: headings (h3/h4), paragraphs, **bold** (recursive), `inline code`,
- * nested bullet/ordered lists (2+ space indent), and compact ordered [N] citation badges.
+ * inline `$...$` and display `$$...$$` LaTeX math, nested bullet/ordered lists
+ * (2+ space indent), and compact ordered [N] citation badges.
  * All unknown HTML/script text is rendered strictly as escaped text nodes.
  */
 export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {}): React.ReactNode {
@@ -469,6 +691,31 @@ export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {})
     const line = lines[i];
     if (!line.trim()) {
       i += 1;
+      continue;
+    }
+
+    const displayMath = tryParseDisplayMathBlock(lines, i);
+    if (displayMath) {
+      const dmKey = `dm-${blockKey++}`;
+      blocks.push(
+        <div
+          key={dmKey}
+          className="math-display"
+          role="math"
+          aria-label={displayMath.raw}
+        >
+          {renderMathExpression(displayMath.body, dmKey, true)}
+        </div>,
+      );
+      if (displayMath.trailing) {
+        const tailKey = `dm-tail-${blockKey++}`;
+        blocks.push(
+          <p key={tailKey}>
+            {renderInline(displayMath.trailing, opts, indexMap, tailKey)}
+          </p>,
+        );
+      }
+      i = displayMath.nextIndex;
       continue;
     }
 
@@ -495,7 +742,8 @@ export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {})
       i < lines.length &&
       lines[i].trim() !== "" &&
       !HEADING_LINE_RE.test(lines[i]) &&
-      !parseListLine(lines[i])
+      !parseListLine(lines[i]) &&
+      !tryParseDisplayMathBlock(lines, i)
     ) {
       paraLines.push(lines[i]);
       i += 1;

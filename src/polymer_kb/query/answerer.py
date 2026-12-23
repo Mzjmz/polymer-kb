@@ -19,6 +19,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.domain.bilingual import (
+    build_glossary_fallback_en_query,
+    is_chinese_dominant,
+)
 from polymer_kb.query.models import ConditionEcho, GatedPropertyFact, GatedQueryResult
 from polymer_kb.query.retriever import (
     EvidenceItem,
@@ -328,6 +332,57 @@ _CAVEAT_START_RE = re.compile(
     re.IGNORECASE,
 )
 _HIGHLIGHT_MAX_CHARS = 320
+_HIGHLIGHT_META_LABEL_RE = re.compile(
+    r"^(?:[-*+•]\s*)?(?:\*{1,2})?(?:"
+    r"academic\s+editor|editor|citation|correspondence|received|revised|"
+    r"accepted|published|copyright|licensee|funding|institutional\s+review\s+board|"
+    r"data\s+availability|conflicts?\s+of\s+interest|acknowledgm?ents?|doi"
+    r")\s*[:：]|https?://doi\.org/|\bISSN\s+\d{4}-\d{3}[\dXx]\b",
+    re.IGNORECASE,
+)
+_HIGHLIGHT_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_HIGHLIGHT_PROSE_VERB_RE = re.compile(
+    r"\b(?:"
+    r"is|are|was|were|be|been|has|have|had|can|could|may|might|will|would|"
+    r"show|shows|showed|shown|demonstrate|demonstrates|demonstrated|"
+    r"indicate|indicates|indicated|improve|improves|improved|"
+    r"increase|increases|increased|decrease|decreases|decreased|"
+    r"reduce|reduces|reduced|enhance|enhances|enhanced|"
+    r"provide|provides|provided|prepare|prepared|form|forms|formed|"
+    r"affect|affects|affected|cause|causes|caused|lead|leads|led|"
+    r"result|results|resulted|exhibit|exhibits|exhibited|"
+    r"obtain|obtained|report|reported|study|studied|investigate|investigated|"
+    r"measure|measured|observe|observed|contain|contains|use|uses|used|"
+    r"occur|occurs|occurred|remain|remains|remained|depend|depends|"
+    r"act|acts|promote|promotes|inhibit|inhibits|molded|tested|analyzed"
+    r")\b",
+    re.IGNORECASE,
+)
+_HIGHLIGHT_AUTHOR_MAX_CHARS = 350
+_HIGHLIGHT_AUTHOR_FOOTNOTE_RE = re.compile(
+    r"\\\*|[*†‡§¶]|\$\^\{[^}]*\}\$|\^[0-9a-zA-Z,]+"
+)
+_HIGHLIGHT_AUTHOR_SENT_BREAK_RE = re.compile(r"[a-z]{3,}\.\s+[A-Z][a-z]")
+_HIGHLIGHT_AUTHOR_SPLIT_RE = re.compile(r"\s*(?:,|;|\band\b|&)\s*")
+_HIGHLIGHT_AUTHOR_CONJ_RE = re.compile(r"(?:\band\b|&)", re.IGNORECASE)
+_HIGHLIGHT_AUTHOR_INITIAL_RE = re.compile(r"(?:^|\s)[A-Z]\.(?=\s|$)")
+_HIGHLIGHT_AUTHOR_TOKEN_RE = re.compile(
+    r"^(?:[A-Z]\.?|[A-Z][a-z'’-]{1,24}(?:-[A-Z]?[a-z'’-]{1,24})?|de|van|von|la|di|Jr\.?|III?|IV)$"
+)
+_HIGHLIGHT_AUTHOR_NON_NAME_WORD_RE = re.compile(
+    r"\b(?:figure|fig|table|scheme|section|equation|fiber|fibers|resin|polymer|polymers|"
+    r"composite|composites|acid|oxide|salt|layer|phase|agent|system|test|sample|film|"
+    r"tube|sheet|blend|foam|core|shell|carbon|glass|metal|group|bond|chain|ring|peak|"
+    r"curve|rate|load|flow|melt|cure|heat|time|temp|data|model|method|result|index|"
+    r"factor|value|level|point|angle|width|depth|force|power|speed|scale|state|stage|"
+    r"order|ratio|effect|mode|type|form|line|area|size|mass|unit|part|case|"
+    r"sodium|calcium|magnesium|potassium|aluminum|aluminium|iron|zinc|copper|titanium|"
+    r"silicon|silica|chloride|carbonate|hydroxide|sulfate|sulphate|nitrate|phosphate|"
+    r"bromide|fluoride|acetate|citrate|borate|graphite|graphene|clay|talc|kaolin|"
+    r"cellulose|starch|lignin|epoxy|nylon|polyamide|polyester|polycarbonate|"
+    r"polyethylene|polypropylene|polystyrene|polyurethane|silicone)\b",
+    re.IGNORECASE,
+)
 
 SynthesizeFn = Callable[[str, Sequence[Mapping[str, Any]]], str]
 VerifyAnswerFn = Callable[[str, Sequence[Mapping[str, Any]], str], str]
@@ -606,10 +661,76 @@ def lint_draft_against_passages(
     return alerts
 
 
+def _is_highlight_author_byline(text: str) -> bool:
+    """Strictly linear-time O(n) check for author bylines with no nested quantifiers."""
+
+    if not text or len(text) >= _HIGHLIGHT_AUTHOR_MAX_CHARS:
+        return False
+    if any(ch in text for ch in "。！？!?"):
+        return False
+    if _HIGHLIGHT_AUTHOR_SENT_BREAK_RE.search(text):
+        return False
+    if _HIGHLIGHT_PROSE_VERB_RE.search(text):
+        return False
+
+    has_footnote = _HIGHLIGHT_AUTHOR_FOOTNOTE_RE.search(text) is not None
+    has_conj = _HIGHLIGHT_AUTHOR_CONJ_RE.search(text) is not None
+    has_initial = _HIGHLIGHT_AUTHOR_INITIAL_RE.search(text) is not None
+    has_digit = False
+
+    cleaned = _HIGHLIGHT_AUTHOR_FOOTNOTE_RE.sub(" ", text).replace("\\", " ")
+    parts: list[str] = []
+    for raw in _HIGHLIGHT_AUTHOR_SPLIT_RE.split(cleaned):
+        seg = raw.strip(" \t\r\n.,;")
+        if not seg:
+            continue
+        if all(ch in "0123456789-" for ch in seg) and any(ch.isdigit() for ch in seg):
+            has_digit = True
+            continue
+        stripped_seg = seg.rstrip("0123456789 \t.,;")
+        if len(stripped_seg) < len(seg) and any(
+            ch.isdigit() for ch in seg[len(stripped_seg) :]
+        ):
+            has_digit = True
+        part = " ".join(stripped_seg.split()).strip(" .,;")
+        if not part:
+            continue
+        if _HIGHLIGHT_AUTHOR_NON_NAME_WORD_RE.search(part):
+            return False
+        tokens = part.split()
+        if not (2 <= len(tokens) <= 4):
+            return False
+        if not all(_HIGHLIGHT_AUTHOR_TOKEN_RE.fullmatch(tok) for tok in tokens):
+            return False
+        parts.append(part)
+
+    if len(parts) == 1:
+        return has_footnote
+    if len(parts) < 2:
+        return False
+    return has_footnote or has_conj or has_initial or has_digit
+
+
+def _is_highlight_metadata_sentence(sentence: str) -> bool:
+    """Return True for author bylines, editorial headers, citations, and contact lines."""
+
+    cleaned = sentence.strip()
+    if not cleaned:
+        return True
+    if _HIGHLIGHT_META_LABEL_RE.search(cleaned):
+        return True
+    if _HIGHLIGHT_EMAIL_RE.search(cleaned):
+        return True
+    if _HIGHLIGHT_PROSE_VERB_RE.search(cleaned):
+        return False
+    return _is_highlight_author_byline(cleaned)
+
+
 def extract_evidence_highlights(
-    items: Sequence[EvidenceItem],
+    items: Sequence[Any],
     query: str,
     *,
+    en_query: str | None = None,
     doc_file_names: Mapping[str, str] | None = None,
     max_items: int = 5,
 ) -> list[dict[str, Any]]:
@@ -617,19 +738,28 @@ def extract_evidence_highlights(
 
     if max_items <= 0 or not items:
         return []
-    query_tokens = _query_overlap_tokens(query)
+    zh_tokens = _query_overlap_tokens(query)
+    en_seed_parts = [p for p in (en_query, build_glossary_fallback_en_query(query)) if p]
+    en_tokens = _query_overlap_tokens(" ".join(en_seed_parts)) | {
+        tok for tok in zh_tokens if tok.isascii()
+    }
     highlights: list[dict[str, Any]] = []
     for item in items[:max_items]:
-        sentences = _split_highlight_sentences(item.body_text or "")
+        body_text = item.body_text or ""
+        sentences = _split_highlight_sentences(body_text)
         if not sentences:
             excerpt = ""
         else:
+            is_zh = is_chinese_dominant(body_text)
+            active_tokens = zh_tokens if is_zh else (en_tokens or zh_tokens)
             best_idx = 0
-            best_score = -1
+            best_rank: tuple[bool, int, int] = (False, -1, 1)
             for idx, sent in enumerate(sentences):
-                score = _score_highlight_sentence(sent, query_tokens)
-                if score > best_score:
-                    best_score = score
+                is_meta = _is_highlight_metadata_sentence(sent)
+                score = _score_highlight_sentence(sent, active_tokens)
+                rank = (not is_meta, score, -idx)
+                if rank > best_rank:
+                    best_rank = rank
                     best_idx = idx
             excerpt = sentences[best_idx]
             if best_idx + 1 < len(sentences):
@@ -642,10 +772,10 @@ def extract_evidence_highlights(
         highlights.append(
             {
                 "doc_id": item.doc_id,
-                "block_id": item.block_id or item.chunk_id,
+                "block_id": getattr(item, "block_id", None) or getattr(item, "chunk_id", ""),
                 "page_no": int(item.page_no),
                 "file_name": file_name,
-                "evidence_role": item.evidence_role,
+                "evidence_role": getattr(item, "evidence_role", "literature_text"),
                 "excerpt": excerpt,
             }
         )

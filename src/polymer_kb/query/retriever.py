@@ -14,6 +14,7 @@ without blocking when the gate abstains.
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 import threading
 import time
@@ -23,6 +24,11 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
 from polymer_kb.db.connection import connect
+from polymer_kb.domain.bilingual import (
+    BilingualRewriteFn,
+    build_glossary_fallback_en_query,
+    is_chinese_dominant,
+)
 from polymer_kb.domain.families import infer_polymer_family
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 from polymer_kb.query.pg_gate import execute_pg_gate
@@ -83,9 +89,15 @@ def _swallow_detached(future: Future[Any]) -> None:
             future.exception()
 
 
+logger = logging.getLogger(__name__)
+
 _MODE_C_SPECULATIVE_POOL = ThreadPoolExecutor(
     max_workers=4,
     thread_name_prefix="polymer-kb-modec",
+)
+_BILINGUAL_POOL = ThreadPoolExecutor(
+    max_workers=4,
+    thread_name_prefix="polymer-kb-bilingual",
 )
 
 _EXPERIMENT_FLAGS: dict[str, dict[str, bool]] = {
@@ -184,6 +196,13 @@ _PREFIX_FILTER_CUE_RE = re.compile(
     r"\b(?:filter|recommend|find|screen|grades?|what\s+is|value\s+of)\b",
     re.IGNORECASE,
 )
+_MECH_FIRST_FILTER_SPLIT_RE = re.compile(
+    r"(?:[，,；;。？?]\s*(?:(?:并且?|同时|再|然后)\s*)?|(?:并|同时))"
+    r"(?=(?:请\s*)?(?:筛选|推荐|找出|列出))|"
+    r"(?:[,;.?]\s+(?:and\s+(?:also\s+)?)?)"
+    r"(?=(?:please\s+)?(?:filter|recommend|find|screen)\b)",
+    re.IGNORECASE,
+)
 _TRAILING_ABBREV_RE = re.compile(
     r"\b(?:e\.g|i\.e|etc|vs|fig|tab|eq|no|al|ca|wt|vol)\.$",
     re.IGNORECASE,
@@ -196,6 +215,26 @@ _TRIVIAL_MECH_TOKENS_RE = re.compile(
 )
 
 
+def _extract_leading_mechanism_parts(raw: str) -> tuple[str, str] | None:
+    split_match = _MECH_FIRST_FILTER_SPLIT_RE.search(raw)
+    if split_match is None:
+        return None
+    lead = raw[: split_match.start()].strip(" ，,；;。？?!")
+    tail = raw[split_match.end() :].strip()
+    if not lead or not tail:
+        return None
+    if not _PREFIX_MECH_RE.search(lead):
+        return None
+    if len(_TRIVIAL_MECH_TOKENS_RE.sub("", lead)) < 4:
+        return None
+    with_family = lead
+    if not _MATERIAL_MENTION_RE.search(lead):
+        family = infer_polymer_family(tail)
+        if family != "MULTI":
+            with_family = f"{family} {lead}"
+    return with_family, lead
+
+
 def _extract_mechanism_subquery_parts(query_text: str) -> tuple[str, str]:
     """Return ``(with_family_carryover, raw_clause_without_carryover)``."""
 
@@ -203,24 +242,27 @@ def _extract_mechanism_subquery_parts(query_text: str) -> tuple[str, str]:
     if not raw:
         return raw, raw
     match = _MECH_CLAUSE_SPLIT_RE.search(raw)
-    if match is None:
-        return raw, raw
-    prefix = raw[: match.start()].strip(" ，,；;。？?!")
-    mech_raw = _LEADING_EN_EXPLAIN_RE.sub("", raw[match.end() :].strip()).strip()
-    if mech_raw.endswith(".") and not _TRAILING_ABBREV_RE.search(mech_raw):
-        mech_raw = re.sub(r"\.+$", "", mech_raw).rstrip()
-    if not prefix or not mech_raw:
-        return raw, raw
-    if _PREFIX_MECH_RE.search(prefix) and not _PREFIX_FILTER_CUE_RE.search(prefix):
-        return raw, raw
-    if len(_TRIVIAL_MECH_TOKENS_RE.sub("", mech_raw)) < 4:
-        return raw, raw
-    with_family = mech_raw
-    if not _MATERIAL_MENTION_RE.search(mech_raw):
-        family = infer_polymer_family(prefix)
-        if family != "MULTI":
-            with_family = f"{family} {mech_raw}"
-    return with_family, mech_raw
+    if match is not None:
+        prefix = raw[: match.start()].strip(" ，,；;。？?!")
+        mech_raw = _LEADING_EN_EXPLAIN_RE.sub("", raw[match.end() :].strip()).strip()
+        if mech_raw.endswith(".") and not _TRAILING_ABBREV_RE.search(mech_raw):
+            mech_raw = re.sub(r"\.+$", "", mech_raw).rstrip()
+        if (
+            prefix
+            and mech_raw
+            and not (_PREFIX_MECH_RE.search(prefix) and not _PREFIX_FILTER_CUE_RE.search(prefix))
+            and len(_TRIVIAL_MECH_TOKENS_RE.sub("", mech_raw)) >= 4
+        ):
+            with_family = mech_raw
+            if not _MATERIAL_MENTION_RE.search(mech_raw):
+                family = infer_polymer_family(prefix)
+                if family != "MULTI":
+                    with_family = f"{family} {mech_raw}"
+            return with_family, mech_raw
+    leading = _extract_leading_mechanism_parts(raw)
+    if leading is not None:
+        return leading
+    return raw, raw
 
 
 def extract_mechanism_subquery(query_text: str) -> str:
@@ -296,6 +338,7 @@ class RetrievalConfig:
     filter_literature_noise: bool = True
     max_chunks_per_doc: int | None = 2
     diversity_min_score_ratio: float = 0.55
+    enable_bilingual_retrieval: bool = True
 
     @classmethod
     def for_experiment(cls, experiment_id: ExperimentId) -> RetrievalConfig:
@@ -325,6 +368,7 @@ class RetrievalConfig:
             filter_literature_noise=experiment_id != "E0",
             max_chunks_per_doc=2 if experiment_id == "E4b" else None,
             diversity_min_score_ratio=0.55,
+            enable_bilingual_retrieval=(experiment_id == "E4b"),
         )
 
 
@@ -341,6 +385,7 @@ class QueryResponse:
     mechanism_context: list[EvidenceItem]
     experiment_id: str | None = None
     mechanism_query: str | None = None
+    bilingual_en_query: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready copy. Tuples become lists. Gate rows use ``model_dump``."""
@@ -369,6 +414,7 @@ class LiteratureSearchResult:
     items: list[EvidenceItem]
     abstained: bool
     abstention_reason: str | None
+    bilingual_en_query: str | None = None
 
 
 _REF_HEADER_RE = re.compile(r"\breferences\b|参考文献|■\s*references", re.IGNORECASE)
@@ -434,6 +480,75 @@ _ORCID_META_RE = re.compile(
     r"Creative\s+Commons\s+Attribution",
     re.IGNORECASE,
 )
+_EN_SUBSTANTIVE_VERB_RE = re.compile(
+    r"\b(?:shows?|showed|improves?|improved|enhances?|enhanced|reduces?|reduced|"
+    r"increases?|increased|decreases?|decreased|demonstrates?|demonstrated|"
+    r"reveals?|revealed|prepared\s+by|tested\s+(?:by|under|according)|"
+    r"measured\s+by|mechanism\s+(?:of|was|is))\b",
+    re.IGNORECASE,
+)
+_EN_PROSE_KEEP_RE = re.compile(
+    r"\b(?:shows?|showed|improves?|improved|enhances?|enhanced|reduces?|reduced|"
+    r"mechanism|prepared|tested|added|formed|results?|increases?|increased|"
+    r"decreases?|decreased|composite|flame|strength|modulus|toughness|char|"
+    r"thermal|property|properties|matrix|fiber|fibers|nanotubes?|polymer|resin|"
+    r"epoxy|polyamide|study|investigated|demonstrated|revealed|observed|"
+    r"measured|reported|indicates?|suggests?)\b",
+    re.IGNORECASE,
+)
+_EN_UNCONDITIONAL_META_RE = re.compile(
+    r"^\s*(?:(?:Academic\s+Editor|Editor|Citation|Correspondence|Published|"
+    r"Revised|Accepted|Received|Keywords?|Key\s*words?|doi)\s*[:：]|"
+    r"Article\s+info\b|Article\s+history\b|Available\s+online\b|"
+    r"Copyright\s*©|https?://doi\.org/)",
+    re.IGNORECASE,
+)
+_EN_OPEN_ACCESS_BOILER_RE = re.compile(
+    r"^\s*Open\s+Access\s*(?:This\s+article|is\s+distributed|article\s+distributed|license|[:.])",
+    re.IGNORECASE,
+)
+_EN_CONTACT_HINT_RE = re.compile(
+    r"\b(?:Correspondence|E-?mail|Tel\.?|Fax)\b",
+    re.IGNORECASE,
+)
+_EN_JOURNAL_STUB_RE = re.compile(
+    r"^(?:Polymers|Materials|Composites(?:\s+Part\s+[A-Z])?|Polymer|"
+    r"Macromolecules|ACS\s+Applied(?:\s+[A-Za-z&]{1,20}){0,3}|"
+    r"Journal\s+of\s+[^,]{1,40})\s+\d{4}\s*,\s*\d+",
+    re.IGNORECASE,
+)
+_AUTHOR_FOOTNOTE_MARK_RE = re.compile(
+    r"\\\*|[*†‡§¶]|\$\^\{[^}]*\}\$|\^\s*[0-9a-zA-Z,]+(?=\s|$|,)"
+)
+_AUTHOR_SUPERSCRIPT_DIGIT_RE = re.compile(
+    r"(?<=[A-Za-z])\d+(?:,\d+)*|\s+\d+(?:,\d+)*(?=\s*(?:,|;|\band\b|&|$))"
+)
+_AUTHOR_CONNECTOR_RE = re.compile(r"\band\b|&")
+_AUTHOR_INITIAL_RE = re.compile(r"(?:^|[,;\s])[A-Z]\.(?=\s+[A-Z])")
+_AUTHOR_PART_SPLIT_RE = re.compile(r"\s*(?:,|;|\band\b|&)\s*")
+_AUTHOR_NAME_RE = re.compile(
+    r"^(?:(?:[A-Z]\.?\s+){1,2}[A-Z][A-Za-z'\-]+(?:\s+(?:Jr\.?|III?|IV))?|"
+    r"[A-Z][A-Za-z'\-]+(?:\s+(?:[A-Z]\.?|[A-Z][A-Za-z'\-]+|de|van|von|la|di|Jr\.?|III?|IV)){1,3})$"
+)
+_AUTHOR_NON_NAME_WORD_RE = re.compile(
+    r"\b(?:Figure|Fig|Table|Scheme|Section|Equation|Fiber|Fibers|Fibre|Resin|"
+    r"Polymer|Polyamide|Polycarbonate|Epoxy|Composite|Acid|Ester|Amide|Imide|"
+    r"Ether|Ketone|Sulfone|Siloxane|Chloride|Carbonate|Hydroxide|Oxide|"
+    r"Sulfate|Phosphate|Phosphinate|Silicate|Acetate|Formamide|Tetrahydrofuran|"
+    r"Sodium|Calcium|Magnesium|Aluminum|Aluminium|Potassium|Dimethyl|Ethyl|"
+    r"Methyl|Propyl|Butyl|Phenyl|Testing|Mechanical|Dynamic|Static|Thermal|"
+    r"Optical|Electrical|Analysis|Characterization|Spectroscopy|Microscopy|"
+    r"Diffraction|Calorimetry|Strength|Modulus|Impact|Flexural|Tensile|"
+    r"Nanotube|Graphene|Clay|Talc|Silica|Retardant|Retardancy|Additive|Filler|"
+    r"Matrix|Blends|Salt|Layer|Phase|Agent|System|Test|Sample|Film|Tube|Sheet|"
+    r"Blend|Foam|Core|Shell|Carbon|Glass|Metal|Group|Bond|Chain|Ring|Peak|"
+    r"Curve|Rate|Load|Flow|Melt|Cure|Heat|Time|Temp|Data|Model|Method|Result|"
+    r"Index|Factor|Value|Level|Point|Angle|Width|Depth|Force|Power|Speed|"
+    r"Scale|State|Stage|Order|Ratio|Effect|Mode|Type|Form|Line|Area|Size|"
+    r"Mass|Unit|Part|Case)\b",
+    re.IGNORECASE,
+)
+_EN_SENTENCE_BREAK_RE = re.compile(r"[a-z]{3,}\.\s+[A-Z][a-z]")
 _STANDALONE_CAPTION_RE = re.compile(
     r"^\s*(?:Figure|Fig\.?|Scheme)\s+\d+(?:\s*[:.\-—]|$)",
     re.IGNORECASE,
@@ -536,6 +651,36 @@ def _is_prefixed_caption_noise(body: str) -> bool:
     return _CAPTION_PREFIX_PROSE_RE.search(prefix) is None
 
 
+def _is_english_author_byline(body: str) -> bool:
+    if not body or len(body) >= 350:
+        return False
+    if "。" in body or _EN_SENTENCE_BREAK_RE.search(body):
+        return False
+    if _EN_PROSE_KEEP_RE.search(body):
+        return False
+    has_footnote_mark = _AUTHOR_FOOTNOTE_MARK_RE.search(body) is not None
+    has_affil_digits = _AUTHOR_SUPERSCRIPT_DIGIT_RE.search(body) is not None
+    has_initial = _AUTHOR_INITIAL_RE.search(body) is not None
+    cleaned = _AUTHOR_FOOTNOTE_MARK_RE.sub(" ", body)
+    cleaned = _AUTHOR_SUPERSCRIPT_DIGIT_RE.sub(" ", cleaned)
+    cleaned = cleaned.replace("\\", " ")
+    has_connector = _AUTHOR_CONNECTOR_RE.search(cleaned) is not None
+    raw_parts = _AUTHOR_PART_SPLIT_RE.split(cleaned)
+    parts: list[str] = []
+    for raw in raw_parts:
+        part = " ".join(raw.split()).strip(" .")
+        if not part or part.isdigit() or re.fullmatch(r"[\d,\s\-]+", part):
+            continue
+        if _AUTHOR_NON_NAME_WORD_RE.search(part):
+            return False
+        parts.append(part)
+    if len(parts) < 2:
+        return False
+    if not all(_AUTHOR_NAME_RE.fullmatch(part) for part in parts):
+        return False
+    return has_footnote_mark or has_affil_digits or has_connector or has_initial
+
+
 def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> bool:
     """Journal boilerplate and standalone/prefixed captions on non-table paper chunks."""
 
@@ -558,6 +703,28 @@ def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> boo
     ):
         return True
     if body and _MID_BLOCK_EN_BOILER_RE.search(body):
+        return True
+    if _is_english_author_byline(body):
+        return True
+    if body_clean and len(body) < 450:
+        if _EN_UNCONDITIONAL_META_RE.match(body_clean):
+            return True
+        if _EN_OPEN_ACCESS_BOILER_RE.match(body_clean):
+            return True
+        if (
+            not _EN_SUBSTANTIVE_VERB_RE.search(body)
+            and "@" in body
+            and _EN_CONTACT_HINT_RE.search(body)
+        ):
+            return True
+    if body and "@" in body and len(body) < 260 and not _MECH_KEEP_RE.search(body):
+        return True
+    if (
+        body_clean
+        and len(body) < 180
+        and _EN_JOURNAL_STUB_RE.match(body_clean)
+        and not _EN_SUBSTANTIVE_VERB_RE.search(body)
+    ):
         return True
     if body and len(body) <= 600:
         for line in body.splitlines():
@@ -673,6 +840,7 @@ class HybridRetriever:
     conn: Any = None
     config: RetrievalConfig | None = None
     llm_parser: LLMParser | None = None
+    bilingual_rewriter: BilingualRewriteFn | None = None
     alias_cache_ttl_s: float = 30.0
     _alias_lock: threading.Lock = field(
         default_factory=threading.Lock,
@@ -794,7 +962,22 @@ class HybridRetriever:
         def _run_mode_c_literature(
             stage_cb: StageCallback | None,
         ) -> tuple[LiteratureSearchResult, str]:
-            batch_targets = candidates[:2] if (mech_cfg.use_dense and len(candidates) >= 2) else []
+            primary_en_query: str | None = None
+            if (
+                mech_cfg.enable_bilingual_retrieval
+                and self.bilingual_rewriter is not None
+                and candidates
+                and is_chinese_dominant(candidates[0])
+            ):
+                primary_en_query = self._rewrite_bilingual_en(candidates[0])
+            batch_targets: list[str] = []
+            if mech_cfg.use_dense:
+                if len(candidates) >= 2:
+                    batch_targets.extend(candidates[:2])
+                elif candidates and primary_en_query:
+                    batch_targets.append(candidates[0])
+                if primary_en_query:
+                    batch_targets.append(primary_en_query)
             pre_vecs = self._embed_batch(batch_targets) if batch_targets else {}
             result = LiteratureSearchResult(
                 items=[],
@@ -802,7 +985,11 @@ class HybridRetriever:
                 abstention_reason="no_evidence",
             )
             matched_candidate = mech_with_family
-            for candidate in candidates:
+            for idx, candidate in enumerate(candidates):
+                cand_en_query = primary_en_query if idx == 0 else None
+                cand_en_vec = (
+                    pre_vecs.get(cand_en_query) if cand_en_query is not None else None
+                )
                 result = self._search_literature_impl(
                     candidate,
                     caller_scope_filter=caller_scope_filter,
@@ -814,6 +1001,13 @@ class HybridRetriever:
                     on_stage=stage_cb,
                     emit_retrieving=False,
                     precomputed_vector=pre_vecs.get(candidate),
+                    precomputed_en_query=cand_en_query,
+                    precomputed_en_vector=cand_en_vec,
+                    bilingual_already_attempted=(idx == 0 and primary_en_query is None and (
+                        mech_cfg.enable_bilingual_retrieval
+                        and self.bilingual_rewriter is not None
+                        and is_chinese_dominant(candidate)
+                    )),
                 )
                 if not result.abstained and result.items:
                     matched_candidate = candidate
@@ -938,6 +1132,7 @@ class HybridRetriever:
             supplementary=gated.supplementary_context,
             mechanism=mechanism,
             mechanism_query=matched_candidate,
+            bilingual_en_query=literature.bilingual_en_query,
         )
 
     def search_literature(
@@ -972,6 +1167,281 @@ class HybridRetriever:
             emit_retrieving=True,
         )
 
+    def _rewrite_bilingual_en(self, query_text: str) -> str | None:
+        if self.bilingual_rewriter is None or not is_chinese_dominant(query_text):
+            return None
+        try:
+            raw = self.bilingual_rewriter(query_text)
+        except Exception:  # noqa: BLE001 - degrade gracefully to glossary fallback
+            raw = build_glossary_fallback_en_query(query_text)
+        if not isinstance(raw, str):
+            return None
+        normalized = " ".join(raw.split())
+        if not normalized:
+            return None
+        if normalized.casefold() == " ".join(query_text.split()).casefold():
+            return None
+        if is_chinese_dominant(normalized):
+            return None
+        return normalized
+
+    @staticmethod
+    def _rrf_merge_hits(
+        zh_hits: Sequence[SearchHit],
+        en_hits: Sequence[SearchHit],
+        *,
+        rrf_k: int,
+        limit: int,
+    ) -> list[SearchHit]:
+        scores: dict[str, float] = {}
+        first_seen: dict[str, tuple[int, SearchHit]] = {}
+        channels_by_id: dict[str, list[str]] = {}
+        order_idx = 0
+        for bucket in (zh_hits, en_hits):
+            for rank_1based, hit in enumerate(bucket, start=1):
+                cid = hit.chunk_id
+                scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank_1based)
+                if cid not in first_seen:
+                    first_seen[cid] = (order_idx, hit)
+                    order_idx += 1
+                    channels_by_id[cid] = list(dict.fromkeys(hit.channels))
+                else:
+                    existing = channels_by_id[cid]
+                    for ch in hit.channels:
+                        if ch not in existing:
+                            existing.append(ch)
+        ordered_ids = sorted(
+            scores,
+            key=lambda cid: (-scores[cid], first_seen[cid][0]),
+        )[:limit]
+        return [
+            replace(
+                first_seen[cid][1],
+                score=scores[cid],
+                channels=tuple(channels_by_id[cid]),
+            )
+            for cid in ordered_ids
+        ]
+
+    def _search_bilingual_literature(
+        self,
+        query_text: str,
+        en_query: str,
+        *,
+        retrieval_filter: RetrievalFilter,
+        cfg: RetrievalConfig,
+        aliases: Mapping[str, Any] | None,
+        canonical_grade: str | None,
+        on_stage: StageCallback | None,
+        precomputed_vector: Sequence[float] | None,
+        precomputed_en_vector: Sequence[float] | None,
+    ) -> LiteratureSearchResult:
+        zh_vec = precomputed_vector
+        en_vec = precomputed_en_vector
+        if cfg.use_dense:
+            to_embed: list[str] = []
+            if zh_vec is None:
+                to_embed.append(query_text)
+            if en_vec is None:
+                to_embed.append(en_query)
+            if to_embed:
+                embedded = self._embed_batch(to_embed)
+                if zh_vec is None:
+                    zh_vec = embedded.get(query_text)
+                if en_vec is None:
+                    en_vec = embedded.get(en_query)
+
+        def _recall_one(
+            q_text: str,
+            q_vec: Sequence[float] | None,
+        ) -> tuple[list[SearchHit], list[SearchHit]]:
+            raw_hits = self._search(
+                q_text,
+                retrieval_filter,
+                cfg,
+                aliases,
+                query_vector=q_vec,
+            )
+            if raw_hits and cfg.filter_literature_noise:
+                clean_hits = self._filter_literature_noise(
+                    q_text,
+                    retrieval_filter,
+                    cfg,
+                    aliases,
+                    raw_hits,
+                    query_vector=q_vec,
+                    allow_unfiltered_fallback=False,
+                )
+            else:
+                clean_hits = raw_hits
+            return clean_hits, raw_hits
+
+        zh_clean: list[SearchHit] = []
+        zh_raw: list[SearchHit] = []
+        en_clean: list[SearchHit] = []
+        en_raw: list[SearchHit] = []
+        zh_err: Exception | None = None
+        en_err: Exception | None = None
+
+        use_threads = getattr(self.index_store, "_conn", None) is None
+        if use_threads:
+            zh_future = _BILINGUAL_POOL.submit(_recall_one, query_text, zh_vec)
+            en_future = _BILINGUAL_POOL.submit(_recall_one, en_query, en_vec)
+            zh_future.add_done_callback(_swallow_detached)
+            en_future.add_done_callback(_swallow_detached)
+            try:
+                zh_clean, zh_raw = zh_future.result()
+            except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
+                zh_err = exc
+                logger.warning("bilingual ZH recall branch failed: %s", exc)
+            try:
+                en_clean, en_raw = en_future.result()
+            except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
+                en_err = exc
+                logger.warning("bilingual EN recall branch failed: %s", exc)
+        else:
+            try:
+                zh_clean, zh_raw = _recall_one(query_text, zh_vec)
+            except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
+                zh_err = exc
+                logger.warning("bilingual ZH recall branch failed: %s", exc)
+            try:
+                en_clean, en_raw = _recall_one(en_query, en_vec)
+            except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
+                en_err = exc
+                logger.warning("bilingual EN recall branch failed: %s", exc)
+
+        if zh_err is not None and en_err is not None:
+            raise zh_err
+
+        if not zh_clean and not en_clean:
+            zh_hits = zh_raw[: cfg.recall_k]
+            en_hits = en_raw[: cfg.recall_k]
+        else:
+            zh_hits = zh_clean
+            en_hits = en_clean
+
+        merged = self._rrf_merge_hits(
+            zh_hits,
+            en_hits,
+            rrf_k=cfg.rrf_k,
+            limit=max(cfg.recall_k, 24),
+        )
+        if not merged:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="no_evidence",
+                bilingual_en_query=en_query,
+            )
+        if not cfg.use_rerank:
+            return LiteratureSearchResult(
+                items=[_evidence(hit) for hit in merged[: cfg.top_k]],
+                abstained=False,
+                abstention_reason=None,
+                bilingual_en_query=en_query,
+            )
+        if self.rerank_fn is None:
+            raise RuntimeError(_RERANK_REQUIRED)
+        _emit_stage(on_stage, "reranking", {"candidates": len(merged)})
+
+        zh_indexed: list[tuple[int, SearchHit]] = []
+        en_indexed: list[tuple[int, SearchHit]] = []
+        for idx, hit in enumerate(merged):
+            if is_chinese_dominant(hit.body_text or hit.searchable_text):
+                zh_indexed.append((idx, hit))
+            else:
+                en_indexed.append((idx, hit))
+
+        def _rerank_bucket(
+            q_text: str,
+            indexed: list[tuple[int, SearchHit]],
+        ) -> list[tuple[int, SearchHit, float]]:
+            if not indexed:
+                return []
+            bucket_hits = [hit for _idx, hit in indexed]
+            idx_by_chunk = {hit.chunk_id: idx for idx, hit in indexed}
+            scored = rerank_hits(
+                q_text,
+                bucket_hits,
+                rerank_fn=self.rerank_fn,  # type: ignore[arg-type]
+                top_k=len(bucket_hits),
+            )
+            return [
+                (idx_by_chunk[hit.chunk_id], hit, score)
+                for hit, score in scored
+                if hit.chunk_id in idx_by_chunk
+            ]
+
+        if zh_indexed and en_indexed:
+            zh_rerank_future = _BILINGUAL_POOL.submit(_rerank_bucket, query_text, zh_indexed)
+            en_rerank_future = _BILINGUAL_POOL.submit(_rerank_bucket, en_query, en_indexed)
+            zh_rerank_future.add_done_callback(_swallow_detached)
+            en_rerank_future.add_done_callback(_swallow_detached)
+            zh_scored: list[tuple[int, SearchHit, float]] = []
+            en_scored: list[tuple[int, SearchHit, float]] = []
+            zh_rerank_err: Exception | None = None
+            en_rerank_err: Exception | None = None
+            try:
+                zh_scored = zh_rerank_future.result()
+            except Exception as exc:  # noqa: BLE001 - degrade to surviving rerank bucket
+                zh_rerank_err = exc
+                logger.warning("bilingual ZH rerank bucket failed: %s", exc)
+            try:
+                en_scored = en_rerank_future.result()
+            except Exception as exc:  # noqa: BLE001 - degrade to surviving rerank bucket
+                en_rerank_err = exc
+                logger.warning("bilingual EN rerank bucket failed: %s", exc)
+            if zh_rerank_err is not None and en_rerank_err is not None:
+                raise zh_rerank_err
+            combined_scored = zh_scored + en_scored
+        elif zh_indexed:
+            combined_scored = _rerank_bucket(query_text, zh_indexed)
+        else:
+            combined_scored = _rerank_bucket(en_query, en_indexed)
+
+        if not combined_scored:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="no_evidence",
+                bilingual_en_query=en_query,
+            )
+        combined_scored.sort(key=lambda item: (-item[2], item[0]))
+        ranked: list[tuple[SearchHit, float]] = [
+            (hit, score) for _idx, hit, score in combined_scored
+        ]
+        diversity_active = (
+            cfg.max_chunks_per_doc is not None
+            and cfg.max_chunks_per_doc > 0
+            and cfg.top_k > cfg.max_chunks_per_doc
+            and canonical_grade is None
+        )
+        if diversity_active:
+            ranked = select_diverse_ranked_hits(
+                ranked,
+                top_k=cfg.top_k,
+                max_chunks_per_doc=cfg.max_chunks_per_doc,
+                min_relevance_score=cfg.min_relevance_score,
+                min_score_ratio=cfg.diversity_min_score_ratio,
+            )
+        else:
+            ranked = ranked[: cfg.top_k]
+        best = ranked[0][1]
+        if best < cfg.min_relevance_score:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="low_relevance",
+                bilingual_en_query=en_query,
+            )
+        return LiteratureSearchResult(
+            items=[_evidence(hit, rerank_score=score) for hit, score in ranked],
+            abstained=False,
+            abstention_reason=None,
+            bilingual_en_query=en_query,
+        )
+
     def _search_literature_impl(
         self,
         query_text: str,
@@ -985,6 +1455,9 @@ class HybridRetriever:
         on_stage: StageCallback | None = None,
         emit_retrieving: bool = True,
         precomputed_vector: Sequence[float] | None = None,
+        precomputed_en_query: str | None = None,
+        precomputed_en_vector: Sequence[float] | None = None,
+        bilingual_already_attempted: bool = False,
     ) -> LiteratureSearchResult:
         cfg = config if config is not None else (self.config or RetrievalConfig())
         if emit_retrieving:
@@ -999,6 +1472,26 @@ class HybridRetriever:
             doc_type=doc_type,
             canonical_grade=canonical_grade,
         )
+        if (
+            cfg.enable_bilingual_retrieval
+            and self.bilingual_rewriter is not None
+            and is_chinese_dominant(query_text)
+        ):
+            en_query = precomputed_en_query
+            if en_query is None and not bilingual_already_attempted:
+                en_query = self._rewrite_bilingual_en(query_text)
+            if en_query:
+                return self._search_bilingual_literature(
+                    query_text,
+                    en_query,
+                    retrieval_filter=retrieval_filter,
+                    cfg=cfg,
+                    aliases=aliases,
+                    canonical_grade=canonical_grade,
+                    on_stage=on_stage,
+                    precomputed_vector=precomputed_vector,
+                    precomputed_en_vector=precomputed_en_vector,
+                )
         if cfg.use_dense:
             query_vector = (
                 precomputed_vector
@@ -1118,13 +1611,16 @@ class HybridRetriever:
         alias_registry: Mapping[str, Any] | None,
         hits: list[SearchHit],
         query_vector: Sequence[float] | None = None,
+        *,
+        allow_unfiltered_fallback: bool = True,
     ) -> list[SearchHit]:
         """Drop literature noise, over-fetching only when the first page is full.
 
         The first ``hybrid_search`` always uses ``recall_k``. A second call
         with ``max(recall_k, 40)`` runs only when that page is saturated and
-        too few substantive hits remain. An empty clean list falls back to
-        the unfiltered page so a tiny synthetic fixture does not abstain.
+        too few substantive hits remain. When ``allow_unfiltered_fallback`` is
+        true, an empty clean list falls back to the unfiltered page so a tiny
+        synthetic fixture does not abstain.
         """
 
         page = hits
@@ -1144,7 +1640,9 @@ class HybridRetriever:
                 clean = [hit for hit in page if not is_literature_noise_hit(hit)]
         if clean:
             return clean[: cfg.recall_k]
-        return page[: cfg.recall_k]
+        if allow_unfiltered_fallback:
+            return page[: cfg.recall_k]
+        return []
 
     def _embed_query(self, query_text: str) -> Sequence[float]:
         vectors = self.embed_fn([query_text])
@@ -1226,12 +1724,14 @@ class HybridRetriever:
                 config=config,
                 abstained=True,
                 reason=literature.abstention_reason,
+                bilingual_en_query=literature.bilingual_en_query,
             )
         return _response(
             query=query_text,
             route=decision,
             config=config,
             mechanism=literature.items,
+            bilingual_en_query=literature.bilingual_en_query,
         )
 
     def _parse_gate_query(
@@ -1430,6 +1930,7 @@ def _response(
     supplementary: list[EvidenceItem] | None = None,
     mechanism: list[EvidenceItem] | None = None,
     mechanism_query: str | None = None,
+    bilingual_en_query: str | None = None,
 ) -> QueryResponse:
     return QueryResponse(
         query=query,
@@ -1441,6 +1942,7 @@ def _response(
         mechanism_context=list(mechanism or []),
         experiment_id=config.experiment_id,
         mechanism_query=mechanism_query,
+        bilingual_en_query=bilingual_en_query,
     )
 
 
