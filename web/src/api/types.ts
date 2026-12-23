@@ -10,6 +10,7 @@ export type TrustLevelName = "model_extracted" | "expert_verified";
 export type DocTypeName = "TDS" | "PAPER" | "PATENT" | "LAB_EXPERIMENT" | "PROJECT_REPORT";
 export type EntityMatchKind = "exact_canonical" | "approved_alias" | "exact_token";
 export type RouteMode = "A" | "B" | "C";
+export type VerificationStatus = "verified_pass" | "verified_patched" | "skipped" | "fallback";
 export type EvidenceRole = "verified_property_card" | "literature_text" | "raw_table_context";
 export type ExperimentId = "E0" | "E1" | "E2a" | "E2b" | "E3" | "E4a" | "E4b";
 export type Comparator = "eq" | "gt" | "gte" | "lt" | "lte" | "between";
@@ -235,6 +236,35 @@ export interface AnswerStageEvent {
   elapsed_ms?: number;
 }
 
+export interface AnswerStructuredEvent {
+  route: RouteDecisionPayload;
+  gated_structured_facts: GatedQueryResult;
+  structured_answer_text: string;
+  citations: AnswerCitationPayload[];
+  warnings: string[];
+  elapsed_ms: number;
+}
+
+export interface EvidenceHighlightItem {
+  doc_id: string;
+  block_id: string;
+  page_no: number;
+  file_name?: string | null;
+  evidence_role: string;
+  excerpt: string;
+}
+
+export interface AnswerEvidenceEvent {
+  highlights: EvidenceHighlightItem[];
+  elapsed_ms: number;
+}
+
+export interface AnswerTokenEvent {
+  delta: string;
+  stage: string;
+  elapsed_ms: number;
+}
+
 export interface AnswerRequest extends RoutedQueryRequest {
   verify_answer?: boolean | null;
 }
@@ -250,6 +280,8 @@ export interface AnswerResponse {
   citations: AnswerCitationPayload[];
   warnings: string[];
   query_response: RoutedQueryResponse;
+  verification_status?: VerificationStatus | null;
+  verification_patch_count?: number;
 }
 
 export interface EvidenceSourceResponse {
@@ -466,4 +498,5 @@ export interface QaHistoryEntry {
   elapsedMs: number;
   requestId: string | null;
   response: AnswerResponse;
+  highlights?: EvidenceHighlightItem[];
 }

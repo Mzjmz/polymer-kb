@@ -13,7 +13,9 @@ import {
 import type {
   AnswerResponse,
   AnswerStageEvent,
+  AnswerStructuredEvent,
   CatalogOverviewResponse,
+  EvidenceHighlightItem,
   EvidenceTarget,
   ExperimentId,
   PaletteId,
@@ -110,6 +112,10 @@ export interface PortalContextValue {
   qaElapsedSec: number;
   qaStage: AnswerStageEvent | null;
   qaStagesSeen: string[];
+  qaStreamStructured: AnswerStructuredEvent | null;
+  qaStreamHighlights: EvidenceHighlightItem[];
+  qaStreamText: string;
+  qaHighlights: EvidenceHighlightItem[];
   qaError: StructuredError | null;
   qaResult: AnswerResponse | null;
   qaResultVerifyAnswer: boolean | null;
@@ -156,6 +162,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [qaElapsedSec, setQaElapsedSec] = useState<number>(0);
   const [qaStage, setQaStage] = useState<AnswerStageEvent | null>(null);
   const [qaStagesSeen, setQaStagesSeen] = useState<string[]>([]);
+  const [qaStreamStructured, setQaStreamStructured] = useState<AnswerStructuredEvent | null>(null);
+  const [qaStreamHighlights, setQaStreamHighlights] = useState<EvidenceHighlightItem[]>([]);
+  const [qaStreamText, setQaStreamText] = useState<string>("");
+  const [qaHighlights, setQaHighlights] = useState<EvidenceHighlightItem[]>([]);
   const [qaError, setQaError] = useState<StructuredError | null>(null);
   const [qaResult, setQaResult] = useState<AnswerResponse | null>(null);
   const [qaResultVerifyAnswer, setQaResultVerifyAnswer] = useState<boolean | null>(null);
@@ -286,6 +296,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setQaElapsedSec(0);
     setQaStage(null);
     setQaStagesSeen([]);
+    setQaStreamStructured(null);
+    setQaStreamHighlights([]);
+    setQaStreamText("");
+    setQaHighlights([]);
     setQaResult(null);
     setQaResultVerifyAnswer(null);
     setQaError(null);
@@ -403,6 +417,9 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setQaRunning(false);
     setQaStage(null);
     setQaStagesSeen([]);
+    setQaStreamStructured(null);
+    setQaStreamHighlights([]);
+    setQaStreamText("");
     setQaError(makeCancelledWaitError());
     ctrl.abort();
   }, [stopStopwatch]);
@@ -431,6 +448,9 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setQaError(null);
       setQaStage(null);
       setQaStagesSeen([]);
+      setQaStreamStructured(null);
+      setQaStreamHighlights([]);
+      setQaStreamText("");
       setQaRunningVerifyAnswer(submittedVerifyAnswer);
       setQaRunning(true);
       setQaElapsedSec(0);
@@ -440,6 +460,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setQaElapsedSec(Math.floor((performance.now() - startedMs) / 1000));
       }, 250);
 
+      let latestHighlights: EvidenceHighlightItem[] = [];
       try {
         const res = await apiClient.postAnswerStream(
           {
@@ -460,14 +481,33 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 prev.includes(evt.stage) ? prev : [...prev, evt.stage],
               );
             },
+            onStructured: (evt) => {
+              if (qaAbortRef.current !== controller || controller.signal.aborted) return;
+              setQaStreamStructured(evt);
+            },
+            onEvidence: (evt) => {
+              if (qaAbortRef.current !== controller || controller.signal.aborted) return;
+              latestHighlights = evt.highlights;
+              setQaStreamHighlights(evt.highlights);
+            },
+            onToken: (evt) => {
+              if (qaAbortRef.current !== controller || controller.signal.aborted) return;
+              if (evt.delta) {
+                setQaStreamText((prev) => prev + evt.delta);
+              }
+            },
           },
         );
         if (qaAbortRef.current !== controller || controller.signal.aborted) return;
 
         setQaResult(res.data);
+        setQaHighlights(latestHighlights);
         setQaResultVerifyAnswer(submittedVerifyAnswer);
         setQaRequestId(res.requestId);
         setQaElapsedMs(res.elapsedMs);
+        setQaStreamStructured(null);
+        setQaStreamHighlights([]);
+        setQaStreamText("");
         const entry: QaHistoryEntry = {
           id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
           timestamp: new Date().toISOString(),
@@ -481,6 +521,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           elapsedMs: res.elapsedMs,
           requestId: res.requestId,
           response: res.data,
+          highlights: latestHighlights,
         };
         setActiveHistoryId(entry.id);
         setQaHistory((prev) => {
@@ -509,6 +550,9 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setQaRunning(false);
           setQaStage(null);
           setQaStagesSeen([]);
+          setQaStreamStructured(null);
+          setQaStreamHighlights([]);
+          setQaStreamText("");
         }
       }
     },
@@ -524,6 +568,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setQaError(null);
       setQaStage(null);
       setQaStagesSeen([]);
+      setQaStreamStructured(null);
+      setQaStreamHighlights([]);
+      setQaStreamText("");
+      setQaHighlights(target.highlights ?? []);
       setQaDraft({
         query: target.query,
         verifyAnswer: target.verifyAnswer,
@@ -589,6 +637,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaElapsedSec,
       qaStage,
       qaStagesSeen,
+      qaStreamStructured,
+      qaStreamHighlights,
+      qaStreamText,
+      qaHighlights,
       qaError,
       qaResult,
       qaResultVerifyAnswer,
@@ -636,6 +688,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaElapsedSec,
       qaStage,
       qaStagesSeen,
+      qaStreamStructured,
+      qaStreamHighlights,
+      qaStreamText,
+      qaHighlights,
       qaError,
       qaResult,
       qaResultVerifyAnswer,

@@ -251,6 +251,67 @@ textarea:focus, input:focus, select:focus {
   box-shadow: 0 0 0 2px rgba(15, 110, 107, 0.18);
 }
 .stage-label { font-size: 0.83rem; color: #1f4f4d; }
+.live-stream-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin-bottom: 0.75rem;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid #cce3e1;
+  border-radius: 12px;
+  background: #f9fcfc;
+}
+.live-section { display: flex; flex-direction: column; gap: 0.45rem; }
+.live-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem 0.65rem;
+}
+.live-section-head h3 { margin: 0; font-size: 0.95rem; }
+.live-evidence-list { display: flex; flex-direction: column; gap: 0.45rem; margin-top: 0.45rem; }
+.live-evidence-item {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  padding: 0.55rem 0.75rem;
+}
+.live-evidence-excerpt {
+  margin: 0.35rem 0 0;
+  font-size: 0.86rem;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.verify-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.14rem 0.62rem;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+.verify-pending { background: #fdf3df; color: #8a5710; border: 1px solid #ecd3a1; }
+.verify-pass { background: #e5f6ee; color: #0d6a45; border: 1px solid #b5dec8; }
+.verify-patched { background: #fdf3df; color: #8a5710; border: 1px solid #ecd3a1; }
+.verify-fallback { background: #fbeae8; color: #9c2b23; border: 1px solid #e7b8b3; }
+.verify-skipped { background: #eef3f4; color: var(--muted); border: 1px solid var(--line); }
+#liveMechanismBody p { margin: 0.35rem 0; }
+#liveMechanismBody ul, #liveMechanismBody ol { margin: 0.45rem 0 0.55rem; padding-left: 1.35rem; }
+#liveMechanismBody li { margin: 0.25rem 0; }
+#liveMechanismBody strong { font-weight: 680; color: var(--ink); }
+#liveMechanismBody h2 { margin: 0.85rem 0 0.4rem; font-size: 1.05rem; font-weight: 700; color: var(--ink); }
+#liveMechanismBody h3 { margin: 0.75rem 0 0.35rem; font-size: 0.96rem; font-weight: 680; color: #1f4f4d; }
+#liveMechanismBody h4 { margin: 0.6rem 0 0.25rem; font-size: 0.9rem; font-weight: 650; color: var(--muted); }
+#liveMechanismBody hr { border: 0; border-top: 1px solid var(--line); margin: 0.8rem 0; }
+#liveMechanismBody code {
+  font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
+  font-size: 0.84em;
+  background: #edf3f4;
+  border-radius: 4px;
+  padding: 0.08rem 0.32rem;
+}
 .resolved-note {
   margin: 0.25rem 0 0;
   padding: 0.22rem 0.6rem;
@@ -810,6 +871,41 @@ pre, .evidence-text {
           </div>
           <span id="stream-stage-label" class="stage-label"></span>
         </div>
+        <div id="liveStreamPreview" class="live-stream-preview" hidden aria-live="polite">
+          <div id="liveStructuredWrap" class="live-section" hidden>
+            <div class="live-section-head">
+              <h3>结构化物性</h3>
+              <span id="liveStructuredBadge" class="badge">硬门控物性已先出</span>
+            </div>
+            <div id="liveStructuredTableWrap" class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">牌号 (canonical_grade)</th>
+                    <th scope="col">物性 (property_name_std)</th>
+                    <th scope="col">原始值与单位</th>
+                    <th scope="col">SI 区间</th>
+                    <th scope="col">状态/标准/条件</th>
+                    <th scope="col">可信度/来源</th>
+                  </tr>
+                </thead>
+                <tbody id="liveStructuredBody"></tbody>
+              </table>
+            </div>
+            <div id="liveStructuredFallback" hidden></div>
+          </div>
+          <details id="liveEvidenceWrap" class="live-section" hidden>
+            <summary id="liveEvidenceSummary">原文直摘速览（零改写对照）</summary>
+            <div id="liveEvidenceList" class="live-evidence-list"></div>
+          </details>
+          <div id="liveMechanismWrap" class="live-section" hidden>
+            <div class="live-section-head">
+              <h3>文献机理</h3>
+              <span id="liveVerifyBadge" class="verify-badge verify-pending">机理草稿生成中 · 待二阶段事实核验</span>
+            </div>
+            <div id="liveMechanismBody"></div>
+          </div>
+        </div>
         <p id="answer-empty" class="muted">提交问题后，模式、物性表、机理和引用会显示在这里。</p>
         <div id="answer-error" class="error-card" hidden></div>
         <div id="answer-result" hidden>
@@ -817,6 +913,7 @@ pre, .evidence-text {
             <span id="mode-pill" class="mode-pill">Mode</span>
             <span id="elapsed" class="meta"></span>
             <span id="fast-mode-badge" class="tag" hidden>快速模式</span>
+            <span id="answerVerifyBadge" class="verify-badge" hidden></span>
             <span id="abstain-badge" class="abstain-badge" hidden></span>
           </div>
           <div id="trigger-reasons" class="tag-row" hidden></div>
@@ -1133,10 +1230,12 @@ pre, .evidence-text {
             </div>
           </div>
         </form>
+        <p id="expAdviseStatus" class="hint" hidden aria-live="polite"></p>
         <div id="expAdviseError" class="error-card" hidden></div>
         <div id="expResultCard" class="section-gap" hidden>
           <div class="answer-head">
             <span class="mode-pill mode-D">Mode D</span>
+            <span id="expVerifyBadge" class="verify-badge verify-pending" hidden></span>
             <span id="expAbstainBadge" class="abstain-badge" hidden></span>
           </div>
           <div id="expWarnings" class="tag-row" hidden></div>
@@ -1313,8 +1412,20 @@ pre, .evidence-text {
   var evidenceSerial = 0;
   var qaAbortController = null;
   var qaTimerId = null;
+  var qaStreamSeq = 0;
   var expAbortController = null;
   var expTimerId = null;
+  var expStreamSeq = 0;
+  var liveDraftText = "";
+  var liveDraftActive = false;
+  var liveDraftFileNames = Object.create(null);
+  var liveVerifyEnabled = true;
+  var liveVerifying = false;
+  var liveMechanismRaf = null;
+  var expStreamText = "";
+  var expStreamActive = false;
+  var expStreamFileNames = Object.create(null);
+  var expStreamRaf = null;
   var loadedProjectCode = "";
   var apiKeyMemory = "";
   var projectsLoaded = false;
@@ -1898,7 +2009,8 @@ pre, .evidence-text {
     if (mode === "A" || mode === "B" || mode === "C") pill.classList.add("mode-" + mode);
     pill.textContent = mode ? "Mode " + mode : "Mode";
     document.getElementById("elapsed").textContent = Math.max(0, Math.round(elapsedMs)) + " ms";
-    document.getElementById("fast-mode-badge").hidden = verifyAnswer !== false;
+    var verifyBadgeShown = renderAnswerVerifyBadge(payload, verifyAnswer);
+    document.getElementById("fast-mode-badge").hidden = verifyBadgeShown || verifyAnswer !== false;
     var badge = document.getElementById("abstain-badge");
     if (payload.abstained) {
       badge.hidden = false;
@@ -2021,6 +2133,8 @@ pre, .evidence-text {
   }
 
   function inspectHistory(index) {
+    if (busy) return;
+    resetLiveStreamPreview();
     var item = sessionHistory[index];
     if (!item) return;
     selectedHistory = index;
@@ -2149,6 +2263,286 @@ pre, .evidence-text {
     for (var i = 0; i < pills.length; i += 1) pills[i].className = "stage-pill";
   }
 
+  function cancelLiveMechanismRaf() {
+    if (liveMechanismRaf !== null) {
+      if (typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(liveMechanismRaf);
+      } else {
+        window.clearTimeout(liveMechanismRaf);
+      }
+      liveMechanismRaf = null;
+    }
+  }
+
+  function setLiveVerifyBadge(mode) {
+    var badge = document.getElementById("liveVerifyBadge");
+    if (!badge) return;
+    if (mode === "verifying") {
+      badge.className = "verify-badge verify-pending";
+      badge.textContent = "正在执行二阶段逐句事实核验…";
+    } else if (mode === "fast") {
+      badge.className = "verify-badge verify-skipped";
+      badge.textContent = "快速模式生成中 · 未启用二阶段核验";
+    } else {
+      badge.className = "verify-badge verify-pending";
+      badge.textContent = "机理草稿生成中 · 待二阶段事实核验";
+    }
+  }
+
+  function renderAnswerVerifyBadge(payload, verifyAnswer) {
+    var badge = document.getElementById("answerVerifyBadge");
+    if (!badge) return false;
+    if (!payload || payload.abstained || (payload.route && String(payload.route.mode) === "A")) {
+      badge.hidden = true;
+      badge.className = "verify-badge";
+      badge.textContent = "";
+      return false;
+    }
+    var status = typeof payload.verification_status === "string"
+      ? payload.verification_status.trim()
+      : "";
+    var rawPatch = payload.verification_patch_count;
+    var patchCount = rawPatch != null && Number.isFinite(Number(rawPatch))
+      ? Math.max(0, Math.round(Number(rawPatch)))
+      : 0;
+    if (status === "verified_pass") {
+      badge.hidden = false;
+      badge.className = "verify-badge verify-pass";
+      badge.textContent = "已通过二阶段事实核验";
+      return true;
+    }
+    if (status === "verified_patched") {
+      badge.hidden = false;
+      badge.className = "verify-badge verify-patched";
+      badge.textContent = patchCount > 0
+        ? ("已完成二阶段核验 · 已自动纠偏 " + String(patchCount) + " 处")
+        : "已完成二阶段核验 · 已自动纠偏";
+      return true;
+    }
+    if (status === "fallback") {
+      badge.hidden = false;
+      badge.className = "verify-badge verify-fallback";
+      badge.textContent = "二阶段核验回退 · 请核对原文";
+      return true;
+    }
+    if (status === "skipped" || (!status && verifyAnswer === false)) {
+      badge.hidden = false;
+      badge.className = "verify-badge verify-skipped";
+      badge.textContent = "快速模式 · 未执行二阶段核验";
+      return true;
+    }
+    badge.hidden = true;
+    badge.className = "verify-badge";
+    badge.textContent = "";
+    return false;
+  }
+
+  function drainAndCancelReader(reader) {
+    if (!reader) return Promise.resolve();
+    var cancelSafe = function () {
+      if (typeof reader.cancel === "function") {
+        try {
+          return Promise.resolve(reader.cancel()).catch(function () {});
+        } catch (_err) {
+          return Promise.resolve();
+        }
+      }
+      return Promise.resolve();
+    };
+    if (typeof reader.read !== "function" || typeof Promise === "undefined" || typeof Promise.race !== "function") {
+      return cancelSafe();
+    }
+    var timerId = null;
+    var waitEof = reader.read().then(function () {
+      if (timerId !== null) window.clearTimeout(timerId);
+    }, function () {
+      if (timerId !== null) window.clearTimeout(timerId);
+    });
+    var timeout = new Promise(function (resolve) {
+      timerId = window.setTimeout(function () {
+        timerId = null;
+        resolve();
+      }, 150);
+    });
+    return Promise.race([waitEof, timeout]).then(cancelSafe);
+  }
+
+  function resetLiveStreamPreview() {
+    cancelLiveMechanismRaf();
+    liveDraftText = "";
+    liveDraftActive = false;
+    liveVerifying = false;
+    liveDraftFileNames = Object.create(null);
+    var preview = document.getElementById("liveStreamPreview");
+    if (preview) preview.hidden = true;
+    var structWrap = document.getElementById("liveStructuredWrap");
+    if (structWrap) structWrap.hidden = true;
+    var structTableWrap = document.getElementById("liveStructuredTableWrap");
+    if (structTableWrap) structTableWrap.hidden = false;
+    var structBody = document.getElementById("liveStructuredBody");
+    if (structBody) clearNode(structBody);
+    var structFallback = document.getElementById("liveStructuredFallback");
+    if (structFallback) {
+      clearNode(structFallback);
+      structFallback.hidden = true;
+    }
+    var structBadge = document.getElementById("liveStructuredBadge");
+    if (structBadge) structBadge.textContent = "硬门控物性已先出";
+    var evWrap = document.getElementById("liveEvidenceWrap");
+    if (evWrap) {
+      evWrap.hidden = true;
+      evWrap.removeAttribute("open");
+    }
+    var evSummary = document.getElementById("liveEvidenceSummary");
+    if (evSummary) evSummary.textContent = "原文直摘速览（零改写对照）";
+    var evList = document.getElementById("liveEvidenceList");
+    if (evList) clearNode(evList);
+    var mechWrap = document.getElementById("liveMechanismWrap");
+    if (mechWrap) mechWrap.hidden = true;
+    var mechBody = document.getElementById("liveMechanismBody");
+    if (mechBody) clearNode(mechBody);
+    setLiveVerifyBadge(liveVerifyEnabled ? "draft" : "fast");
+  }
+
+  function mergeFileNames(target, citations, factsRows) {
+    if (Array.isArray(citations)) {
+      for (var i = 0; i < citations.length; i += 1) {
+        var c = citations[i];
+        if (c && c.doc_id && c.file_name) target[String(c.doc_id)] = String(c.file_name);
+      }
+    }
+    if (Array.isArray(factsRows)) {
+      for (var j = 0; j < factsRows.length; j += 1) {
+        var row = factsRows[j] || {};
+        var docId = (row.citation && row.citation.doc_id) || row.doc_id;
+        var fileName = (row.citation && row.citation.file_name) || row.file_name;
+        if (docId && fileName && !target[String(docId)]) target[String(docId)] = String(fileName);
+      }
+    }
+  }
+
+  function renderLiveStructured(data) {
+    var rows = data && data.gated_structured_facts && Array.isArray(data.gated_structured_facts.rows)
+      ? data.gated_structured_facts.rows
+      : [];
+    var fallbackText = data && typeof data.structured_answer_text === "string"
+      ? data.structured_answer_text.trim()
+      : "";
+    if (!rows.length && !fallbackText) return;
+    mergeFileNames(liveDraftFileNames, data.citations, rows);
+    var preview = document.getElementById("liveStreamPreview");
+    var wrap = document.getElementById("liveStructuredWrap");
+    var tableWrap = document.getElementById("liveStructuredTableWrap");
+    var tbody = document.getElementById("liveStructuredBody");
+    var fallbackEl = document.getElementById("liveStructuredFallback");
+    var badge = document.getElementById("liveStructuredBadge");
+    if (!preview || !wrap || !tbody) return;
+    document.getElementById("answer-empty").hidden = true;
+    document.getElementById("answer-error").hidden = true;
+    document.getElementById("answer-result").hidden = true;
+    clearNode(tbody);
+    if (fallbackEl) {
+      clearNode(fallbackEl);
+      fallbackEl.hidden = true;
+    }
+    if (rows.length) {
+      if (tableWrap) tableWrap.hidden = false;
+      for (var i = 0; i < rows.length; i += 1) {
+        appendFactRow(tbody, rows[i] || {}, liveDraftFileNames);
+      }
+    } else if (fallbackEl) {
+      if (tableWrap) tableWrap.hidden = true;
+      fallbackEl.hidden = false;
+      renderProse(fallbackEl, fallbackText, liveDraftFileNames);
+    }
+    if (badge) {
+      var ms = data && data.elapsed_ms != null && Number.isFinite(Number(data.elapsed_ms))
+        ? Math.max(0, Math.round(Number(data.elapsed_ms)))
+        : null;
+      badge.textContent = ms !== null ? ("硬门控物性已先出 · " + String(ms) + " ms") : "硬门控物性已先出";
+    }
+    preview.hidden = false;
+    wrap.hidden = false;
+  }
+
+  function renderLiveEvidence(data) {
+    var highlights = data && Array.isArray(data.highlights) ? data.highlights : [];
+    if (!highlights.length) return;
+    for (var i = 0; i < highlights.length; i += 1) {
+      var h = highlights[i] || {};
+      if (h.doc_id && h.file_name) liveDraftFileNames[String(h.doc_id)] = String(h.file_name);
+    }
+    var preview = document.getElementById("liveStreamPreview");
+    var wrap = document.getElementById("liveEvidenceWrap");
+    var summary = document.getElementById("liveEvidenceSummary");
+    var list = document.getElementById("liveEvidenceList");
+    if (!preview || !wrap || !list) return;
+    document.getElementById("answer-empty").hidden = true;
+    document.getElementById("answer-error").hidden = true;
+    document.getElementById("answer-result").hidden = true;
+    clearNode(list);
+    for (var j = 0; j < highlights.length; j += 1) {
+      var item = highlights[j] || {};
+      var card = document.createElement("div");
+      card.className = "live-evidence-item";
+      card.appendChild(
+        citationButton(
+          item.doc_id,
+          item.block_id || "",
+          item.page_no,
+          null,
+          "",
+          liveDraftFileNames,
+          item.file_name || ""
+        )
+      );
+      if (item.excerpt) {
+        var excerpt = document.createElement("p");
+        excerpt.className = "live-evidence-excerpt";
+        excerpt.textContent = String(item.excerpt);
+        card.appendChild(excerpt);
+      }
+      list.appendChild(card);
+    }
+    if (summary) {
+      summary.textContent = "原文直摘速览（零改写对照 · " + String(highlights.length) + " 条）";
+    }
+    preview.hidden = false;
+    wrap.hidden = false;
+  }
+
+  function flushLiveMechanismRender(seq) {
+    liveMechanismRaf = null;
+    if (seq !== qaStreamSeq || !liveDraftActive || !liveDraftText) return;
+    var body = document.getElementById("liveMechanismBody");
+    if (!body) return;
+    renderProse(body, liveDraftText, liveDraftFileNames);
+  }
+
+  function appendLiveToken(delta, seq) {
+    if (seq !== qaStreamSeq || delta == null || delta === "") return;
+    liveDraftActive = true;
+    liveDraftText += String(delta);
+    var preview = document.getElementById("liveStreamPreview");
+    var wrap = document.getElementById("liveMechanismWrap");
+    if (!preview || !wrap) return;
+    document.getElementById("answer-empty").hidden = true;
+    document.getElementById("answer-error").hidden = true;
+    document.getElementById("answer-result").hidden = true;
+    if (!liveVerifying) {
+      setLiveVerifyBadge(liveVerifyEnabled ? "draft" : "fast");
+    }
+    preview.hidden = false;
+    wrap.hidden = false;
+    if (liveMechanismRaf === null) {
+      if (typeof window.requestAnimationFrame === "function") {
+        liveMechanismRaf = window.requestAnimationFrame(function () { flushLiveMechanismRender(seq); });
+      } else {
+        flushLiveMechanismRender(seq);
+      }
+    }
+  }
+
   function parseSseFrames(buffer, flushFinal) {
     var normalized = String(buffer || "").replace(/\r\n/g, "\n");
     if (flushFinal) {
@@ -2203,13 +2597,14 @@ pre, .evidence-text {
     renderSuccess(payload, elapsedMs, options.verifyAnswer);
   }
 
-  function runSyncAnswerFallback(queryText, body, options, started) {
+  function runSyncAnswerFallback(queryText, body, options, started, seq, signal) {
+    if (seq !== qaStreamSeq || (signal && signal.aborted)) return Promise.resolve();
     var fetchOpts = {
       method: "POST",
       headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
       body: JSON.stringify(body)
     };
-    if (qaAbortController) fetchOpts.signal = qaAbortController.signal;
+    if (signal) fetchOpts.signal = signal;
     return fetch("/api/v1/answer", fetchOpts)
       .then(function (response) {
         return response.text().then(function (raw) {
@@ -2219,6 +2614,7 @@ pre, .evidence-text {
         });
       })
       .then(function (result) {
+        if (seq !== qaStreamSeq || (signal && signal.aborted)) return;
         var now = (window.performance && performance.now) ? performance.now() : Date.now();
         if (!result.ok || !result.data || typeof result.data !== "object" || Array.isArray(result.data)) {
           showError(describeError(result.data, result.status));
@@ -2228,16 +2624,31 @@ pre, .evidence-text {
       });
   }
 
-  function readSseStream(response, queryText, options, started) {
+  function readSseStream(response, queryText, options, started, seq, signal) {
     var reader = response.body.getReader();
     var decoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8") : null;
     var buffer = "";
     var finished = false;
+    function isStale() {
+      return seq !== qaStreamSeq || (signal && signal.aborted);
+    }
     function consume(ev) {
+      if (isStale()) return;
       if (ev.event === "stage" && ev.data && typeof ev.data === "object") {
         setStageProgress(ev.data.stage, ev.data.label);
+        if (ev.data.stage === "verifying") {
+          liveVerifying = true;
+          setLiveVerifyBadge("verifying");
+        }
+      } else if (ev.event === "structured" && ev.data && typeof ev.data === "object") {
+        renderLiveStructured(ev.data);
+      } else if (ev.event === "evidence" && ev.data && typeof ev.data === "object") {
+        renderLiveEvidence(ev.data);
+      } else if (ev.event === "token" && ev.data && typeof ev.data === "object") {
+        appendLiveToken(ev.data.delta || "", seq);
       } else if (ev.event === "done") {
         finished = true;
+        resetLiveStreamPreview();
         if (ev.data && typeof ev.data === "object" && !Array.isArray(ev.data)) {
           var now = (window.performance && performance.now) ? performance.now() : Date.now();
           handleAnswerSuccess(queryText, ev.data, now - started, options);
@@ -2246,6 +2657,7 @@ pre, .evidence-text {
         }
       } else if (ev.event === "error") {
         finished = true;
+        resetLiveStreamPreview();
         var msg = (ev.data && typeof ev.data.message === "string" && ev.data.message)
           ? ev.data.message
           : "流式问答失败。";
@@ -2253,11 +2665,14 @@ pre, .evidence-text {
       }
     }
     function pump() {
+      if (isStale()) return drainAndCancelReader(reader).then(function () { return true; });
       return reader.read().then(function (step) {
+        if (isStale()) return drainAndCancelReader(reader).then(function () { return true; });
         if (step.done) {
           if (decoder) buffer += decoder.decode();
           var tail = parseSseFrames(buffer, true);
           for (var t = 0; t < tail.events.length; t += 1) {
+            if (isStale()) return true;
             consume(tail.events[t]);
             if (finished) break;
           }
@@ -2268,14 +2683,12 @@ pre, .evidence-text {
         var parsed = parseSseFrames(buffer, false);
         buffer = parsed.rest;
         for (var i = 0; i < parsed.events.length; i += 1) {
+          if (isStale()) return drainAndCancelReader(reader).then(function () { return true; });
           consume(parsed.events[i]);
           if (finished) break;
         }
         if (finished) {
-          if (reader && typeof reader.cancel === "function") {
-            reader.cancel().catch(function () {});
-          }
-          return true;
+          return drainAndCancelReader(reader).then(function () { return true; });
         }
         return pump();
       });
@@ -2299,8 +2712,14 @@ pre, .evidence-text {
     };
     if (historyPayload.length) body.conversation_history = historyPayload;
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
+    var seq = ++qaStreamSeq;
+    var streamStarted = false;
     busy = true;
-    qaAbortController = typeof AbortController === "function" ? new AbortController() : null;
+    liveVerifyEnabled = Boolean(options.verifyAnswer);
+    resetLiveStreamPreview();
+    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    qaAbortController = ctrl;
+    var signal = ctrl ? ctrl.signal : null;
     setBusy(true, started);
     setStageProgress("routing", "正在分析问题并路由模式...");
     var streamOpts = {
@@ -2308,16 +2727,20 @@ pre, .evidence-text {
       headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "text/event-stream" }),
       body: JSON.stringify(body)
     };
-    if (qaAbortController) streamOpts.signal = qaAbortController.signal;
+    if (signal) streamOpts.signal = signal;
     var terminalHttpError = false;
     fetch("/api/v1/answer/stream", streamOpts)
       .then(function (response) {
+        if (seq !== qaStreamSeq || (signal && signal.aborted)) return;
         if (response.status === 404 || response.status === 405 || response.status === 501) {
-          return runSyncAnswerFallback(queryText, body, options, started);
+          resetLiveStreamPreview();
+          return runSyncAnswerFallback(queryText, body, options, started, seq, signal);
         }
         if (!response.ok) {
           terminalHttpError = true;
+          resetLiveStreamPreview();
           return response.text().then(function (raw) {
+            if (seq !== qaStreamSeq || (signal && signal.aborted)) return;
             var data = null;
             try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
             showError(describeError(data, response.status));
@@ -2329,24 +2752,42 @@ pre, .evidence-text {
           || !response.body
           || typeof response.body.getReader !== "function"
         ) {
-          return runSyncAnswerFallback(queryText, body, options, started);
+          resetLiveStreamPreview();
+          return runSyncAnswerFallback(queryText, body, options, started, seq, signal);
         }
-        return readSseStream(response, queryText, options, started).then(function (finished) {
+        streamStarted = true;
+        return readSseStream(response, queryText, options, started, seq, signal).then(function (finished) {
+          if (seq !== qaStreamSeq) return;
+          if (signal && signal.aborted) {
+            resetLiveStreamPreview();
+            hideStageProgress();
+            showError("已取消本次查询。");
+            return;
+          }
           if (!finished) {
-            return runSyncAnswerFallback(queryText, body, options, started);
+            resetLiveStreamPreview();
+            showError("流式连接中断，未收到完成事件，请重试。");
           }
         });
       })
       .catch(function (err) {
+        if (seq !== qaStreamSeq) return;
+        resetLiveStreamPreview();
         if (err && err.name === "AbortError") {
           showError("已取消本次查询。");
+          return;
+        }
+        if (streamStarted) {
+          showError("流式连接中断，未收到完成事件，请重试。");
           return;
         }
         if (terminalHttpError) {
           showError("无法连接问答接口。");
           return;
         }
-        return runSyncAnswerFallback(queryText, body, options, started).catch(function (fallbackErr) {
+        return runSyncAnswerFallback(queryText, body, options, started, seq, signal).catch(function (fallbackErr) {
+          if (seq !== qaStreamSeq) return;
+          resetLiveStreamPreview();
           if (fallbackErr && fallbackErr.name === "AbortError") {
             showError("已取消本次查询。");
             return;
@@ -2355,6 +2796,7 @@ pre, .evidence-text {
         });
       })
       .then(function () {
+        if (seq !== qaStreamSeq) return;
         hideStageProgress();
         qaAbortController = null;
         busy = false;
@@ -3991,7 +4433,9 @@ pre, .evidence-text {
     var seq = expSnapshotSeq + 1;
     expSnapshotSeq = seq;
     if (code !== loadedProjectCode) {
+      abortActiveExpStream();
       document.getElementById("expResultCard").hidden = true;
+      showNodeMsg("expAdviseStatus", "");
       showExpAdviseError("");
       resetProjectWorkbenchSubpanels();
     }
@@ -4064,6 +4508,10 @@ pre, .evidence-text {
     document.getElementById("expAdviseCancel").hidden = !isBusy;
     document.getElementById("expQueryInput").disabled = isBusy;
     document.getElementById("expAdviseSpinner").hidden = !isBusy;
+    var projectSelect = document.getElementById("expProjectSelect");
+    if (projectSelect) projectSelect.disabled = isBusy;
+    var projectCodeInput = document.getElementById("expProjectCode");
+    if (projectCodeInput) projectCodeInput.disabled = isBusy;
     var label = document.getElementById("expAdviseLabel");
     stopExpTimer();
     if (isBusy) {
@@ -4080,6 +4528,190 @@ pre, .evidence-text {
     }
   }
 
+  function setExpVerifyBadge(visible, text) {
+    var badge = document.getElementById("expVerifyBadge");
+    if (!badge) return;
+    if (visible && text) {
+      badge.hidden = false;
+      badge.className = "verify-badge verify-pending";
+      badge.textContent = String(text);
+    } else {
+      badge.hidden = true;
+      badge.className = "verify-badge verify-pending";
+      badge.textContent = "";
+    }
+  }
+
+  function cancelExpStreamRaf() {
+    if (expStreamRaf !== null) {
+      if (typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(expStreamRaf);
+      } else {
+        window.clearTimeout(expStreamRaf);
+      }
+      expStreamRaf = null;
+    }
+  }
+
+  function clearExpStreamState() {
+    cancelExpStreamRaf();
+    expStreamText = "";
+    expStreamActive = false;
+    expStreamFileNames = Object.create(null);
+    setExpVerifyBadge(false, "");
+  }
+
+  function abortActiveExpStream() {
+    expStreamSeq += 1;
+    if (expAbortController) {
+      try { expAbortController.abort(); } catch (err) { /* ignore */ }
+      expAbortController = null;
+    }
+    clearExpStreamState();
+    expBusy = false;
+    setExpBusy(false);
+  }
+
+  function flushExpStreamRender(seq) {
+    expStreamRaf = null;
+    if (seq !== expStreamSeq || !expStreamActive || !expStreamText) return;
+    var bodyEl = document.getElementById("expProposalBody");
+    if (!bodyEl) return;
+    renderProse(bodyEl, expStreamText, expStreamFileNames, "public");
+  }
+
+  function runSyncExpAdviseFallback(code, body, seq, signal) {
+    if (seq !== expStreamSeq || (signal && signal.aborted)) return Promise.resolve();
+    var syncUrl = "/api/v1/projects/" + encodeURIComponent(code) + "/advise";
+    var fetchOpts = {
+      method: "POST",
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
+      body: JSON.stringify(body)
+    };
+    if (signal) fetchOpts.signal = signal;
+    return fetch(syncUrl, fetchOpts)
+      .then(function (response) {
+        return response.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          return { ok: response.ok, status: response.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (seq !== expStreamSeq || (signal && signal.aborted)) return;
+        showNodeMsg("expAdviseStatus", "");
+        clearExpStreamState();
+        if (!result.ok || !result.data || typeof result.data !== "object") {
+          document.getElementById("expResultCard").hidden = true;
+          showExpAdviseError(describeError(result.data, result.status));
+          return;
+        }
+        loadedProjectCode = normalizeProjectCode((result.data.snapshot && result.data.snapshot.project_code) || code);
+        renderExpAdviseResult(result.data);
+      });
+  }
+
+  function readExpAdviseStream(response, code, seq, signal, includeLit) {
+    var reader = response.body.getReader();
+    var decoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8") : null;
+    var buffer = "";
+    var finished = false;
+    function isStale() {
+      return seq !== expStreamSeq || (signal && signal.aborted);
+    }
+    function consume(ev) {
+      if (isStale()) return;
+      if (ev.event === "snapshot" && ev.data && typeof ev.data === "object") {
+        if (ev.data.snapshot) {
+          loadedProjectCode = normalizeProjectCode(ev.data.snapshot.project_code || code);
+          renderProjectSnapshot(ev.data.snapshot);
+        }
+        if (ev.data.doe_recommendation && typeof ev.data.doe_recommendation === "object") {
+          renderDoeRecommendation(ev.data.doe_recommendation);
+        }
+        showNodeMsg("expAdviseStatus", "已先出课题看板与确定性 DoE，正在检索文献并生成方案…");
+      } else if (ev.event === "literature" && ev.data && typeof ev.data === "object") {
+        var refs = Array.isArray(ev.data.literature_refs) ? ev.data.literature_refs : [];
+        for (var i = 0; i < refs.length; i += 1) {
+          var ref = refs[i] || {};
+          if (ref.doc_id && ref.file_name) expStreamFileNames[String(ref.doc_id)] = String(ref.file_name);
+        }
+        if (!includeLit) {
+          showNodeMsg("expAdviseStatus", "已完成内部实验分析，正在流式生成实验方案…");
+        } else {
+          showNodeMsg("expAdviseStatus", "已召回 " + String(refs.length) + " 篇外部公开文献，正在流式生成实验方案…");
+        }
+      } else if (ev.event === "token" && ev.data && typeof ev.data === "object") {
+        var delta = ev.data.delta;
+        if (delta != null && delta !== "") {
+          if (!expStreamActive) {
+            expStreamActive = true;
+            setExpVerifyBadge(true, "方案生成中 · 待确定性护栏校验");
+          }
+          expStreamText += String(delta);
+          document.getElementById("expResultCard").hidden = false;
+          if (expStreamRaf === null) {
+            if (typeof window.requestAnimationFrame === "function") {
+              expStreamRaf = window.requestAnimationFrame(function () { flushExpStreamRender(seq); });
+            } else {
+              flushExpStreamRender(seq);
+            }
+          }
+        }
+      } else if (ev.event === "done") {
+        finished = true;
+        clearExpStreamState();
+        showNodeMsg("expAdviseStatus", "");
+        if (ev.data && typeof ev.data === "object" && !Array.isArray(ev.data)) {
+          loadedProjectCode = normalizeProjectCode((ev.data.snapshot && ev.data.snapshot.project_code) || code);
+          renderExpAdviseResult(ev.data);
+        } else {
+          document.getElementById("expResultCard").hidden = true;
+          showExpAdviseError("流式响应解析失败。");
+        }
+      } else if (ev.event === "error") {
+        finished = true;
+        clearExpStreamState();
+        showNodeMsg("expAdviseStatus", "");
+        document.getElementById("expResultCard").hidden = true;
+        var msg = (ev.data && typeof ev.data.message === "string" && ev.data.message)
+          ? ev.data.message
+          : "流式实验方案生成失败。";
+        showExpAdviseError(msg);
+      }
+    }
+    function pump() {
+      if (isStale()) return drainAndCancelReader(reader).then(function () { return true; });
+      return reader.read().then(function (step) {
+        if (isStale()) return drainAndCancelReader(reader).then(function () { return true; });
+        if (step.done) {
+          if (decoder) buffer += decoder.decode();
+          var tail = parseSseFrames(buffer, true);
+          for (var t = 0; t < tail.events.length; t += 1) {
+            if (isStale()) return true;
+            consume(tail.events[t]);
+            if (finished) break;
+          }
+          return finished;
+        }
+        if (decoder) buffer += decoder.decode(step.value, { stream: true });
+        else buffer += String(step.value || "");
+        var parsed = parseSseFrames(buffer, false);
+        buffer = parsed.rest;
+        for (var i = 0; i < parsed.events.length; i += 1) {
+          if (isStale()) return drainAndCancelReader(reader).then(function () { return true; });
+          consume(parsed.events[i]);
+          if (finished) break;
+        }
+        if (finished) {
+          return drainAndCancelReader(reader).then(function () { return true; });
+        }
+        return pump();
+      });
+    }
+    return pump();
+  }
+
   function runExpAdvise() {
     if (expBusy) return;
     var code = normalizeProjectCode(document.getElementById("expProjectCode").value);
@@ -4092,50 +4724,123 @@ pre, .evidence-text {
       showExpAdviseError("请输入下一轮实验优化目标或问题。");
       return;
     }
+    var seq = ++expStreamSeq;
+    var streamStarted = false;
+    var includeLit = Boolean(document.getElementById("expIncludeLit").checked);
     showExpAdviseError("");
+    clearExpStreamState();
+    clearNode(document.getElementById("expProposalBody"));
+    clearNode(document.getElementById("expWarnings"));
+    document.getElementById("expWarnings").hidden = true;
+    clearNode(document.getElementById("expLitList"));
+    document.getElementById("expLitSection").hidden = true;
+    var abstainBadge = document.getElementById("expAbstainBadge");
+    if (abstainBadge) {
+      abstainBadge.hidden = true;
+      abstainBadge.textContent = "";
+    }
+    document.getElementById("expResultCard").hidden = true;
+    showNodeMsg("expAdviseStatus", "正在分析课题看板与确定性 DoE…");
     var started = (window.performance && performance.now) ? performance.now() : Date.now();
     expBusy = true;
-    expAbortController = typeof AbortController === "function" ? new AbortController() : null;
+    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    expAbortController = ctrl;
+    var signal = ctrl ? ctrl.signal : null;
     setExpBusy(true, started);
-    var url = "/api/v1/projects/" + encodeURIComponent(code) + "/advise";
+    var streamUrl = "/api/v1/projects/" + encodeURIComponent(code) + "/advise/stream";
     var body = {
       query: query,
       caller_scope_filter: "project:" + code,
-      include_literature: document.getElementById("expIncludeLit").checked,
+      include_literature: includeLit,
       top_k: 5
     };
-    var fetchOpts = {
+    var streamOpts = {
       method: "POST",
-      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
+      headers: buildAuthHeaders({ "Content-Type": "application/json", Accept: "text/event-stream" }),
       body: JSON.stringify(body)
     };
-    if (expAbortController) fetchOpts.signal = expAbortController.signal;
-    fetch(url, fetchOpts)
+    if (signal) streamOpts.signal = signal;
+    var terminalHttpError = false;
+    fetch(streamUrl, streamOpts)
       .then(function (response) {
-        return response.text().then(function (raw) {
-          var data = null;
-          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
-          return { ok: response.ok, status: response.status, data: data };
+        if (seq !== expStreamSeq || (signal && signal.aborted)) return;
+        if (response.status === 405 || response.status === 501) {
+          return runSyncExpAdviseFallback(code, body, seq, signal);
+        }
+        if (!response.ok) {
+          terminalHttpError = true;
+          return response.text().then(function (raw) {
+            if (seq !== expStreamSeq || (signal && signal.aborted)) return;
+            var data = null;
+            try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+            clearExpStreamState();
+            showNodeMsg("expAdviseStatus", "");
+            document.getElementById("expResultCard").hidden = true;
+            showExpAdviseError(describeError(data, response.status));
+          });
+        }
+        var contentType = (response.headers && response.headers.get("content-type")) || "";
+        if (
+          contentType.toLowerCase().indexOf("text/event-stream") === -1
+          || !response.body
+          || typeof response.body.getReader !== "function"
+        ) {
+          return runSyncExpAdviseFallback(code, body, seq, signal);
+        }
+        streamStarted = true;
+        return readExpAdviseStream(response, code, seq, signal, includeLit).then(function (finished) {
+          if (seq !== expStreamSeq) return;
+          if (signal && signal.aborted) {
+            clearExpStreamState();
+            showNodeMsg("expAdviseStatus", "");
+            document.getElementById("expResultCard").hidden = true;
+            showExpAdviseError("已取消本次方案生成。");
+            return;
+          }
+          if (!finished) {
+            clearExpStreamState();
+            showNodeMsg("expAdviseStatus", "");
+            document.getElementById("expResultCard").hidden = true;
+            showExpAdviseError("流式连接中断，未收到完成事件，请重试。");
+          }
         });
       })
-      .then(function (result) {
-        if (!result.ok || !result.data || typeof result.data !== "object") {
-          document.getElementById("expResultCard").hidden = true;
-          showExpAdviseError(describeError(result.data, result.status));
-          return;
-        }
-        loadedProjectCode = normalizeProjectCode((result.data.snapshot && result.data.snapshot.project_code) || code);
-        renderExpAdviseResult(result.data);
-      })
       .catch(function (err) {
+        if (seq !== expStreamSeq) return;
+        clearExpStreamState();
         if (err && err.name === "AbortError") {
+          showNodeMsg("expAdviseStatus", "");
+          document.getElementById("expResultCard").hidden = true;
           showExpAdviseError("已取消本次方案生成。");
           return;
         }
-        document.getElementById("expResultCard").hidden = true;
-        showExpAdviseError("无法连接 Mode D 建议接口。");
+        if (streamStarted) {
+          showNodeMsg("expAdviseStatus", "");
+          document.getElementById("expResultCard").hidden = true;
+          showExpAdviseError("流式连接中断，未收到完成事件，请重试。");
+          return;
+        }
+        if (terminalHttpError) {
+          showNodeMsg("expAdviseStatus", "");
+          document.getElementById("expResultCard").hidden = true;
+          showExpAdviseError("无法连接 Mode D 建议接口。");
+          return;
+        }
+        return runSyncExpAdviseFallback(code, body, seq, signal).catch(function (fallbackErr) {
+          if (seq !== expStreamSeq) return;
+          clearExpStreamState();
+          showNodeMsg("expAdviseStatus", "");
+          if (fallbackErr && fallbackErr.name === "AbortError") {
+            showExpAdviseError("已取消本次方案生成。");
+            return;
+          }
+          document.getElementById("expResultCard").hidden = true;
+          showExpAdviseError("无法连接 Mode D 建议接口。");
+        });
       })
       .then(function () {
+        if (seq !== expStreamSeq) return;
+        clearExpStreamState();
         expAbortController = null;
         expBusy = false;
         setExpBusy(false);
@@ -4883,6 +5588,16 @@ pre, .evidence-text {
 
   document.getElementById("api-key-input").addEventListener("input", function () {
     apiKeyMemory = this.value || "";
+    qaStreamSeq += 1;
+    if (qaAbortController) {
+      try { qaAbortController.abort(); } catch (err) { /* ignore */ }
+      qaAbortController = null;
+    }
+    resetLiveStreamPreview();
+    hideStageProgress();
+    busy = false;
+    setBusy(false);
+    abortActiveExpStream();
     projectsLoaded = false;
     reviewLoaded = false;
     loadedProjectCode = "";
@@ -4904,6 +5619,7 @@ pre, .evidence-text {
     if (expResultCard) expResultCard.hidden = true;
     showExpStatus("");
     showExpError("");
+    showNodeMsg("expAdviseStatus", "");
     showExpAdviseError("");
     resetProjectWorkbenchSubpanels();
     reviewItems = [];
@@ -4928,6 +5644,9 @@ pre, .evidence-text {
   document.getElementById("expProjectSelect").addEventListener("change", function () {
     var chosen = this.value || "";
     if (!chosen) return;
+    if (normalizeProjectCode(chosen) !== loadedProjectCode) {
+      abortActiveExpStream();
+    }
     document.getElementById("expProjectCode").value = chosen;
     loadProjectSnapshot();
   });

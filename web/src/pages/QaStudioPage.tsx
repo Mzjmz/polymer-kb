@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import type { AnswerCitationPayload } from "../api/types";
+import type {
+  AnswerCitationPayload,
+  EvidenceHighlightItem,
+  EvidenceTarget,
+  VerificationStatus,
+} from "../api/types";
 import { FourElementCallout } from "../components/FourElementCallout";
 import { IconAlert, IconCheck, IconCopy, IconX } from "../components/Icons";
 import { PropertyFactTable } from "../components/PropertyFactTable";
@@ -21,6 +26,93 @@ interface DedupedCitation extends AnswerCitationPayload {
   count: number;
 }
 
+interface EvidenceHighlightsStripProps {
+  highlights: EvidenceHighlightItem[];
+  onInspect: (target: EvidenceTarget) => void;
+}
+
+const EvidenceHighlightsStrip: React.FC<EvidenceHighlightsStripProps> = ({
+  highlights,
+  onInspect,
+}) => {
+  if (highlights.length === 0) return null;
+  return (
+    <details className="evidence-highlights-details">
+      <summary className="evidence-highlights-summary">
+        <span>原文直摘速览（零改写对照 · {highlights.length} 条）</span>
+        <span className="section-note">点击任意条目溯源原文段落</span>
+      </summary>
+      <div className="evidence-highlights-list">
+        {highlights.map((item, idx) => (
+          <button
+            key={`${item.doc_id}::${item.block_id}::${item.page_no}::${idx}`}
+            type="button"
+            className="evidence-highlight-card"
+            onClick={() =>
+              onInspect({
+                blockId: item.block_id,
+                titleHint: item.file_name || item.doc_id,
+              })
+            }
+          >
+            <div className="evidence-highlight-head">
+              <span className="dot dot-ref" aria-hidden="true" />
+              <span>
+                {item.file_name
+                  ? shortenFileName(item.file_name, 34)
+                  : shortenFileName(item.doc_id, 20)}
+              </span>
+              <span className="pill pill-subtle mono">p.{item.page_no}</span>
+              <span className="section-note">点击查看原文</span>
+            </div>
+            <div className="evidence-highlight-excerpt">{item.excerpt}</div>
+          </button>
+        ))}
+      </div>
+    </details>
+  );
+};
+
+function resolveVerificationBadge(
+  status: VerificationStatus | null | undefined,
+  patchCount: number | undefined,
+  verifyAnswerEnabled: boolean | null,
+): { pillClass: string; dotClass: string; label: string } | null {
+  if (status === "verified_pass") {
+    return {
+      pillClass: "pill-ok",
+      dotClass: "dot-ok",
+      label: "已通过二阶段事实核验",
+    };
+  }
+  if (status === "verified_patched") {
+    const label =
+      typeof patchCount === "number" && patchCount > 0
+        ? `已完成二阶段核验 · 已自动纠偏 ${patchCount} 处`
+        : "已完成二阶段核验 · 已自动纠偏";
+    return {
+      pillClass: "pill-hybrid",
+      dotClass: "dot-hybrid",
+      label,
+    };
+  }
+  if (status === "fallback") {
+    return {
+      pillClass: "pill-warn",
+      dotClass: "dot-warn",
+      label: "二阶段核验回退 · 请核对原文引用",
+    };
+  }
+  if (status === "skipped" || verifyAnswerEnabled === false) {
+    return {
+      pillClass: "pill-subtle",
+      dotClass: "dot-muted",
+      label: "快速模式 · 未执行二阶段核验",
+    };
+  }
+  return null;
+}
+
 export const QaStudioPage: React.FC = () => {
   const {
     qaDraft,
@@ -30,6 +122,10 @@ export const QaStudioPage: React.FC = () => {
     qaElapsedSec,
     qaStage,
     qaStagesSeen,
+    qaStreamStructured,
+    qaStreamHighlights,
+    qaStreamText,
+    qaHighlights,
     qaError,
     qaResult,
     qaResultVerifyAnswer,
@@ -130,6 +226,45 @@ export const QaStudioPage: React.FC = () => {
           ? "answer-shell-b"
           : "answer-shell-c"
     : "";
+
+  const liveStreamStructuredRows = qaStreamStructured?.gated_structured_facts?.rows ?? [];
+  const liveStreamStructuredText = qaStreamStructured?.structured_answer_text?.trim() ?? "";
+  const liveStreamRouteInfo = qaStreamStructured
+    ? formatRouteMode(qaStreamStructured.route.mode)
+    : null;
+  const liveStreamCitations = useMemo<AnswerCitationPayload[]>(() => {
+    const merged: AnswerCitationPayload[] = [...(qaStreamStructured?.citations ?? [])];
+    const seen = new Set(
+      merged.map((c) => `${c.doc_id}::${c.block_id}::${c.page_no}`),
+    );
+    for (const h of qaStreamHighlights) {
+      const key = `${h.doc_id}::${h.block_id}::${h.page_no}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        doc_id: h.doc_id,
+        block_id: h.block_id,
+        page_no: h.page_no,
+        evidence_role: h.evidence_role,
+        verified: false,
+        file_name: h.file_name || null,
+      });
+    }
+    return merged;
+  }, [qaStreamStructured, qaStreamHighlights]);
+  const liveVerifyBadgeText = qaRunningVerifyAnswer
+    ? qaStage?.stage === "verifying"
+      ? "正在执行二阶段逐句事实核验…"
+      : "机理草稿生成中 · 待二阶段事实核验"
+    : "快速模式生成中 · 未启用二阶段核验";
+  const finalVerificationBadge =
+    qaResult && !qaResult.abstained && normalizedMode !== "A"
+      ? resolveVerificationBadge(
+          qaResult.verification_status,
+          qaResult.verification_patch_count,
+          qaResultVerifyAnswer,
+        )
+      : null;
 
   return (
     <main className="canvas-editorial" aria-label="智能问答">
@@ -260,44 +395,132 @@ export const QaStudioPage: React.FC = () => {
       </div>
 
       {qaRunning ? (
-        <div className="callout callout-accent" role="status" aria-live="polite">
-          <div className="callout-head">
-            <div className="callout-title">
-              <span className="pulse-ring" aria-hidden="true" />
-              <span>{qaStage ? qaStage.label : "知识库正在检索与生成回答"}</span>
-              <span className="pill pill-subtle mono">已等待 {qaElapsedSec} s</span>
+        <>
+          <div className="callout callout-accent" role="status" aria-live="polite">
+            <div className="callout-head">
+              <div className="callout-title">
+                <span className="pulse-ring" aria-hidden="true" />
+                <span>{qaStage ? qaStage.label : "知识库正在检索与生成回答"}</span>
+                <span className="pill pill-subtle mono">已等待 {qaElapsedSec} s</span>
+              </div>
+              <button type="button" className="btn btn-sm btn-danger" onClick={cancelQa}>
+                <IconX size={13} />
+                <span>停止等待</span>
+              </button>
             </div>
-            <button type="button" className="btn btn-sm btn-danger" onClick={cancelQa}>
-              <IconX size={13} />
-              <span>停止等待</span>
-            </button>
+            {qaStage ? (
+              <div className="stage-rail" aria-label="实时处理阶段">
+                {SSE_STAGES.filter((s) => qaRunningVerifyAnswer || s.key !== "verifying").map((s) => {
+                  const isActive = qaStage.stage === s.key;
+                  const isDone = !isActive && qaStagesSeen.includes(s.key);
+                  return (
+                    <div
+                      key={s.key}
+                      className={`stage-step${isActive ? " is-active" : ""}${isDone ? " is-done" : ""}`}
+                      aria-current={isActive ? "step" : undefined}
+                    >
+                      <span
+                        className={`dot ${isActive ? "dot-hybrid" : isDone ? "dot-ok" : "dot-muted"}`}
+                        aria-hidden="true"
+                      />
+                      <span>{s.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="callout-body">
+                正在执行同步检索与合成（未启用阶段流）。不伪造阶段进度；若点击“停止等待”，仅中止前端等待，服务端状态将标记为未知。
+              </div>
+            )}
           </div>
-          {qaStage ? (
-            <div className="stage-rail" aria-label="实时处理阶段">
-              {SSE_STAGES.filter((s) => qaRunningVerifyAnswer || s.key !== "verifying").map((s) => {
-                const isActive = qaStage.stage === s.key;
-                const isDone = !isActive && qaStagesSeen.includes(s.key);
-                return (
-                  <div
-                    key={s.key}
-                    className={`stage-step${isActive ? " is-active" : ""}${isDone ? " is-done" : ""}`}
-                    aria-current={isActive ? "step" : undefined}
+
+          {qaStreamStructured ? (
+            <section
+              className="answer-shell answer-shell-a stream-preview-shell"
+              aria-label="硬门控先出结果"
+            >
+              <div className="stream-preview-head">
+                <div className="section-title">
+                  <span className="dot dot-ok" aria-hidden="true" />
+                  <span>
+                    硬门控已放行数值（Mode A）
+                    {Number.isFinite(qaStreamStructured.elapsed_ms) ? (
+                      <>
+                        {" "}
+                        · 已先出{" "}
+                        <span className="mono">{Math.round(qaStreamStructured.elapsed_ms)} ms</span>
+                      </>
+                    ) : null}
+                  </span>
+                </div>
+                <div className="stream-preview-badges">
+                  {liveStreamRouteInfo ? (
+                    <span className={`pill pill-${liveStreamRouteInfo.tone}`}>
+                      <span className={`dot dot-${liveStreamRouteInfo.tone}`} aria-hidden="true" />
+                      <span>{liveStreamRouteInfo.label}</span>
+                    </span>
+                  ) : null}
+                  <span className="section-note">来自 PostgreSQL 硬门控放行视图</span>
+                </div>
+              </div>
+
+              {liveStreamStructuredRows.length > 0 ? (
+                <PropertyFactTable
+                  facts={liveStreamStructuredRows}
+                  onInspect={openEvidence}
+                  sortable
+                />
+              ) : liveStreamStructuredText ? (
+                renderSafeMarkdown(liveStreamStructuredText, {
+                  citations: qaStreamStructured.citations,
+                  onOpenEvidence: openEvidence,
+                })
+              ) : (
+                <div className="section-note">当前未命中可放行的结构化数值行，等待文献检索返回。</div>
+              )}
+            </section>
+          ) : null}
+
+          {qaStreamHighlights.length > 0 ? (
+            <EvidenceHighlightsStrip highlights={qaStreamHighlights} onInspect={openEvidence} />
+          ) : null}
+
+          {qaStreamText ? (
+            <section
+              className="answer-shell answer-shell-b stream-preview-shell"
+              aria-label="机理草稿实时生成"
+            >
+              <div
+                className={`stream-verify-banner${qaRunningVerifyAnswer ? "" : " is-fast"}`}
+                role="status"
+                aria-live="polite"
+              >
+                <div className="stream-preview-badges">
+                  <span
+                    className={`pill ${qaRunningVerifyAnswer ? "pill-warn" : "pill-subtle"}`}
                   >
                     <span
-                      className={`dot ${isActive ? "dot-hybrid" : isDone ? "dot-ok" : "dot-muted"}`}
+                      className={`dot ${qaRunningVerifyAnswer ? "dot-warn" : "dot-muted"}`}
                       aria-hidden="true"
                     />
-                    <span>{s.label}</span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="callout-body">
-              正在执行同步检索与合成（未启用阶段流）。不伪造阶段进度；若点击“停止等待”，仅中止前端等待，服务端状态将标记为未知。
-            </div>
-          )}
-        </div>
+                    <span>{liveVerifyBadgeText}</span>
+                  </span>
+                </div>
+                <span className="stream-live-indicator">
+                  <span>实时输出中</span>
+                  <span className="stream-live-cursor" aria-hidden="true" />
+                </span>
+              </div>
+              <div className="stream-prose-wrap">
+                {renderSafeMarkdown(qaStreamText, {
+                  citations: liveStreamCitations,
+                  onOpenEvidence: openEvidence,
+                })}
+              </div>
+            </section>
+          ) : null}
+        </>
       ) : null}
 
       {!qaRunning && qaError ? (
@@ -460,6 +683,15 @@ export const QaStudioPage: React.FC = () => {
                     <div className="section-title">
                       <span className="dot dot-ref" aria-hidden="true" />
                       <span>文献检索参考 · 段落数字未放行（Mode B）</span>
+                      {finalVerificationBadge ? (
+                        <span className={`pill ${finalVerificationBadge.pillClass}`}>
+                          <span
+                            className={`dot ${finalVerificationBadge.dotClass}`}
+                            aria-hidden="true"
+                          />
+                          <span>{finalVerificationBadge.label}</span>
+                        </span>
+                      ) : null}
                     </div>
                     <span
                       className="section-note"
@@ -472,6 +704,12 @@ export const QaStudioPage: React.FC = () => {
                     citations: qaResult.citations,
                     onOpenEvidence: openEvidence,
                   })}
+                  {qaHighlights.length > 0 ? (
+                    <EvidenceHighlightsStrip
+                      highlights={qaHighlights}
+                      onInspect={openEvidence}
+                    />
+                  ) : null}
                 </div>
               ) : null}
 
@@ -485,12 +723,27 @@ export const QaStudioPage: React.FC = () => {
                           ? "硬门控回答正文"
                           : "文献检索参考 · 段落数字未放行"}
                       </span>
+                      {finalVerificationBadge ? (
+                        <span className={`pill ${finalVerificationBadge.pillClass}`}>
+                          <span
+                            className={`dot ${finalVerificationBadge.dotClass}`}
+                            aria-hidden="true"
+                          />
+                          <span>{finalVerificationBadge.label}</span>
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                   {renderSafeMarkdown(qaResult.answer_text, {
                     citations: qaResult.citations,
                     onOpenEvidence: openEvidence,
                   })}
+                  {normalizedMode !== "A" && qaHighlights.length > 0 ? (
+                    <EvidenceHighlightsStrip
+                      highlights={qaHighlights}
+                      onInspect={openEvidence}
+                    />
+                  ) : null}
                 </div>
               ) : null}
 

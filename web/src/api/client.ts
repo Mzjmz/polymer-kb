@@ -1,7 +1,10 @@
 import type {
+  AnswerEvidenceEvent,
   AnswerRequest,
   AnswerResponse,
   AnswerStageEvent,
+  AnswerStructuredEvent,
+  AnswerTokenEvent,
   CatalogDocumentsResponse,
   CatalogGradesResponse,
   CatalogOverviewResponse,
@@ -414,6 +417,9 @@ export const apiClient = {
       signal?: AbortSignal;
       scope?: string;
       onStage?: (evt: AnswerStageEvent) => void;
+      onStructured?: (evt: AnswerStructuredEvent) => void;
+      onEvidence?: (evt: AnswerEvidenceEvent) => void;
+      onToken?: (evt: AnswerTokenEvent) => void;
     },
   ): Promise<ApiResult<AnswerResponse>> {
     const scope = opts?.scope ?? body.caller_scope_filter ?? getStoredScope();
@@ -453,7 +459,7 @@ export const apiClient = {
       });
     }
 
-    if (res.status === 404 || res.status === 405) {
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
       void res.body?.cancel().catch(() => {});
       return apiClient.postAnswer(body, { signal: opts?.signal, scope });
     }
@@ -559,13 +565,70 @@ export const apiClient = {
       let parsed: unknown;
       try {
         parsed = JSON.parse(rawData);
-      } catch {
+      } catch (err) {
+        if (eventName === "done") {
+          throw new ApiClientError({
+            kind: "server",
+            status: res.status,
+            requestId,
+            step: "流式问答执行失败",
+            reason: `服务端返回的完成事件 JSON 解析失败（请求编号 ${requestId ?? "未知"}）`,
+            impact: "你的页面输入已保留，本次未生成完整结果，对后端只读知识库数据无写入影响",
+            nextStep: "请稍后重试，或凭请求编号联系管理员排查日志。",
+            retryable: true,
+            rawDetail: err instanceof Error ? err.message : undefined,
+          });
+        }
         return;
       }
 
       if (eventName === "stage") {
-        if (parsed && typeof parsed === "object") {
-          opts?.onStage?.(parsed as AnswerStageEvent);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          try {
+            opts?.onStage?.(parsed as AnswerStageEvent);
+          } catch {
+            // Keep SSE parser resilient to callback failures
+          }
+        }
+      } else if (eventName === "structured") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          "gated_structured_facts" in parsed
+        ) {
+          try {
+            opts?.onStructured?.(parsed as AnswerStructuredEvent);
+          } catch {
+            // Keep SSE parser resilient to callback failures
+          }
+        }
+      } else if (eventName === "evidence") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          "highlights" in parsed &&
+          Array.isArray((parsed as { highlights?: unknown }).highlights)
+        ) {
+          try {
+            opts?.onEvidence?.(parsed as AnswerEvidenceEvent);
+          } catch {
+            // Keep SSE parser resilient to callback failures
+          }
+        }
+      } else if (eventName === "token") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as { delta?: unknown }).delta === "string"
+        ) {
+          try {
+            opts?.onToken?.(parsed as AnswerTokenEvent);
+          } catch {
+            // Keep SSE parser resilient to callback failures
+          }
         }
       } else if (eventName === "done") {
         if (

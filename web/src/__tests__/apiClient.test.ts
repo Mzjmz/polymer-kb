@@ -455,5 +455,70 @@ describe("apiClient", () => {
     await expect(apiClient.postAnswerStream({ query: "PA66" })).rejects.toMatchObject({
       structured: { kind: "server", requestId: "req_bad_done" },
     });
+
+    // Malformed JSON in event: done throws a descriptive server parse error
+    const malformedDoneStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("event: done\ndata: {not-valid-json\n\n"));
+        controller.close();
+      },
+    });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(malformedDoneStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "X-Request-ID": "req_malformed_done" },
+      }),
+    );
+    await expect(apiClient.postAnswerStream({ query: "PA66" })).rejects.toMatchObject({
+      structured: {
+        kind: "server",
+        requestId: "req_malformed_done",
+        reason: expect.stringContaining("JSON 解析失败"),
+      },
+    });
+
+    // HTTP 501 falls back cleanly to non-streaming /api/v1/answer
+    fetchSpy.mockReset();
+    fetchSpy
+      .mockResolvedValueOnce(new Response("Not Implemented", { status: 501 }))
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          query: "PA66",
+          route: {
+            mode: "A",
+            triggered_mode_a: true,
+            trigger_reasons: [],
+            has_mechanism_intent: false,
+            routing_enabled: true,
+          },
+          abstained: false,
+          abstention_reason: null,
+          answer_text: "fallback 501 ok",
+          structured_answer_text: null,
+          mechanism_answer_text: null,
+          citations: [],
+          warnings: [],
+          query_response: {
+            query: "PA66",
+            route: {
+              mode: "A",
+              triggered_mode_a: true,
+              trigger_reasons: [],
+              has_mechanism_intent: false,
+              routing_enabled: true,
+            },
+            abstained: false,
+            abstention_reason: null,
+            experiment_id: "E4b",
+            gated_structured_facts: null,
+            supplementary_context: [],
+            mechanism_context: [],
+          },
+        }),
+      );
+    const fb501Res = await apiClient.postAnswerStream({ query: "PA66" });
+    expect(fb501Res.data.answer_text).toBe("fallback 501 ok");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[1][0]).toBe("/api/v1/answer");
   });
 });

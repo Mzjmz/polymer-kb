@@ -1038,4 +1038,447 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(window.localStorage.getItem("polymer_kb_palette")).toBe("carbon-copper");
     expect(window.localStorage.getItem("polymer_kb_api_key")).toBeNull();
   });
+
+  it("renders progressive structured table, verbatim highlights, live tokens, and verification badges across SSE lifecycle", async () => {
+    let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const encoder = new TextEncoder();
+    const emit = (event: string, data: unknown) => {
+      ctrl?.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    };
+
+    const donePayload = {
+      query: "PA66 增强机理与拉伸强度",
+      route: {
+        mode: "C",
+        triggered_mode_a: true,
+        trigger_reasons: ["property_threshold", "mechanism_intent"],
+        has_mechanism_intent: true,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "",
+      structured_answer_text: "命中 1 条 PA66 记录。",
+      mechanism_answer_text: "短玻纤通过界面剪切传递载荷 [doc_p1|blk_ev_1|p.5]。",
+      citations: [
+        {
+          doc_id: "doc_tds_1",
+          block_id: "blk_tds_1",
+          page_no: 2,
+          evidence_role: "gated_structured_fact",
+          verified: true,
+          file_name: "Zytel_70G33L_TDS.pdf",
+        },
+        {
+          doc_id: "doc_p1",
+          block_id: "blk_ev_1",
+          page_no: 5,
+          evidence_role: "literature_text",
+          verified: true,
+          file_name: "PA66_GF_Mechanism.pdf",
+        },
+      ],
+      warnings: [],
+      verification_status: "verified_patched",
+      verification_patch_count: 2,
+      query_response: {
+        query: "PA66 增强机理与拉伸强度",
+        route: {
+          mode: "C",
+          triggered_mode_a: true,
+          trigger_reasons: ["property_threshold", "mechanism_intent"],
+          has_mechanism_intent: true,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: {
+          abstained: false,
+          abstention_reason: null,
+          allow_cross_doc_join: false,
+          cross_document_synthesis_warning: false,
+          multi_source_values: false,
+          multi_condition_bucket_warning: false,
+          allowed_block_ids: ["blk_tds_1"],
+          buckets: [],
+          rows: [makeFact()],
+        },
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/evidence/blk_ev_1")) {
+        return jsonRes({
+          found: true,
+          reason: null,
+          block_id: "blk_ev_1",
+          doc_id: "doc_p1",
+          doc_revision: "rev1",
+          is_latest_revision: true,
+          doc_type: "PAPER",
+          polymer_family: "PA66",
+          manufacturer: null,
+          scope_tag: "public",
+          file_name: "PA66_GF_Mechanism.pdf",
+          source_url: null,
+          parser_fingerprint: "mineru_v1",
+          parse_status: "ready_for_index",
+          is_active_parse: true,
+          page_no: 5,
+          page_span: [5],
+          block_type: "text",
+          section_path: "Discussion",
+          bbox: null,
+          content_text: "Short glass fibers transfer stress across the PA66 matrix interface.",
+          content_html: null,
+          content_latex: null,
+          table_grid_json: null,
+          linked_footnote_ids: [],
+          linked_footnote_text: null,
+          is_cross_page_merged: false,
+          merge_audit_json: null,
+          property_fact: null,
+          property_audit: null,
+        });
+      }
+      if (url.includes("/api/v1/answer/stream")) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            ctrl = controller;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream", "X-Request-ID": "req_stream_7e3" },
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), {
+      target: { value: "PA66 增强机理与拉伸强度" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+
+    // 1. Sub-100ms structured table arrives BEFORE done
+    emit("stage", {
+      stage: "retrieving",
+      label: "正在检索门控物性与文献证据...",
+      detail: {},
+      elapsed_ms: 8.4,
+    });
+    emit("structured", {
+      route: donePayload.route,
+      gated_structured_facts: donePayload.query_response.gated_structured_facts,
+      structured_answer_text: donePayload.structured_answer_text,
+      citations: [donePayload.citations[0]],
+      warnings: [],
+      elapsed_ms: 19.2,
+    });
+
+    expect(await screen.findByText(/已先出/)).toBeInTheDocument();
+    expect(screen.getByText("19 ms")).toBeInTheDocument();
+    expect(screen.getByText("Zytel 70G33L")).toBeInTheDocument();
+    expect(container.querySelector("table")).not.toBeNull();
+
+    // 2. Verbatim evidence highlights arrive (zero-LLM strip), including one with empty file_name: ""
+    emit("evidence", {
+      highlights: [
+        {
+          doc_id: "doc_p1",
+          block_id: "blk_ev_1",
+          page_no: 5,
+          file_name: "PA66_GF_Mechanism.pdf",
+          evidence_role: "literature_text",
+          excerpt: "Short glass fibers transfer stress across the PA66 matrix interface.",
+        },
+        {
+          doc_id: "doc_empty_name",
+          block_id: "blk_ev_empty",
+          page_no: 2,
+          file_name: "",
+          evidence_role: "literature_text",
+          excerpt: "Fallback doc id highlight excerpt.",
+        },
+      ],
+      elapsed_ms: 140.5,
+    });
+    const hlSummary = await screen.findByText(/原文直摘速览（零改写对照 · 2 条）/);
+    expect(hlSummary).toBeInTheDocument();
+    fireEvent.click(hlSummary);
+    expect(
+      screen.getByText("Short glass fibers transfer stress across the PA66 matrix interface."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("doc_empty_name")).toBeInTheDocument();
+
+    // 3. Stage 1 token deltas stream live with amber pending-verification badge,
+    //    file_name hint from evidence (still unverified!), and safe escaping
+    emit("stage", {
+      stage: "synthesizing",
+      label: "正在基于已验证证据生成回答...",
+      detail: {},
+      elapsed_ms: 210,
+    });
+    emit("token", { delta: "短玻纤通过界面", stage: "synthesizing", elapsed_ms: 240 });
+    emit("token", {
+      delta: "剪切传递载荷 [doc_p1|blk_ev_1|p.5]。<script>alert(1)</script>",
+      stage: "synthesizing",
+      elapsed_ms: 280,
+    });
+
+    expect(await screen.findByText("机理草稿生成中 · 待二阶段事实核验")).toBeInTheDocument();
+    expect(screen.getByText(/短玻纤通过界面剪切传递载荷/)).toBeInTheDocument();
+    const liveCiteBtn = container.querySelector(".stream-prose-wrap .cite-btn");
+    expect(liveCiteBtn).not.toBeNull();
+    expect(liveCiteBtn?.textContent).toContain("PA66_GF_Mechanism.pdf");
+    expect(liveCiteBtn).toHaveClass("cite-btn-unverified");
+    expect(container.querySelector("script")).toBeNull();
+
+    // 4. Transition to verifying stage updates amber badge
+    emit("stage", {
+      stage: "verifying",
+      label: "正在执行二阶段逐句事实核验...",
+      detail: {},
+      elapsed_ms: 420,
+    });
+    expect(await screen.findByText("正在执行二阶段逐句事实核验…")).toBeInTheDocument();
+
+    // 5. Done switches to final verification badge & preserves verbatim highlights strip
+    emit("done", donePayload);
+    ctrl?.close();
+
+    expect(await screen.findByText("已完成二阶段核验 · 已自动纠偏 2 处")).toBeInTheDocument();
+    expect(screen.getByText(/原文直摘速览（零改写对照 · 2 条）/)).toBeInTheDocument();
+    expect(screen.queryByText("机理草稿生成中 · 待二阶段事实核验")).not.toBeInTheDocument();
+
+    // Clicking verbatim highlight opens EvidenceDrawer
+    fireEvent.click(screen.getByText(/原文直摘速览（零改写对照 · 2 条）/));
+    fireEvent.click(
+      screen.getByText("Short glass fibers transfer stress across the PA66 matrix interface."),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect((await within(dialog).findAllByText("PA66_GF_Mechanism.pdf")).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("displays verified_pass, verified_patched (0 count without fabricating 1), fallback, and fast-mode verification status badges accurately", async () => {
+    let callIdx = 0;
+    const makeModeB = (status: string, extra: Record<string, unknown> = {}) => ({
+      query: `测试 ${status}`,
+      route: {
+        mode: "B",
+        triggered_mode_a: false,
+        trigger_reasons: ["mechanism_intent"],
+        has_mechanism_intent: true,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "",
+      structured_answer_text: null,
+      mechanism_answer_text: `核验状态测试文本：${status}`,
+      citations: [],
+      warnings: [],
+      verification_status: status,
+      ...extra,
+      query_response: {
+        query: `测试 ${status}`,
+        route: {
+          mode: "B",
+          triggered_mode_a: false,
+          trigger_reasons: ["mechanism_intent"],
+          has_mechanism_intent: true,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: null,
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        callIdx += 1;
+        const payload =
+          callIdx === 1
+            ? makeModeB("verified_pass")
+            : callIdx === 2
+              ? makeModeB("verified_patched", { verification_patch_count: 0 })
+              : callIdx === 3
+                ? makeModeB("fallback")
+                : makeModeB("skipped");
+        return sseRes([{ event: "done", data: payload }]);
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    const input = screen.getByLabelText("输入材料问题");
+
+    fireEvent.change(input, { target: { value: "pass test" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText("已通过二阶段事实核验")).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "patched zero test" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText("已完成二阶段核验 · 已自动纠偏")).toBeInTheDocument();
+    expect(screen.queryByText(/已自动纠偏 1 处/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已自动纠偏 0 处/)).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "fallback test" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText("二阶段核验回退 · 请核对原文引用")).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "skipped test" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText("快速模式 · 未执行二阶段核验")).toBeInTheDocument();
+  });
+
+  it("guards missing elapsed_ms against NaN and preserves completed highlights when a follow-up query is cancelled", async () => {
+    let callIdx = 0;
+    let cancelStreamCtrl: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const encoder = new TextEncoder();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        callIdx += 1;
+        if (callIdx === 1) {
+          return sseRes([
+            {
+              event: "evidence",
+              data: {
+                highlights: [
+                  {
+                    doc_id: "doc_keep",
+                    block_id: "blk_keep",
+                    page_no: 3,
+                    file_name: "keep_highlights.pdf",
+                    evidence_role: "literature_text",
+                    excerpt: "Preserved excerpt after follow-up cancel.",
+                  },
+                ],
+                elapsed_ms: 40,
+              },
+            },
+            {
+              event: "done",
+              data: {
+                query: "first query",
+                route: {
+                  mode: "B",
+                  triggered_mode_a: false,
+                  trigger_reasons: ["mechanism_intent"],
+                  has_mechanism_intent: true,
+                  routing_enabled: true,
+                },
+                abstained: false,
+                abstention_reason: null,
+                answer_text: "",
+                structured_answer_text: null,
+                mechanism_answer_text: "第一轮回答文本。",
+                citations: [],
+                warnings: [],
+                verification_status: "verified_pass",
+                query_response: {
+                  query: "first query",
+                  route: {
+                    mode: "B",
+                    triggered_mode_a: false,
+                    trigger_reasons: ["mechanism_intent"],
+                    has_mechanism_intent: true,
+                    routing_enabled: true,
+                  },
+                  abstained: false,
+                  abstention_reason: null,
+                  experiment_id: "E4b",
+                  gated_structured_facts: null,
+                  supplementary_context: [],
+                  mechanism_context: [],
+                },
+              },
+            },
+          ]);
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            cancelStreamCtrl = controller;
+            controller.enqueue(
+              encoder.encode(
+                `event: structured\ndata: ${JSON.stringify({
+                  route: {
+                    mode: "A",
+                    triggered_mode_a: true,
+                    trigger_reasons: ["property_threshold"],
+                    has_mechanism_intent: false,
+                    routing_enabled: true,
+                  },
+                  gated_structured_facts: {
+                    abstained: false,
+                    abstention_reason: null,
+                    allow_cross_doc_join: false,
+                    cross_document_synthesis_warning: false,
+                    multi_source_values: false,
+                    multi_condition_bucket_warning: false,
+                    allowed_block_ids: ["blk_tds_1"],
+                    buckets: [],
+                    rows: [makeFact()],
+                  },
+                  structured_answer_text: "no elapsed",
+                  citations: [],
+                  warnings: [],
+                })}\n\n`,
+              ),
+            );
+            init?.signal?.addEventListener("abort", () => {
+              try {
+                controller.close();
+              } catch {
+                // ignore
+              }
+            });
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    const input = screen.getByLabelText("输入材料问题");
+
+    // Complete first query with highlights
+    fireEvent.change(input, { target: { value: "first query" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText(/原文直摘速览（零改写对照 · 1 条）/)).toBeInTheDocument();
+
+    // Start second query with omitted elapsed_ms, verify no NaN ms, then cancel
+    fireEvent.change(input, { target: { value: "second query" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText("Zytel 70G33L")).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /停止等待/ }));
+    expect(await screen.findByText(/已停止前端等待/)).toBeInTheDocument();
+    // Previous completed query's highlights MUST remain intact!
+    expect(screen.getByText(/原文直摘速览（零改写对照 · 1 条）/)).toBeInTheDocument();
+    void cancelStreamCtrl;
+  });
 });
