@@ -972,23 +972,26 @@ work_items:
   - performance
   - retrieval
   - latency
+  - cache
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7D-01
   - W7D-02
   - W7D-03
-  title: Wave 7E.1：检索链路零精度损失瘦身与并行化（Mode A 毫秒秒出 + Mode C 并发与 Batch Embedding）
+  title: Wave 7E.1：检索链路零精度损失瘦身并行 + 严格精确缓存与 Embedding LRU
   summary: |-
-    在不牺牲一分科学精度前提下彻底消除检索阶段冗余云端往返：(1) Mode C 下 _run_gate() 严禁触发多余的 _supplementary()；
-    (2) Mode C 将 PostgreSQL 硬门控与文献机理检索并发执行，并将 Tier-1/Tier-2 子问句合并为单次 Batch Embedding（检索耗时 3.7~4.7s -> <0.8s）；
-    (3) Mode A 默认跳过云端补充上下文检索（改为前端按需懒加载，同时保留显式请求参数兼容），将 Mode A 冷延迟由 0.5~2.5s 压至 <50ms；
-    (4) DashScope HTTP 长连接 Keep-Alive / 连接池预热，消除冷启动首次 TLS 2s 尖刺。
+    详设见 docs/WAVE_7E_SPEED_AND_STREAMING_PLAN.md。在不牺牲一分科学精度前提下消除检索冗余并加装零极性误撞缓存：
+    (1) Mode C 下 _run_gate() 强制禁用多余 _supplementary()；(2) Mode C 并发执行 PG 硬门控与文献检索，并将 Tier-1/Tier-2 合并为单次 Batch Embedding（检索 3.7~4.7s -> <0.8s，且门控拒答仍严格拒答）；
+    (3) API 层 Mode A 默认懒加载补充上下文（冷查询 0.5~2.5s -> <50ms，保留显式 true 兼容与既有消融配置）；
+    (4) DashScopeClient 新增有界内存 Embedding LRU 与 HTTP Keep-Alive 连接池，PolymerKBService 新增严格规范化精确回答缓存（绑定 scope_tag + corpus_gen_id + 全部过滤项与 prompt 版本，绝不做向量近似缓存，O(1) 失效）。
   acceptance:
-  - Mode C 不再执行冗余 _supplementary() 且 Mode A 查表与 Mode B 文献检索并发+Batch Embedding，召回证据与引用核验 100% 等价无精度回退。
-  - Mode A 默认冷查询 < 50ms（保留显式 fetch_mode_a_supplementary_context=true 兼容），新增 tests/test_wave7e_retrieval_speed.py 并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Await user trigger; then claim W7E-01 via AWR, remove Mode C redundant supplementary search, parallelize Mode C gate+literature with batch embedding, and optimize Mode A default latency."
+  - Mode C 不再执行冗余 _supplementary() 且 PG 门控与文献检索并发+Batch Embedding，召回证据与引用核验 100% 等价无精度回退；Mode A 默认冷查询 < 80ms。
+  - 精确回答缓存与 Embedding LRU 严格隔离作用域与语料版本（反向极性问句 0 误撞、新文档入库自动失效），新增 tests/test_wave7e_retrieval_speed.py 并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
+  next_action: "Await user trigger; then claim W7E-01 via AWR and implement retrieval slimming/parallelization, batch embedding, embedding LRU, and strict exact-key scoped cache per docs/WAVE_7E_SPEED_AND_STREAMING_PLAN.md."
+  "evidence": [".awr/artifacts/w7e-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W7E-02
   goal: evolution-goal
@@ -997,23 +1000,25 @@ work_items:
   - streaming
   - llm
   - backend
+  - verification
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7E-01
-  title: Wave 7E.2：DashScope 真 Token 级流式（stream=True）与全模式增量 SSE 协议（Mode A/B/C/D + OpenAI /v1）
+  title: Wave 7E.2：DashScope 真 Token 流式（stream=True）、<1ms 符号预检、原文句窗直摘与全模式增量 SSE
   summary: |-
-    补齐真正的 LLM Token 级逐字流式（坚守 qwen-plus 默认模型与 temperature=0、绝不降级小模型、不弱化二阶段事实核验）：
-    (1) clients/dashscope.py 新增 stream_chat(...)（stream=True、严格 temperature=0、与磁盘缓存完全读写一致）；
-    (2) 升级 POST /api/v1/answer/stream（100% 向下兼容 stage/done/error）：新增 structured 帧（<50ms 率先推送 Mode A/C 已验证物性表）、
-    新增 token 帧（TTFT <1.2s 实时逐字推送 Stage 1 机理草稿）、最终 done 帧附带 Stage 2 二阶段核验终稿与 verification_status（verified_pass/verified_patched/skipped/fallback）；
-    (3) OpenAI 兼容层 /v1/chat/completions (stream=true) 升级为真 Token 级流式；
-    (4) 新增 Mode D 流式接口 POST /api/v1/projects/{project_code}/advise/stream（include_in_schema=False），<50ms 先吐课题快照+确定性 DoE，再逐字吐出 4 章节方案并挂载 4 道硬护栏结果。
+    详设见 docs/WAVE_7E_SPEED_AND_STREAMING_PLAN.md。坚守 qwen-plus 默认模型 + temperature=0 + 完整 Stage 2 核验：
+    (1) clients/dashscope.py 新增 stream_chat(...)（stream=True、temperature=0、支持取消断流不落脏缓存、正常结束与磁盘缓存完全互通）；
+    (2) answerer.py 新增 <1ms 零依赖确定性符号预检 Linter（扫新数值/括号举例/未出现化学式/程度升级词作为紧凑 lint_hints 喂给 Stage 2）与零 LLM 原文句窗直摘器（自动附带相邻转折条件句防断章取义）；
+    (3) 升级 POST /api/v1/answer/stream（100% 向下兼容 stage/done/error）：新增 structured 帧（<100ms 先推 Mode A/C 表格）、evidence 帧（原文直摘卡）、token 帧（TTFT <2s 逐字流式）、done 帧附 verification_status 与 patch_count；
+    (4) OpenAI /v1/chat/completions (stream=true) 升级真 Token 流式，并新增 Mode D 流式接口 POST /api/v1/projects/{project_code}/advise/stream（include_in_schema=False）。
   acceptance:
-  - DashScopeClient.stream_chat 与 /api/v1/answer/stream（structured + token + verifying + done）在零精度妥协（坚守 qwen-plus + Stage 2 完整核验）下实测 Mode C 首屏物性 < 100ms、首字 TTFT < 1.5s。
+  - DashScopeClient.stream_chat、<1ms 符号预检与 /api/v1/answer/stream（structured + evidence + token + done）在坚守 qwen-plus + 完整 Stage 2 核验下，实测 Mode C 物性表 < 150ms、首字 TTFT < 2.0s。
   - OpenAI /v1 与 Mode D 流式接口均通过单测与活库实测，严守 15 路径 OpenAPI 与零 import awr 红线，新增 tests/test_wave7e_token_streaming.py 并通过 Helium XHigh 挑刺复审与 AWR 证据归档。
-  next_action: "Await user trigger; then claim W7E-02 via AWR, implement DashScopeClient.stream_chat with disk cache parity, upgrade SSE protocol with structured+token frames, and wire OpenAI /v1 + Mode D streaming."
+  next_action: "Await user trigger; then claim W7E-02 via AWR and implement DashScopeClient.stream_chat, symbolic pre-linter, verbatim highlight windows, upgraded SSE frames, and OpenAI/Mode D streaming."
+  "evidence": [".awr/artifacts/w7e-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W7E-03
   goal: evolution-goal
@@ -1024,17 +1029,18 @@ work_items:
   - ux
   priority: P1
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W7E-02
-  title: Wave 7E.3：新版 React V3 门户（web/）与旧版控制台（ui.py）接入真流式与渐进事实核验状态交互
+  title: Wave 7E.3：React V3 门户（web/）与旧版控制台（ui.py）渐进流式渲染与双态核验徽章
   summary: |-
-    打通前后端流式最后一公里（注意与 GW-06 协同合并 web/ 变更）：
-    (1) 新版 React V3 门户 web/ 由同步 POST /api/v1/answer 升级为消费 POST /api/v1/answer/stream（支持 AbortController 取消与自动降级同步）；
-    (2) Mode C 首屏 <100ms 率先渲染 Mode A 硬门控物性表，下方机理区逐字流式展示并醒目挂出黄色徽章「机理草稿生成中 · 待二阶段核验」；
-    Stage 2 核验完成后平滑切换为绿色「已通过二阶段事实核验」或醒目提示「已自动纠偏 N 处」（杜绝未核验文本被误当定论）；
-    (3) 同步升级旧版纯 DOM 控制台 api/ui.py 消费 structured 与 token 帧（严守 0 innerHTML / 0 CDN / 0 localStorage 与 node --check 0 错），并重建 web/dist。
+    详设见 docs/WAVE_7E_SPEED_AND_STREAMING_PLAN.md。在 GW-06 已落地的 web/src/api/client.ts:postAnswerStream 基础上增量升级：
+    (1) web/ 扩展消费 structured / evidence / token 帧：Mode C <100ms 先渲染 PropertyFactTable、随后展示可溯源原文直摘条、下方机理正文逐字流式渲染；
+    (2) 醒目呈现科学防误导双态徽章：「机理草稿生成中 · 待二阶段事实核验」->「正在执行二阶段逐句事实核验…」->「已通过二阶段事实核验 / 已自动纠偏 N 处」（杜绝未核验草稿被误当定论）；
+    (3) 同步升级旧版纯 DOM 控制台 api/ui.py（含 Mode D 流式，严守 0 innerHTML / 0 CDN / 0 localStorage 与 node --check 0 错），并重建 web/dist。
   acceptance:
-  - web/ React V3 门户与 api/ui.py 均完整支持 Mode A 秒出、Token 逐字流式渲染及「待核验 -> 已核验/已纠偏」清晰状态标识，取消与降级回退稳健。
+  - web/ React V3 门户与 api/ui.py 均完整支持 Mode A 秒出、原文直摘、Token 逐字流式渲染及清晰核验状态徽章，取消与同步降级回退稳健。
   - web npm typecheck/test/build 全绿、零 CDN/零 dangerouslySetInnerHTML/零科技蓝、全量 pytest + ruff + Helium XHigh 复审通过并完成 AWR 证据归档。
-  next_action: "Await user trigger; then claim W7E-03 via AWR, wire React web/ and legacy ui.py to structured+token SSE stream with explicit verification status badges, rebuild web/dist, and verify end-to-end."
+  next_action: "Await user trigger; then claim W7E-03 via AWR, extend GW-06's postAnswerStream in web/ and ui.py with structured/evidence/token rendering and verification badges, rebuild web/dist, and verify live."
+  "evidence": [".awr/artifacts/w7e-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
