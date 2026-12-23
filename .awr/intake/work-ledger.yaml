@@ -1210,5 +1210,88 @@ work_items:
   "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-04-report.json"]
   "verification": {"evidence_level":"locally_verified"}
 
+# ==================== Wave 8.5：MinerU 存储文本清洗、Unicode 作者行降噪、证据相邻公式联动与 README 全面更新 ====================
+- id: W8-05
+  goal: evolution-goal
+  tags:
+  - wave-8.5
+  - ingestion
+  - retrieval
+  - api
+  - bugfix
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W8-01
+  - W8-02
+  - W8-03
+  title: Wave 8.5.1：MinerU 存储文本规范化（去 sup/sub/PUA 连字/转义星号）、Unicode 作者行降噪与证据抽屉相邻公式块查询
+  summary: |-
+    根治实机验收图 1/2/3/4 暴露的三项底层缺陷（严守不动冻结 v1 主库数据红线）：
+    (1) 新增 domain/text_clean.py（clean_mineru_text），统一修复 PDF 私有区连字（<sup>\ue103</sup>->fi、<sup>\ue104</sup>->fl、<sup>\ue09d</sup>->ft、\uf02a->* 及标准连字 \ufb00..\ufb06）、
+    将普通文本中的 <sup>/<sub> 规范化为正常可读文本（纯上标数字/区间转 Unicode 上下标、非映射字符去标签）、反转义 Markdown \*（保护 LaTeX $...$ 内部），
+    接入 block_builder.py（新入库与重解析存储正常文字）、property_card.py（干净 searchable_text）与 answerer.py（直摘清洗）；
+    (2) retriever.py 与 answerer.py 作者行匹配升级支持 Unicode 拉丁重音字母（Joaquín、José、Müller 等）与连字符复姓，彻底拦截图 2 英文/西语作者行；
+    (3) api/schemas.py 与 api/service.py 为 EvidenceSourceResponse 增加向后兼容字段 adjacent_blocks（只读查询同文档同页同域 reading_order_idx 紧邻块，解决图 3/4 引导段与行间公式分块割裂）。
+  acceptance:
+  - 新解析文本块无裸露 <sup>/<sub>、PUA 连字与 \*；Joaquín Marco-Sanjuan 等带重音字母作者行被 is_literature_noise_hit 与直摘守卫精准拦截；get_evidence_source 返回同域相邻公式/上下文块且严守 15 路径 OpenAPI 与跨作用域隔离。
+  - 新增 tests/test_wave8_5_text_clean_and_context.py 并通过全量 ruff + pytest，经 Helium XHigh 挑刺复审清零 P0/P1 并完成 AWR 归档。
+  next_action: "Implement W8-05 and prepare for Helium XHigh adversarial review."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-05-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W8-06
+  goal: evolution-goal
+  tags:
+  - wave-8.5
+  - frontend
+  - ux
+  - latex
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W8-04
+  title: Wave 8.5.2：前端纯 React 安全渲染遗留 sup/sub、PUA 连字、\tag{N} 编号与抽屉无缝衔接相邻公式块
+  summary: |-
+    在不改动冻结 v1 库数据的前提下彻底修复图 1/2/3/4 前端展示体验：
+    (1) web/src/utils/safeLatex.tsx 新增纯 React 白名单解析 <sup>...</sup> / <sub>...</sub>（严守零 dangerouslySetInnerHTML/innerHTML，带属性或非法标签仍按纯文本转义）、
+    修复 PUA 连字（\ue103->fi、\ue104->fl、\ue09d->ft、\uf02a->*）与 LaTeX 外部 \* 反转义，并支持 \tag{N} / \tag*{N} 公式编号右对齐展示；
+    (2) web/src/api/types.ts 与 EvidenceDrawer.tsx 接入 adjacent_blocks：当正文块紧随行间 formula 块时，直接在「原文内容」框内无缝衔接渲染对应公式（图 3 完整还原图 4 公式 (2)），并提供可折叠的前后相邻上下文块；
+    (3) 补齐单元测试并重建 web/dist。
+  acceptance:
+  - 图 1 <sup>1-5</sup> 渲染为上标、图 2 \* 正常显示、082 <sup>\ue104</sup>ammable 正常显示 flammable、图 3 原文框内无缝展示公式 (2) 与右对齐 (2) 编号；零 dangerouslySetInnerHTML/innerHTML/CDN/科技蓝。
+  - 通过 npm run typecheck、npm test、npm run build 及 Helium XHigh 挑刺复审与 AWR 归档。
+  next_action: "Implement W8-06 and prepare for Helium XHigh adversarial review."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-06-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W8-07
+  goal: evolution-goal
+  tags:
+  - wave-8.5
+  - docs
+  - readme
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - W8-01
+  - W8-02
+  - W8-03
+  - W8-04
+  title: Wave 8.5.3：同步多轮演进成果全面完善项目 README.md
+  summary: |-
+    将 README.md 从 Wave 4（529 测 / 9 端点 / 10 表）全面更新至当前 Wave 8.5 生产基线：
+    补齐四模式架构（Mode A/B/C/D）、单端口融合网关（15 路径 REST + HTTP/stdio FastMCP 4 工具 + React V3 零蓝门户 + 可选 OpenAI 兼容层 + 鉴权与限流）、
+    L5 课题全量实验数据底座（sql/003 5 张新表 + sql/004 论文 mean±sd 区间 + DoE/克隆/周报人工确认流）、
+    跨语种 4 合 1 检索与语言感知精排、Wave 7E 零精度损失真流式 SSE 与缓存、纯 React 安全 LaTeX 渲染、最新 polymer-kb 全生命周期 CLI、Docker 多阶段部署与最新测试验收基线。
+  acceptance:
+  - README.md 架构图、表清单、API/MCP/Web 入口、CLI 命令、目录树与测试基线与当前代码完全一致，无过期数字或虚构接口，经 Helium XHigh 复审通过并完成 AWR 归档。
+  next_action: "Implement W8-07 and prepare for Helium XHigh adversarial review."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-07-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
 
 
