@@ -497,7 +497,7 @@ def test_prompts_and_service_cache_versions_synced_to_v7(
     assert synth_ver == "answer-v7"
     assert stream_ver == "answer-v7"
     assert verify_ver == "answer-verify-v7"
-    assert service_mod._ANSWER_CACHE_PROMPT_VERSIONS == f"{synth_ver}|{verify_ver}|bilingual-v1"
+    assert service_mod._ANSWER_CACHE_PROMPT_VERSIONS == f"{synth_ver}|{verify_ver}|bilingual-v2"
 
     for term in ("Passages", "role=", "can_promote_numbers", "raw_table_context", "Draft Answer"):
         assert term in _SYSTEM_PROMPT

@@ -122,9 +122,13 @@ export interface PortalContextValue {
   qaRequestId: string | null;
   qaElapsedMs: number | null;
   activeHistoryId: string | null;
+  qaViewingHistory: boolean;
+  qaFocusNonce: number;
   qaHistory: QaHistoryEntry[];
   submitQa: (overrideQuery?: string, overrideTopK?: number) => Promise<void>;
   cancelQa: () => void;
+  startNewQa: () => void;
+  consumeQaFocus: () => void;
   selectHistoryItem: (id: string) => void;
   clearQaError: () => void;
 }
@@ -173,6 +177,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [qaElapsedMs, setQaElapsedMs] = useState<number | null>(null);
   const [qaHistory, setQaHistory] = useState<QaHistoryEntry[]>(() => loadHistory());
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const [qaViewingHistory, setQaViewingHistory] = useState<boolean>(false);
+  const [qaFocusNonce, setQaFocusNonce] = useState<number>(0);
 
   const qaAbortRef = useRef<AbortController | null>(null);
   const qaTimerRef = useRef<number | null>(null);
@@ -307,6 +313,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setQaRequestId(null);
       setQaElapsedMs(null);
       setActiveHistoryId(null);
+      setQaViewingHistory(false);
+      setQaFocusNonce(0);
       if (clearHistory) {
         setQaHistory([]);
         saveHistory([]);
@@ -517,6 +525,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (qaAbortRef.current !== controller || controller.signal.aborted) return;
 
         setQaResult(res.data);
+        setQaViewingHistory(false);
         setQaHighlights(latestHighlights);
         setQaResultVerifyAnswer(submittedVerifyAnswer);
         setQaRequestId(res.requestId);
@@ -575,12 +584,32 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [qaDraft, qaRunning, scope, stopStopwatch],
   );
 
+  const startNewQa = useCallback(() => {
+    if (qaRunning) return;
+    setQaDraft((prev) => ({ ...prev, query: "" }));
+    setQaResult(null);
+    setQaResultVerifyAnswer(null);
+    setQaHighlights([]);
+    setQaError(null);
+    setQaRequestId(null);
+    setQaElapsedMs(null);
+    setActiveHistoryId(null);
+    setQaViewingHistory(false);
+    setQaFocusNonce((prev) => prev + 1);
+  }, [qaRunning]);
+
+  const consumeQaFocus = useCallback(() => {
+    setQaFocusNonce(0);
+  }, []);
+
   const selectHistoryItem = useCallback(
     (id: string) => {
       if (qaRunning) return;
       const target = qaHistory.find((h) => h.id === id);
       if (!target) return;
       setActiveHistoryId(target.id);
+      setQaViewingHistory(true);
+      setQaFocusNonce(0);
       setQaError(null);
       setQaStage(null);
       setQaStagesSeen([]);
@@ -663,9 +692,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaRequestId,
       qaElapsedMs,
       activeHistoryId,
+      qaViewingHistory,
+      qaFocusNonce,
       qaHistory,
       submitQa,
       cancelQa,
+      startNewQa,
+      consumeQaFocus,
       selectHistoryItem,
       clearQaError,
     }),
@@ -714,9 +747,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaRequestId,
       qaElapsedMs,
       activeHistoryId,
+      qaViewingHistory,
+      qaFocusNonce,
       qaHistory,
       submitQa,
       cancelQa,
+      startNewQa,
+      consumeQaFocus,
       selectHistoryItem,
       clearQaError,
     ],

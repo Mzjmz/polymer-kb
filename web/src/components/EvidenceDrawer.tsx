@@ -5,6 +5,7 @@ import { usePortal } from "../state/PortalContext";
 import { ownLookup } from "../utils/conditions";
 import { VALUE_ROLE_LABELS } from "../utils/constants";
 import {
+  copyToClipboard,
   formatConditionTags,
   formatFactValue,
   formatParseStatus,
@@ -14,7 +15,7 @@ import {
 } from "../utils/format";
 import { formatUnitDisplayText, renderSafeLatex } from "../utils/safeLatex";
 import { FourElementCallout } from "./FourElementCallout";
-import { IconX } from "./Icons";
+import { IconCheck, IconCopy, IconX } from "./Icons";
 
 interface ParsedCell {
   text: string;
@@ -321,6 +322,10 @@ export const EvidenceDrawer: React.FC = () => {
   const [data, setData] = useState<EvidenceSourceResponse | null>(null);
   const [error, setError] = useState<StructuredError | null>(null);
   const [wide, setWide] = useState(false);
+  const [idCopied, setIdCopied] = useState(false);
+  const [idCopyFallback, setIdCopyFallback] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const copySeqRef = useRef(0);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const hlCellRef = useRef<HTMLTableCellElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -373,8 +378,47 @@ export const EvidenceDrawer: React.FC = () => {
     }
   }, [evidenceTarget, scope]);
 
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  const handleCopyBlockId = useCallback(async () => {
+    if (!evidenceTarget) return;
+    const targetId = evidenceTarget.blockId;
+    clearCopyTimer();
+    const seq = ++copySeqRef.current;
+    const ok = await copyToClipboard(targetId);
+    if (seq !== copySeqRef.current) return;
+    if (ok) {
+      setIdCopied(true);
+      setIdCopyFallback(false);
+      copyTimerRef.current = window.setTimeout(() => {
+        if (seq !== copySeqRef.current) return;
+        copyTimerRef.current = null;
+        setIdCopied(false);
+      }, 1800);
+    } else {
+      setIdCopied(false);
+      setIdCopyFallback(true);
+    }
+  }, [clearCopyTimer, evidenceTarget]);
+
+  useEffect(() => {
+    return () => {
+      copySeqRef.current += 1;
+      clearCopyTimer();
+    };
+  }, [clearCopyTimer]);
+
   useEffect(() => {
     setWide(false);
+    copySeqRef.current += 1;
+    clearCopyTimer();
+    setIdCopied(false);
+    setIdCopyFallback(false);
     if (!evidenceTarget) {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -387,10 +431,11 @@ export const EvidenceDrawer: React.FC = () => {
     void loadEvidence();
     window.setTimeout(() => closeBtnRef.current?.focus(), 0);
     return () => {
+      copySeqRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
     };
-  }, [evidenceTarget, loadEvidence]);
+  }, [evidenceTarget, loadEvidence, clearCopyTimer]);
 
   useEffect(() => {
     if (!evidenceTarget) return;
@@ -470,8 +515,28 @@ export const EvidenceDrawer: React.FC = () => {
         aria-labelledby="evidence-drawer-title"
       >
         <div className="drawer-head">
-          <div>
-            <div className="section-micro mono">原文证据溯源 · {evidenceTarget.blockId}</div>
+          <div className="drawer-head-left">
+            <div className="drawer-kicker-row">
+              <span className="drawer-kicker-label">原文证据溯源</span>
+              <span className="drawer-id-chip mono" title={evidenceTarget.blockId}>
+                {evidenceTarget.blockId}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost drawer-copy-btn"
+                onClick={() => void handleCopyBlockId()}
+                title="复制证据块编号"
+                aria-label={idCopied ? "已复制证据块编号" : "复制证据块编号"}
+              >
+                {idCopied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                <span>{idCopied ? "已复制" : "复制"}</span>
+              </button>
+            </div>
+            {idCopyFallback ? (
+              <div className="copy-fallback-hint">
+                浏览器禁止自动复制，请手动选中编号：<span className="mono">{evidenceTarget.blockId}</span>
+              </div>
+            ) : null}
             <h2
               className="drawer-title"
               id="evidence-drawer-title"

@@ -375,7 +375,7 @@ def test_highlights_chinese_chunk_scores_with_zh_tokens() -> None:
 def test_service_cache_version_and_default_retriever_wires_bilingual_rewriter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert service_mod._ANSWER_CACHE_PROMPT_VERSIONS == "answer-v7|answer-verify-v7|bilingual-v1"
+    assert service_mod._ANSWER_CACHE_PROMPT_VERSIONS == "answer-v7|answer-verify-v7|bilingual-v2"
 
     captured_rewriter: list[Any] = []
     sentinel_rewriter = lambda q: f"en:{q}"

@@ -150,7 +150,7 @@ body {
 }
 
 .brand-code {
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   color: var(--ink-3);
   margin-top: 2px;
@@ -226,13 +226,56 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: 0 9px 6px;
 }
 
+.history-header .section-micro {
+  white-space: nowrap;
+}
+
+.history-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.history-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.history-new-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.history-new-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .section-micro {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.04em;
   color: var(--ink-3);
   text-transform: uppercase;
 }
@@ -242,10 +285,12 @@ body {
   background: transparent;
   color: var(--ink-3);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   padding: 2px 5px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ghost-icon-btn:hover {
@@ -601,12 +646,20 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--accent);
   margin-bottom: 6px;
+}
+
+.page-lead-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .page-h1 {
@@ -717,7 +770,7 @@ select option {
 }
 
 .kbd-hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -1092,7 +1145,7 @@ tbody tr:last-child td {
 th {
   background: var(--surface-subtle);
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.04em;
   border-bottom: 1px solid var(--border);
@@ -1741,7 +1794,7 @@ tbody tr:hover td:first-child:not(.hl-cell) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -1814,7 +1867,7 @@ tbody tr:hover td:first-child:not(.hl-cell) {
 }
 
 .fam-sub {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -2070,9 +2123,44 @@ tbody tr:hover td:first-child:not(.hl-cell) {
   gap: 12px;
 }
 
+.drawer-head-left {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.drawer-kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drawer-kicker-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.drawer-id-chip {
+  font-size: 12px;
+  color: var(--ink-1);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 7px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.drawer-copy-btn {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
 .drawer-title {
   margin: 4px 0 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   word-break: break-word;
 }
@@ -2089,6 +2177,8 @@ tbody tr:hover td:first-child:not(.hl-cell) {
 
 .drawer .section-micro {
   text-transform: none;
+  font-size: 12px;
+  color: var(--ink-2);
 }
 
 .drawer .kv-grid {
@@ -2100,7 +2190,7 @@ tbody tr:hover td:first-child:not(.hl-cell) {
 }
 
 .drawer-section-title {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: none;
@@ -2154,6 +2244,8 @@ tbody tr:hover td:first-child:not(.hl-cell) {
 
 .modal-box .section-micro {
   text-transform: none;
+  font-size: 12px;
+  color: var(--ink-2);
 }
 
 .modal-head {
@@ -2226,8 +2318,9 @@ tbody tr:hover td:first-child:not(.hl-cell) {
 
 .copy-fallback-hint {
   margin-top: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--sem-warn);
+  overflow-wrap: anywhere;
 }
 
 .loading-box {
@@ -2562,7 +2655,7 @@ tbody tr:hover td:first-child:not(.hl-cell) {
 }
 
 .cite-count {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--accent-text);
   padding: 0 4px;

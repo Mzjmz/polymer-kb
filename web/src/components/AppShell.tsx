@@ -6,7 +6,7 @@ import { normalizeRouteMode } from "../utils/format";
 import { CredentialModal } from "./CredentialModal";
 import { EvidenceDrawer } from "./EvidenceDrawer";
 import { FourElementCallout } from "./FourElementCallout";
-import { IconBook, IconChat, IconCode, IconKey, IconLogo, IconRefresh, IconSliders } from "./Icons";
+import { IconBook, IconChat, IconCode, IconKey, IconLogo, IconPlus, IconRefresh, IconSliders } from "./Icons";
 import { RevisionModal } from "./RevisionModal";
 
 const ROUTE_TITLES: Record<string, string> = {
@@ -41,6 +41,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     qaRunning,
     qaHistory,
     activeHistoryId,
+    startNewQa,
     selectHistoryItem,
   } = usePortal();
 
@@ -149,14 +150,32 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
         <div className="history-header">
           <span className="section-micro">本页历史 ({qaHistory.length})</span>
-          <button
-            type="button"
-            className="ghost-icon-btn"
-            aria-expanded={historyOpen}
-            onClick={() => setHistoryOpen((v) => !v)}
-          >
-            {historyOpen ? "收起" : "展开"}
-          </button>
+          <div className="history-header-actions">
+            <button
+              type="button"
+              className="history-new-btn"
+              disabled={qaRunning}
+              title="开启新的空白检索窗口"
+              aria-label="新建检索"
+              onClick={() => {
+                startNewQa();
+                if (location.pathname !== "/") {
+                  navigate("/");
+                }
+              }}
+            >
+              <IconPlus size={11} />
+              <span>新建</span>
+            </button>
+            <button
+              type="button"
+              className="ghost-icon-btn"
+              aria-expanded={historyOpen}
+              onClick={() => setHistoryOpen((v) => !v)}
+            >
+              {historyOpen ? "收起" : "展开"}
+            </button>
+          </div>
         </div>
 
         {historyOpen ? (

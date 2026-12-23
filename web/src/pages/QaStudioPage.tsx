@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type {
   AnswerCitationPayload,
@@ -7,7 +7,7 @@ import type {
   VerificationStatus,
 } from "../api/types";
 import { FourElementCallout } from "../components/FourElementCallout";
-import { IconAlert, IconCheck, IconCopy, IconX } from "../components/Icons";
+import { IconAlert, IconCheck, IconCopy, IconPlus, IconX } from "../components/Icons";
 import { PropertyFactTable } from "../components/PropertyFactTable";
 import { usePortal } from "../state/PortalContext";
 import {
@@ -226,13 +226,19 @@ export const QaStudioPage: React.FC = () => {
     qaResultVerifyAnswer,
     qaRequestId,
     qaElapsedMs,
+    activeHistoryId,
+    qaViewingHistory,
+    qaFocusNonce,
     submitQa,
     cancelQa,
+    startNewQa,
+    consumeQaFocus,
     clearQaError,
     openEvidence,
     openCredentialModal,
   } = usePortal();
 
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [advOpen, setAdvOpen] = useState(false);
   const [reqCopied, setReqCopied] = useState(false);
   const [copyFallback, setCopyFallback] = useState(false);
@@ -241,6 +247,13 @@ export const QaStudioPage: React.FC = () => {
   useEffect(() => {
     setTopKInput(String(qaDraft.topK));
   }, [qaDraft.topK]);
+
+  useEffect(() => {
+    if (qaFocusNonce > 0) {
+      textareaRef.current?.focus();
+      consumeQaFocus();
+    }
+  }, [qaFocusNonce, consumeQaFocus]);
 
   const commitTopK = (): number => {
     const val = Number.parseInt(topKInput, 10);
@@ -425,7 +438,20 @@ export const QaStudioPage: React.FC = () => {
           <span className="dot dot-hybrid" aria-hidden="true" />
           <span>POLYMER INTELLIGENCE WORKBENCH // MODE A·B·C</span>
         </div>
-        <h2 className="page-h1">高分子材料知识库问答</h2>
+        <div className="page-lead-row">
+          <h2 className="page-h1">高分子材料知识库问答</h2>
+          {!qaRunning && (qaResult !== null || qaError !== null || activeHistoryId !== null) ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={startNewQa}
+              aria-label="新建检索窗口"
+            >
+              <IconPlus size={13} />
+              <span>新建检索</span>
+            </button>
+          ) : null}
+        </div>
         <p className="page-desc">
           结构化物性由 PostgreSQL 硬门控严格放行；机理与文献综合标注可信边界并支持单元格级溯源。
         </p>
@@ -439,6 +465,7 @@ export const QaStudioPage: React.FC = () => {
         }}
       >
         <textarea
+          ref={textareaRef}
           id="qa-query-input"
           className="composer-textarea"
           aria-label="输入材料问题"
@@ -474,6 +501,15 @@ export const QaStudioPage: React.FC = () => {
           </div>
 
           <div className="composer-submit-group">
+            {!qaRunning && qaDraft.query.length > 0 ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => updateQaDraft({ query: "" })}
+              >
+                清空
+              </button>
+            ) : null}
             <span className="kbd-hint mono">Ctrl+Enter</span>
             <button type="submit" className="btn btn-primary btn-sm" disabled={qaRunning}>
               {qaRunning ? "检索中…" : "发送检索 ↵"}
@@ -727,6 +763,9 @@ export const QaStudioPage: React.FC = () => {
                   <span className="dot dot-warn" aria-hidden="true" />
                   <span>部分结果 · 需人工核对</span>
                 </span>
+              ) : null}
+              {qaViewingHistory ? (
+                <span className="pill pill-subtle">历史记录</span>
               ) : null}
               {qaElapsedMs !== null ? (
                 <span className="section-note mono">{(qaElapsedMs / 1000).toFixed(2)} s</span>

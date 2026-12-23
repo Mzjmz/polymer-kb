@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections.abc import Sequence
@@ -857,3 +858,203 @@ def test_p2_8_glossary_abbreviations_and_hash_invalidation(
     rewriter(zh_q)
     assert len(client.calls) == 2
     assert client.calls[1]["content_hash"] != hash_v1
+
+
+# ---------------------------------------------------------------------------
+# Part 5: W8-08 model fallback (qwen-flash -> qwen-plus) & space-tolerant glossary
+# ---------------------------------------------------------------------------
+
+
+def test_w8_08_rewriter_defaults_and_primary_success_skips_fallback() -> None:
+    import inspect
+
+    params = inspect.signature(dashscope_bilingual_query_rewriter).parameters
+    assert params["model_id"].default == "qwen-flash"
+    assert params["fallback_model_id"].default == "qwen-plus"
+    assert params["prompt_version"].default == "bilingual-rewrite-v2"
+
+    client = _FakeDashScopeClient(
+        lambda _c: _FakeExtractionResponse(
+            content='{"en_query": "recycled aramid fiber polyamide 6 PA6 interfacial adhesion"}',
+            parsed_json={"en_query": "recycled aramid fiber polyamide 6 PA6 interfacial adhesion"},
+        )
+    )
+    rewriter = dashscope_bilingual_query_rewriter(client)  # type: ignore[arg-type]
+    result = rewriter("芳纶纤维增强聚酰胺 6 的界面结合")
+    assert result == "recycled aramid fiber polyamide 6 PA6 interfacial adhesion"
+    assert [call["model_id"] for call in client.calls] == ["qwen-flash"]
+    assert client.calls[0]["prompt_version"] == "bilingual-rewrite-v2"
+    # Original spaced query must NOT be mutated before sending to LLM.
+    payload = json.loads(client.calls[0]["messages"][1]["content"])
+    assert payload["query_zh"] == "芳纶纤维增强聚酰胺 6 的界面结合"
+
+
+def test_w8_08_rewriter_falls_back_to_qwen_plus_on_404_or_invalid_output() -> None:
+    # Case 1: primary HTTP 404 -> fallback succeeds with distinct cache hash.
+    def handler_404(call: dict[str, Any]) -> _FakeExtractionResponse:
+        if call["model_id"] == "qwen-flash":
+            raise RuntimeError("HTTP 404: Model not exist")
+        return _FakeExtractionResponse(
+            content='{"en_query": "end-of-life firefighter protective clothing recycled aramid fiber PA6 multilayer structure"}',
+            parsed_json={
+                "en_query": "end-of-life firefighter protective clothing recycled aramid fiber PA6 multilayer structure"
+            },
+        )
+
+    client_404 = _FakeDashScopeClient(handler_404)
+    rewriter_404 = dashscope_bilingual_query_rewriter(client_404)  # type: ignore[arg-type]
+    zh_q = "从退役消防防护服回收的芳纶纤维用于增强聚酰胺 6 复合材料时，面临哪些多层结构回收与界面结合挑战?"
+    res_404 = rewriter_404(zh_q)
+    assert res_404 is not None and "multilayer structure" in res_404
+    assert [call["model_id"] for call in client_404.calls] == ["qwen-flash", "qwen-plus"]
+    assert client_404.calls[0]["content_hash"] != client_404.calls[1]["content_hash"]
+
+    # Case 2: primary returns invalid output -> fallback succeeds.
+    def handler_invalid(call: dict[str, Any]) -> _FakeExtractionResponse:
+        if call["model_id"] == "qwen-flash":
+            return _FakeExtractionResponse(content='{"en_query": "依然是中文"}', parsed_json={"en_query": "依然是中文"})
+        return _FakeExtractionResponse(
+            content='{"en_query": "polyamide 6 PA6 aramid fiber interfacial adhesion"}',
+            parsed_json={"en_query": "polyamide 6 PA6 aramid fiber interfacial adhesion"},
+        )
+
+    client_invalid = _FakeDashScopeClient(handler_invalid)
+    rewriter_invalid = dashscope_bilingual_query_rewriter(client_invalid)  # type: ignore[arg-type]
+    res_invalid = rewriter_invalid("芳纶纤维用于增强聚酰胺 6 复合材料")
+    assert res_invalid == "polyamide 6 PA6 aramid fiber interfacial adhesion"
+    assert [call["model_id"] for call in client_invalid.calls] == ["qwen-flash", "qwen-plus"]
+
+
+def test_w8_08_rewriter_both_fail_or_no_fallback_degrades_to_glossary() -> None:
+    zh_q = "从退役消防防护服回收的芳纶纤维用于增强聚酰胺 6 复合材料时，面临哪些多层结构回收与界面结合挑战?"
+    expected_fallback = build_glossary_fallback_en_query(zh_q)
+    assert expected_fallback is not None
+
+    # Both primary and fallback fail -> glossary fallback, never raises.
+    client_both = _FakeDashScopeClient(
+        lambda c: (_ for _ in ()).throw(RuntimeError(f"{c['model_id']} failed"))
+    )
+    rewriter_both = dashscope_bilingual_query_rewriter(client_both)  # type: ignore[arg-type]
+    assert rewriter_both(zh_q) == expected_fallback
+    assert [call["model_id"] for call in client_both.calls] == ["qwen-flash", "qwen-plus"]
+
+    # fallback_model_id=None -> only tries primary once, then glossary fallback.
+    client_single = _FakeDashScopeClient(
+        lambda _c: (_ for _ in ()).throw(RuntimeError("HTTP 404: Model not exist"))
+    )
+    rewriter_single = dashscope_bilingual_query_rewriter(
+        client_single,  # type: ignore[arg-type]
+        fallback_model_id=None,
+    )
+    assert rewriter_single(zh_q) == expected_fallback
+    assert [call["model_id"] for call in client_single.calls] == ["qwen-flash"]
+
+
+def test_w8_08_space_tolerant_cjk_digit_glossary_and_recycling_terms() -> None:
+    short_matches = match_glossary_terms("芳纶纤维用于增强聚酰胺 6 复合材料")
+    assert ("聚酰胺6", ("polyamide 6", "PA6")) in short_matches
+    assert ("芳纶纤维", ("aramid fiber", "AF")) in short_matches
+
+    full_q = "从退役消防防护服回收的芳纶纤维用于增强聚酰胺 6 复合材料时，面临哪些多层结构回收与界面结合挑战?"
+    full_matches = dict(match_glossary_terms(full_q))
+    for expected_zh in ("聚酰胺6", "退役消防防护服", "芳纶纤维", "多层结构", "界面结合"):
+        assert expected_zh in full_matches, f"missing {expected_zh!r} in {list(full_matches)}"
+    assert full_matches["界面结合"] == ("interfacial adhesion", "interfacial bonding")
+
+    # Verify nylon/PA spacing variants and expanded recycling/interface terms.
+    variant_matches = dict(
+        match_glossary_terms(
+            "聚酰胺 66、尼龙 6、尼龙 66、回收芳纶纤维、多层织物、硅烷偶联剂相容化、纤维拔出与界面脱粘及界面空隙循环回收"
+        )
+    )
+    for expected_zh in (
+        "聚酰胺66",
+        "尼龙6",
+        "尼龙66",
+        "回收芳纶纤维",
+        "多层织物",
+        "硅烷偶联剂",
+        "相容化",
+        "纤维拔出",
+        "界面脱粘",
+        "界面空隙",
+        "循环回收",
+    ):
+        assert expected_zh in variant_matches, f"missing {expected_zh!r} in {list(variant_matches)}"
+    assert "脱粘" not in variant_matches
+    assert "芳纶纤维" not in variant_matches
+    assert "回收" not in variant_matches
+
+
+def test_w8_08_rewriter_strips_and_ignores_blank_candidate_models() -> None:
+    zh_q = "芳纶纤维用于增强聚酰胺 6 复合材料"
+    expected_fallback = build_glossary_fallback_en_query(zh_q)
+    assert expected_fallback is not None
+
+    # Whitespace-only fallback_model_id must be ignored -> 1 call only.
+    client_ws_fallback = _FakeDashScopeClient(
+        lambda _c: (_ for _ in ()).throw(RuntimeError("HTTP 404: Model not exist"))
+    )
+    rewriter_ws_fallback = dashscope_bilingual_query_rewriter(
+        client_ws_fallback,  # type: ignore[arg-type]
+        model_id=" qwen-flash ",
+        fallback_model_id="   ",
+    )
+    assert rewriter_ws_fallback(zh_q) == expected_fallback
+    assert [call["model_id"] for call in client_ws_fallback.calls] == ["qwen-flash"]
+
+    # Both primary and fallback blank -> 0 API calls, degrades directly to glossary fallback.
+    client_all_blank = _FakeDashScopeClient(
+        lambda _c: (_ for _ in ()).throw(AssertionError("should not be called"))
+    )
+    rewriter_all_blank = dashscope_bilingual_query_rewriter(
+        client_all_blank,  # type: ignore[arg-type]
+        model_id="   ",
+        fallback_model_id="",
+    )
+    assert rewriter_all_blank(zh_q) == expected_fallback
+    assert client_all_blank.calls == []
+
+    # Same model after stripping -> deduplicated to 1 call only.
+    client_dup = _FakeDashScopeClient(
+        lambda _c: (_ for _ in ()).throw(RuntimeError("HTTP 500"))
+    )
+    rewriter_dup = dashscope_bilingual_query_rewriter(
+        client_dup,  # type: ignore[arg-type]
+        model_id="qwen-flash",
+        fallback_model_id=" qwen-flash ",
+    )
+    assert rewriter_dup(zh_q) == expected_fallback
+    assert [call["model_id"] for call in client_dup.calls] == ["qwen-flash"]
+
+
+def test_w8_08_glossary_matches_eol_firefighter_suit_without_protective_word() -> None:
+    matches = dict(match_glossary_terms("退役消防服回收芳纶纤维增强聚酰胺 6"))
+    assert "退役消防服" in matches
+    assert matches["退役消防服"] == (
+        "end-of-life firefighter protective clothing",
+        "firefighter protective clothing",
+    )
+    assert "消防服" not in matches
+    fallback = build_glossary_fallback_en_query("退役消防服增强聚酰胺 6")
+    assert fallback is not None
+    assert "end-of-life firefighter protective clothing" in fallback
+
+
+def test_w8_08_rewriter_warning_log_redacts_exception_message_secrets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "sk-SUPER_SECRET_KEY_123456789"
+    client = _FakeDashScopeClient(
+        lambda _c: (_ for _ in ()).throw(RuntimeError(f"auth failed for api_key={secret}"))
+    )
+    rewriter = dashscope_bilingual_query_rewriter(client)  # type: ignore[arg-type]
+    with caplog.at_level(logging.WARNING, logger="polymer_kb.domain.bilingual"):
+        result = rewriter("芳纶纤维用于增强聚酰胺 6 复合材料")
+
+    assert result == build_glossary_fallback_en_query("芳纶纤维用于增强聚酰胺 6 复合材料")
+    warning_messages = [rec.getMessage() for rec in caplog.records if rec.levelno >= logging.WARNING]
+    assert len(warning_messages) == 2
+    assert all("RuntimeError" in msg for msg in warning_messages)
+    assert all(secret not in msg for msg in warning_messages)
+    assert secret not in caplog.text

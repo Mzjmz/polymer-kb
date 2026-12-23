@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
 from collections import OrderedDict
@@ -25,7 +26,10 @@ from polymer_kb.clients.dashscope import DashScopeClient
 
 BilingualRewriteFn = Callable[[str], str | None]
 
+_logger = logging.getLogger(__name__)
+
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_CJK_DIGIT_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[0-9])")
 _NON_WS_RE = re.compile(r"\S")
 _ASCII_SEQ_RE = re.compile(
     r"[A-Za-z][A-Za-z0-9\-_./+]*|[0-9]+[A-Za-z][A-Za-z0-9\-_./+]*"
@@ -171,7 +175,23 @@ POLYMER_BILINGUAL_GLOSSARY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("阻燃机理", ("flame retardant mechanism",)),
     ("阻燃性能", ("flame retardancy",)),
     ("致密炭层", ("compact char layer", "char residue")),
-    ("界面结合", ("interfacial adhesion",)),
+    ("界面结合", ("interfacial adhesion", "interfacial bonding")),
+    ("界面脱粘", ("interfacial debonding", "debonding")),
+    ("脱粘", ("debonding",)),
+    ("界面空隙", ("interfacial voids", "interfacial gaps")),
+    ("纤维拔出", ("fiber pull-out",)),
+    ("硅烷偶联剂", ("silane coupling agent", "silane compatibilization")),
+    ("相容化", ("compatibilization",)),
+    ("退役消防防护服", ("end-of-life firefighter protective clothing", "firefighter protective clothing")),
+    ("退役消防服", ("end-of-life firefighter protective clothing", "firefighter protective clothing")),
+    ("消防防护服", ("firefighter protective clothing",)),
+    ("消防服", ("firefighter protective clothing",)),
+    ("回收芳纶纤维", ("recycled aramid fiber", "rAF")),
+    ("回收芳纶", ("recycled aramid", "rAF")),
+    ("多层结构", ("multilayer structure", "multilayered architecture")),
+    ("多层织物", ("multilayer textile", "multilayered fabric")),
+    ("循环回收", ("recycling", "recycled")),
+    ("回收", ("recycling", "recycled")),
     ("增韧机理", ("toughening mechanism", "impact toughness")),
     ("结晶机理", ("crystallization mechanism",)),
     ("退火结晶", ("annealing", "crystallization")),
@@ -248,6 +268,12 @@ def is_chinese_dominant(text: str, threshold: float = 0.15) -> bool:
     return non_ws_count <= 20 and cjk_count >= 2
 
 
+def _normalize_glossary_search_text(text: str) -> str:
+    """Collapse spaces between CJK characters and ASCII digits for glossary matching."""
+
+    return _CJK_DIGIT_SPACE_RE.sub("", text)
+
+
 def match_glossary_terms(query_text: str) -> list[tuple[str, tuple[str, ...]]]:
     """Return greedy non-overlapping longest-match ZH->EN glossary entries.
 
@@ -258,7 +284,8 @@ def match_glossary_terms(query_text: str) -> list[tuple[str, tuple[str, ...]]]:
 
     if not query_text:
         return []
-    occupied = [False] * len(query_text)
+    search_text = _normalize_glossary_search_text(query_text)
+    occupied = [False] * len(search_text)
     matched: list[tuple[int, str, tuple[str, ...]]] = []
     seen_zh: set[str] = set()
 
@@ -266,7 +293,7 @@ def match_glossary_terms(query_text: str) -> list[tuple[str, tuple[str, ...]]]:
         start = 0
         term_len = len(zh_term)
         while True:
-            idx = query_text.find(zh_term, start)
+            idx = search_text.find(zh_term, start)
             if idx < 0:
                 break
             end = idx + term_len
@@ -405,17 +432,25 @@ def _extract_en_query_field(response: Any) -> Any:
 def dashscope_bilingual_query_rewriter(
     client: DashScopeClient,
     *,
-    model_id: str = "qwen-turbo",
-    prompt_version: str = "bilingual-rewrite-v1",
+    model_id: str = "qwen-flash",
+    fallback_model_id: str | None = "qwen-plus",
+    prompt_version: str = "bilingual-rewrite-v2",
     cache_max_size: int = 256,
 ) -> BilingualRewriteFn:
     """Create a cached, fail-safe ZH->EN retrieval query rewriter.
 
     English or non-Chinese-dominant queries return ``None`` immediately with
-    zero LLM calls. Any API exception or invalid/Chinese output degrades
-    gracefully to :func:`build_glossary_fallback_en_query`.
+    zero LLM calls. Tries ``model_id`` first and falls back to
+    ``fallback_model_id`` (when distinct and non-empty) on API failure or
+    invalid output. If all candidate models fail, degrades gracefully to
+    :func:`build_glossary_fallback_en_query`.
     """
 
+    primary_model = model_id.strip() if isinstance(model_id, str) else ""
+    fallback_model = fallback_model_id.strip() if isinstance(fallback_model_id, str) else ""
+    candidate_models = tuple(
+        dict.fromkeys(m for m in (primary_model, fallback_model) if m)
+    )
     lock = threading.Lock()
     lru: OrderedDict[str, str] = OrderedDict()
 
@@ -450,27 +485,40 @@ def dashscope_bilingual_query_rewriter(
             {"role": "system", "content": _REWRITE_SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
         ]
-        content_hash = hashlib.sha256(
-            f"{prompt_version}|{model_id}|{normalized_query}|{must_use_digest}".encode()
-        ).hexdigest()
 
-        try:
-            response = client.extract_structured(
-                content_hash,
-                messages,
-                model_id,
-                prompt_version,
-                _REWRITE_SCHEMA_VERSION,
-                temperature=0.0,
-                response_format={"type": "json_object"},
-                max_tokens=180,
-            )
-            en_query = _normalize_candidate_en_query(
-                _extract_en_query_field(response),
-                normalized_query,
-            )
-        except Exception:  # noqa: BLE001 - rewrite must degrade cleanly to glossary fallback
-            en_query = None
+        en_query: str | None = None
+        for candidate_model_id in candidate_models:
+            content_hash = hashlib.sha256(
+                f"{prompt_version}|{candidate_model_id}|{normalized_query}|{must_use_digest}".encode()
+            ).hexdigest()
+            try:
+                response = client.extract_structured(
+                    content_hash,
+                    messages,
+                    candidate_model_id,
+                    prompt_version,
+                    _REWRITE_SCHEMA_VERSION,
+                    temperature=0.0,
+                    response_format={"type": "json_object"},
+                    max_tokens=180,
+                )
+                en_query = _normalize_candidate_en_query(
+                    _extract_en_query_field(response),
+                    normalized_query,
+                )
+                if en_query is not None:
+                    break
+                _logger.debug(
+                    "Bilingual rewrite model %s returned invalid output; trying next candidate.",
+                    candidate_model_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - rewrite must degrade cleanly to fallback
+                _logger.warning(
+                    "Bilingual rewrite model %s failed (%s); trying next candidate.",
+                    candidate_model_id,
+                    exc.__class__.__name__,
+                )
+                en_query = None
 
         if en_query is None:
             return build_glossary_fallback_en_query(normalized_query)

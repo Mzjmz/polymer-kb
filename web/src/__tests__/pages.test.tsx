@@ -2480,4 +2480,185 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(adjDetails?.open).toBe(false);
     expect(adjDetails?.textContent).toContain("ignored-text");
   });
+
+  it("W8-09: Scheme A keeps 4 primary nav links untouched, manages history/new-search reset & focus, clear button, cross-route navigation, and EvidenceDrawer id chip + copy", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes(
+          [
+            {
+              event: "done",
+              data: {
+                query: "PA66 结晶度机理",
+                route: {
+                  mode: "B",
+                  triggered_mode_a: false,
+                  trigger_reasons: ["mechanism_intent"],
+                  has_mechanism_intent: true,
+                  routing_enabled: true,
+                },
+                abstained: false,
+                abstention_reason: null,
+                answer_text: "",
+                structured_answer_text: null,
+                mechanism_answer_text: "结晶度与冷却速率相关 [doc_c|blk_copy_42|p.3]。",
+                citations: [
+                  {
+                    doc_id: "doc_c",
+                    block_id: "blk_copy_42",
+                    page_no: 3,
+                    evidence_role: "literature_text",
+                    verified: true,
+                    file_name: "PA66_Cryst.pdf",
+                  },
+                ],
+                warnings: [],
+                query_response: {
+                  query: "PA66 结晶度机理",
+                  route: {
+                    mode: "B",
+                    triggered_mode_a: false,
+                    trigger_reasons: ["mechanism_intent"],
+                    has_mechanism_intent: true,
+                    routing_enabled: true,
+                  },
+                  abstained: false,
+                  abstention_reason: null,
+                  experiment_id: "E4b",
+                  gated_structured_facts: null,
+                  supplementary_context: [],
+                  mechanism_context: [],
+                },
+              },
+            },
+          ],
+          { "X-Request-ID": "req_w809" },
+        );
+      }
+      if (url.includes("/api/v1/evidence/blk_copy_42")) {
+        return jsonRes({
+          found: true,
+          reason: null,
+          block_id: "blk_copy_42",
+          doc_id: "doc_c",
+          doc_revision: "rev1",
+          is_latest_revision: true,
+          doc_type: "PAPER",
+          polymer_family: "PA66",
+          manufacturer: null,
+          scope_tag: "public",
+          file_name: "PA66_Cryst.pdf",
+          source_url: null,
+          parser_fingerprint: "mineru_v1",
+          parse_status: "ready_for_index",
+          is_active_parse: true,
+          page_no: 3,
+          page_span: [3],
+          block_type: "text",
+          section_path: "3.1",
+          bbox: null,
+          content_text: "冷却速率降低时，球晶尺寸增大。",
+          content_html: null,
+          content_latex: null,
+          table_grid_json: null,
+          linked_footnote_ids: [],
+          linked_footnote_text: null,
+          is_cross_page_merged: false,
+          merge_audit_json: null,
+          property_fact: null,
+          property_audit: null,
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/");
+
+    // 1. Primary workspace nav has strictly 4 links and NO "新建" button
+    const nav = container.querySelector("nav.nav-group");
+    expect(nav).not.toBeNull();
+    const navLinks = nav!.querySelectorAll("a.nav-link");
+    expect(navLinks).toHaveLength(4);
+    expect(nav!.textContent).not.toContain("新建");
+
+    // 2. Initially no page-lead "新建检索" button and no "清空" button
+    expect(screen.queryByRole("button", { name: "新建检索窗口" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "清空" })).not.toBeInTheDocument();
+
+    // 3. Typing shows "清空", clicking "清空" clears only textarea
+    const textarea = screen.getByLabelText("输入材料问题") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "临时草稿内容" } });
+    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+    expect(textarea).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "清空" })).not.toBeInTheDocument();
+
+    // 4. Submit Q&A -> live answer does NOT show "历史记录" badge, shows page-lead "新建检索"
+    fireEvent.change(textarea, { target: { value: "PA66 结晶度机理" } });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+    expect(await screen.findByText(/结晶度与冷却速率相关/)).toBeInTheDocument();
+    expect(screen.queryByText("历史记录")).not.toBeInTheDocument();
+    expect(screen.getByText("本页历史 (1)")).toBeInTheDocument();
+
+    // 5. EvidenceDrawer displays kicker label, id chip, and working copy button
+    fireEvent.click(screen.getByRole("button", { name: /引用 \[1\]：PA66_Cryst\.pdf/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelector(".drawer-kicker-label")?.textContent).toBe("原文证据溯源");
+    expect(dialog.querySelector(".drawer-id-chip")?.textContent).toBe("blk_copy_42");
+    fireEvent.click(within(dialog).getByRole("button", { name: "复制证据块编号" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("blk_copy_42");
+      expect(within(dialog).getByText("已复制")).toBeInTheDocument();
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // 6. Click page-lead "新建检索" -> clears result & input, preserves history, focuses textarea
+    fireEvent.click(screen.getByRole("button", { name: "新建检索窗口" }));
+    expect(screen.queryByText(/结晶度与冷却速率相关/)).not.toBeInTheDocument();
+    expect(textarea).toHaveValue("");
+    expect(document.activeElement).toBe(textarea);
+    expect(screen.getByText("本页历史 (1)")).toBeInTheDocument();
+
+    // 7. Click saved history item -> shows saved answer + "历史记录" badge + page-lead "新建检索"
+    fireEvent.click(screen.getByRole("button", { name: "PA66 结晶度机理" }));
+    expect(await screen.findByText(/结晶度与冷却速率相关/)).toBeInTheDocument();
+    expect(screen.getByText("历史记录")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新建检索窗口" })).toBeInTheDocument();
+
+    // 8. Navigate to /explorer then click sidebar history "新建" -> navigates to / with clean state & focus
+    fireEvent.click(within(nav as HTMLElement).getByRole("link", { name: "牌号与物性筛选" }));
+    expect(await screen.findByRole("heading", { name: "牌号与物性筛选" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "新建检索" }));
+    const freshTextarea = (await screen.findByLabelText("输入材料问题")) as HTMLTextAreaElement;
+    expect(freshTextarea).toHaveValue("");
+    expect(document.activeElement).toBe(freshTextarea);
+    expect(screen.queryByText(/结晶度与冷却速率相关/)).not.toBeInTheDocument();
+    expect(screen.getByText("本页历史 (1)")).toBeInTheDocument();
+
+    // 9. P1-1 regression: qaFocusNonce is consumed so normal nav back to / does NOT steal focus
+    fireEvent.click(within(nav as HTMLElement).getByRole("link", { name: "牌号与物性筛选" }));
+    expect(await screen.findByRole("heading", { name: "牌号与物性筛选" })).toBeInTheDocument();
+    fireEvent.click(within(nav as HTMLElement).getByRole("link", { name: "智能问答" }));
+    const returnedTextarea = (await screen.findByLabelText("输入材料问题")) as HTMLTextAreaElement;
+    expect(document.activeElement).not.toBe(returnedTextarea);
+
+    // 10. P1-1 regression: clicking a history item from /explorer navigates to / WITHOUT stealing focus
+    fireEvent.click(within(nav as HTMLElement).getByRole("link", { name: "牌号与物性筛选" }));
+    expect(await screen.findByRole("heading", { name: "牌号与物性筛选" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "PA66 结晶度机理" }));
+    expect(await screen.findByText(/结晶度与冷却速率相关/)).toBeInTheDocument();
+    expect(screen.getByText("历史记录")).toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.getElementById("qa-query-input"));
+  });
 });
