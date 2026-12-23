@@ -275,6 +275,7 @@ class ConversationTurnPayload(BaseModel):
 class AnswerRequest(RoutedQueryRequest):
     """Routed question whose answer is synthesized from the retrieval result."""
 
+    fetch_mode_a_supplementary_context: bool = False
     verify_answer: bool | None = None
     conversation_history: list[ConversationTurnPayload] = Field(
         default_factory=list,
@@ -296,6 +297,8 @@ class AnswerResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     query_response: RoutedQueryResponse
     resolved_query: str | None = None
+    verification_status: Literal["verified_pass", "verified_patched", "skipped", "fallback"] | None = None
+    verification_patch_count: int = 0
 
 
 class ProjectListEntry(BaseModel):

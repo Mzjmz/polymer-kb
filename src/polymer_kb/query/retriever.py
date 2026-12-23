@@ -3,16 +3,22 @@
 Mode A answers only from the PostgreSQL gate. Supplementary chunks must be
 inside ``G_rows.allowed_block_ids``. Mode B labels every hit and keeps raw
 table numbers out of the verified-fact role. Mode C stores the gate result
-and the literature hits in separate fields. A failed structured parse or an
-empty intersection never calls the index, the embedder, or the reranker.
+and the literature hits in separate fields. A failed structured parse never
+calls the index, the embedder, or the reranker. In sequential Mode C (and
+Mode A), an empty intersection never calls them either; in the Mode C
+parallel path, literature retrieval starts speculatively after parsing
+succeeds to overlap with ``execute_pg_gate`` and is discarded immediately
+without blocking when the gate abstains.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
@@ -37,6 +43,7 @@ TrustLevel = Literal["model_extracted", "expert_verified"]
 Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
 LLMParser = Callable[[str], MultiPropertyFilterQuery | None]
 StageCallback = Callable[[str, dict[str, Any]], None]
+StructuredCallback = Callable[[RouteDecision, GatedQueryResult], None]
 
 
 def _emit_stage(
@@ -52,6 +59,34 @@ def _emit_stage(
         on_stage(stage, dict(detail) if detail else {})
     except Exception:  # noqa: BLE001 - progress hooks must never fail a query
         return
+
+
+def _emit_structured(
+    on_structured: StructuredCallback | None,
+    decision: RouteDecision,
+    gated: GatedQueryResult,
+) -> None:
+    """Invoke a structured-facts callback without ever breaking retrieval/synthesis."""
+
+    if on_structured is None:
+        return
+    try:
+        on_structured(decision, gated)
+    except Exception:  # noqa: BLE001 - progress hooks must never fail a query
+        return
+
+def _swallow_detached(future: Future[Any]) -> None:
+    """Consume exceptions on detached speculative futures without logging noise."""
+
+    with contextlib.suppress(BaseException):
+        if not future.cancelled():
+            future.exception()
+
+
+_MODE_C_SPECULATIVE_POOL = ThreadPoolExecutor(
+    max_workers=4,
+    thread_name_prefix="polymer-kb-modec",
+)
 
 _EXPERIMENT_FLAGS: dict[str, dict[str, bool]] = {
     "E0": {
@@ -671,6 +706,7 @@ class HybridRetriever:
         doc_type: str | None = None,
         canonical_grade: str | None = None,
         on_stage: StageCallback | None = None,
+        on_structured: StructuredCallback | None = None,
     ) -> QueryResponse:
         """Answer ``query_text`` under ``config`` or this retriever's config.
 
@@ -718,56 +754,176 @@ class HybridRetriever:
                 on_stage=on_stage,
             )
         rerank_emitted = False
+        rerank_lock = threading.Lock()
 
         def _stage_once(stage: str, detail: dict[str, Any]) -> None:
             nonlocal rerank_emitted
             if stage == "reranking":
-                if rerank_emitted:
-                    return
-                rerank_emitted = True
+                with rerank_lock:
+                    if rerank_emitted:
+                        return
+                    rerank_emitted = True
             _emit_stage(on_stage, stage, detail)
 
-        gated = self._run_gate(
-            query_text,
-            decision=decision,
-            structured_query=structured_query,
-            caller_scope_filter=caller_scope_filter,
-            allow_cross_doc_join=allow_cross_doc_join,
-            min_trust_level=min_trust_level,
-            config=cfg,
-            alias_registry=aliases,
-            polymer_family=polymer_family,
-            doc_type=doc_type,
-            canonical_grade=canonical_grade,
-            on_stage=_stage_once,
-        )
-        if gated.abstained or decision.mode == "A":
-            return gated
-        mech_with_family, raw_mech_clause = _extract_mechanism_subquery_parts(query_text)
-        mech_cfg = replace(cfg, include_property_cards=False)
-        candidates: list[str] = []
-        for candidate in (mech_with_family, raw_mech_clause, query_text.strip()):
-            if candidate and candidate not in candidates:
-                candidates.append(candidate)
-        literature = LiteratureSearchResult(
-            items=[],
-            abstained=True,
-            abstention_reason="no_evidence",
-        )
-        for candidate in candidates:
-            literature = self._search_literature_impl(
-                candidate,
+        if decision.mode == "A":
+            gated = self._run_gate(
+                query_text,
+                decision=decision,
+                structured_query=structured_query,
                 caller_scope_filter=caller_scope_filter,
-                config=mech_cfg,
+                allow_cross_doc_join=allow_cross_doc_join,
+                min_trust_level=min_trust_level,
+                config=cfg,
                 alias_registry=aliases,
                 polymer_family=polymer_family,
                 doc_type=doc_type,
                 canonical_grade=canonical_grade,
                 on_stage=_stage_once,
-                emit_retrieving=False,
             )
-            if not literature.abstained and literature.items:
-                break
+            if not gated.abstained and gated.gated_structured_facts is not None:
+                _emit_structured(on_structured, decision, gated.gated_structured_facts)
+            return gated
+
+        mech_with_family, raw_mech_clause = _extract_mechanism_subquery_parts(query_text)
+        mech_cfg = replace(cfg, include_property_cards=False)
+        candidates = [
+            c for c in dict.fromkeys((mech_with_family, raw_mech_clause, query_text.strip())) if c
+        ]
+
+        def _run_mode_c_literature(stage_cb: StageCallback | None) -> LiteratureSearchResult:
+            batch_targets = candidates[:2] if (mech_cfg.use_dense and len(candidates) >= 2) else []
+            pre_vecs = self._embed_batch(batch_targets) if batch_targets else {}
+            result = LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="no_evidence",
+            )
+            for candidate in candidates:
+                result = self._search_literature_impl(
+                    candidate,
+                    caller_scope_filter=caller_scope_filter,
+                    config=mech_cfg,
+                    alias_registry=aliases,
+                    polymer_family=polymer_family,
+                    doc_type=doc_type,
+                    canonical_grade=canonical_grade,
+                    on_stage=stage_cb,
+                    emit_retrieving=False,
+                    precomputed_vector=pre_vecs.get(candidate),
+                )
+                if not result.abstained and result.items:
+                    break
+            return result
+
+        can_parallel = (
+            self.conn is None
+            and not cfg.fetch_mode_a_supplementary_context
+            and getattr(self.index_store, "_conn", None) is None
+        )
+        if can_parallel:
+            parsed, parse_abstained = self._parse_gate_query(
+                query_text,
+                decision=decision,
+                structured_query=structured_query,
+                caller_scope_filter=caller_scope_filter,
+                allow_cross_doc_join=allow_cross_doc_join,
+                min_trust_level=min_trust_level,
+                config=cfg,
+                alias_registry=aliases,
+                on_stage=_stage_once,
+            )
+            if parse_abstained is not None:
+                return parse_abstained
+            if parsed is None:
+                return _response(
+                    query=query_text,
+                    route=decision,
+                    config=cfg,
+                    abstained=True,
+                    reason="structured_parse_failed",
+                )
+
+            stage_lock = threading.Lock()
+            gate_passed = threading.Event()
+            gate_aborted = threading.Event()
+            buffered_stages: list[tuple[str, dict[str, Any]]] = []
+
+            def _speculative_stage(stage: str, detail: dict[str, Any]) -> None:
+                live = False
+                with stage_lock:
+                    if gate_aborted.is_set():
+                        return
+                    if gate_passed.is_set():
+                        live = True
+                    else:
+                        buffered_stages.append((stage, detail))
+                if live:
+                    _stage_once(stage, detail)
+
+            lit_future = _MODE_C_SPECULATIVE_POOL.submit(
+                _run_mode_c_literature,
+                _speculative_stage,
+            )
+            lit_future.add_done_callback(_swallow_detached)
+            try:
+                gated = self._execute_parsed_gate(
+                    query_text,
+                    parsed,
+                    decision=decision,
+                    caller_scope_filter=caller_scope_filter,
+                    config=cfg,
+                    alias_registry=aliases,
+                    polymer_family=polymer_family,
+                    doc_type=doc_type,
+                    canonical_grade=canonical_grade,
+                    on_stage=_stage_once,
+                )
+            except BaseException:
+                with stage_lock:
+                    gate_aborted.set()
+                    buffered_stages.clear()
+                lit_future.cancel()
+                raise
+
+            if gated.abstained:
+                with stage_lock:
+                    gate_aborted.set()
+                    buffered_stages.clear()
+                lit_future.cancel()
+                return gated
+
+            if gated.gated_structured_facts is not None:
+                _emit_structured(on_structured, decision, gated.gated_structured_facts)
+
+            with stage_lock:
+                gate_passed.set()
+                to_flush = list(buffered_stages)
+                buffered_stages.clear()
+            for st, det in to_flush:
+                _stage_once(st, det)
+
+            literature = lit_future.result()
+        else:
+            gated = self._run_gate(
+                query_text,
+                decision=decision,
+                structured_query=structured_query,
+                caller_scope_filter=caller_scope_filter,
+                allow_cross_doc_join=allow_cross_doc_join,
+                min_trust_level=min_trust_level,
+                config=cfg,
+                alias_registry=aliases,
+                polymer_family=polymer_family,
+                doc_type=doc_type,
+                canonical_grade=canonical_grade,
+                on_stage=_stage_once,
+            )
+            if gated.abstained:
+                return gated
+            if gated.gated_structured_facts is not None:
+                _emit_structured(on_structured, decision, gated.gated_structured_facts)
+            literature = _run_mode_c_literature(_stage_once)
+
         mechanism = [] if literature.abstained else literature.items
         return _response(
             query=query_text,
@@ -822,6 +978,7 @@ class HybridRetriever:
         canonical_grade: str | None = None,
         on_stage: StageCallback | None = None,
         emit_retrieving: bool = True,
+        precomputed_vector: Sequence[float] | None = None,
     ) -> LiteratureSearchResult:
         cfg = config if config is not None else (self.config or RetrievalConfig())
         if emit_retrieving:
@@ -836,7 +993,14 @@ class HybridRetriever:
             doc_type=doc_type,
             canonical_grade=canonical_grade,
         )
-        query_vector = self._embed_query(query_text) if cfg.use_dense else None
+        if cfg.use_dense:
+            query_vector = (
+                precomputed_vector
+                if precomputed_vector is not None
+                else self._embed_query(query_text)
+            )
+        else:
+            query_vector = None
         hits = self._search(
             query_text,
             retrieval_filter,
@@ -982,6 +1146,18 @@ class HybridRetriever:
             raise RuntimeError("embed_fn returned no vector")
         return vectors[0]
 
+    def _embed_batch(self, texts: Sequence[str]) -> dict[str, Sequence[float]]:
+        unique_texts = [text for text in dict.fromkeys(texts) if text]
+        if not unique_texts:
+            return {}
+        raw_vectors = self.embed_fn(unique_texts)
+        if isinstance(raw_vectors, str):
+            return {text: self._embed_query(text) for text in unique_texts}
+        vectors = list(raw_vectors)
+        if len(vectors) == len(unique_texts):
+            return dict(zip(unique_texts, vectors, strict=True))
+        return {text: self._embed_query(text) for text in unique_texts}
+
     def _search(
         self,
         query_text: str,
@@ -1052,7 +1228,7 @@ class HybridRetriever:
             mechanism=literature.items,
         )
 
-    def _run_gate(
+    def _parse_gate_query(
         self,
         query_text: str,
         *,
@@ -1063,11 +1239,8 @@ class HybridRetriever:
         min_trust_level: TrustLevel | None,
         config: RetrievalConfig,
         alias_registry: Mapping[str, Any] | None,
-        polymer_family: str | None = None,
-        doc_type: str | None = None,
-        canonical_grade: str | None = None,
         on_stage: StageCallback | None = None,
-    ) -> QueryResponse:
+    ) -> tuple[MultiPropertyFilterQuery | None, QueryResponse | None]:
         _emit_stage(
             on_stage,
             "retrieving",
@@ -1097,13 +1270,29 @@ class HybridRetriever:
                 if str(exc) == "unsupported_polymer_family"
                 else "structured_parse_failed"
             )
-            return _response(
+            return None, _response(
                 query=query_text,
                 route=decision,
                 config=config,
                 abstained=True,
                 reason=reason,
             )
+        return parsed, None
+
+    def _execute_parsed_gate(
+        self,
+        query_text: str,
+        parsed: MultiPropertyFilterQuery,
+        *,
+        decision: RouteDecision,
+        caller_scope_filter: str,
+        config: RetrievalConfig,
+        alias_registry: Mapping[str, Any] | None,
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        canonical_grade: str | None = None,
+        on_stage: StageCallback | None = None,
+    ) -> QueryResponse:
         gated = execute_pg_gate(parsed, conn=self.conn, database_url=self.database_url)
         if gated.abstained:
             return _response(
@@ -1131,6 +1320,56 @@ class HybridRetriever:
             config=config,
             gated=gated,
             supplementary=supplementary,
+        )
+
+    def _run_gate(
+        self,
+        query_text: str,
+        *,
+        decision: RouteDecision,
+        structured_query: MultiPropertyFilterQuery | None,
+        caller_scope_filter: str,
+        allow_cross_doc_join: bool,
+        min_trust_level: TrustLevel | None,
+        config: RetrievalConfig,
+        alias_registry: Mapping[str, Any] | None,
+        polymer_family: str | None = None,
+        doc_type: str | None = None,
+        canonical_grade: str | None = None,
+        on_stage: StageCallback | None = None,
+    ) -> QueryResponse:
+        parsed, abstained_resp = self._parse_gate_query(
+            query_text,
+            decision=decision,
+            structured_query=structured_query,
+            caller_scope_filter=caller_scope_filter,
+            allow_cross_doc_join=allow_cross_doc_join,
+            min_trust_level=min_trust_level,
+            config=config,
+            alias_registry=alias_registry,
+            on_stage=on_stage,
+        )
+        if abstained_resp is not None:
+            return abstained_resp
+        if parsed is None:
+            return _response(
+                query=query_text,
+                route=decision,
+                config=config,
+                abstained=True,
+                reason="structured_parse_failed",
+            )
+        return self._execute_parsed_gate(
+            query_text,
+            parsed,
+            decision=decision,
+            caller_scope_filter=caller_scope_filter,
+            config=config,
+            alias_registry=alias_registry,
+            polymer_family=polymer_family,
+            doc_type=doc_type,
+            canonical_grade=canonical_grade,
+            on_stage=on_stage,
         )
 
     def _supplementary(
@@ -1207,6 +1446,7 @@ __all__ = [
     "QueryResponse",
     "RetrievalConfig",
     "StageCallback",
+    "StructuredCallback",
     "classify_evidence_role",
     "extract_mechanism_subquery",
     "is_literature_noise_hit",

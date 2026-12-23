@@ -18,6 +18,7 @@ import re
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -607,9 +608,16 @@ class DashScopeClient:
         retry_backoff_s: float = 0.5,
         sleep_fn: Callable[[float], None] | None = None,
         trust_env: bool = True,
+        embed_lru_max_size: int = 2048,
     ) -> None:
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be an integer >= 0")
+        if (
+            isinstance(embed_lru_max_size, bool)
+            or not isinstance(embed_lru_max_size, int)
+            or embed_lru_max_size < 0
+        ):
+            raise ValueError("embed_lru_max_size must be an integer >= 0")
         if (
             isinstance(retry_backoff_s, bool)
             or not isinstance(retry_backoff_s, (int, float))
@@ -632,12 +640,20 @@ class DashScopeClient:
         self._retry_backoff_s = float(retry_backoff_s)
         self._sleep_fn = time.sleep if sleep_fn is None else sleep_fn
         self._trust_env = trust_env
+        self._embed_lru_max_size = embed_lru_max_size
+        self._embed_lru: OrderedDict[tuple[str, int, str], tuple[float, ...]] = OrderedDict()
+        self._embed_lru_lock = threading.Lock()
         self._owns_client = http_client is None
         if http_client is None:
             self._client = httpx.Client(
                 transport=transport,
                 timeout=timeout,
                 trust_env=trust_env,
+                limits=httpx.Limits(
+                    max_keepalive_connections=16,
+                    max_connections=32,
+                    keepalive_expiry=60.0,
+                ),
             )
         else:
             self._client = http_client
@@ -721,13 +737,19 @@ class DashScopeClient:
         )
         return _extraction_from_record(stored, from_cache=False)
 
+    def clear_embed_lru(self) -> None:
+        """Clear the bounded in-RAM embedding LRU cache."""
+
+        with self._embed_lru_lock:
+            self._embed_lru.clear()
+
     def embed_texts(
         self,
         texts: Sequence[str],
         model_id: str = DEFAULT_EMBEDDING_MODEL,
         dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
     ) -> EmbeddingResponse:
-        """Embed ``texts``, requesting only the inputs missing from disk.
+        """Embed ``texts``, checking RAM LRU then disk before calling HTTP.
 
         Every returned vector has length ``dimensions`` (PRD default 1024)
         and occupies the same position as its input text.
@@ -742,9 +764,15 @@ class DashScopeClient:
         slot_of: dict[str, int] = {}
         hits = 0
         for position, text in enumerate(text_list):
-            cached_vector = self._read_embedding(text, model_id, dimensions)
+            cached_vector = self._lru_get_embedding(model_id, dimensions, text)
             if cached_vector is not None:
                 ordered[position] = cached_vector
+                hits += 1
+                continue
+            cached_vector = self._read_embedding(text, model_id, dimensions)
+            if cached_vector is not None:
+                self._lru_put_embedding(model_id, dimensions, text, cached_vector)
+                ordered[position] = list(cached_vector)
                 hits += 1
                 continue
             slot = slot_of.get(text)
@@ -780,8 +808,9 @@ class DashScopeClient:
                 ),
             )
             cleaned = _vector_from_payload(stored["payload"], dimensions)
+            self._lru_put_embedding(model_id, dimensions, text, cleaned)
             for position in miss_slots[slot_of[text]]:
-                ordered[position] = cleaned
+                ordered[position] = list(cleaned)
         vectors = [vector for vector in ordered if vector is not None]
         if len(vectors) != len(text_list):
             raise DashScopeError("embedding result does not cover every input")
@@ -1005,6 +1034,42 @@ class DashScopeClient:
             or record.get("schema_version") != schema_version
         ):
             raise DashScopeError(f"corrupt cache file {record.get('cache_key')}.json")
+
+    def _lru_get_embedding(
+        self,
+        model_id: str,
+        dimensions: int,
+        text: str,
+    ) -> list[float] | None:
+        if self._embed_lru_max_size == 0:
+            return None
+        key = (model_id, dimensions, text)
+        with self._embed_lru_lock:
+            vec = self._embed_lru.get(key)
+            if vec is None:
+                return None
+            self._embed_lru.move_to_end(key)
+            return list(vec)
+
+    def _lru_put_embedding(
+        self,
+        model_id: str,
+        dimensions: int,
+        text: str,
+        vector: Sequence[float],
+    ) -> None:
+        if self._embed_lru_max_size == 0:
+            return
+        key = (model_id, dimensions, text)
+        frozen = tuple(float(x) for x in vector)
+        with self._embed_lru_lock:
+            if key in self._embed_lru:
+                self._embed_lru.move_to_end(key)
+                self._embed_lru[key] = frozen
+                return
+            self._embed_lru[key] = frozen
+            while len(self._embed_lru) > self._embed_lru_max_size:
+                self._embed_lru.popitem(last=False)
 
     def _read_embedding(
         self,

@@ -7,11 +7,14 @@ on first use so importing the API does not open PostgreSQL or Milvus.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import threading
+import unicodedata
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from typing import Any
 
@@ -88,13 +91,35 @@ from polymer_kb.query.retriever import (
     RetrievalConfig,
     StageCallback,
 )
-from polymer_kb.query.router import dashscope_structured_query_parser
+from polymer_kb.query.router import RouteDecision, dashscope_structured_query_parser
 from polymer_kb.runtime import redact_secrets
 from polymer_kb.sync import MilvusIndexStore, create_index_store
 from polymer_kb.sync.worker import dashscope_embedder
 
 _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
+_ANSWER_CACHE_PROMPT_VERSIONS = "answer-v6|answer-verify-v6"
+_ANSWER_CACHE_SKIP_WARNINGS = frozenset(
+    {
+        "answer_verification_fallback",
+        "answer_verification_citation_guard_fallback",
+    }
+)
+_CORPUS_GEN_SQL = """
+SELECT
+    (SELECT COUNT(*)::int FROM raw_documents WHERE scope_tag = %(scope)s) AS rd_cnt,
+    (SELECT COALESCE(EXTRACT(EPOCH FROM MAX(updated_at))::text, '0')
+     FROM raw_documents WHERE scope_tag = %(scope)s) AS rd_ts,
+    (SELECT COUNT(*)::int FROM material_properties mp
+     JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+     WHERE rd.scope_tag = %(scope)s) AS mp_cnt,
+    (SELECT COALESCE(EXTRACT(EPOCH FROM MAX(mp.updated_at))::text, '0')
+     FROM material_properties mp
+     JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+     WHERE rd.scope_tag = %(scope)s) AS mp_ts,
+    (SELECT COUNT(*)::int FROM entity_aliases WHERE approved IS TRUE) AS ea_cnt,
+    (SELECT COUNT(*)::int FROM material_grades) AS mg_cnt
+"""
 _READINESS_SQL = """
 SELECT
     (SELECT COUNT(*)::int FROM raw_documents
@@ -149,7 +174,15 @@ class PolymerKBService:
         answer_verifier: VerifyAnswerFn | None = None,
         enable_answer_verification: bool = True,
         experiment_advisor_fn: Callable[[str, str], str] | None = None,
+        enable_answer_cache: bool | None = None,
+        answer_cache_max_size: int = 512,
     ) -> None:
+        if (
+            isinstance(answer_cache_max_size, bool)
+            or not isinstance(answer_cache_max_size, int)
+            or answer_cache_max_size < 0
+        ):
+            raise ValueError("answer_cache_max_size must be an integer >= 0")
         self._database_url = database_url
         self._conn = conn
         self._retriever = retriever
@@ -158,6 +191,10 @@ class PolymerKBService:
         self._answer_verifier = answer_verifier
         self._enable_answer_verification = enable_answer_verification
         self._experiment_advisor_fn = experiment_advisor_fn
+        self._enable_answer_cache = enable_answer_cache
+        self._answer_cache_max_size = answer_cache_max_size
+        self._answer_cache: OrderedDict[str, AnswerResponse] = OrderedDict()
+        self._answer_cache_lock = threading.Lock()
         self._built_synthesize_fn: SynthesizeFn | None = None
         self._built_answer_verifier: VerifyAnswerFn | None = None
         self._built_experiment_advisor_fn: Callable[[str, str], str] | None = None
@@ -350,11 +387,18 @@ class PolymerKBService:
         )
         return _routed_response(response)
 
+    def clear_answer_cache(self) -> None:
+        """Clear the bounded in-RAM exact-normalized answer cache."""
+
+        with self._answer_cache_lock:
+            self._answer_cache.clear()
+
     def answer_query(
         self,
         request: AnswerRequest,
         *,
         on_stage: StageCallback | None = None,
+        on_structured: Any = None,
     ) -> AnswerResponse:
         """Route one question and synthesize a grounded answer."""
 
@@ -366,6 +410,43 @@ class PolymerKBService:
             if rewrite.rewritten and rewrite.resolved_query.strip():
                 effective_query = rewrite.resolved_query
                 resolved_query = rewrite.resolved_query
+
+        effective_verify = self._effective_verify_answer(request.verify_answer)
+        cache_key: str | None = None
+        if self._should_use_answer_cache():
+            corpus_gen_id = self._corpus_generation_token(request.caller_scope_filter)
+            if corpus_gen_id is not None:
+                cache_key = _answer_cache_key(
+                    request,
+                    effective_query=effective_query,
+                    corpus_gen_id=corpus_gen_id,
+                    effective_verify=effective_verify,
+                )
+                cached = self._get_cached_answer(
+                    cache_key,
+                    display_query=request.query,
+                    resolved_query=resolved_query,
+                )
+                if cached is not None:
+                    if (
+                        on_structured is not None
+                        and cached.query_response.gated_structured_facts is not None
+                        and not cached.abstained
+                        and cached.route.mode in ("A", "C")
+                    ):
+                        route_obj = RouteDecision(
+                            mode=cached.route.mode,
+                            triggered_mode_a=cached.route.triggered_mode_a,
+                            trigger_reasons=tuple(cached.route.trigger_reasons),
+                            has_mechanism_intent=cached.route.has_mechanism_intent,
+                            routing_enabled=cached.route.routing_enabled,
+                        )
+                        gated_copy = cached.query_response.gated_structured_facts.model_copy(
+                            deep=True
+                        )
+                        with suppress(Exception):
+                            on_structured(route_obj, gated_copy)
+                    return cached
 
         config = _retrieval_config(
             experiment_id=request.experiment_id,
@@ -384,6 +465,8 @@ class PolymerKBService:
         }
         if on_stage is not None and _accepts_kwarg(retriever.query, "on_stage"):
             query_kwargs["on_stage"] = on_stage
+        if on_structured is not None and _accepts_kwarg(retriever.query, "on_structured"):
+            query_kwargs["on_structured"] = on_structured
         response = retriever.query(effective_query, **query_kwargs)
         grounded = synthesize_grounded_answer(
             response,
@@ -396,12 +479,19 @@ class PolymerKBService:
             doc_ids,
             caller_scope_filter=request.caller_scope_filter,
         )
-        return _answer_response(
+        response_obj = _answer_response(
             grounded,
             doc_file_names=doc_file_names,
             display_query=request.query,
             resolved_query=resolved_query,
         )
+        if (
+            cache_key is not None
+            and not response_obj.abstained
+            and not _ANSWER_CACHE_SKIP_WARNINGS.intersection(response_obj.warnings)
+        ):
+            self._put_cached_answer(cache_key, response_obj)
+        return response_obj
 
     def search_literature_evidence(
         self,
@@ -1359,6 +1449,82 @@ class PolymerKBService:
 
         return lazy
 
+    def _should_use_answer_cache(self) -> bool:
+        if self._answer_cache_max_size == 0:
+            return False
+        if self._enable_answer_cache is not None:
+            return bool(self._enable_answer_cache)
+        return (
+            self._conn is None
+            and bool(self._database_url)
+            and self._synthesize_fn is None
+        )
+
+    def _effective_verify_answer(self, verify_override: bool | None) -> bool:
+        if verify_override is False:
+            return False
+        if self._answer_verifier is not None:
+            return True
+        if self._synthesize_fn is not None:
+            return False
+        return bool(
+            self._enable_answer_verification
+            if verify_override is None
+            else verify_override
+        )
+
+    def _corpus_generation_token(self, scope_tag: str) -> str | None:
+        """Fetch a lightweight O(1) corpus generation token for ``scope_tag``."""
+
+        db_url = self._database_url or getattr(self._retriever, "database_url", None)
+        if self._conn is None and not db_url:
+            return None
+        try:
+            with self._connection(db_url) as conn:
+                row = _fetchone(conn, _CORPUS_GEN_SQL, {"scope": scope_tag})
+            if not isinstance(row, Mapping):
+                return None
+            required = ("rd_cnt", "rd_ts", "mp_cnt", "mp_ts", "ea_cnt", "mg_cnt")
+            if not all(key in row and row[key] is not None for key in required):
+                return None
+            return (
+                f"{int(row['rd_cnt'])}:{row['rd_ts']}:"
+                f"{int(row['mp_cnt'])}:{row['mp_ts']}:"
+                f"{int(row['ea_cnt'])}:{int(row['mg_cnt'])}"
+            )
+        except Exception:  # noqa: BLE001 - cache token lookup must never break answering
+            return None
+
+    def _get_cached_answer(
+        self,
+        key: str,
+        *,
+        display_query: str,
+        resolved_query: str | None,
+    ) -> AnswerResponse | None:
+        with self._answer_cache_lock:
+            cached = self._answer_cache.get(key)
+            if cached is None:
+                return None
+            self._answer_cache.move_to_end(key)
+        return cached.model_copy(
+            deep=True,
+            update={"query": display_query, "resolved_query": resolved_query},
+        )
+
+    def _put_cached_answer(self, key: str, value: AnswerResponse) -> None:
+        if self._answer_cache_max_size == 0:
+            return
+        stored = value.model_copy(deep=True)
+        with self._answer_cache_lock:
+            if key in self._answer_cache:
+                self._answer_cache.move_to_end(key)
+                self._answer_cache[key] = stored
+                return
+            self._answer_cache[key] = stored
+            while len(self._answer_cache) > self._answer_cache_max_size:
+                self._answer_cache.popitem(last=False)
+
     def _lookup_doc_file_names(
         self,
         doc_ids: Sequence[str],
@@ -1503,6 +1669,42 @@ def _retrieval_config(
     if not changes:
         return config
     return replace(config, **changes)
+
+
+def _answer_cache_key(
+    request: AnswerRequest,
+    *,
+    effective_query: str,
+    corpus_gen_id: str,
+    effective_verify: bool,
+) -> str:
+    norm_query = " ".join(unicodedata.normalize("NFKC", effective_query).split())
+    payload = {
+        "scope_tag": request.caller_scope_filter,
+        "corpus_gen_id": corpus_gen_id,
+        "norm_query": norm_query,
+        "structured_query": (
+            request.structured_query.model_dump(mode="json")
+            if request.structured_query is not None
+            else None
+        ),
+        "allow_cross_doc_join": bool(request.allow_cross_doc_join),
+        "min_trust_level": request.min_trust_level,
+        "experiment_id": request.experiment_id,
+        "top_k": request.top_k,
+        "include_property_cards": request.include_property_cards,
+        "enable_mode_a_routing": request.enable_mode_a_routing,
+        "fetch_mode_a_supplementary_context": request.fetch_mode_a_supplementary_context,
+        "verify_answer": bool(effective_verify),
+        "prompt_versions": _ANSWER_CACHE_PROMPT_VERSIONS,
+    }
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
