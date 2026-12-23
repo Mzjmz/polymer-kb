@@ -1104,4 +1104,111 @@ work_items:
   "evidence": [".awr/artifacts/gw-07-report.json"]
   "verification": {"evidence_level":"locally_verified"}
 
+# ==================== Wave 8：跨语种高精度检索 4 合 1、Mode C 路由隔离、Mode D 双语桥接与前端安全公式渲染 ====================
+- id: W8-01
+  goal: evolution-goal
+  tags:
+  - wave-8
+  - router
+  - mode-c
+  - mode-a
+  - bugfix
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W7F-01
+  - GW-07
+  title: Wave 8.1：Mode C 结构化前缀隔离、跨子句条件（厚度/载荷/温度/频率）绑定与双端单位区间解析
+  summary: |-
+    根治实机图 2“筛选 UL94 阻燃等级为 V-0 且厚度为 1.6 mm 的 PC 牌号，并解释为什么 Spartium junceum 天然纤维添加量在 10% 到 15%...”
+    返回 structured_parse_failed 及“且厚度为 1.6 mm”被拆句静默丢弃两大缺陷：
+    (1) query/router.py 新增 extract_structured_filter_prefix()，在 parse_structured_query() 中对 Mode C 复合问句剥离机理子句，
+    防止机理子句内的非词表百分比（如 10% 到 15%）与物性名词污染结构化解析（严守未支持树脂族与非法条件的 fail-closed 红线）；
+    (2) 修复 _parse_deterministic 跨“且”条件子句（厚度 mm、载荷 MPa、温度 °C/K、频率 Hz）因无局部属性而静默丢失问题，绑定至前序或全局筛选谓词；
+    (3) 增强 _RANGE_RE 兼容双端重复单位（如 10% 到 15%）。
+  acceptance:
+  - Mode C 复合问句（含机理子句内百分比/温度/物性词）可准确隔离前缀并解析出全部 Mode A 谓词与测试条件（含 condition_thickness_mm=1.6），严守未覆盖树脂族与非 17 项物性的 fail-closed 拒答。
+  - 新增 tests/test_wave8_router_mode_c.py 并通过全量 ruff + pytest，经 Helium XHigh 挑刺复审清零 P0/P1 并完成 AWR 归档。
+  next_action: "Implement Mode C prefix isolation and cross-clause condition binding in router.py with unit tests."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W8-02
+  goal: evolution-goal
+  tags:
+  - wave-8
+  - retrieval
+  - bilingual
+  - precision
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - GW-07
+  title: Wave 8.2：跨语种 4 合 1 检索（高分子双语词表 + 词表约束快速英文改写 + 英文元数据强降噪 + 中英双路并发召回与语言感知精排）
+  summary: |-
+    根治实机图 3 中文检索英文论文（如 082 PBOZ-DOPO、080 a-MWCNTs）被无关中文论文淹没与跨语种精排低分误拒答，并消除英文作者行/Academic Editor 借题头高分占位问题：
+    (1) 新增 domain/bilingual.py：确定性高分子中英双语受控词表（<1ms，含树脂/阻燃剂/填料/机理/失效模式）、语种比例判定与词表约束缓存英文改写器（qwen-turbo，temperature=0，磁盘+内存缓存，异常自动降级词表兜底）；
+    (2) query/retriever.py 扩展 is_literature_noise_hit() 强拦截英文作者行（含 \\* / 逗号人名列）、Academic Editor/Citation/Correspondence/Published/邮箱等期刊元数据；
+    (3) 生产 E4b 新增 enable_bilingual_retrieval 开关（E0–E4a 消融默认关闭），实现 Batch Embedding、中英双路并发混合召回 + chunk_id RRF 去重融合，以及按 chunk 语言分桶的 2 路并发语言感知 Rerank（中文块用中文问句、英文块用英文问句打分），并透传 bilingual_en_query 供直摘使用。
+  acceptance:
+  - 英文作者行与期刊元数据被 is_literature_noise_hit() 精准过滤；中文问句对英文论文（如 PBOZ-DOPO、a-MWCNTs）触发双路并发召回与语言感知并发精排，E0–E4a 消融行为零改动。
+  - 新增 tests/test_wave8_bilingual_retrieval.py 并通过全量 ruff + pytest，活库复测图 3 冷题命中 082 英文论文，经 Helium XHigh 挑刺复审清零 P0/P1 并完成 AWR 归档。
+  next_action: "Implement W8-02 with unit tests and prepare for Helium XHigh adversarial review."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W8-03
+  goal: evolution-goal
+  tags:
+  - wave-8
+  - highlights
+  - mode-d
+  - bilingual
+  - guardrails
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - GW-07
+  title: Wave 8.3：语言感知原文直摘 + Mode D 中英双语多查询桥接、句窗直摘与零 LLM 引用/实测值护栏
+  summary: |-
+    打通跨语种检索的下游体验与第四类课题实验数据（Mode D）双语桥接：
+    (1) query/answerer.py 升级 extract_evidence_highlights() 支持 en_query 与双语词表兜底，对英文段落按英文词元打分并跳过作者/元数据首句，彻底消除英文块直摘回落到作者行缺陷；
+    (2) api/service.py 将 dashscope_bilingual_query_rewriter 注入 build_default_retriever、向直摘透传 bilingual_en_query 并升级 _ANSWER_CACHE_PROMPT_VERSIONS；
+    (3) experiments/advisor.py、api/service.py 与 api/wave6d.py 升级 Mode D 外部公开文献检索：支持 Gap + Redline 双语多子句查询去重（严守 public 域隔离）、用句窗直摘替代 body_text[:320] 硬截断，并在 audit_proposal_guardrails 增加零 LLM [外部文献|...] 与 [Run-XX] 真实性核验告警。
+  acceptance:
+  - 英文原文直摘精准命中机理核心句而非作者首行；Mode D 外部文献支持 Gap+Redline 双语多子句检索与句窗直摘，新增零 LLM 引用与 Run 编号核验护栏。
+  - 新增 tests/test_wave8_highlights_and_mode_d.py 并通过全量 ruff + pytest，经 Helium XHigh 挑刺复审清零 P0/P1 并完成 AWR 归档。
+  next_action: "Implement language-aware highlights, service bilingual wiring, and Mode D bilingual multi-query + zero-LLM guardrails."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W8-04
+  goal: evolution-goal
+  tags:
+  - wave-8
+  - frontend
+  - ux
+  - latex
+  priority: P1
+  required: true
+  status: completed
+  depends_on:
+  - GW-07
+  title: Wave 8.4：前端零危险注入纯 React 安全 LaTeX 数学公式渲染（抽屉原文/表格/脚注、原文直摘与机理正文）
+  summary: |-
+    根治实机图 1 原文内容中 MinerU 产出的行内/块级 LaTeX 公式（如 $W_{1}$、$W_{2}$、$\leqslant$ 6.0%、$m_{MC1}$、\frac{...}{...} 等）在前端直接裸露源码的问题：
+    (1) 新增 web/src/utils/safeLatex.tsx 纯 React AST 数学公式渲染器（严守零 dangerouslySetInnerHTML、零 innerHTML、零外部 CDN、有界递归深度，安全回退货币 $ 与未闭合公式，原生 JSX 渲染上下标、分数、根号、希腊字母、关系/运算符及常用化学/物理记号）；
+    (2) 接入 EvidenceDrawer.tsx（原文内容、绑定脚注、表格网格单元格，保持脚注去重语义）、QaStudioPage.tsx（原文直摘速览）与 safeMarkdown.tsx（机理回答正文，代码段内 $ 保持原样）并在 app.css 补齐三套零科技蓝主题公式样式；
+    (3) 重建 web/dist 并补齐安全与 XSS 回归测试。
+  acceptance:
+  - 图 1 示例（$W_{1}$、$W_{2}$、$\leqslant$、$m_{MC1}$）与常见分式/根号/上下标/希腊字母/化学式在前端抽屉、直摘与正文中美观还原；零 dangerouslySetInnerHTML/innerHTML/CDN/科技蓝。
+  - 新增 web/src/__tests__/safeLatex.test.tsx 并通过 npm run typecheck、npm test、npm run build 及 Helium XHigh 挑刺复审与 AWR 归档。
+  next_action: "Implement W8-04 with unit tests and prepare for Helium XHigh adversarial review."
+  "evidence": ["D:\\codeSpace\\BigModel\\polymer-kb\\.awr\\artifacts\\w8-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+
 
