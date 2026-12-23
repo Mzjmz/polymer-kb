@@ -161,6 +161,18 @@ class RoutedQueryResponse(BaseModel):
     mechanism_context: list[EvidenceItemPayload] = Field(default_factory=list)
 
 
+class AdjacentBlockContext(BaseModel):
+    """One adjacent in-scope parsed block around the requested evidence block."""
+
+    relation: Literal["prev", "next"]
+    block_id: str
+    block_type: str
+    page_no: int
+    reading_order_idx: int
+    content_text: str | None = None
+    content_latex: str | None = None
+
+
 class EvidenceSourceResponse(BaseModel):
     """One parsed block, plus an optional gated fact or a non-searchable audit."""
 
@@ -180,6 +192,7 @@ class EvidenceSourceResponse(BaseModel):
     parse_status: str | None = None
     is_active_parse: bool | None = None
     page_no: int | None = None
+    reading_order_idx: int | None = None
     page_span: list[Any] = Field(default_factory=list)
     block_type: str | None = None
     section_path: str | None = None
@@ -194,6 +207,7 @@ class EvidenceSourceResponse(BaseModel):
     merge_audit_json: Any = None
     property_fact: GatedPropertyFact | None = None
     property_audit: dict[str, Any] | None = None
+    adjacent_blocks: list[AdjacentBlockContext] = Field(default_factory=list)
 
 
 class DocumentRevisionEntry(BaseModel):
@@ -539,6 +553,7 @@ class ReviewDecisionResponse(BaseModel):
 
 
 __all__ = [
+    "AdjacentBlockContext",
     "AnswerCitationPayload",
     "AnswerRequest",
     "AnswerResponse",

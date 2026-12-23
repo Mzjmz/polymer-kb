@@ -517,6 +517,60 @@ describe("renderSafeMarkdown", () => {
     expect(strongs[1].querySelector("span.math-inline")?.getAttribute("title")).toBe("$x^{*}$");
     expect(container.textContent).toContain("\\\\W1 与 $100");
   });
+
+  it("P1-6: emits .math-display.has-tag and .math-tag for \\tag{N} in display blocks and inline $$ fallback", () => {
+    const { container } = render(
+      <>{renderSafeMarkdown("$$E = mc^2 \\tag{2}$$", {})}</>,
+    );
+    const display = container.querySelector("div.math-display.has-tag");
+    expect(display).not.toBeNull();
+    expect(display?.querySelector(".math-display-body")?.textContent).toBe("E = mc2");
+    expect(display?.querySelector(".math-tag")?.textContent).toBe("(2)");
+    expect(container.textContent).not.toContain("\\tag");
+
+    // Inline $$...$$ fallback inside a paragraph also emits .has-tag
+    const { container: inlineContainer } = render(
+      <>{renderSafeMarkdown("公式如下 $$a + b = c \\tag{3}$$ 结束。", {})}</>,
+    );
+    const inlineDisplay = inlineContainer.querySelector(".math-display.has-tag");
+    expect(inlineDisplay).not.toBeNull();
+    expect(inlineDisplay?.querySelector(".math-tag")?.textContent).toBe("(3)");
+    expect(inlineDisplay?.querySelector(".math-display-body")?.textContent).toBe("a + b = c");
+
+    // Currency with <sup> stays prose in markdown too
+    const { container: currContainer } = render(
+      <>{renderSafeMarkdown("$50<sup>1</sup> to $100", {})}</>,
+    );
+    expect(currContainer.querySelector(".math-inline")).toBeNull();
+    expect(currContainer.querySelector("sup.text-sup")?.textContent).toBe("1");
+    expect(currContainer.textContent).toBe("$501 to $100");
+  });
+
+  it("P2-2: renders bare <sup>/<sub>, PUA ligatures, and \\* in plain text while isolating code and XSS", () => {
+    const md = [
+      "阻燃研究<sup>1-5</sup>中 CO<sub>2</sub> 与 <sup>\ue104</sup>ammable、o\ue09den、Octavio \\* 与 \\\\* 保留。",
+      "",
+      "代码隔离：`<sup>1</sup>` 与 `<sup>\ue104</sup>` 与 `o\ue09den` 与 `\\*` 保持原样。",
+      "",
+      "安全边界：<script>alert(1)</script> <sup onclick=alert(2)>bad</sup>",
+    ].join("\n");
+
+    const { container } = render(<>{renderSafeMarkdown(md)}</>);
+
+    expect(container.querySelector("sup.text-sup")?.textContent).toBe("1-5");
+    expect(container.querySelector("sub.text-sub")?.textContent).toBe("2");
+    expect(container.textContent).toContain("flammable");
+    expect(container.textContent).toContain("often");
+    expect(container.textContent).toContain("Octavio * 与 \\\\* 保留");
+
+    const codes = Array.from(container.querySelectorAll("code")).map((el) => el.textContent);
+    expect(codes).toEqual(["<sup>1</sup>", "<sup>\ue104</sup>", "o\ue09den", "\\*"]);
+
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelectorAll("sup").length).toBe(1);
+    expect(container.textContent).toContain("<script>alert(1)</script>");
+    expect(container.textContent).toContain("<sup onclick=alert(2)>bad</sup>");
+  });
 });
 
 describe("shortenFileName", () => {

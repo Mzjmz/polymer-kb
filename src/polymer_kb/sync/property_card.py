@@ -16,6 +16,7 @@ from typing import Any
 
 from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.text_clean import clean_mineru_text
 from polymer_kb.ingestion.conflicts import property_card_chunk_id
 
 FIELD_BYTE_LIMITS: dict[str, int] = {
@@ -364,8 +365,9 @@ def build_parsed_chunk(
     page_no = _get(block_row, "page_no")
     if isinstance(page_no, bool) or not isinstance(page_no, int) or page_no < 1:
         raise ValueError("page_no must be an integer >= 1")
+    raw_body = _body_text(block_row, raw_type)
     body_text = truncate_utf8_bytes(
-        _body_text(block_row, raw_type),
+        raw_body,
         FIELD_BYTE_LIMITS["body_text"],
     )
     if block_type == "table":
@@ -378,8 +380,24 @@ def build_parsed_chunk(
         footnote_text = ""
         header_source = _text(block_row, "section_path")
     header_context = truncate_utf8_bytes(header_source, FIELD_BYTE_LIMITS["header_context"])
+    search_header = (
+        truncate_utf8_bytes(
+            clean_mineru_text(header_source, mode="search"),
+            FIELD_BYTE_LIMITS["header_context"],
+        )
+        if block_type not in ("table", "formula")
+        else header_context
+    )
+    search_body = (
+        truncate_utf8_bytes(
+            clean_mineru_text(raw_body, mode="search"),
+            FIELD_BYTE_LIMITS["body_text"],
+        )
+        if block_type not in ("table", "formula")
+        else body_text
+    )
     searchable_text = truncate_utf8_bytes(
-        "\n".join(part for part in (header_context, body_text, footnote_text) if part),
+        "\n".join(part for part in (search_header, search_body, footnote_text) if part),
         FIELD_BYTE_LIMITS["searchable_text"],
     )
     exact_tokens = truncate_exact_tokens(

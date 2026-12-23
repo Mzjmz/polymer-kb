@@ -284,6 +284,16 @@ export interface AnswerResponse {
   verification_patch_count?: number;
 }
 
+export interface AdjacentBlockContext {
+  relation: "prev" | "next";
+  block_id: string;
+  block_type: string;
+  page_no: number;
+  reading_order_idx: number;
+  content_text: string | null;
+  content_latex: string | null;
+}
+
 export interface EvidenceSourceResponse {
   found: boolean;
   reason: string | null;
@@ -302,6 +312,7 @@ export interface EvidenceSourceResponse {
   is_active_parse: boolean | null;
   page_no: number | null;
   page_span: unknown[];
+  reading_order_idx?: number | null;
   block_type: string | null;
   section_path: string | null;
   bbox: unknown;
@@ -315,6 +326,7 @@ export interface EvidenceSourceResponse {
   merge_audit_json: unknown;
   property_fact: GatedPropertyFact | null;
   property_audit: Record<string, unknown> | null;
+  adjacent_blocks?: AdjacentBlockContext[];
 }
 
 export interface DocumentRevisionEntry {

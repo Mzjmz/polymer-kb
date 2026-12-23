@@ -18,6 +18,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -517,24 +518,56 @@ _EN_JOURNAL_STUB_RE = re.compile(
     r"Journal\s+of\s+[^,]{1,40})\s+\d{4}\s*,\s*\d+",
     re.IGNORECASE,
 )
+def _latin_case_chars() -> tuple[str, str]:
+    uppers: list[str] = ["A-Z"]
+    lowers: list[str] = ["a-z"]
+    for block in (range(0x00C0, 0x0250), range(0x1E00, 0x1F00)):
+        for cp in block:
+            ch = chr(cp)
+            cat = unicodedata.category(ch)
+            if cat == "Lu":
+                uppers.append(ch)
+            elif cat == "Ll":
+                lowers.append(ch)
+    return "".join(uppers), "".join(lowers)
+
+
+_LATIN_UPPER_CHARS, _LATIN_LOWER_CHARS = _latin_case_chars()
+_LATIN_LETTER_CHARS = _LATIN_UPPER_CHARS + _LATIN_LOWER_CHARS
+
+_SUP_DIGIT_SET = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
+_AUTHOR_HTML_SUP_RE = re.compile(r"(?i)<sup>([^<>\n]{1,32})</sup>")
+_AUTHOR_UNICODE_SUP_RE = re.compile(
+    r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:\s*,\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+)*(?:\s*[*†‡§¶])?"
+)
 _AUTHOR_FOOTNOTE_MARK_RE = re.compile(
     r"\\\*|[*†‡§¶]|\$\^\{[^}]*\}\$|\^\s*[0-9a-zA-Z,]+(?=\s|$|,)"
 )
 _AUTHOR_SUPERSCRIPT_DIGIT_RE = re.compile(
-    r"(?<=[A-Za-z])\d+(?:,\d+)*|\s+\d+(?:,\d+)*(?=\s*(?:,|;|\band\b|&|$))"
+    rf"(?<=[{_LATIN_LETTER_CHARS}])\d+(?:,\d+)*|\s+\d+(?:,\d+)*(?=\s*(?:,|;|\band\b|&|$))"
 )
 _AUTHOR_CONNECTOR_RE = re.compile(r"\band\b|&")
-_AUTHOR_INITIAL_RE = re.compile(r"(?:^|[,;\s])[A-Z]\.(?=\s+[A-Z])")
+_AUTHOR_INITIAL_RE = re.compile(
+    rf"(?:^|[,;\s])[{_LATIN_UPPER_CHARS}]\.(?=\s+[{_LATIN_UPPER_CHARS}])"
+)
 _AUTHOR_PART_SPLIT_RE = re.compile(r"\s*(?:,|;|\band\b|&)\s*")
-_AUTHOR_NAME_RE = re.compile(
-    r"^(?:(?:[A-Z]\.?\s+){1,2}[A-Z][A-Za-z'\-]+(?:\s+(?:Jr\.?|III?|IV))?|"
-    r"[A-Z][A-Za-z'\-]+(?:\s+(?:[A-Z]\.?|[A-Z][A-Za-z'\-]+|de|van|von|la|di|Jr\.?|III?|IV)){1,3})$"
+_AUTHOR_TOKEN_RE = re.compile(
+    rf"^(?:[{_LATIN_UPPER_CHARS}]\.?|"
+    rf"[{_LATIN_UPPER_CHARS}][{_LATIN_LOWER_CHARS}]{{0,24}}"
+    rf"(?:['’-][{_LATIN_UPPER_CHARS}]?[{_LATIN_LOWER_CHARS}]{{1,24}}){{0,2}}|"
+    r"de|van|von|la|di|Jr\.?|III?|IV)$"
+)
+_AUTHOR_SINGLE_SURNAME_RE = re.compile(
+    rf"^[{_LATIN_UPPER_CHARS}][{_LATIN_LOWER_CHARS}]{{1,24}}"
+    rf"(?:['’-][{_LATIN_UPPER_CHARS}]?[{_LATIN_LOWER_CHARS}]{{1,24}}){{0,2}}$"
 )
 _AUTHOR_NON_NAME_WORD_RE = re.compile(
-    r"\b(?:Figure|Fig|Table|Scheme|Section|Equation|Fiber|Fibers|Fibre|Resin|"
+    r"\b(?:University|Institute|Department|College|Laboratory|School|Center|Centre|Academy|"
+    r"Figure|Fig|Table|Scheme|Section|Equation|Fiber|Fibers|Fibre|Resin|"
     r"Polymer|Polyamide|Polycarbonate|Epoxy|Composite|Acid|Ester|Amide|Imide|"
     r"Ether|Ketone|Sulfone|Siloxane|Chloride|Carbonate|Hydroxide|Oxide|"
-    r"Sulfate|Phosphate|Phosphinate|Silicate|Acetate|Formamide|Tetrahydrofuran|"
+    r"Sulfate|Phosphate|Phosphinate|Phosphorus|Melamine|Cyanurate|Polyphosphate|"
+    r"Borate|Bromide|Stannate|Molybdate|Silicate|Acetate|Formamide|Tetrahydrofuran|"
     r"Sodium|Calcium|Magnesium|Aluminum|Aluminium|Potassium|Dimethyl|Ethyl|"
     r"Methyl|Propyl|Butyl|Phenyl|Testing|Mechanical|Dynamic|Static|Thermal|"
     r"Optical|Electrical|Analysis|Characterization|Spectroscopy|Microscopy|"
@@ -548,7 +581,9 @@ _AUTHOR_NON_NAME_WORD_RE = re.compile(
     r"Mass|Unit|Part|Case)\b",
     re.IGNORECASE,
 )
-_EN_SENTENCE_BREAK_RE = re.compile(r"[a-z]{3,}\.\s+[A-Z][a-z]")
+_EN_SENTENCE_BREAK_RE = re.compile(
+    rf"[{_LATIN_LOWER_CHARS}]{{3,}}\.\s+[{_LATIN_UPPER_CHARS}][{_LATIN_LOWER_CHARS}]"
+)
 _STANDALONE_CAPTION_RE = re.compile(
     r"^\s*(?:Figure|Fig\.?|Scheme)\s+\d+(?:\s*[:.\-—]|$)",
     re.IGNORECASE,
@@ -658,25 +693,75 @@ def _is_english_author_byline(body: str) -> bool:
         return False
     if _EN_PROSE_KEEP_RE.search(body):
         return False
-    has_footnote_mark = _AUTHOR_FOOTNOTE_MARK_RE.search(body) is not None
-    has_affil_digits = _AUTHOR_SUPERSCRIPT_DIGIT_RE.search(body) is not None
-    has_initial = _AUTHOR_INITIAL_RE.search(body) is not None
-    cleaned = _AUTHOR_FOOTNOTE_MARK_RE.sub(" ", body)
-    cleaned = _AUTHOR_SUPERSCRIPT_DIGIT_RE.sub(" ", cleaned)
-    cleaned = cleaned.replace("\\", " ")
-    has_connector = _AUTHOR_CONNECTOR_RE.search(cleaned) is not None
-    raw_parts = _AUTHOR_PART_SPLIT_RE.split(cleaned)
+    has_footnote_mark = False
+    has_affil_digits = False
+    work = body.replace("\x00", "")
+    if "\uf02a" in work:
+        has_footnote_mark = True
+        work = work.replace("\uf02a", "*")
+
+    def _strip_sup(match: re.Match[str]) -> str:
+        nonlocal has_affil_digits, has_footnote_mark
+        inner = match.group(1)
+        marked = False
+        if any(ch.isdigit() or ch in _SUP_DIGIT_SET for ch in inner):
+            has_affil_digits = True
+            marked = True
+        if any(ch in "*†‡§¶" for ch in inner):
+            has_footnote_mark = True
+            marked = True
+        return " \x00 " if marked else " "
+
+    def _strip_unicode_sup(match: re.Match[str]) -> str:
+        nonlocal has_affil_digits, has_footnote_mark
+        has_affil_digits = True
+        if any(ch in "*†‡§¶" for ch in match.group(0)):
+            has_footnote_mark = True
+        return " \x00 "
+
+    def _strip_footnote(match: re.Match[str]) -> str:
+        nonlocal has_footnote_mark
+        has_footnote_mark = True
+        return " \x00 "
+
+    def _strip_ascii_digits(match: re.Match[str]) -> str:
+        nonlocal has_affil_digits
+        has_affil_digits = True
+        return " \x00 "
+
+    work = _AUTHOR_HTML_SUP_RE.sub(_strip_sup, work)
+    work = _AUTHOR_UNICODE_SUP_RE.sub(_strip_unicode_sup, work)
+    has_initial = _AUTHOR_INITIAL_RE.search(work) is not None
+    work = _AUTHOR_FOOTNOTE_MARK_RE.sub(_strip_footnote, work)
+    work = _AUTHOR_SUPERSCRIPT_DIGIT_RE.sub(_strip_ascii_digits, work)
+    work = work.replace("\\", " ")
+    has_connector = _AUTHOR_CONNECTOR_RE.search(work) is not None
+    raw_parts = _AUTHOR_PART_SPLIT_RE.split(work)
     parts: list[str] = []
+    marked_single_surnames = 0
     for raw in raw_parts:
-        part = " ".join(raw.split()).strip(" .")
+        part_marked = "\x00" in raw
+        part = " ".join(raw.replace("\x00", " ").split()).strip(" .")
         if not part or part.isdigit() or re.fullmatch(r"[\d,\s\-]+", part):
             continue
         if _AUTHOR_NON_NAME_WORD_RE.search(part):
             return False
+        tokens = part.split()
+        if (
+            len(tokens) == 1
+            and part_marked
+            and _AUTHOR_SINGLE_SURNAME_RE.fullmatch(tokens[0])
+        ):
+            marked_single_surnames += 1
+            continue
+        if not (2 <= len(tokens) <= 4):
+            return False
+        if not all(_AUTHOR_TOKEN_RE.fullmatch(tok) for tok in tokens):
+            return False
         parts.append(part)
+    if marked_single_surnames >= 1 and len(parts) >= 1 and has_connector:
+        return True
     if len(parts) < 2:
-        return False
-    if not all(_AUTHOR_NAME_RE.fullmatch(part) for part in parts):
         return False
     return has_footnote_mark or has_affil_digits or has_connector or has_initial
 

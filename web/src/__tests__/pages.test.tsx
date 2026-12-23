@@ -2192,4 +2192,292 @@ describe("Polymer-KB Portal pages & shared shell", () => {
 
     expect(await screen.findByText("本页历史 (0)")).toBeInTheDocument();
   });
+
+  it("W8-06: EvidenceDrawer attaches trailing formula blocks inside 原文内容 and collapses remaining adjacent_blocks", async () => {
+    const eq2 =
+      "$$\nm _ {\\mathrm{MC1}} = \\frac {9 (W _ {2} - W _ {1})}{W _ {\\text {总}}} \\times 100 \\%\\tag{2}\n$$";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes([
+          {
+            event: "done",
+            data: {
+              query: "微胶囊实际浓度公式",
+              route: {
+                mode: "B",
+                triggered_mode_a: false,
+                trigger_reasons: ["mechanism_intent"],
+                has_mechanism_intent: true,
+                routing_enabled: true,
+              },
+              abstained: false,
+              abstention_reason: null,
+              answer_text: "",
+              structured_answer_text: null,
+              mechanism_answer_text: "请参见公式 (2) [doc_mc|blk_mc_46|p.5]。",
+              citations: [
+                {
+                  doc_id: "doc_mc",
+                  block_id: "blk_mc_46",
+                  page_no: 5,
+                  evidence_role: "literature_text",
+                  verified: true,
+                  file_name: "Microcapsule_Epoxy.pdf",
+                },
+              ],
+              warnings: [],
+              query_response: {
+                query: "微胶囊实际浓度公式",
+                route: {
+                  mode: "B",
+                  triggered_mode_a: false,
+                  trigger_reasons: ["mechanism_intent"],
+                  has_mechanism_intent: true,
+                  routing_enabled: true,
+                },
+                abstained: false,
+                abstention_reason: null,
+                experiment_id: "E4b",
+                gated_structured_facts: null,
+                supplementary_context: [],
+                mechanism_context: [],
+              },
+            },
+          },
+        ]);
+      }
+      if (url.includes("/api/v1/evidence/blk_mc_46")) {
+        return jsonRes({
+          found: true,
+          reason: null,
+          block_id: "blk_mc_46",
+          doc_id: "doc_mc",
+          doc_revision: "rev1",
+          is_latest_revision: true,
+          doc_type: "PAPER",
+          polymer_family: "EPOXY",
+          manufacturer: null,
+          scope_tag: "public",
+          file_name: "Microcapsule_Epoxy.pdf",
+          source_url: null,
+          parser_fingerprint: "mineru_v1",
+          parse_status: "ready_for_index",
+          is_active_parse: true,
+          page_no: 5,
+          page_span: [5],
+          block_type: "text",
+          section_path: "2.3 表征",
+          bbox: null,
+          content_text:
+            "近似计算复合材料中微胶囊的实际浓度 ($m_{\\mathrm{MC1}}$)<sup>1-2</sup>:",
+          content_html: null,
+          content_latex: null,
+          table_grid_json: null,
+          linked_footnote_ids: [],
+          linked_footnote_text: null,
+          is_cross_page_merged: false,
+          merge_audit_json: null,
+          property_fact: null,
+          property_audit: null,
+          adjacent_blocks: [
+            {
+              relation: "prev",
+              block_id: "blk_mc_45",
+              block_type: "text",
+              page_no: 5,
+              reading_order_idx: 45,
+              content_text: "称量不含微胶囊的预浸料质量为 $W_1$。",
+              content_latex: null,
+            },
+            {
+              relation: "next",
+              block_id: "blk_mc_47",
+              block_type: "formula",
+              page_no: 5,
+              reading_order_idx: 47,
+              content_text: eq2,
+              content_latex: eq2,
+            },
+            {
+              relation: "next",
+              block_id: "blk_mc_48",
+              block_type: "text",
+              page_no: 5,
+              reading_order_idx: 48,
+              content_text: "其中，$W_{\\text{总}}$ 为复合材料总质量。",
+              content_latex: null,
+            },
+          ],
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), {
+      target: { value: "微胶囊实际浓度公式" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+
+    const refBtn = await screen.findByRole("button", { name: /引用 \[1\]：Microcapsule_Epoxy\.pdf/ });
+    fireEvent.click(refBtn);
+
+    const dialog = await screen.findByRole("dialog");
+    // Wait for drawer content to load
+    await within(dialog).findByText("原文内容");
+
+    // Trailing formula block idx 47 is attached inside 原文内容's .drawer-text-box
+    const attached = dialog.querySelector(".drawer-text-box .drawer-attached-formula");
+    expect(attached).not.toBeNull();
+    expect(attached?.querySelector(".math-display.has-tag")).not.toBeNull();
+    expect(attached?.querySelector(".math-tag")?.textContent).toBe("(2)");
+    expect(attached?.querySelector(".math-frac-den")?.textContent).toBe("W总");
+    expect(attached?.textContent).not.toContain("\\tag");
+
+    // Inline <sup>1-2</sup> rendered inside main content
+    expect(dialog.querySelector(".drawer-text-box sup.text-sup")?.textContent).toBe("1-2");
+
+    // Remaining adjacent_blocks (idx 45 prev + idx 48 next) rendered in collapsed details
+    const adjSummary = within(dialog).getByText("查看相邻上下文段落（2 条）");
+    const adjDetails = adjSummary.closest("details") as HTMLDetailsElement | null;
+    expect(adjDetails).not.toBeNull();
+    expect(adjDetails?.open).toBe(false);
+    expect(within(adjDetails!).getByText("前文")).toBeInTheDocument();
+    expect(within(adjDetails!).getByText("后文")).toBeInTheDocument();
+    expect(adjDetails?.textContent).toContain("称量不含微胶囊的预浸料质量为 W1。");
+    expect(adjDetails?.textContent).toContain("其中，W总 为复合材料总质量。");
+  });
+
+  it("P1-4 / P2-1 / P2-5: rejects non-contiguous formula blocks, falls back past empty content_text, and wraps embedded $$ safely", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes([
+          {
+            event: "done",
+            data: {
+              query: "非连续公式与空文本回退测试",
+              route: {
+                mode: "B",
+                triggered_mode_a: false,
+                trigger_reasons: ["mechanism_intent"],
+                has_mechanism_intent: true,
+                routing_enabled: true,
+              },
+              abstained: false,
+              abstention_reason: null,
+              answer_text: "",
+              structured_answer_text: null,
+              mechanism_answer_text: "参考 [doc_gap|blk_gap_46|p.5]。",
+              citations: [
+                {
+                  doc_id: "doc_gap",
+                  block_id: "blk_gap_46",
+                  page_no: 5,
+                  evidence_role: "literature_text",
+                  verified: true,
+                  file_name: "Gap_Test.pdf",
+                },
+              ],
+              warnings: [],
+              query_response: {
+                query: "非连续公式与空文本回退测试",
+                route: {
+                  mode: "B",
+                  triggered_mode_a: false,
+                  trigger_reasons: ["mechanism_intent"],
+                  has_mechanism_intent: true,
+                  routing_enabled: true,
+                },
+                abstained: false,
+                abstention_reason: null,
+                experiment_id: "E4b",
+                gated_structured_facts: null,
+                supplementary_context: [],
+                mechanism_context: [],
+              },
+            },
+          },
+        ]);
+      }
+      if (url.includes("/api/v1/evidence/blk_gap_46")) {
+        return jsonRes({
+          found: true,
+          reason: null,
+          block_id: "blk_gap_46",
+          doc_id: "doc_gap",
+          doc_revision: "rev1",
+          is_latest_revision: true,
+          doc_type: "PAPER",
+          polymer_family: "EPOXY",
+          manufacturer: null,
+          scope_tag: "public",
+          file_name: "Gap_Test.pdf",
+          source_url: null,
+          parser_fingerprint: "mineru_v1",
+          parse_status: "ready_for_index",
+          is_active_parse: true,
+          page_no: 5,
+          page_span: [5],
+          reading_order_idx: 46,
+          block_type: "text",
+          section_path: "2.4 测试",
+          bbox: null,
+          content_text: "",
+          content_html: null,
+          content_latex: "$T_{\\mathrm{g}} = 180\\ ^\\circ\\mathrm{C}$",
+          table_grid_json: null,
+          linked_footnote_ids: [],
+          linked_footnote_text: null,
+          is_cross_page_merged: false,
+          merge_audit_json: null,
+          property_fact: null,
+          property_audit: null,
+          adjacent_blocks: [
+            {
+              relation: "next",
+              block_id: "blk_gap_48",
+              block_type: "formula",
+              page_no: 5,
+              reading_order_idx: 48,
+              content_text: "ignored-text",
+              content_latex: "",
+            },
+          ],
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), {
+      target: { value: "非连续公式与空文本回退测试" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+
+    const refBtn = await screen.findByRole("button", { name: /引用 \[1\]：Gap_Test\.pdf/ });
+    fireEvent.click(refBtn);
+
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("原文内容");
+
+    // P2-1: empty content_text "" falls back to content_latex
+    const mainBox = dialog.querySelector(".drawer-text-box");
+    expect(mainBox?.textContent).toContain("Tg = 180 °C");
+
+    // P1-4: reading_order_idx 48 is NOT contiguous with anchor 46 -> NOT attached
+    expect(dialog.querySelector(".drawer-attached-formula")).toBeNull();
+
+    // Formula stays in collapsed adjacent_blocks, and empty content_latex "" falls back to content_text
+    const adjSummary = within(dialog).getByText("查看相邻上下文段落（1 条）");
+    const adjDetails = adjSummary.closest("details") as HTMLDetailsElement | null;
+    expect(adjDetails).not.toBeNull();
+    expect(adjDetails?.open).toBe(false);
+    expect(adjDetails?.textContent).toContain("ignored-text");
+  });
 });

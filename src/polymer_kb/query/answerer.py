@@ -14,6 +14,7 @@ import logging
 import math
 import re
 import threading
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -23,6 +24,7 @@ from polymer_kb.domain.bilingual import (
     build_glossary_fallback_en_query,
     is_chinese_dominant,
 )
+from polymer_kb.domain.text_clean import clean_mineru_text
 from polymer_kb.query.models import ConditionEcho, GatedPropertyFact, GatedQueryResult
 from polymer_kb.query.retriever import (
     EvidenceItem,
@@ -358,19 +360,52 @@ _HIGHLIGHT_PROSE_VERB_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+def _latin_case_chars() -> tuple[str, str]:
+    uppers: list[str] = ["A-Z"]
+    lowers: list[str] = ["a-z"]
+    for block in (range(0x00C0, 0x0250), range(0x1E00, 0x1F00)):
+        for cp in block:
+            ch = chr(cp)
+            cat = unicodedata.category(ch)
+            if cat == "Lu":
+                uppers.append(ch)
+            elif cat == "Ll":
+                lowers.append(ch)
+    return "".join(uppers), "".join(lowers)
+
+
+_LATIN_UPPER_CHARS, _LATIN_LOWER_CHARS = _latin_case_chars()
+
+_HIGHLIGHT_SUP_DIGIT_SET = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
+_HIGHLIGHT_AUTHOR_HTML_SUP_RE = re.compile(r"(?i)<sup>([^<>\n]{1,32})</sup>")
+_HIGHLIGHT_AUTHOR_UNICODE_SUP_RE = re.compile(
+    r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:\s*,\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+)*(?:\s*[*†‡§¶])?"
+)
 _HIGHLIGHT_AUTHOR_MAX_CHARS = 350
 _HIGHLIGHT_AUTHOR_FOOTNOTE_RE = re.compile(
     r"\\\*|[*†‡§¶]|\$\^\{[^}]*\}\$|\^[0-9a-zA-Z,]+"
 )
-_HIGHLIGHT_AUTHOR_SENT_BREAK_RE = re.compile(r"[a-z]{3,}\.\s+[A-Z][a-z]")
+_HIGHLIGHT_AUTHOR_SENT_BREAK_RE = re.compile(
+    rf"[{_LATIN_LOWER_CHARS}]{{3,}}\.\s+[{_LATIN_UPPER_CHARS}][{_LATIN_LOWER_CHARS}]"
+)
 _HIGHLIGHT_AUTHOR_SPLIT_RE = re.compile(r"\s*(?:,|;|\band\b|&)\s*")
 _HIGHLIGHT_AUTHOR_CONJ_RE = re.compile(r"(?:\band\b|&)", re.IGNORECASE)
-_HIGHLIGHT_AUTHOR_INITIAL_RE = re.compile(r"(?:^|\s)[A-Z]\.(?=\s|$)")
+_HIGHLIGHT_AUTHOR_INITIAL_RE = re.compile(
+    rf"(?:^|\s)[{_LATIN_UPPER_CHARS}]\.(?=\s|$)"
+)
 _HIGHLIGHT_AUTHOR_TOKEN_RE = re.compile(
-    r"^(?:[A-Z]\.?|[A-Z][a-z'’-]{1,24}(?:-[A-Z]?[a-z'’-]{1,24})?|de|van|von|la|di|Jr\.?|III?|IV)$"
+    rf"^(?:[{_LATIN_UPPER_CHARS}]\.?|"
+    rf"[{_LATIN_UPPER_CHARS}][{_LATIN_LOWER_CHARS}]{{0,24}}"
+    rf"(?:['’-][{_LATIN_UPPER_CHARS}]?[{_LATIN_LOWER_CHARS}]{{1,24}}){{0,2}}|"
+    r"de|van|von|la|di|Jr\.?|III?|IV)$"
+)
+_HIGHLIGHT_AUTHOR_SINGLE_SURNAME_RE = re.compile(
+    rf"^[{_LATIN_UPPER_CHARS}][{_LATIN_LOWER_CHARS}]{{1,24}}"
+    rf"(?:['’-][{_LATIN_UPPER_CHARS}]?[{_LATIN_LOWER_CHARS}]{{1,24}}){{0,2}}$"
 )
 _HIGHLIGHT_AUTHOR_NON_NAME_WORD_RE = re.compile(
-    r"\b(?:figure|fig|table|scheme|section|equation|fiber|fibers|resin|polymer|polymers|"
+    r"\b(?:university|institute|department|college|laboratory|school|center|centre|academy|"
+    r"figure|fig|table|scheme|section|equation|fiber|fibers|resin|polymer|polymers|"
     r"composite|composites|acid|oxide|salt|layer|phase|agent|system|test|sample|film|"
     r"tube|sheet|blend|foam|core|shell|carbon|glass|metal|group|bond|chain|ring|peak|"
     r"curve|rate|load|flow|melt|cure|heat|time|temp|data|model|method|result|index|"
@@ -378,6 +413,7 @@ _HIGHLIGHT_AUTHOR_NON_NAME_WORD_RE = re.compile(
     r"order|ratio|effect|mode|type|form|line|area|size|mass|unit|part|case|"
     r"sodium|calcium|magnesium|potassium|aluminum|aluminium|iron|zinc|copper|titanium|"
     r"silicon|silica|chloride|carbonate|hydroxide|sulfate|sulphate|nitrate|phosphate|"
+    r"phosphorus|melamine|cyanurate|polyphosphate|stannate|molybdate|"
     r"bromide|fluoride|acetate|citrate|borate|graphite|graphene|clay|talc|kaolin|"
     r"cellulose|starch|lignin|epoxy|nylon|polyamide|polyester|polycarbonate|"
     r"polyethylene|polypropylene|polystyrene|polyurethane|silicone)\b",
@@ -673,15 +709,47 @@ def _is_highlight_author_byline(text: str) -> bool:
     if _HIGHLIGHT_PROSE_VERB_RE.search(text):
         return False
 
-    has_footnote = _HIGHLIGHT_AUTHOR_FOOTNOTE_RE.search(text) is not None
-    has_conj = _HIGHLIGHT_AUTHOR_CONJ_RE.search(text) is not None
-    has_initial = _HIGHLIGHT_AUTHOR_INITIAL_RE.search(text) is not None
+    has_footnote = False
     has_digit = False
+    work = text.replace("\x00", "")
+    if "\uf02a" in work:
+        has_footnote = True
+        work = work.replace("\uf02a", "*")
 
-    cleaned = _HIGHLIGHT_AUTHOR_FOOTNOTE_RE.sub(" ", text).replace("\\", " ")
+    def _strip_sup(match: re.Match[str]) -> str:
+        nonlocal has_digit, has_footnote
+        inner = match.group(1)
+        marked = False
+        if any(ch.isdigit() or ch in _HIGHLIGHT_SUP_DIGIT_SET for ch in inner):
+            has_digit = True
+            marked = True
+        if any(ch in "*†‡§¶" for ch in inner):
+            has_footnote = True
+            marked = True
+        return " \x00 " if marked else " "
+
+    def _strip_unicode_sup(match: re.Match[str]) -> str:
+        nonlocal has_digit, has_footnote
+        has_digit = True
+        if any(ch in "*†‡§¶" for ch in match.group(0)):
+            has_footnote = True
+        return " \x00 "
+
+    def _strip_footnote(match: re.Match[str]) -> str:
+        nonlocal has_footnote
+        has_footnote = True
+        return " \x00 "
+
+    work = _HIGHLIGHT_AUTHOR_HTML_SUP_RE.sub(_strip_sup, work)
+    work = _HIGHLIGHT_AUTHOR_UNICODE_SUP_RE.sub(_strip_unicode_sup, work)
+    has_conj = _HIGHLIGHT_AUTHOR_CONJ_RE.search(work) is not None
+    has_initial = _HIGHLIGHT_AUTHOR_INITIAL_RE.search(work) is not None
+    cleaned = _HIGHLIGHT_AUTHOR_FOOTNOTE_RE.sub(_strip_footnote, work).replace("\\", " ")
     parts: list[str] = []
+    marked_single_surnames = 0
     for raw in _HIGHLIGHT_AUTHOR_SPLIT_RE.split(cleaned):
-        seg = raw.strip(" \t\r\n.,;")
+        part_marked = "\x00" in raw
+        seg = raw.replace("\x00", " ").strip(" \t\r\n.,;")
         if not seg:
             continue
         if all(ch in "0123456789-" for ch in seg) and any(ch.isdigit() for ch in seg):
@@ -698,12 +766,21 @@ def _is_highlight_author_byline(text: str) -> bool:
         if _HIGHLIGHT_AUTHOR_NON_NAME_WORD_RE.search(part):
             return False
         tokens = part.split()
+        if (
+            len(tokens) == 1
+            and part_marked
+            and _HIGHLIGHT_AUTHOR_SINGLE_SURNAME_RE.fullmatch(tokens[0])
+        ):
+            marked_single_surnames += 1
+            continue
         if not (2 <= len(tokens) <= 4):
             return False
         if not all(_HIGHLIGHT_AUTHOR_TOKEN_RE.fullmatch(tok) for tok in tokens):
             return False
         parts.append(part)
 
+    if marked_single_surnames >= 1 and len(parts) >= 1 and has_conj:
+        return True
     if len(parts) == 1:
         return has_footnote
     if len(parts) < 2:
@@ -767,6 +844,7 @@ def extract_evidence_highlights(
                 if _CAVEAT_START_RE.search(next_sent.lstrip()):
                     sep = "" if excerpt and excerpt[-1] in "。！？；" else " "
                     excerpt = f"{excerpt}{sep}{next_sent}"
+            excerpt = clean_mineru_text(excerpt, mode="storage")
             excerpt = _trim_highlight_excerpt(excerpt, _HIGHLIGHT_MAX_CHARS)
         file_name = str(doc_file_names.get(item.doc_id) or "") if doc_file_names else ""
         highlights.append(

@@ -163,8 +163,32 @@ const ESCAPED_CHARS: Record<string, string> = {
 const MATH_COMMAND_RE = /\\[A-Za-z]+/;
 const MATH_STRUCT_RE = /[_^={}*+<>/]/;
 const CURRENCY_PROSE_RE = /^\d[\d.,]*\s+[A-Za-z]{2,}\b/;
-const CURRENCY_LEADING_VALUE_RE = /^\d[\d.,]*(?:[kKmMbB])?(?:\s|$|[+\-–—~～;,/])/;
+const CURRENCY_LEADING_VALUE_RE = /^\d[\d.,]*(?:[kKmMbB])?(?:\s|$|<|[+\-–—~～;,/])/;
 const SIMPLE_SINGLE_TOKEN_RE = /^[A-Za-z]$/;
+
+const INLINE_SCRIPT_TAG_STICKY_RE = /<(sup|sub)>([^<>\n]{1,80})<\/\1>/iy;
+
+/**
+ * Pure pre-normalization for RSC/MinerU Private Use Area and standard Unicode ligatures
+ * before inline tag and math parsing.
+ */
+export function normalizeLigatures(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/<sup>\s*\ue103\s*<\/sup>/gi, "fi")
+    .replace(/<sup>\s*\ue104\s*<\/sup>/gi, "fl")
+    .replace(/<sup>\s*\ue09d\s*<\/sup>/gi, "ft")
+    .replace(/\ue103/g, "fi")
+    .replace(/\ue104/g, "fl")
+    .replace(/\ue09d/g, "ft")
+    .replace(/\uf02a/g, "*")
+    .replace(/\ufb00/g, "ff")
+    .replace(/\ufb01/g, "fi")
+    .replace(/\ufb02/g, "fl")
+    .replace(/\ufb03/g, "ffi")
+    .replace(/\ufb04/g, "ffl")
+    .replace(/[\ufb05\ufb06]/g, "st");
+}
 
 /**
  * Plain-string unit normalization for contexts that require a plain string
@@ -226,12 +250,15 @@ function looksLikeCurrencyContent(inner: string, charAfterClose: string): boolea
 function allowsPaddedInlineMath(inner: string): boolean {
   const trimmed = inner.trim();
   if (!trimmed) return false;
-  // Strip escaped literal currency dollars so `\$100` never masquerades as a LaTeX command.
-  const withoutEscapedDollar = trimmed.replace(/\\\$/g, "");
-  if (MATH_COMMAND_RE.test(withoutEscapedDollar) || MATH_STRUCT_RE.test(withoutEscapedDollar)) {
+  // Strip escaped literal currency dollars so `\$100` never masquerades as a LaTeX command,
+  // and bare `<sup>`/`<sub>` tags so `"$50<sup>1</sup> to $100"` never masquerades as math.
+  const cleaned = trimmed
+    .replace(/\\\$/g, "")
+    .replace(/<\/?(?:sup|sub)>/gi, "");
+  if (MATH_COMMAND_RE.test(cleaned) || MATH_STRUCT_RE.test(cleaned)) {
     return true;
   }
-  if (SIMPLE_SINGLE_TOKEN_RE.test(withoutEscapedDollar)) return true;
+  if (SIMPLE_SINGLE_TOKEN_RE.test(cleaned)) return true;
   return false;
 }
 
@@ -341,6 +368,7 @@ interface ParseState {
   pos: number;
   display: boolean;
   steps: number;
+  tag: string | null;
 }
 
 interface ParseOptions {
@@ -459,14 +487,14 @@ function parseSlice(
   if (opts.depth >= MAX_MATH_DEPTH) {
     return { nodes: [slice], steps: parentSteps + 1 };
   }
-  const subState: ParseState = { src: slice, pos: 0, display, steps: parentSteps };
+  const subState: ParseState = { src: slice, pos: 0, display, steps: parentSteps, tag: null };
   const nodes = parseSequence(subState, keyPrefix, opts);
   return { nodes, steps: subState.steps };
 }
 
 function renderPlainArgAsString(slice: string): string {
   let out = "";
-  const s: ParseState = { src: slice, pos: 0, display: false, steps: 0 };
+  const s: ParseState = { src: slice, pos: 0, display: false, steps: 0, tag: null };
   while (s.pos < s.src.length && s.steps < MAX_TOKENS_PER_EXPR) {
     s.steps += 1;
     const ch = s.src[s.pos];
@@ -630,6 +658,26 @@ function parseAtom(
       return renderAccent(baseText, COMBINING_ACCENTS[cmd]);
     }
 
+    if (cmd === "tag") {
+      skipWhitespace(state);
+      let starred = false;
+      if (state.pos < state.src.length && state.src[state.pos] === "*") {
+        starred = true;
+        state.pos += 1;
+      }
+      const tagRaw = readRawArgSlice(state);
+      const tagText = renderPlainArgAsString(tagRaw).trim();
+      if (tagText) {
+        const formattedTag = starred ? tagText : `(${tagText})`;
+        if (state.display) {
+          state.tag = formattedTag;
+          return null;
+        }
+        return ` ${formattedTag}`;
+      }
+      return null;
+    }
+
     if (hasOwn(SYMBOL_MAP, cmd)) {
       return SYMBOL_MAP[cmd];
     }
@@ -768,6 +816,28 @@ function parseSequence(
   return nodes;
 }
 
+function parseMathWithTag(
+  latex: string,
+  keyPrefix: string,
+  display: boolean,
+): { nodes: React.ReactNode[]; tag: string | null } {
+  if (!latex) return { nodes: [], tag: null };
+  const state: ParseState = {
+    src: normalizeLigatures(latex).trim(),
+    pos: 0,
+    display,
+    steps: 0,
+    tag: null,
+  };
+  const nodes = parseSequence(state, keyPrefix, { depth: 0, rm: false });
+  if (state.tag) {
+    while (nodes.length > 0 && typeof nodes[nodes.length - 1] === "string" && (nodes[nodes.length - 1] as string).trim() === "") {
+      nodes.pop();
+    }
+  }
+  return { nodes, tag: state.tag };
+}
+
 /**
  * Pure React recursive-descent parser for a single LaTeX math expression.
  * Bounded by `MAX_MATH_DEPTH` to prevent stack overflow on pathological nesting.
@@ -778,24 +848,148 @@ export function renderMathExpression(
   display = false,
 ): React.ReactNode {
   if (!latex) return null;
-  const state: ParseState = {
-    src: latex.trim(),
-    pos: 0,
-    display,
-    steps: 0,
-  };
-  const nodes = parseSequence(state, keyPrefix, { depth: 0, rm: false });
+  const { nodes, tag } = parseMathWithTag(latex, keyPrefix, display);
+  if (display && tag) {
+    return (
+      <>
+        <span className="math-display-body">{nodes}</span>
+        <span className="math-tag">{tag}</span>
+      </>
+    );
+  }
   return nodes;
 }
 
 /**
- * Renders mixed prose + display `$$...$$` + inline `$...$` LaTeX into pure React JSX.
- * Escaped `\$` renders as literal `$`. Unclosed delimiters and currency strings degrade safely to text.
+ * Renders a display `$$...$$` math expression with `\tag`/`\tag*` extraction
+ * and consistent `.math-display` / `.math-display.has-tag` container markup.
+ * Use `as="span"` when embedding inside phrasing content such as `<p>`.
+ */
+export function renderDisplayMathBox(
+  body: string,
+  keyPrefix: string,
+  ariaLabel?: string,
+  as: "div" | "span" = "div",
+): React.ReactNode {
+  const { nodes, tag } = parseMathWithTag(body, keyPrefix, true);
+  const className = tag ? "math-display has-tag" : "math-display";
+  const children = tag ? (
+    <>
+      <span className="math-display-body">{nodes}</span>
+      <span className="math-tag">{tag}</span>
+    </>
+  ) : (
+    nodes
+  );
+  if (as === "span") {
+    return (
+      <span
+        key={keyPrefix}
+        className={className}
+        role="math"
+        aria-label={ariaLabel ?? body}
+      >
+        {children}
+      </span>
+    );
+  }
+  return (
+    <div
+      key={keyPrefix}
+      className={className}
+      role="math"
+      aria-label={ariaLabel ?? body}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Renders a plain-text segment (strictly outside math and code spans) with:
+ * - PUA and standard Unicode ligature normalization (including `<sup>\ue104</sup>` -> `fl`)
+ * - Unescaping of odd-backslash `\*` -> `*`
+ * - Whitelisted bare `<sup>`/`<sub>` tags (all other HTML remains escaped text)
+ */
+export function renderPlainTextWithSafeTags(
+  text: string,
+  keyPrefix = "tx",
+): React.ReactNode[] {
+  if (!text) return [];
+  const normalized = normalizeLigatures(text);
+  const out: React.ReactNode[] = [];
+  let buf = "";
+  let i = 0;
+  let partIdx = 0;
+  const len = normalized.length;
+
+  const flush = () => {
+    if (buf) {
+      out.push(buf);
+      buf = "";
+    }
+  };
+
+  while (i < len) {
+    const ch = normalized[i];
+
+    if (ch === "\\") {
+      let end = i;
+      while (end < len && normalized[end] === "\\") {
+        end += 1;
+      }
+      if (end < len && normalized[end] === "*" && (end - i) % 2 === 1) {
+        buf += normalized.slice(i, end - 1) + "*";
+        i = end + 1;
+        continue;
+      }
+      buf += normalized.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch === "<") {
+      INLINE_SCRIPT_TAG_STICKY_RE.lastIndex = i;
+      const scriptMatch = INLINE_SCRIPT_TAG_STICKY_RE.exec(normalized);
+      if (scriptMatch) {
+        flush();
+        const tagName = scriptMatch[1].toLowerCase();
+        const inner = scriptMatch[2];
+        const key = `${keyPrefix}-${tagName}-${partIdx++}`;
+        out.push(
+          tagName === "sup" ? (
+            <sup key={key} className="text-sup">
+              {inner}
+            </sup>
+          ) : (
+            <sub key={key} className="text-sub">
+              {inner}
+            </sub>
+          ),
+        );
+        i = INLINE_SCRIPT_TAG_STICKY_RE.lastIndex;
+        continue;
+      }
+    }
+
+    buf += ch;
+    i += 1;
+  }
+
+  flush();
+  return out;
+}
+
+/**
+ * Renders mixed prose + display `$$...$$` + inline `$...$` LaTeX + whitelisted
+ * bare `<sup>`/`<sub>` tags into pure React JSX.
+ * Escaped `\$` renders as literal `$`, escaped `\*` renders as literal `*`.
+ * Unclosed delimiters, currency strings, and non-whitelisted HTML degrade safely to text.
  */
 export function renderSafeLatex(text: string, keyPrefix = "lx"): React.ReactNode {
   if (!text) return null;
 
-  const normalized = text.replace(/\r\n/g, "\n");
+  const normalized = normalizeLigatures(text.replace(/\r\n/g, "\n"));
   const out: React.ReactNode[] = [];
   let textBuf = "";
   let i = 0;
@@ -812,7 +1006,7 @@ export function renderSafeLatex(text: string, keyPrefix = "lx"): React.ReactNode
   while (i < len) {
     const ch = normalized[i];
 
-    // Backslash runs before `$`: odd escapes `$` (literal `$`), even emits literal backslashes and leaves `$` as delimiter.
+    // Backslash runs before `$` or `*`: odd escapes `$`/`*` as literal, even emits literal backslashes.
     if (ch === "\\") {
       let end = i;
       while (end < len && normalized[end] === "\\") {
@@ -828,6 +1022,11 @@ export function renderSafeLatex(text: string, keyPrefix = "lx"): React.ReactNode
         }
         continue;
       }
+      if (end < len && normalized[end] === "*" && (end - i) % 2 === 1) {
+        textBuf += normalized.slice(i, end - 1) + "*";
+        i = end + 1;
+        continue;
+      }
       if (end > i + 1) {
         textBuf += normalized.slice(i, end);
         i = end;
@@ -840,16 +1039,7 @@ export function renderSafeLatex(text: string, keyPrefix = "lx"): React.ReactNode
       if (displayMatch) {
         flushBuf();
         const key = `${keyPrefix}-dm-${partIdx++}`;
-        out.push(
-          <div
-            key={key}
-            className="math-display"
-            role="math"
-            aria-label={displayMatch.raw}
-          >
-            {renderMathExpression(displayMatch.body, key, true)}
-          </div>,
-        );
+        out.push(renderDisplayMathBox(displayMatch.body, key, displayMatch.raw));
         i = displayMatch.end;
         continue;
       }
@@ -864,6 +1054,30 @@ export function renderSafeLatex(text: string, keyPrefix = "lx"): React.ReactNode
           </span>,
         );
         i = inlineMatch.end;
+        continue;
+      }
+    }
+
+    if (ch === "<") {
+      INLINE_SCRIPT_TAG_STICKY_RE.lastIndex = i;
+      const scriptMatch = INLINE_SCRIPT_TAG_STICKY_RE.exec(normalized);
+      if (scriptMatch) {
+        flushBuf();
+        const tagName = scriptMatch[1].toLowerCase();
+        const inner = scriptMatch[2];
+        const key = `${keyPrefix}-${tagName}-${partIdx++}`;
+        out.push(
+          tagName === "sup" ? (
+            <sup key={key} className="text-sup">
+              {inner}
+            </sup>
+          ) : (
+            <sub key={key} className="text-sub">
+              {inner}
+            </sub>
+          ),
+        );
+        i = INLINE_SCRIPT_TAG_STICKY_RE.lastIndex;
         continue;
       }
     }

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from polymer_kb.domain.identity import assign_block_ids
+from polymer_kb.domain.text_clean import clean_mineru_text
 from polymer_kb.ingestion.table_grid import (
     _leading_marker,
     bind_page_footnotes,
@@ -88,8 +89,31 @@ def build_parsed_blocks(
         drafts,
         enable_headerless_table_merge=enable_headerless_table_merge,
     )
+    if _clean_non_table_drafts(merged):
+        _assign_section_paths(merged)
     _finalize(doc_id, merged)
     return merged
+
+
+def _clean_non_table_drafts(drafts: list[ParsedBlockDraft]) -> bool:
+    """Clean MinerU artifacts after footnote binding and table merging."""
+
+    heading_changed = False
+    for draft in drafts:
+        if draft.block_type in ("text", "heading"):
+            if draft.content_text is not None:
+                cleaned = clean_mineru_text(draft.content_text, mode="storage")
+                if draft.block_type == "heading" and cleaned != draft.content_text:
+                    heading_changed = True
+                draft.content_text = cleaned
+        elif draft.block_type == "footnote":
+            if draft.content_text is not None:
+                draft.content_text = clean_mineru_text(draft.content_text, mode="footnote")
+        elif draft.block_type == "table" and draft.linked_footnote_text:
+            draft.linked_footnote_text = clean_mineru_text(
+                draft.linked_footnote_text, mode="footnote"
+            )
+    return heading_changed
 
 
 def _note_candidates(drafts: list[ParsedBlockDraft]) -> list[ParsedBlockDraft]:

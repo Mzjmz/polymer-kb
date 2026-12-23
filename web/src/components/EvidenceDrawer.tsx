@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, apiClient, makeEvidenceNotFoundError } from "../api/client";
-import type { EvidenceSourceResponse, StructuredError } from "../api/types";
+import type { AdjacentBlockContext, EvidenceSourceResponse, StructuredError } from "../api/types";
 import { usePortal } from "../state/PortalContext";
 import { ownLookup } from "../utils/conditions";
 import { VALUE_ROLE_LABELS } from "../utils/constants";
@@ -127,6 +127,79 @@ function parseTableGrid(grid: unknown): ParsedTableGrid | null {
     }
   }
   return null;
+}
+
+function firstNonEmpty(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): string | null {
+  if (a && a.trim()) return a;
+  if (b && b.trim()) return b;
+  return null;
+}
+
+function formatFormulaBlockText(block: AdjacentBlockContext): string {
+  const raw = (firstNonEmpty(block.content_latex, block.content_text) ?? "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("$$") && raw.endsWith("$$") && raw.length >= 4) return raw;
+  if (raw.startsWith("$") && raw.endsWith("$") && raw.length >= 2 && !raw.startsWith("$$")) return raw;
+  return `$$\n${raw}\n$$`;
+}
+
+function splitAdjacentBlocks(
+  blockType: string | null | undefined,
+  adjacent: AdjacentBlockContext[] | undefined,
+  anchorReadingOrderIdx?: number | null,
+): {
+  attachedFormulas: AdjacentBlockContext[];
+  remainingAdjacent: AdjacentBlockContext[];
+} {
+  const list = adjacent ?? [];
+  if (list.length === 0) {
+    return { attachedFormulas: [], remainingAdjacent: [] };
+  }
+
+  const prevBlocks = list
+    .filter((b) => b.relation === "prev")
+    .sort((a, b) => a.reading_order_idx - b.reading_order_idx);
+  const nextBlocks = list
+    .filter((b) => b.relation === "next")
+    .sort((a, b) => a.reading_order_idx - b.reading_order_idx);
+
+  const attachedFormulas: AdjacentBlockContext[] = [];
+  let restNextStart = 0;
+
+  if (blockType === "text" && nextBlocks.length > 0) {
+    if (typeof anchorReadingOrderIdx === "number") {
+      let expectedIdx = anchorReadingOrderIdx + 1;
+      while (restNextStart < nextBlocks.length) {
+        const blk = nextBlocks[restNextStart];
+        if (blk.block_type !== "formula" || blk.reading_order_idx !== expectedIdx) {
+          break;
+        }
+        attachedFormulas.push(blk);
+        expectedIdx += 1;
+        restNextStart += 1;
+      }
+    } else {
+      let expectedIdx: number | null = null;
+      while (restNextStart < nextBlocks.length) {
+        const blk = nextBlocks[restNextStart];
+        if (blk.block_type !== "formula") {
+          break;
+        }
+        if (expectedIdx !== null && blk.reading_order_idx !== expectedIdx) {
+          break;
+        }
+        attachedFormulas.push(blk);
+        expectedIdx = blk.reading_order_idx + 1;
+        restNextStart += 1;
+      }
+    }
+  }
+
+  const remainingAdjacent = [...prevBlocks, ...nextBlocks.slice(restNextStart)];
+  return { attachedFormulas, remainingAdjacent };
 }
 
 const TRUST_LEVEL_LABELS: Record<string, string> = {
@@ -511,14 +584,72 @@ export const EvidenceDrawer: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                <div className="drawer-section">
-                  <div className="drawer-section-title">原文内容</div>
-                  <div className="drawer-text-box">
-                    {data.content_text
-                      ? renderSafeLatex(formatUnitDisplayText(data.content_text), "drawer-content")
-                      : "（该块无纯文本内容）"}
-                  </div>
-                </div>
+                (() => {
+                  const { attachedFormulas, remainingAdjacent } = splitAdjacentBlocks(
+                    data.block_type,
+                    data.adjacent_blocks,
+                    data.reading_order_idx,
+                  );
+                  const mainText = firstNonEmpty(data.content_text, data.content_latex);
+                  return (
+                    <>
+                      <div className="drawer-section">
+                        <div className="drawer-section-title">原文内容</div>
+                        <div className="drawer-text-box">
+                          {mainText
+                            ? renderSafeLatex(formatUnitDisplayText(mainText), "drawer-content")
+                            : "（该块无纯文本内容）"}
+                          {attachedFormulas.map((formulaBlk) => {
+                            const formulaText = formatFormulaBlockText(formulaBlk);
+                            if (!formulaText) return null;
+                            return (
+                              <div
+                                key={formulaBlk.block_id}
+                                className="drawer-attached-formula"
+                              >
+                                {renderSafeLatex(formulaText, `drawer-formula-${formulaBlk.block_id}`)}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      {remainingAdjacent.length > 0 ? (
+                        <div className="drawer-section">
+                          <details className="raw-echo-details">
+                            <summary className="raw-echo-summary">
+                              查看相邻上下文段落（{remainingAdjacent.length} 条）
+                            </summary>
+                            <div className="drawer-adjacent-list">
+                              {remainingAdjacent.map((blk) => {
+                                const adjText =
+                                  blk.block_type === "formula"
+                                    ? formatFormulaBlockText(blk)
+                                    : formatUnitDisplayText(
+                                        firstNonEmpty(blk.content_text, blk.content_latex) ?? "",
+                                      );
+                                return (
+                                  <div key={blk.block_id} className="drawer-adjacent-item">
+                                    <div className="drawer-adjacent-meta">
+                                      <span className="cond-tag">
+                                        {blk.relation === "prev" ? "前文" : "后文"}
+                                      </span>
+                                      <span className="mono">p.{blk.page_no}</span>
+                                    </div>
+                                    <div className="drawer-text-box">
+                                      {adjText
+                                        ? renderSafeLatex(adjText, `drawer-adj-${blk.block_id}`)
+                                        : "（该块无纯文本内容）"}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </details>
+                        </div>
+                      ) : null}
+                    </>
+                  );
+                })()
               )}
 
               {data.linked_footnote_text ? (

@@ -22,6 +22,7 @@ from psycopg.rows import dict_row
 
 from polymer_kb.api.auth import AuthPrincipal
 from polymer_kb.api.schemas import (
+    AdjacentBlockContext,
     AnswerCitationPayload,
     AnswerRequest,
     AnswerResponse,
@@ -639,6 +640,7 @@ class PolymerKBService:
                 conn,
                 """
                 SELECT pb.block_id, pb.doc_id, pb.is_active_parse, pb.page_no,
+                       pb.reading_order_idx,
                        pb.page_span, pb.block_type, pb.section_path, pb.bbox,
                        pb.content_text, pb.content_html, pb.content_latex,
                        pb.table_grid_json, pb.linked_footnote_ids,
@@ -694,6 +696,7 @@ class PolymerKBService:
                         conn,
                         """
                         SELECT pb.block_id, pb.doc_id, pb.is_active_parse, pb.page_no,
+                               pb.reading_order_idx,
                                pb.page_span, pb.block_type, pb.section_path, pb.bbox,
                                pb.content_text, pb.content_html, pb.content_latex,
                                pb.table_grid_json, pb.linked_footnote_ids,
@@ -765,6 +768,79 @@ class PolymerKBService:
                             audit = {**audit, **hidden_audit}
                         else:
                             audit = hidden_audit
+            adjacent_blocks: list[AdjacentBlockContext] = []
+            if (
+                row.get("reading_order_idx") is not None
+                and bool(row.get("is_active_parse"))
+                and str(row.get("block_type") or "") != "table"
+            ):
+                cur_idx = int(row["reading_order_idx"])
+                cur_page = int(row["page_no"])
+                neighbor_rows = _fetchall(
+                    conn,
+                    """
+                    SELECT pb.block_id, pb.block_type, pb.page_no, pb.reading_order_idx,
+                           pb.content_text, pb.content_latex
+                    FROM parsed_blocks pb
+                    JOIN raw_documents rd ON pb.doc_id = rd.doc_id
+                    WHERE pb.doc_id = %(doc_id)s
+                      AND rd.scope_tag = %(scope)s
+                      AND pb.is_active_parse = TRUE
+                      AND pb.block_id <> %(block_id)s
+                      AND pb.reading_order_idx BETWEEN %(lo)s AND %(hi)s
+                    ORDER BY pb.reading_order_idx ASC
+                    """,
+                    {
+                        "doc_id": str(row["doc_id"]),
+                        "scope": caller_scope_filter,
+                        "block_id": effective_block_id,
+                        "lo": cur_idx - 1,
+                        "hi": cur_idx + 2,
+                    },
+                )
+                allowed_adjacent_types = {"text", "formula", "heading", "footnote"}
+                by_idx = {int(nb["reading_order_idx"]): nb for nb in neighbor_rows}
+
+                prev_nb = by_idx.get(cur_idx - 1)
+                if prev_nb is not None:
+                    prev_type = str(prev_nb["block_type"])
+                    prev_page = int(prev_nb["page_no"])
+                    if prev_type in allowed_adjacent_types and prev_page == cur_page:
+                        adjacent_blocks.append(
+                            AdjacentBlockContext(
+                                relation="prev",
+                                block_id=str(prev_nb["block_id"]),
+                                block_type=prev_type,
+                                page_no=prev_page,
+                                reading_order_idx=cur_idx - 1,
+                                content_text=_text_or_none(prev_nb.get("content_text")),
+                                content_latex=_text_or_none(prev_nb.get("content_latex")),
+                            )
+                        )
+
+                for expected_idx in (cur_idx + 1, cur_idx + 2):
+                    nb = by_idx.get(expected_idx)
+                    if nb is None:
+                        break
+                    nb_type = str(nb["block_type"])
+                    nb_page = int(nb["page_no"])
+                    if nb_type not in allowed_adjacent_types:
+                        break
+                    if nb_page != cur_page and not (
+                        nb_type == "formula" and nb_page == cur_page + 1
+                    ):
+                        break
+                    adjacent_blocks.append(
+                        AdjacentBlockContext(
+                            relation="next",
+                            block_id=str(nb["block_id"]),
+                            block_type=nb_type,
+                            page_no=nb_page,
+                            reading_order_idx=expected_idx,
+                            content_text=_text_or_none(nb.get("content_text")),
+                            content_latex=_text_or_none(nb.get("content_latex")),
+                        )
+                    )
         return EvidenceSourceResponse(
             found=True,
             reason=None,
@@ -782,6 +858,9 @@ class PolymerKBService:
             parse_status=str(row["parse_status"]),
             is_active_parse=bool(row["is_active_parse"]),
             page_no=int(row["page_no"]),
+            reading_order_idx=(
+                int(row["reading_order_idx"]) if row.get("reading_order_idx") is not None else None
+            ),
             page_span=_as_list(row.get("page_span")),
             block_type=str(row["block_type"]),
             section_path=_text_or_none(row.get("section_path")),
@@ -796,6 +875,7 @@ class PolymerKBService:
             merge_audit_json=_parse_json(row.get("merge_audit_json")),
             property_fact=fact,
             property_audit=audit,
+            adjacent_blocks=adjacent_blocks,
         )
 
     def get_document_revisions(

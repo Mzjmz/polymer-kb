@@ -209,4 +209,124 @@ describe("renderSafeLatex", () => {
     expect(inlineMaths[0].querySelector("sub")?.textContent).toBe("1");
     expect(container.textContent).toBe("\\\\W1 与 $100 与 \\\\$200");
   });
+
+  it("W8-06: renders whitelisted bare <sup>/<sub> tags inline alongside LaTeX math", () => {
+    const sample =
+      "复合材料研究<sup>1-5</sup>表明<sup>6</sup>，阻燃效率<sup>7</sup>与配方<sup>6,8</sup>有关；化学式 CO<sub>2</sub> 与质量 $W_{1}$。";
+    const { container } = render(<>{renderSafeLatex(sample, "w806-sup")}</>);
+
+    const sups = Array.from(container.querySelectorAll("sup.text-sup")).map((el) => el.textContent);
+    expect(sups).toEqual(["1-5", "6", "7", "6,8"]);
+
+    const subs = Array.from(container.querySelectorAll("sub.text-sub")).map((el) => el.textContent);
+    expect(subs).toEqual(["2"]);
+
+    const mathSub = container.querySelector(".math-inline sub");
+    expect(mathSub?.textContent).toBe("1");
+
+    expect(container.textContent).not.toContain("<sup>");
+    expect(container.textContent).not.toContain("<sub>");
+    expect(container.textContent).not.toContain("$W_{1}$");
+  });
+
+  it("W8-06: normalizes RSC/MinerU PUA and standard Unicode ligatures including wrapped <sup>", () => {
+    const sample =
+      "<sup>\ue104</sup>ammable <sup>\ue103</sup>ns o\ue09den \ue103lm \ue104ow \uf02a \ufb00 \ufb01 \ufb02 \ufb03 \ufb04 \ufb05 \ufb06";
+    const { container } = render(<>{renderSafeLatex(sample, "w806-lig")}</>);
+
+    expect(container.querySelector("sup")).toBeNull();
+    expect(container.textContent).toBe("flammable fins often film flow * ff fi fl ffi ffl st st");
+
+    // Case-insensitive whitespace-tolerant wrapped PUA ligature
+    const { container: upperContainer } = render(
+      <>{renderSafeLatex("<SUP> \ue104 </SUP>ame", "w806-lig-up")}</>,
+    );
+    expect(upperContainer.querySelector("sup")).toBeNull();
+    expect(upperContainer.textContent).toBe("flame");
+  });
+
+  it("W8-06: unescapes Markdown \\* outside math spans", () => {
+    const sample = "Octavio Fenollar \\* and double \\\\* kept and math $x^*$";
+    const { container } = render(<>{renderSafeLatex(sample, "w806-star")}</>);
+
+    expect(container.textContent).toBe("Octavio Fenollar * and double \\\\* kept and math x*");
+  });
+
+  it("W8-06: keeps non-whitelisted HTML and attributed <sup>/<sub> strictly escaped as text", () => {
+    const sample =
+      "<sup onclick=alert(1)>x</sup> <sub class=\"bad\">y</sub> <script>alert(1)</script> <img src=x onerror=alert(2)> <a href=\"https://evil.test\">link</a> <b>bold</b> <sup></sup> <sup>a<b>c</sup>";
+    const { container } = render(<>{renderSafeLatex(sample, "w806-xss")}</>);
+
+    expect(container.querySelector("sup")).toBeNull();
+    expect(container.querySelector("sub")).toBeNull();
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("b")).toBeNull();
+    expect(container.textContent).toBe(sample);
+  });
+
+  it("W8-06: renders display Equation (2) with \\tag{2} and \\tag*{...} cleanly", () => {
+    const eq2 =
+      "$$\nm _ {\\mathrm{MC1}} = \\frac {9 (W _ {2} - W _ {1})}{W _ {\\text {总}}} \\times 100 \\%\\tag{2}\n$$";
+    const { container } = render(<>{renderSafeLatex(eq2, "w806-eq2")}</>);
+
+    const display = container.querySelector("div.math-display.has-tag");
+    expect(display).not.toBeNull();
+    expect(display?.getAttribute("role")).toBe("math");
+    expect(display?.getAttribute("aria-label")).toBe(eq2);
+
+    const body = display?.querySelector(".math-display-body");
+    const tag = display?.querySelector(".math-tag");
+    expect(body).not.toBeNull();
+    expect(tag?.textContent).toBe("(2)");
+
+    const frac = body?.querySelector(".math-frac");
+    expect(frac?.querySelector(".math-frac-num")?.textContent).toBe("9 (W2 - W1)");
+    expect(frac?.querySelector(".math-frac-den")?.textContent).toBe("W总");
+    expect(frac?.querySelector(".math-frac-den .math-rm")?.textContent).toBe("总");
+    expect(body?.textContent).toContain("× 100 %");
+
+    const rawText = container.textContent ?? "";
+    expect(rawText).not.toContain("\\tag");
+    expect(rawText).not.toContain("\\frac");
+    expect(rawText).not.toContain("\\mathrm");
+    expect(rawText).not.toContain("\\text");
+    expect(rawText).not.toContain("$");
+
+    // Starred \tag*{A} omits surrounding parentheses
+    const { container: starredContainer } = render(
+      <>{renderSafeLatex("$$E = mc^2 \\tag*{A}$$", "w806-tag-star")}</>,
+    );
+    expect(starredContainer.querySelector(".math-tag")?.textContent).toBe("A");
+    expect(starredContainer.querySelector(".math-display-body")?.textContent).toBe("E = mc2");
+
+    // Inline \tag{3} renders inline cleanly
+    const { container: inlineContainer } = render(
+      <>{renderSafeLatex("$E = mc^2 \\tag{3}$", "w806-tag-inline")}</>,
+    );
+    expect(inlineContainer.textContent).toContain("(3)");
+    expect(inlineContainer.textContent).not.toContain("\\tag");
+  });
+
+  it("P1-6: does not misparse currency with inline <sup> tags ($50<sup>1</sup> to $100) as math", () => {
+    const { container } = render(
+      <>{renderSafeLatex("$50<sup>1</sup> to $100", "p16-curr-sup")}</>,
+    );
+
+    expect(container.querySelector(".math-inline")).toBeNull();
+    const sup = container.querySelector("sup.text-sup");
+    expect(sup?.textContent).toBe("1");
+    expect(sup?.previousSibling?.textContent).toBe("$50");
+    expect(sup?.nextSibling?.textContent).toBe(" to $100");
+    expect(container.textContent).toBe("$501 to $100");
+
+    // Also without whitespace before "to"
+    const { container: tightContainer } = render(
+      <>{renderSafeLatex("$50<sup>1</sup>to $100", "p16-curr-sup-tight")}</>,
+    );
+    expect(tightContainer.querySelector(".math-inline")).toBeNull();
+    expect(tightContainer.querySelector("sup.text-sup")?.textContent).toBe("1");
+    expect(tightContainer.textContent).toBe("$501to $100");
+  });
 });

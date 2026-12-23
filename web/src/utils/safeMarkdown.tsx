@@ -4,7 +4,9 @@ import {
   isEscapedAt,
   matchDisplayMathAt,
   matchInlineMathAt,
+  renderDisplayMathBox,
   renderMathExpression,
+  renderPlainTextWithSafeTags,
 } from "./safeLatex";
 
 export interface SafeMarkdownOptions {
@@ -304,16 +306,7 @@ function renderInline(
         const key = `${keyPrefix}-${tokenIdx++}`;
         pieces.push({
           kind: "node",
-          node: (
-            <span
-              key={key}
-              className="math-display"
-              role="math"
-              aria-label={displayMatch.raw}
-            >
-              {renderMathExpression(displayMatch.body, key, true)}
-            </span>
-          ),
+          node: renderDisplayMathBox(displayMatch.body, key, displayMatch.raw, "span"),
         });
         pos = displayMatch.end;
         continue;
@@ -352,7 +345,11 @@ function renderInline(
   while (i < pieces.length) {
     const piece = pieces[i];
     if (piece.kind !== "cite") {
-      nodes.push(piece.kind === "text" ? piece.value : piece.node);
+      if (piece.kind === "text") {
+        nodes.push(...renderPlainTextWithSafeTags(piece.value, `${keyPrefix}-tx-${i}`));
+      } else {
+        nodes.push(piece.node);
+      }
       i += 1;
       continue;
     }
@@ -697,16 +694,7 @@ export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {})
     const displayMath = tryParseDisplayMathBlock(lines, i);
     if (displayMath) {
       const dmKey = `dm-${blockKey++}`;
-      blocks.push(
-        <div
-          key={dmKey}
-          className="math-display"
-          role="math"
-          aria-label={displayMath.raw}
-        >
-          {renderMathExpression(displayMath.body, dmKey, true)}
-        </div>,
-      );
+      blocks.push(renderDisplayMathBox(displayMath.body, dmKey, displayMath.raw));
       if (displayMath.trailing) {
         const tailKey = `dm-tail-${blockKey++}`;
         blocks.push(
