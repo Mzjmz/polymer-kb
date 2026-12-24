@@ -344,7 +344,8 @@ def test_advisor_streaming_callback_order_tokens_and_guardrails() -> None:
     assert captured_doe[0].method
     assert len(captured_refs) == 1 and captured_refs[0][0].doc_id == "doc_pub_1"
     assert len(captured_tokens) == 3
-    assert "".join(captured_tokens) == result.proposal_text
+    assert result.blocked_by_guardrail is True
+    assert result.proposal_text.startswith("[GUARDRAIL BLOCKED]")
     assert result.doe_recommendation is not None
     assert not result.abstained
     # Guardrails ran (wt% sum != 100, temp > 295 °C, and redline overlap all triggered)
@@ -642,6 +643,7 @@ def test_advise_stream_event_order_payloads_and_guardrails() -> None:
         "token",
         "token",
         "token",
+        "proposal_revised",
         "done",
     ]
     assert frames[0][1]["stage"] == "snapshot"
@@ -655,9 +657,12 @@ def test_advise_stream_event_order_payloads_and_guardrails() -> None:
     assert lit_payload["literature_refs"][0]["file_name"] == "doc_pub_1.pdf"
 
     assert frames[3][1]["stage"] == "synthesizing"
-    streamed_text = "".join(data["delta"] for name, data in frames if name == "token")
+    revised_payload = frames[-2][1]
     done_result = ExperimentAdviseResult.model_validate(frames[-1][1])
-    assert done_result.proposal_text == streamed_text
+    assert revised_payload["blocked_by_guardrail"] is True
+    assert revised_payload["proposal_text"].startswith("[GUARDRAIL BLOCKED]")
+    assert done_result.blocked_by_guardrail is True
+    assert done_result.proposal_text == revised_payload["proposal_text"]
     assert done_result.doe_recommendation is not None
     assert len(done_result.guardrail_warnings) >= 1
 

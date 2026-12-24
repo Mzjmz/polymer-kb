@@ -314,7 +314,8 @@ def test_six_run_synthetic_rsm_ccd_optimum_and_determinism() -> None:
 
     assert doe1.model_dump_json() == doe2.model_dump_json()
     assert doe1.method == "rsm_ccd"
-    assert doe1.confidence == "medium"
+    assert doe1.confidence in {"low", "medium"}
+    assert doe1.loocv_r2 is not None
     assert doe1.n_runs_used == 6
     assert len(doe1.candidates) == 4
 
@@ -374,7 +375,7 @@ def test_four_factor_orthogonal_l8_and_ul94_enum_and_single_factor_steepest() ->
     snap = compute_project_analysis(proj, runs, project_id="prj_4f", scope_tag="project:four_factor_ul94")
     doe = generate_doe_recommendation(snap, max_candidates=6)
     assert doe.method == "orthogonal_l8"
-    assert doe.confidence == "high"
+    assert doe.confidence in {"low", "medium"}
     assert doe.n_runs_used == 8
     assert len(doe.active_factors) == 4
     adp_factor = next(f for f in doe.active_factors if "ADP" in f.label)

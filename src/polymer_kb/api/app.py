@@ -424,6 +424,11 @@ def create_app(
                 )
         if effective_scope != body.caller_scope_filter:
             body = body.model_copy(update={"caller_scope_filter": effective_scope})
+        if body.include_literature and policy.mode == "api_key":
+            try:
+                _enforce_scope("public")
+            except GatewayAuthError:
+                body = body.model_copy(update={"include_literature": False})
         found = resolved.advise_next_experiment(project_code, body)
         if found is None:
             return JSONResponse(

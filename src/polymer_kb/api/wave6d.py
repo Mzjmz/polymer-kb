@@ -13,7 +13,7 @@ import threading
 import time
 import zipfile
 import zlib
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Annotated, Any
@@ -68,9 +68,10 @@ from polymer_kb.experiments.models import (
     normalize_project_code,
     project_scope_tag,
 )
-from polymer_kb.query.answerer import extract_evidence_highlights
+from polymer_kb.query.retriever import RetrievalConfig
 
 _audit_logger = logging.getLogger("polymer_kb.gateway.audit")
+_MAX_BUFFERED_STREAM_CHARS = 65536
 
 _NOT_FOUND = "not_found_or_out_of_scope"
 _REPORT_CHUNK_BYTES = 64 * 1024
@@ -614,15 +615,41 @@ def create_wave6d_router(
         ):
 
             def _search_public_literature(lit_q: str) -> list[ExternalLiteratureRef]:
-                lit_resp = service.search_literature_evidence(
-                    LiteratureSearchRequest(
-                        query=lit_q,
-                        caller_scope_filter="public",
-                        top_k=body.top_k,
-                        experiment_id="E4b",
-                    )
+                from polymer_kb.api.service import (
+                    PolymerKBService,
+                    _build_mode_d_literature_excerpt,
+                    build_mode_d_literature_retrieval_config,
                 )
-                doc_ids = [item.doc_id for item in lit_resp.results if item.doc_id]
+
+                items: Sequence[Any]
+                if (
+                    isinstance(service, PolymerKBService)
+                    and type(service).search_literature_evidence
+                    is PolymerKBService.search_literature_evidence
+                ):
+                    retriever = service._require_retriever()
+                    base_cfg = getattr(retriever, "config", None)
+                    config = build_mode_d_literature_retrieval_config(
+                        base_cfg if isinstance(base_cfg, RetrievalConfig) else None,
+                        top_k=body.top_k,
+                    )
+                    lit_result = retriever.search_literature(
+                        lit_q,
+                        caller_scope_filter="public",
+                        config=config,
+                    )
+                    items = lit_result.items
+                else:
+                    lit_resp = service.search_literature_evidence(
+                        LiteratureSearchRequest(
+                            query=lit_q,
+                            caller_scope_filter="public",
+                            top_k=body.top_k,
+                            experiment_id="E4b",
+                        )
+                    )
+                    items = lit_resp.results
+                doc_ids = [item.doc_id for item in items if item.doc_id]
                 lookup_fn = getattr(service, "_lookup_doc_file_names", None)
                 file_names = (
                     lookup_fn(doc_ids, caller_scope_filter="public")
@@ -630,13 +657,8 @@ def create_wave6d_router(
                     else {}
                 )
                 refs: list[ExternalLiteratureRef] = []
-                for item in lit_resp.results:
-                    highlights = extract_evidence_highlights([item], lit_q, max_items=1)
-                    excerpt = (
-                        str(highlights[0]["excerpt"])
-                        if highlights and highlights[0].get("excerpt")
-                        else (item.body_text or "").strip()[:320]
-                    )
+                for item in items:
+                    excerpt = _build_mode_d_literature_excerpt(item, lit_q)
                     refs.append(
                         ExternalLiteratureRef(
                             doc_id=item.doc_id,
@@ -776,6 +798,9 @@ def create_wave6d_router(
                 raise
 
             sent_synthesizing = False
+            streamed_chunks: list[str] = []
+            streamed_chars = 0
+            streamed_truncated = False
             try:
                 while True:
                     try:
@@ -810,11 +835,38 @@ def create_wave6d_router(
                                     "elapsed_ms": _elapsed_ms(),
                                 },
                             )
+                        delta_text = str(payload)
+                        if not streamed_truncated:
+                            if streamed_chars + len(delta_text) <= _MAX_BUFFERED_STREAM_CHARS:
+                                streamed_chunks.append(delta_text)
+                                streamed_chars += len(delta_text)
+                            else:
+                                streamed_truncated = True
                         yield format_sse_event(
                             "token",
                             {"delta": payload, "elapsed_ms": _elapsed_ms()},
                         )
                     elif kind == "done":
+                        streamed_text = "".join(streamed_chunks)
+                        had_stream = bool(streamed_text.strip()) or streamed_truncated
+                        if had_stream and (
+                            streamed_truncated
+                            or payload.proposal_text.strip() != streamed_text.strip()
+                        ):
+                            yield format_sse_event(
+                                "proposal_revised",
+                                {
+                                    "proposal_text": payload.proposal_text,
+                                    "blocked_by_guardrail": payload.blocked_by_guardrail,
+                                    "self_repair_attempted": payload.self_repair_attempted,
+                                    "self_repair_succeeded": payload.self_repair_succeeded,
+                                    "guardrail_warnings": [
+                                        w.model_dump(mode="json")
+                                        for w in payload.guardrail_warnings
+                                    ],
+                                    "elapsed_ms": _elapsed_ms(),
+                                },
+                            )
                         yield format_sse_event("done", payload)
                         break
                     elif kind == "error":

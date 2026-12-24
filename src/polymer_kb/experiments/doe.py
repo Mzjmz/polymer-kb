@@ -110,6 +110,705 @@ _WT_SUM_TOL = 0.1
 _BLOCKER_TOL_FRAC = 0.05
 _REDLINE_ADDITIVE_MARGIN = 0.5
 _EPS = 1e-8
+_SQRT5 = math.sqrt(5.0)
+_INV_SQRT2 = 1.0 / math.sqrt(2.0)
+_INV_SQRT2PI = 1.0 / math.sqrt(2.0 * math.pi)
+_GP_LENGTH_SCALES: tuple[float, ...] = (0.5, 1.0, 2.0)
+_GP_NOISE_LEVELS: tuple[float, ...] = (1e-3, 5e-2)
+_GP_JITTERS: tuple[float, ...] = (0.0, 1e-8, 1e-6, 1e-4, 1e-2, 1e-1)
+_GP_EXPLORATION_BETA = 0.10
+_UL94_ORDINAL_ORDER: tuple[str, ...] = ("HB", "V-2", "V-1", "V-0", "5VB", "5VA")
+_HALTON_PRIMES: tuple[int, ...] = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+_MIN_SURROGATE_SAMPLES = 6
+_HIGH_CONF_LOOCV_R2 = 0.65
+_MED_CONF_LOOCV_R2 = 0.30
+
+
+def _std_norm_pdf(z: float) -> float:
+    if not math.isfinite(z):
+        return 0.0
+    if abs(z) > 38.0:
+        return 0.0
+    return _INV_SQRT2PI * math.exp(-0.5 * z * z)
+
+
+def _std_norm_cdf(z: float) -> float:
+    if not math.isfinite(z):
+        return 0.0 if z < 0.0 else 1.0
+    return 0.5 * (1.0 + math.erf(z * _INV_SQRT2))
+
+
+def _sigmoid(x: np.ndarray | float) -> np.ndarray | float:
+    arr = np.clip(x, -40.0, 40.0)
+    return 1.0 / (1.0 + np.exp(-arr))
+
+
+def _halton_value(index: int, base: int) -> float:
+    result = 0.0
+    f = 1.0 / float(base)
+    i = index
+    while i > 0:
+        result += f * float(i % base)
+        i //= base
+        f /= float(base)
+    return result
+
+
+def _matern52_kernel(
+    x1: np.ndarray,
+    x2: np.ndarray,
+    length_scale: float,
+    signal_var: float = 1.0,
+) -> np.ndarray:
+    ell = max(float(length_scale), 1e-6)
+    diff = x1[:, None, :] - x2[None, :, :]
+    dist = np.sqrt(np.maximum(np.sum(diff * diff, axis=2), 0.0))
+    scaled = _SQRT5 * dist / ell
+    return signal_var * (1.0 + scaled + (scaled * scaled) / 3.0) * np.exp(-scaled)
+
+
+def _cholesky_with_jitter(k_mat: np.ndarray) -> tuple[np.ndarray, float]:
+    n = k_mat.shape[0]
+    eye = np.eye(n, dtype=float)
+    sym = 0.5 * (k_mat + k_mat.T)
+    for jitter in _GP_JITTERS:
+        try:
+            chol = np.linalg.cholesky(sym + jitter * eye)
+            return chol, jitter
+        except np.linalg.LinAlgError:
+            continue
+    # Last-resort eigenvalue floor so Cholesky never crashes.
+    eigvals, _eigvecs = np.linalg.eigh(sym)
+    min_eig = float(np.min(eigvals))
+    extra = max(1e-2, -min_eig + 1e-2)
+    chol = np.linalg.cholesky(sym + extra * eye)
+    return chol, extra
+
+
+class Matern52GaussianProcess:
+    """Pure-NumPy Matérn 5/2 Gaussian Process surrogate with exact closed-form LOOCV."""
+
+    def __init__(
+        self,
+        *,
+        length_scales: Sequence[float] = _GP_LENGTH_SCALES,
+        noise_levels: Sequence[float] = _GP_NOISE_LEVELS,
+        signal_var: float = 1.0,
+    ) -> None:
+        self.length_scales = tuple(float(ls) for ls in length_scales) or _GP_LENGTH_SCALES
+        self.noise_levels = tuple(float(nl) for nl in noise_levels) or _GP_NOISE_LEVELS
+        self.signal_var = max(float(signal_var), 1e-6)
+
+        self.x_min_: np.ndarray | None = None
+        self.x_span_: np.ndarray | None = None
+        self.active_mask_: np.ndarray | None = None
+        self.x_train_z_: np.ndarray | None = None
+        self.y_train_: np.ndarray | None = None
+        self.y_mean_: float = 0.0
+        self.y_std_: float = 1.0
+        self.length_scale_: float = 1.0
+        self.noise_level_: float = 1e-3
+        self.signal_var_: float = 1.0
+        self.jitter_: float = 0.0
+        self.log_marginal_likelihood_: float = float("-inf")
+        self.chol_: np.ndarray | None = None
+        self.alpha_: np.ndarray | None = None
+        self.k_inv_: np.ndarray | None = None
+        self.loocv_r2_: float | None = None
+        self.loocv_rmse_: float | None = None
+        self.constant_target_: bool = False
+
+    def fit(self, x: np.ndarray, y: np.ndarray) -> Matern52GaussianProcess:
+        x_arr = np.asarray(x, dtype=float)
+        if x_arr.ndim == 1:
+            x_arr = x_arr.reshape(-1, 1)
+        y_arr = np.asarray(y, dtype=float).reshape(-1)
+        n = x_arr.shape[0]
+        if n == 0 or y_arr.shape[0] != n:
+            raise ValueError("X and y must be non-empty with matching sample counts.")
+        if not np.all(np.isfinite(x_arr)) or not np.all(np.isfinite(y_arr)):
+            raise ValueError("X and y must contain only finite numeric values.")
+
+        self.y_train_ = y_arr.copy()
+        self.y_mean_ = float(np.mean(y_arr))
+        raw_y_std = float(np.std(y_arr))
+        self.x_min_ = np.min(x_arr, axis=0)
+        raw_span = np.max(x_arr, axis=0) - self.x_min_
+        self.active_mask_ = raw_span > _EPS
+        self.x_span_ = np.where(self.active_mask_, raw_span, 1.0)
+
+        if raw_y_std <= _EPS or n < 2 or not np.any(self.active_mask_):
+            self.constant_target_ = True
+            self.y_std_ = 0.0
+            self.x_train_z_ = np.zeros((n, max(1, int(np.sum(self.active_mask_)))), dtype=float)
+            self.chol_ = None
+            self.alpha_ = None
+            self.k_inv_ = None
+            self.loocv_rmse_ = 0.0 if raw_y_std <= _EPS else raw_y_std
+            self.loocv_r2_ = 0.0
+            return self
+
+        self.constant_target_ = False
+        self.y_std_ = raw_y_std
+        # Unit-hypercube [0, 1]^d scaling so length_scales=(0.5, 1.0, 2.0) map directly to domain span.
+        x_z = (x_arr[:, self.active_mask_] - self.x_min_[self.active_mask_]) / self.x_span_[self.active_mask_]
+        y_z = (y_arr - self.y_mean_) / self.y_std_
+        self.x_train_z_ = x_z
+        eye = np.eye(n, dtype=float)
+
+        best_lml = float("-inf")
+        best_state: tuple[float, float, float, float, np.ndarray, np.ndarray] | None = None
+
+        for ls in self.length_scales:
+            k_base = _matern52_kernel(x_z, x_z, ls, signal_var=1.0)
+            for nl in self.noise_levels:
+                k_mat = k_base + (nl * nl) * eye
+                chol, jitter = _cholesky_with_jitter(k_mat)
+                v = np.linalg.solve(chol, y_z)
+                alpha = np.linalg.solve(chol.T, v)
+                # Analytical MLE profiling of signal variance sigma_f^2.
+                sigma2_hat = max(float(np.dot(y_z, alpha)) / float(n), 1e-6)
+                log_det = 2.0 * float(np.sum(np.log(np.maximum(np.diag(chol), 1e-12))))
+                lml = -0.5 * float(n) * (math.log(2.0 * math.pi * sigma2_hat) + 1.0) - 0.5 * log_det
+                if math.isfinite(lml) and lml > best_lml:
+                    best_lml = lml
+                    best_state = (ls, nl, sigma2_hat, jitter, chol, alpha)
+
+        if best_state is None:
+            k_mat = _matern52_kernel(x_z, x_z, 1.0, signal_var=1.0) + 1e-2 * eye
+            chol, jitter = _cholesky_with_jitter(k_mat)
+            alpha = np.linalg.solve(chol.T, np.linalg.solve(chol, y_z))
+            sigma2_hat = max(float(np.dot(y_z, alpha)) / float(n), 1e-6)
+            best_state = (1.0, 1e-1, sigma2_hat, jitter, chol, alpha)
+            best_lml = float("-inf")
+
+        ls, nl, sigma2_hat, jitter, chol, alpha = best_state
+        inv_l = np.linalg.solve(chol, eye)
+        k_inv = inv_l.T @ inv_l
+
+        self.length_scale_ = ls
+        self.noise_level_ = nl
+        self.signal_var_ = sigma2_hat
+        self.jitter_ = jitter
+        self.log_marginal_likelihood_ = best_lml
+        self.chol_ = chol
+        self.alpha_ = alpha
+        self.k_inv_ = k_inv
+
+        self._compute_loocv_stats()
+        return self
+
+    def _compute_loocv_stats(self) -> None:
+        if (
+            self.y_train_ is None
+            or self.alpha_ is None
+            or self.k_inv_ is None
+            or self.y_std_ <= _EPS
+        ):
+            self.loocv_r2_ = 0.0
+            self.loocv_rmse_ = 0.0
+            return
+        y_z = (self.y_train_ - self.y_mean_) / self.y_std_
+        diag_inv = np.maximum(np.diag(self.k_inv_), 1e-12)
+        loo_z = y_z - self.alpha_ / diag_inv
+        loo_y = self.y_mean_ + self.y_std_ * loo_z
+        residuals = self.y_train_ - loo_y
+        rmse = float(np.sqrt(np.mean(residuals * residuals)))
+        ss_res = float(np.sum(residuals * residuals))
+        centered = self.y_train_ - self.y_mean_
+        ss_tot = float(np.sum(centered * centered))
+        r2 = 1.0 - ss_res / ss_tot if ss_tot > 1e-12 else 0.0
+        self.loocv_rmse_ = rmse if math.isfinite(rmse) else None
+        self.loocv_r2_ = r2 if math.isfinite(r2) else None
+
+    def loocv_predictions(self) -> np.ndarray:
+        """Return exact leave-one-out predicted values at training points."""
+
+        if self.y_train_ is None:
+            raise RuntimeError("GP must be fitted before calling loocv_predictions.")
+        if self.constant_target_ or self.alpha_ is None or self.k_inv_ is None:
+            return np.full_like(self.y_train_, self.y_mean_, dtype=float)
+        y_z = (self.y_train_ - self.y_mean_) / self.y_std_
+        diag_inv = np.maximum(np.diag(self.k_inv_), 1e-12)
+        loo_z = y_z - self.alpha_ / diag_inv
+        return self.y_mean_ + self.y_std_ * loo_z
+
+    def loocv(self) -> tuple[float | None, float | None]:
+        """Return ``(loocv_r2, loocv_rmse)`` computed via closed-form Cholesky identity."""
+
+        return self.loocv_r2_, self.loocv_rmse_
+
+    def predict(
+        self,
+        x_cand: np.ndarray,
+        *,
+        return_std: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
+        arr = np.asarray(x_cand, dtype=float)
+        single = arr.ndim == 1
+        if single:
+            arr = arr.reshape(1, -1)
+        m = arr.shape[0]
+        if (
+            self.constant_target_
+            or self.x_train_z_ is None
+            or self.x_min_ is None
+            or self.x_span_ is None
+            or self.active_mask_ is None
+            or self.chol_ is None
+            or self.alpha_ is None
+        ):
+            mu = np.full(m, self.y_mean_, dtype=float)
+            std = np.zeros(m, dtype=float)
+            if return_std:
+                return (mu, std)
+            return mu
+
+        z_cand = (arr[:, self.active_mask_] - self.x_min_[self.active_mask_]) / self.x_span_[self.active_mask_]
+        k_star = _matern52_kernel(z_cand, self.x_train_z_, self.length_scale_, signal_var=1.0)
+        mu_z = k_star @ self.alpha_
+        mu = self.y_mean_ + self.y_std_ * mu_z
+        mu = np.where(np.isfinite(mu), mu, self.y_mean_)
+        if not return_std:
+            return mu
+        v = np.linalg.solve(self.chol_, k_star.T)
+        var_z = np.maximum(self.signal_var_ * (1.0 - np.sum(v * v, axis=0)), 0.0)
+        std = self.y_std_ * np.sqrt(var_z)
+        std = np.where(np.isfinite(std), std, 0.0)
+        return mu, std
+
+    def predict_scalar(self, x_row: np.ndarray) -> tuple[float, float]:
+        mu, std = self.predict(np.asarray(x_row, dtype=float).reshape(1, -1), return_std=True)
+        return float(mu[0]), float(std[0])
+
+    def predict_value(self, x_row: np.ndarray) -> float:
+        return self.predict_scalar(x_row)[0]
+
+
+class OrdinalCumulativeLogistic:
+    """Pure-NumPy proportional-odds cumulative logistic model for UL94 (HB < V-2 < V-1 < V-0 < 5VB < 5VA)."""
+
+    def __init__(self, *, n_classes: int = 6, l2_reg: float = 0.25, max_iter: int = 200) -> None:
+        self.n_classes = int(n_classes)
+        self.n_thresholds = max(1, self.n_classes - 1)
+        self.l2_reg = float(l2_reg)
+        self.max_iter = int(max_iter)
+
+        self.x_mean_: np.ndarray | None = None
+        self.x_std_: np.ndarray | None = None
+        self.active_mask_: np.ndarray | None = None
+        self.weights_: np.ndarray = np.zeros(0, dtype=float)
+        self.thresholds_: np.ndarray = np.linspace(-2.0, 2.0, self.n_thresholds)
+        self.constant_class_: int | None = None
+
+    def _unpack_thresholds(self, theta0: float, log_gaps: np.ndarray) -> np.ndarray:
+        thresholds = np.empty(self.n_thresholds, dtype=float)
+        thresholds[0] = theta0
+        gaps = np.exp(np.clip(log_gaps, -4.0, 4.0))
+        for k in range(1, self.n_thresholds):
+            thresholds[k] = thresholds[k - 1] + gaps[k - 1]
+        return thresholds
+
+    def _objective(
+        self,
+        z: np.ndarray,
+        y: np.ndarray,
+        w: np.ndarray,
+        theta0: float,
+        log_gaps: np.ndarray,
+    ) -> float:
+        thresholds = self._unpack_thresholds(theta0, log_gaps)
+        eta = z @ w if z.shape[1] > 0 else np.zeros(z.shape[0], dtype=float)
+        cdf = _sigmoid(thresholds[None, :] - eta[:, None])  # (n, K-1)
+        n = z.shape[0]
+        f_hi = np.where(y < self.n_classes - 1, cdf[np.arange(n), np.minimum(y, self.n_thresholds - 1)], 1.0)
+        f_lo = np.where(y > 0, cdf[np.arange(n), np.maximum(y - 1, 0)], 0.0)
+        probs = np.clip(f_hi - f_lo, 1e-12, 1.0)
+        nll = -float(np.sum(np.log(probs)))
+        # Mild L2 penalty on weights and gap deviations from 1.0 (log_gap=0) keeps thresholds finite & separated.
+        reg = (
+            0.5 * self.l2_reg * float(np.sum(w * w))
+            + 0.02 * theta0 * theta0
+            + 0.08 * float(np.sum(log_gaps * log_gaps))
+        )
+        return nll + reg
+
+    def fit(self, x: np.ndarray, y_rank: np.ndarray) -> OrdinalCumulativeLogistic:
+        x_arr = np.asarray(x, dtype=float)
+        if x_arr.ndim == 1:
+            x_arr = x_arr.reshape(-1, 1)
+        y = np.clip(np.asarray(y_rank, dtype=int).reshape(-1), 0, self.n_classes - 1)
+        n = x_arr.shape[0]
+        if n == 0 or y.shape[0] != n:
+            raise ValueError("X and y_rank must be non-empty with matching lengths.")
+        if not np.all(np.isfinite(x_arr)):
+            raise ValueError("X must contain only finite numeric values.")
+
+        self.x_mean_ = np.mean(x_arr, axis=0)
+        raw_std = np.std(x_arr, axis=0)
+        self.active_mask_ = raw_std > _EPS
+        self.x_std_ = np.where(self.active_mask_, raw_std, 1.0)
+
+        unique_classes = np.unique(y)
+        if len(unique_classes) == 1 or n < 2 or not np.any(self.active_mask_):
+            # Fit smoothed empirical cumulative logits with zero feature weights.
+            self.weights_ = np.zeros(int(np.sum(self.active_mask_)), dtype=float)
+            counts = np.bincount(y, minlength=self.n_classes).astype(float) + 0.15
+            cum = np.cumsum(counts[:-1]) / np.sum(counts)
+            cum = np.clip(cum, 1e-3, 1.0 - 1e-3)
+            self.thresholds_ = np.log(cum / (1.0 - cum))
+            self.constant_class_ = int(unique_classes[0]) if len(unique_classes) == 1 else None
+            return self
+
+        self.constant_class_ = None
+        z = (x_arr[:, self.active_mask_] - self.x_mean_[self.active_mask_]) / self.x_std_[self.active_mask_]
+        d = z.shape[1]
+
+        # Initialize thresholds from smoothed empirical cumulative probabilities.
+        counts = np.bincount(y, minlength=self.n_classes).astype(float) + 0.25
+        cum = np.cumsum(counts[:-1]) / np.sum(counts)
+        cum = np.clip(cum, 1e-3, 1.0 - 1e-3)
+        init_thresh = np.log(cum / (1.0 - cum))
+        theta0 = float(init_thresh[0])
+        init_gaps = np.maximum(np.diff(init_thresh), 0.1)
+        log_gaps = np.log(init_gaps)
+        w = np.zeros(d, dtype=float)
+
+        cur_obj = self._objective(z, y, w, theta0, log_gaps)
+        n_params = d + 1 + len(log_gaps)
+
+        def _pack(w_v: np.ndarray, t0: float, lg: np.ndarray) -> np.ndarray:
+            return np.concatenate([w_v, np.asarray([t0], dtype=float), lg])
+
+        def _unpack(vec: np.ndarray) -> tuple[np.ndarray, float, np.ndarray]:
+            return vec[:d], float(vec[d]), vec[d + 1 :]
+
+        def _grad(vec: np.ndarray) -> np.ndarray:
+            g = np.zeros(n_params, dtype=float)
+            base_w, base_t0, base_lg = _unpack(vec)
+            # Analytic gradient wrt eta and thresholds via chain rule for speed & accuracy.
+            thresholds = self._unpack_thresholds(base_t0, base_lg)
+            eta = z @ base_w
+            cdf = _sigmoid(thresholds[None, :] - eta[:, None])  # (n, K-1)
+            pdf = cdf * (1.0 - cdf)
+            idx = np.arange(n)
+            f_hi = np.where(y < self.n_classes - 1, cdf[idx, np.minimum(y, self.n_thresholds - 1)], 1.0)
+            f_lo = np.where(y > 0, cdf[idx, np.maximum(y - 1, 0)], 0.0)
+            probs = np.clip(f_hi - f_lo, 1e-12, 1.0)
+
+            d_nll_d_eta = np.zeros(n, dtype=float)
+            d_nll_d_thresh = np.zeros(self.n_thresholds, dtype=float)
+            for i in range(n):
+                yi = int(y[i])
+                inv_p = -1.0 / float(probs[i])
+                if yi < self.n_classes - 1:
+                    dp = float(pdf[i, yi])
+                    d_nll_d_thresh[yi] += inv_p * dp
+                    d_nll_d_eta[i] -= inv_p * dp
+                if yi > 0:
+                    dp = float(pdf[i, yi - 1])
+                    d_nll_d_thresh[yi - 1] -= inv_p * dp
+                    d_nll_d_eta[i] += inv_p * dp
+
+            g[:d] = z.T @ d_nll_d_eta + self.l2_reg * base_w
+            g[d] = float(np.sum(d_nll_d_thresh)) + 0.04 * base_t0
+            gaps = np.exp(np.clip(base_lg, -4.0, 4.0))
+            for k in range(self.n_thresholds - 1):
+                g[d + 1 + k] = float(np.sum(d_nll_d_thresh[k + 1 :])) * float(gaps[k]) + 0.16 * float(base_lg[k])
+            return np.where(np.isfinite(g), g, 0.0)
+
+        vec = _pack(w, theta0, log_gaps)
+        step = 0.5
+        for _ in range(self.max_iter):
+            g = _grad(vec)
+            gnorm = float(np.linalg.norm(g))
+            if gnorm < 1e-5:
+                break
+            accepted = False
+            trial_step = min(step, 1.0 / max(gnorm, 1.0)) if step > 1.0 else step
+            for _ls in range(18):
+                cand = vec - trial_step * g
+                cw, ct0, clg = _unpack(cand)
+                clg = np.clip(clg, -4.0, 4.0)
+                cand_obj = self._objective(z, y, cw, ct0, clg)
+                if math.isfinite(cand_obj) and cand_obj < cur_obj - 1e-9:
+                    vec = _pack(cw, ct0, clg)
+                    cur_obj = cand_obj
+                    step = min(trial_step * 1.3, 1.0)
+                    accepted = True
+                    break
+                trial_step *= 0.5
+            if not accepted:
+                break
+
+        fw, ft0, flg = _unpack(vec)
+        self.weights_ = fw
+        self.thresholds_ = self._unpack_thresholds(ft0, flg)
+        return self
+
+    def _linear_score(self, x_row: np.ndarray) -> float:
+        if (
+            self.active_mask_ is None
+            or self.x_mean_ is None
+            or self.x_std_ is None
+            or not np.any(self.active_mask_)
+            or self.weights_.size == 0
+        ):
+            return 0.0
+        arr = np.asarray(x_row, dtype=float).reshape(-1)
+        z = (arr[self.active_mask_] - self.x_mean_[self.active_mask_]) / self.x_std_[self.active_mask_]
+        return float(np.dot(z, self.weights_))
+
+    def predict_proba_at_most(self, x_row: np.ndarray, rank: int) -> float:
+        r = int(rank)
+        if r < 0:
+            return 0.0
+        if r >= self.n_classes - 1:
+            return 1.0
+        eta = self._linear_score(x_row)
+        return float(_sigmoid(self.thresholds_[r] - eta))
+
+    def predict_proba_at_least(self, x_row: np.ndarray, rank: int) -> float:
+        r = int(rank)
+        if r <= 0:
+            return 1.0
+        if r >= self.n_classes:
+            return 0.0
+        return float(1.0 - self.predict_proba_at_most(x_row, r - 1))
+
+    def predict_class_probs(self, x_row: np.ndarray) -> np.ndarray:
+        probs = np.empty(self.n_classes, dtype=float)
+        prev_cdf = 0.0
+        for k in range(self.n_classes):
+            cur_cdf = 1.0 if k == self.n_classes - 1 else self.predict_proba_at_most(x_row, k)
+            probs[k] = max(cur_cdf - prev_cdf, 0.0)
+            prev_cdf = cur_cdf
+        total = float(np.sum(probs))
+        return probs / total if total > _EPS else np.full(self.n_classes, 1.0 / self.n_classes)
+
+    def predict_proba_eq(self, x_row: np.ndarray, rank: int) -> float:
+        r = int(rank)
+        if r < 0 or r >= self.n_classes:
+            return 0.0
+        return float(self.predict_class_probs(x_row)[r])
+
+    def predict_expected_rank(self, x_row: np.ndarray) -> float:
+        probs = self.predict_class_probs(x_row)
+        return float(np.dot(np.arange(self.n_classes, dtype=float), probs))
+
+    def predict_feasibility(self, x_row: np.ndarray, op: str, target_rank: int) -> float:
+        r = max(0, min(self.n_classes - 1, int(target_rank)))
+        if op in (">=", ">"):
+            eff_r = r if op == ">=" else r + 1
+            return self.predict_proba_at_least(x_row, eff_r)
+        if op in ("<=", "<"):
+            eff_r = r if op == "<=" else r - 1
+            return self.predict_proba_at_most(x_row, eff_r)
+        return self.predict_proba_eq(x_row, r)
+
+
+def _project_bounded_simplex(
+    vec: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    target_sum: float,
+) -> np.ndarray | None:
+    """Project ``vec`` onto ``{x : lower <= x <= upper, sum(x) == target_sum}`` via bisection."""
+
+    lo_sum = float(np.sum(lower))
+    hi_sum = float(np.sum(upper))
+    if lo_sum > target_sum + 1e-4 or hi_sum < target_sum - 1e-4:
+        return None
+    if abs(hi_sum - lo_sum) <= 1e-9:
+        return lower.copy()
+
+    # Solve sum(clip(vec - lam, lower, upper)) == target_sum.
+    lam_lo = float(np.min(vec - upper)) - 1.0
+    lam_hi = float(np.max(vec - lower)) + 1.0
+    for _ in range(60):
+        lam_mid = 0.5 * (lam_lo + lam_hi)
+        s = float(np.sum(np.clip(vec - lam_mid, lower, upper)))
+        if abs(s - target_sum) <= 1e-9:
+            return np.clip(vec - lam_mid, lower, upper)
+        if s > target_sum:
+            lam_lo = lam_mid
+        else:
+            lam_hi = lam_mid
+    return np.clip(vec - 0.5 * (lam_lo + lam_hi), lower, upper)
+
+
+def _round_mixture_exact_sum(
+    values: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    target_sum: float,
+) -> np.ndarray | None:
+    """Round mixture components to 2 decimals while preserving exact sum strictly within bounds."""
+
+    # Floor upper bounds and ceil lower bounds at 2 decimals so rounding never overshoots redlines.
+    eff_lo = np.ceil((lower - 1e-9) * 100.0) / 100.0
+    eff_hi = np.floor((upper + 1e-9) * 100.0) / 100.0
+    if np.any(eff_lo > eff_hi + 1e-9):
+        eff_lo = lower.copy()
+        eff_hi = upper.copy()
+
+    rounded = np.clip(np.round(values, 2), eff_lo, eff_hi)
+    residual = round(float(target_sum - np.sum(rounded)), 2)
+    if abs(residual) <= 1e-9:
+        return np.where(rounded == 0.0, 0.0, rounded)
+
+    # Adjust components with the largest headroom strictly within [eff_lo, eff_hi].
+    step_sign = 1.0 if residual > 0.0 else -1.0
+    rem = abs(residual)
+    order = sorted(
+        range(len(rounded)),
+        key=lambda i: (
+            -(float(eff_hi[i] - rounded[i]) if step_sign > 0 else float(rounded[i] - eff_lo[i])),
+            i,
+        ),
+    )
+    for idx in order:
+        if rem <= 1e-9:
+            break
+        cap = float(eff_hi[idx] - rounded[idx]) if step_sign > 0 else float(rounded[idx] - eff_lo[idx])
+        delta = min(rem, max(0.0, math.floor((cap + 1e-9) * 100.0) / 100.0))
+        if delta > 0.0:
+            rounded[idx] = round(float(rounded[idx] + step_sign * delta), 2)
+            rem = round(rem - delta, 2)
+
+    if abs(float(np.sum(rounded)) - target_sum) > 0.01:
+        return None
+    if np.any(rounded < lower - 1e-9) or np.any(rounded > upper + 1e-9):
+        return None
+    return np.where(rounded == 0.0, 0.0, rounded)
+
+
+def generate_scheffe_mixture_candidates(
+    component_names: Sequence[str],
+    bounds: dict[str, tuple[float, float]],
+    *,
+    fixed_components: dict[str, float] | None = None,
+    redline_max: dict[str, float] | None = None,
+    n_extra: int = 64,
+    total_wt_pct: float = 100.0,
+) -> list[dict[str, float]]:
+    """Generate Scheffé extreme-vertices, edge-midpoint, centroid, axial, and space-filling mixture candidates.
+
+    Strictly satisfies ``abs(sum(wt%) - total_wt_pct) <= 0.01`` and respects all component bounds & redlines.
+    """
+
+    fixed = {k: _clean_float(float(v), 2) for k, v in (fixed_components or {}).items()}
+    fixed_sum = sum(fixed.values())
+    budget = round(float(total_wt_pct) - fixed_sum, 4)
+    names = [str(n) for n in component_names]
+    q = len(names)
+    if q < 2 or budget <= 0.0:
+        return []
+
+    lo_list: list[float] = []
+    hi_list: list[float] = []
+    for name in names:
+        raw_lo, raw_hi = bounds.get(name, (0.0, budget))
+        lo = max(0.0, float(raw_lo))
+        hi = min(budget, float(raw_hi))
+        if redline_max and name in redline_max:
+            hi = min(hi, float(redline_max[name]))
+        lo = min(lo, hi)
+        lo_list.append(lo)
+        hi_list.append(hi)
+
+    lower = np.asarray(lo_list, dtype=float)
+    upper = np.asarray(hi_list, dtype=float)
+    if float(np.sum(lower)) > budget + 1e-4 or float(np.sum(upper)) < budget - 1e-4:
+        return []
+
+    raw_vertices: list[np.ndarray] = []
+    # Extreme vertices: choose q-1 components at {lo, hi} and solve the free one.
+    if q <= 6:
+        for free_idx in range(q):
+            fixed_indices = [i for i in range(q) if i != free_idx]
+            for bits in itertools.product((0, 1), repeat=q - 1):
+                vec = np.empty(q, dtype=float)
+                s_other = 0.0
+                for idx, bit in zip(fixed_indices, bits, strict=True):
+                    val = lower[idx] if bit == 0 else upper[idx]
+                    vec[idx] = val
+                    s_other += val
+                rem = budget - s_other
+                if lower[free_idx] - 1e-6 <= rem <= upper[free_idx] + 1e-6:
+                    vec[free_idx] = float(np.clip(rem, lower[free_idx], upper[free_idx]))
+                    raw_vertices.append(vec)
+    else:
+        # For high-dimensional mixtures, project coordinate-extreme anchors deterministically.
+        for i in range(q):
+            for val in (lower[i], upper[i]):
+                anchor = 0.5 * (lower + upper)
+                anchor[i] = val
+                proj = _project_bounded_simplex(anchor, lower, upper, budget)
+                if proj is not None:
+                    raw_vertices.append(proj)
+
+    # Deduplicate vertices.
+    vertices: list[np.ndarray] = []
+    seen_v: set[tuple[float, ...]] = set()
+    for v in raw_vertices:
+        sig = tuple(round(float(x), 3) for x in v)
+        if sig not in seen_v:
+            seen_v.add(sig)
+            vertices.append(v)
+
+    pool_vecs: list[np.ndarray] = []
+    pool_vecs.extend(vertices)
+
+    if len(vertices) >= 2:
+        centroid = _project_bounded_simplex(np.mean(np.vstack(vertices), axis=0), lower, upper, budget)
+        if centroid is not None:
+            pool_vecs.append(centroid)
+            # Axial check blends between centroid and each extreme vertex.
+            for v in vertices:
+                pool_vecs.append(0.5 * (centroid + v))
+        # Edge midpoints (cap pairs cleanly for large vertex counts).
+        pair_count = 0
+        for i in range(len(vertices)):
+            for j in range(i + 1, len(vertices)):
+                pool_vecs.append(0.5 * (vertices[i] + vertices[j]))
+                pair_count += 1
+                if pair_count >= 48:
+                    break
+            if pair_count >= 48:
+                break
+
+    # Deterministic Halton space-filling interior candidates projected onto the bounded simplex.
+    n_fill = max(0, int(n_extra))
+    for sample_idx in range(1, n_fill + 1):
+        u = np.asarray(
+            [
+                lower[j] + (upper[j] - lower[j]) * _halton_value(sample_idx, _HALTON_PRIMES[j % len(_HALTON_PRIMES)])
+                for j in range(q)
+            ],
+            dtype=float,
+        )
+        proj = _project_bounded_simplex(u, lower, upper, budget)
+        if proj is not None:
+            pool_vecs.append(proj)
+
+    candidates: list[dict[str, float]] = []
+    seen_c: set[tuple[float, ...]] = set()
+    for vec in pool_vecs:
+        rounded = _round_mixture_exact_sum(vec, lower, upper, budget)
+        if rounded is None:
+            continue
+        sig = tuple(float(x) for x in rounded)
+        if sig in seen_c:
+            continue
+        seen_c.add(sig)
+        recipe: dict[str, float] = {names[i]: float(rounded[i]) for i in range(q)}
+        for fk, fv in fixed.items():
+            recipe[fk] = fv
+        if abs(sum(recipe.values()) - float(total_wt_pct)) <= 0.01:
+            candidates.append(recipe)
+
+    return candidates
 
 
 @dataclass(frozen=True)
@@ -792,21 +1491,28 @@ def _select_method(
         return requested  # type: ignore[return-value]
     if n_factors == 1:
         return "steepest_ascent"
-    if n_runs_used >= 5 and 2 <= n_factors <= 3:
+    # Honest sample-size stratification: NEVER auto-select quadratic RSM on < 6 runs or n <= k.
+    if n_runs_used < _MIN_SURROGATE_SAMPLES or n_runs_used <= n_factors:
+        return "orthogonal_l8" if n_factors >= 4 else "orthogonal_l4"
+    if 2 <= n_factors <= 3:
         return "rsm_ccd"
-    if n_factors >= 4:
-        return "orthogonal_l8"
-    if n_runs_used >= 3 and 2 <= n_factors <= 3:
-        return "orthogonal_l9"
-    return "orthogonal_l4"
+    return "orthogonal_l8"
 
 
-def _confidence_level(n_runs_used: int) -> Literal["low", "medium", "high"]:
-    if n_runs_used < 4:
+def _confidence_level(
+    n_runs_used: int,
+    n_factors: int = 1,
+    loocv_r2: float | None = None,
+) -> Literal["low", "medium", "high"]:
+    if n_runs_used < _MIN_SURROGATE_SAMPLES or n_runs_used <= n_factors:
         return "low"
-    if n_runs_used < 8:
+    if loocv_r2 is None or not math.isfinite(loocv_r2):
+        return "low"
+    if n_runs_used >= max(10, 2 * n_factors + 2) and loocv_r2 >= _HIGH_CONF_LOOCV_R2:
+        return "high"
+    if loocv_r2 >= _MED_CONF_LOOCV_R2:
         return "medium"
-    return "high"
+    return "low"
 
 
 def _build_blocker_profiles(
@@ -1245,6 +1951,241 @@ def _coded_distance(
     return math.sqrt(sq / max(len(factors), 1))
 
 
+def _gp_prob_feasible(mu: float, std: float, meta: _TargetMeta) -> float:
+    sigma = max(float(std), 1e-6)
+    op = meta.spec.op
+    t_val = meta.target_val
+    if op in (">=", ">"):
+        return _std_norm_cdf((mu - t_val) / sigma)
+    if op in ("<=", "<"):
+        return _std_norm_cdf((t_val - mu) / sigma)
+    if op == "range" and meta.target_upper is not None:
+        return max(
+            0.0,
+            _std_norm_cdf((meta.target_upper - mu) / sigma) - _std_norm_cdf((t_val - mu) / sigma),
+        )
+    obs_span = max(max(meta.obs_values) - min(meta.obs_values), abs(t_val) * 0.05, 1e-3)
+    half_tol = max(abs(t_val) * 0.05, 0.1 * obs_span)
+    return max(
+        0.0,
+        _std_norm_cdf((t_val + half_tol - mu) / sigma) - _std_norm_cdf((t_val - half_tol - mu) / sigma),
+    )
+
+
+def _gp_expected_improvement(mu: float, std: float, best_y: float, direction: float, xi: float) -> float:
+    if direction == 0.0:
+        return 0.0
+    sigma = max(float(std), 0.0)
+    imp = (mu - best_y - xi) if direction > 0.0 else (best_y - mu - xi)
+    if sigma <= 1e-9:
+        return max(imp, 0.0)
+    z = imp / sigma
+    ei = imp * _std_norm_cdf(z) + sigma * _std_norm_pdf(z)
+    return max(ei, 0.0)
+
+
+def _score_gp_mobo_pool(
+    x_pool: np.ndarray,
+    targets: Sequence[_TargetMeta],
+    gp_models: dict[str, Matern52GaussianProcess],
+    ordinal_models: dict[str, OrdinalCumulativeLogistic],
+) -> np.ndarray:
+    """Compute constrained multi-objective Bayesian optimization scores in ``[0, 1]``."""
+
+    m = x_pool.shape[0]
+    if m == 0:
+        return np.zeros(0, dtype=float)
+    if not targets:
+        return np.full(m, 0.5, dtype=float)
+
+    pof = np.ones(m, dtype=float)
+    ei_weighted = np.zeros(m, dtype=float)
+    unc_weighted = np.zeros(m, dtype=float)
+    ei_weight_sum = 0.0
+    unc_weight_sum = 0.0
+
+    for meta in targets:
+        w = meta.weight
+        if meta.is_enum:
+            ord_model = ordinal_models.get(meta.target_key)
+            if ord_model is None:
+                continue
+            target_rank_0 = round(meta.target_val) - 1
+            probs = np.asarray(
+                [
+                    ord_model.predict_feasibility(x_pool[i], meta.spec.op, target_rank_0)
+                    for i in range(m)
+                ],
+                dtype=float,
+            )
+            pof *= np.clip(probs, 1e-4, 1.0)
+            continue
+
+        gp = gp_models.get(meta.target_key)
+        if gp is None:
+            continue
+        mu_arr, std_arr = gp.predict(x_pool, return_std=True)
+        obs_y = np.asarray(meta.obs_values, dtype=float)
+        y_span = max(float(np.std(obs_y)), 1e-6)
+        xi = 0.01 * y_span
+
+        target_pof = np.asarray(
+            [_gp_prob_feasible(float(mu_arr[i]), float(std_arr[i]), meta) for i in range(m)],
+            dtype=float,
+        )
+        pof *= np.clip(target_pof, 1e-4, 1.0)
+
+        if meta.direction != 0.0:
+            best_y = float(np.max(obs_y)) if meta.direction > 0.0 else float(np.min(obs_y))
+            raw_ei = np.asarray(
+                [
+                    _gp_expected_improvement(float(mu_arr[i]), float(std_arr[i]), best_y, meta.direction, xi)
+                    for i in range(m)
+                ],
+                dtype=float,
+            )
+            ei_max = float(np.max(raw_ei))
+            norm_ei = raw_ei / ei_max if ei_max > 1e-12 else np.zeros(m, dtype=float)
+            ei_weighted += w * norm_ei
+            ei_weight_sum += w
+
+        std_max = float(np.max(std_arr))
+        if std_max > 1e-12:
+            unc_weighted += w * (std_arr / std_max)
+            unc_weight_sum += w
+
+    mean_ei = ei_weighted / ei_weight_sum if ei_weight_sum > _EPS else np.zeros(m, dtype=float)
+    mean_unc = unc_weighted / unc_weight_sum if unc_weight_sum > _EPS else np.zeros(m, dtype=float)
+
+    # Combine feasibility probability (dominant for constrained satisfaction) with normalized EI + exploration.
+    # Power root prevents multiplicative collapse across many targets while keeping infeasible candidates strictly lower.
+    n_targets = max(1, len(targets))
+    geo_pof = np.power(np.clip(pof, 1e-12, 1.0), 1.0 / n_targets)
+    if ei_weight_sum > _EPS:
+        raw_acq = geo_pof * (0.65 + 0.35 * mean_ei) + _GP_EXPLORATION_BETA * mean_unc * geo_pof
+    else:
+        raw_acq = geo_pof + _GP_EXPLORATION_BETA * mean_unc * geo_pof
+
+    return np.clip(raw_acq, 0.0, 1.0)
+
+
+def _generate_scheffe_and_process_pool(
+    factors: Sequence[_FactorMeta],
+    level_bounds: Sequence[tuple[float, float, float]],
+    primary_unit: str | None,
+    primary_matrix: str | None,
+    baseline_form: dict[str, float],
+    baseline_proc: dict[str, float],
+    additive_rules: Sequence[tuple[str, float, set[float]]],
+    active_runs: Sequence[RunSummary],
+    valid_form_indices: Sequence[int],
+    max_temp_c: float | None,
+    n_extra: int = 72,
+) -> tuple[list[tuple[np.ndarray, str]], bool]:
+    """Generate Scheffé mixture candidates paired with deterministic Halton process coordinates."""
+
+    form_factors = [(i, f) for i, f in enumerate(factors) if f.factor_kind == "formulation" and f.material_name]
+    is_scheffe = (
+        primary_unit == "wt%"
+        and primary_matrix is not None
+        and len(form_factors) >= 2
+    )
+    if not is_scheffe or primary_matrix is None:
+        return [], False
+
+    varying_mats = [f.material_name for _i, f in form_factors if f.material_name]
+    fixed_mats: dict[str, float] = {}
+    for mat, amt in baseline_form.items():
+        if mat == primary_matrix or mat in varying_mats:
+            continue
+        fixed_mats[mat] = _clean_float(float(amt), 2)
+
+    mix_names = [primary_matrix, *varying_mats]
+    mix_bounds: dict[str, tuple[float, float]] = {}
+
+    # Derive matrix observed min/max across valid wt% runs, floored at _MIN_MATRIX_WT_PCT.
+    matrix_obs: list[float] = []
+    for i in valid_form_indices:
+        run = active_runs[i]
+        norm_map, _st, _m = _normalize_run_formulation(run, "wt%")
+        if norm_map is not None and primary_matrix in norm_map:
+            matrix_obs.append(float(norm_map[primary_matrix]))
+    mat_budget = max(_MIN_MATRIX_WT_PCT, 100.0 - sum(fixed_mats.values()))
+    if matrix_obs:
+        m_lo = max(_MIN_MATRIX_WT_PCT, min(matrix_obs) - 5.0)
+        m_hi = min(mat_budget, max(matrix_obs) + 5.0)
+        if m_lo > m_hi:
+            m_lo = _MIN_MATRIX_WT_PCT
+            m_hi = mat_budget
+    else:
+        m_lo = _MIN_MATRIX_WT_PCT
+        m_hi = mat_budget
+    mix_bounds[primary_matrix] = (m_lo, m_hi)
+
+    redline_max: dict[str, float] = {}
+    for mat_lower, blocker_amt, safe_amts in additive_rules:
+        safe_cap = blocker_amt - _REDLINE_ADDITIVE_MARGIN - 0.1
+        if safe_amts and max(safe_amts) < blocker_amt:
+            safe_cap = min(safe_cap, max(safe_amts))
+        for _idx, f in form_factors:
+            if f.material_name and f.material_name.strip().lower() == mat_lower and safe_cap >= 0.0:
+                redline_max[f.material_name] = min(redline_max.get(f.material_name, safe_cap), safe_cap)
+
+    for idx, f in form_factors:
+        assert f.material_name is not None
+        lo, _mid, hi = level_bounds[idx]
+        mix_bounds[f.material_name] = (lo, hi)
+
+    mix_recipes = generate_scheffe_mixture_candidates(
+        mix_names,
+        mix_bounds,
+        fixed_components=fixed_mats,
+        redline_max=redline_max,
+        n_extra=n_extra,
+        total_wt_pct=100.0,
+    )
+    if not mix_recipes:
+        return [], False
+
+    proc_factors = [(i, f) for i, f in enumerate(factors) if f.factor_kind == "process"]
+    pool: list[tuple[np.ndarray, str]] = []
+    for r_idx, recipe in enumerate(mix_recipes):
+        vec = np.asarray([b[1] for b in level_bounds], dtype=float)
+        for idx, f in form_factors:
+            assert f.material_name is not None
+            vec[idx] = float(recipe[f.material_name])
+        for p_pos, (idx, f) in enumerate(proc_factors):
+            lo, _mid, hi = level_bounds[idx]
+            if hi - lo <= _EPS:
+                vec[idx] = _clean_float(lo, 2)
+            else:
+                h = _halton_value(r_idx + 1, _HALTON_PRIMES[p_pos % len(_HALTON_PRIMES)])
+                val = lo + h * (hi - lo)
+                if f.is_temp_c and max_temp_c is not None:
+                    val = min(val, _max_native_temp(max_temp_c, f.unit))
+                vec[idx] = _clean_float(val, 2)
+        pool.append((vec, "scheffe_gp_mobo"))
+
+    return pool, True
+
+
+def _generate_halton_pool(
+    factors: Sequence[_FactorMeta],
+    level_bounds: Sequence[tuple[float, float, float]],
+    n_samples: int = 80,
+) -> list[tuple[np.ndarray, str]]:
+    k = len(factors)
+    pts: list[tuple[np.ndarray, str]] = []
+    for s in range(1, n_samples + 1):
+        vec = np.empty(k, dtype=float)
+        for j in range(k):
+            lo, _mid, hi = level_bounds[j]
+            h = _halton_value(s, _HALTON_PRIMES[j % len(_HALTON_PRIMES)])
+            vec[j] = _clean_float(lo + h * (hi - lo), 2)
+        pts.append((vec, "gp_matern52_mobo"))
+    return pts
+
+
 def _build_rationale(
     strategy: str,
     factor_settings: dict[str, float],
@@ -1254,7 +2195,11 @@ def _build_rationale(
     baseline_code: str | None,
 ) -> str:
     parts: list[str] = []
-    if strategy.startswith("rsm"):
+    if strategy == "scheffe_gp_mobo":
+        parts.append("Scheffé 混料设计 + Matérn 5/2 GP-MOBO 约束采集函数寻优候选点")
+    elif strategy == "gp_matern52_mobo":
+        parts.append("Matérn 5/2 GP-MOBO 约束多目标贝叶斯寻优候选点")
+    elif strategy.startswith("rsm"):
         parts.append("二次响应面（RSM）网格寻优候选点")
     elif strategy == "orthogonal_l9":
         parts.append("Taguchi L9 正交三水平组合")
@@ -1307,6 +2252,8 @@ def generate_doe_recommendation(
             notes=[
                 "至少需要 2 组非中止（non-aborted）实验数据才能估算敏感度并生成 DoE 候选方案。"
             ],
+            surrogate_model="heuristic_screening",
+            uncertainty_tier="low",
         )
 
     baseline_run = _select_baseline_run(snapshot, active_runs)
@@ -1338,6 +2285,8 @@ def generate_doe_recommendation(
                 *form_notes,
                 "当前历史实验中未检测到具有方差的可控配方或工艺数值变量，无法生成 DoE 矩阵。",
             ],
+            surrogate_model="heuristic_screening",
+            uncertainty_tier="low",
         )
 
     valid_form_indices = [i for i, m in enumerate(per_run_form) if m is not None]
@@ -1464,8 +2413,13 @@ def generate_doe_recommendation(
         form_valid_indices=valid_form_indices,
     )
 
-    if n_runs_used < 4:
-        notes.append(f"样本量较小（n={n_runs_used}），敏感度系数仅作方向性参考（confidence=low）。")
+    is_small_sample = n_runs_used < _MIN_SURROGATE_SAMPLES or n_runs_used <= len(factors)
+    if is_small_sample:
+        notes.append(
+            f"样本量较小（n={n_runs_used}, k={len(factors)}），"
+            "不拟合 10 参数二次 RSM 或复杂 GP 代理模型，改用 heuristic_screening / 正交筛选（confidence=low）；"
+            "小样本下敏感度系数仅作方向性参考。"
+        )
     if max_temp_c is not None:
         notes.append(f"已应用温度上限硬约束：不超过 {_fmt_num(max_temp_c)} °C。")
     if has_blockers:
@@ -1474,8 +2428,14 @@ def generate_doe_recommendation(
     if not targets:
         notes.append("未找到可量化目标（>=2 组观测值），合意度评分默认按 0.50 中性排序。")
 
+    # Never fit 10-param quadratic RSM on small samples even if requested.
+    effective_design_method: DoeMethod = selected_method
+    if is_small_sample and selected_method == "rsm_ccd":
+        effective_design_method = "orthogonal_l8" if len(factors) >= 4 else "orthogonal_l4"
+        notes.append("样本量不足（n < 6 或 n <= k），已阻止二次 RSM 过拟合，回退至正交筛选设计。")
+
     raw_points, predictors, design_notes = _generate_design_points(
-        selected_method,
+        effective_design_method,
         factors,
         level_bounds,
         active_runs,
@@ -1487,8 +2447,85 @@ def generate_doe_recommendation(
     )
     notes.extend(design_notes)
 
+    surrogate_model = "heuristic_screening" if is_small_sample else "gp_matern52_mobo"
+    gp_models: dict[str, Matern52GaussianProcess] = {}
+    ordinal_models: dict[str, OrdinalCumulativeLogistic] = {}
+    ul94_modeling: str | None = None
+    agg_loocv_r2: float | None = None
+    agg_loocv_rmse: float | None = None
+
+    # Fit Ordinal Cumulative Logistic for UL94 whenever >= 2 observations exist (never linear float regression).
+    for meta in targets:
+        if meta.is_enum:
+            obs_idx = list(meta.obs_indices)
+            # _UL94_RANK is 1..6 -> map to ordinal 0..5 (HB..5VA).
+            obs_ranks = np.asarray([round(v) - 1 for v in meta.obs_values], dtype=int)
+            ord_clf = OrdinalCumulativeLogistic(n_classes=len(_UL94_ORDINAL_ORDER)).fit(
+                x_mat[obs_idx], obs_ranks
+            )
+            ordinal_models[meta.target_key] = ord_clf
+            ul94_modeling = "ordinal_cumulative_logistic"
+
+    if not is_small_sample:
+        r2_weighted = 0.0
+        r2_w_sum = 0.0
+        rmse_weighted = 0.0
+        rmse_w_sum = 0.0
+        for meta in targets:
+            if meta.is_enum:
+                continue
+            obs_idx = list(meta.obs_indices)
+            obs_y = np.asarray(meta.obs_values, dtype=float)
+            if len(obs_y) < 3:
+                continue
+            gp = Matern52GaussianProcess().fit(x_mat[obs_idx], obs_y)
+            gp_models[meta.target_key] = gp
+            if gp.loocv_r2_ is not None and math.isfinite(gp.loocv_r2_):
+                r2_weighted += meta.weight * gp.loocv_r2_
+                r2_w_sum += meta.weight
+            if gp.loocv_rmse_ is not None and math.isfinite(gp.loocv_rmse_):
+                rmse_weighted += meta.weight * gp.loocv_rmse_
+                rmse_w_sum += meta.weight
+
+        if r2_w_sum > _EPS:
+            agg_loocv_r2 = _clean_float(r2_weighted / r2_w_sum, 4)
+        if rmse_w_sum > _EPS:
+            agg_loocv_rmse = _clean_float(rmse_weighted / rmse_w_sum, 4)
+
+        scheffe_pool, used_scheffe = _generate_scheffe_and_process_pool(
+            factors,
+            level_bounds,
+            primary_unit,
+            primary_matrix,
+            baseline_form,
+            baseline_proc,
+            additive_rules,
+            active_runs,
+            valid_form_indices,
+            max_temp_c,
+        )
+        if used_scheffe:
+            surrogate_model = "scheffe_gp_mobo"
+            raw_points = [*raw_points, *scheffe_pool]
+        elif gp_models or ordinal_models:
+            raw_points = [*raw_points, *_generate_halton_pool(factors, level_bounds, n_samples=72)]
+
+        confidence = _confidence_level(n_runs_used, len(factors), agg_loocv_r2)
+        if confidence == "low":
+            notes.append(
+                "LOOCV 交叉验证拟合度偏低或缺少连续目标（confidence=low），"
+                "建议优先执行探索性实验以补充数据。"
+            )
+    else:
+        confidence = "low"
+
+    uncertainty_tier: Literal["low", "medium", "high"] = confidence
+
     scored_candidates: list[tuple[tuple[object, ...], DoeCandidateRun]] = []
     seen_sigs: set[tuple[float, ...]] = set()
+    valid_recipes: list[
+        tuple[dict[str, float], dict[str, float], dict[str, float], bool, bool, str, tuple[float, ...]]
+    ] = []
 
     for vec, strategy in raw_points:
         recipe = _build_candidate_recipe(
@@ -1507,7 +2544,6 @@ def generate_doe_recommendation(
         if sig in seen_sigs:
             continue
         seen_sigs.add(sig)
-
         avoids = _avoids_blockers(
             factor_settings,
             formulation_wt_pct,
@@ -1516,8 +2552,63 @@ def generate_doe_recommendation(
             factors,
             baseline_form=baseline_form,
         )
-        score_vec = np.asarray([factor_settings[f.factor_key] for f in factors], dtype=float)
-        desirability = _composite_desirability(score_vec, targets, predictors)
+        valid_recipes.append(
+            (factor_settings, formulation_wt_pct, process_settings, wt_sum_ok, avoids, strategy, sig)
+        )
+
+    use_gp_mobo = (not is_small_sample) and bool(gp_models or ordinal_models) and bool(valid_recipes)
+    gp_scores: np.ndarray | None = None
+    if use_gp_mobo:
+        x_pool = np.vstack(
+            [
+                np.asarray([item[0][f.factor_key] for f in factors], dtype=float)
+                for item in valid_recipes
+            ]
+        )
+        gp_scores = _score_gp_mobo_pool(x_pool, targets, gp_models, ordinal_models)
+
+    for idx_rec, (
+        factor_settings,
+        formulation_wt_pct,
+        process_settings,
+        wt_sum_ok,
+        avoids,
+        strategy,
+        sig,
+    ) in enumerate(valid_recipes):
+        if gp_scores is not None:
+            desirability = _clean_float(float(gp_scores[idx_rec]), 4)
+        else:
+            score_vec = np.asarray([factor_settings[f.factor_key] for f in factors], dtype=float)
+            # Never regress ordinal UL94 linearly: exclude enum targets from continuous predictors.
+            cont_targets = [m for m in targets if not m.is_enum]
+            if cont_targets and ordinal_models:
+                cont_score = _composite_desirability(score_vec, cont_targets, predictors)
+                ord_probs = [
+                    ordinal_models[m.target_key].predict_feasibility(
+                        score_vec, m.spec.op, round(m.target_val) - 1
+                    )
+                    for m in targets
+                    if m.is_enum and m.target_key in ordinal_models
+                ]
+                ord_factor = float(np.mean(ord_probs)) if ord_probs else 1.0
+                desirability = _clean_float(
+                    float(np.clip(0.6 * cont_score + 0.4 * ord_factor, 0.0, 1.0)), 4
+                )
+            elif ordinal_models:
+                ord_probs = [
+                    ordinal_models[m.target_key].predict_feasibility(
+                        score_vec, m.spec.op, round(m.target_val) - 1
+                    )
+                    for m in targets
+                    if m.is_enum and m.target_key in ordinal_models
+                ]
+                desirability = _clean_float(
+                    float(np.clip(float(np.mean(ord_probs)) if ord_probs else 0.5, 0.0, 1.0)), 4
+                )
+            else:
+                desirability = _composite_desirability(score_vec, targets, predictors)
+
         rationale = _build_rationale(
             strategy,
             factor_settings,
@@ -1581,22 +2672,39 @@ def generate_doe_recommendation(
         notes.append("警告：当前约束与区间内未能找到完全避开 blocker 的候选组合，请人工复核。")
 
     return DoeRecommendation(
-        method=selected_method,
+        method=effective_design_method,
         confidence=confidence,
         n_runs_used=n_runs_used,
         active_factors=active_factor_summaries,
         candidates=final_candidates,
         notes=notes,
+        surrogate_model=surrogate_model,
+        loocv_r2=agg_loocv_r2,
+        loocv_rmse=agg_loocv_rmse,
+        uncertainty_tier=uncertainty_tier,
+        ul94_modeling=ul94_modeling,
     )
 
 
 def render_doe_markdown_section(doe: DoeRecommendation) -> str:
     """Render a deterministic Markdown DoE section safe under proposal guardrails."""
 
+    diag_parts = [
+        f"代理模型：`{doe.surrogate_model}`",
+        f"不确定性等级：`{doe.uncertainty_tier or doe.confidence}`",
+    ]
+    if doe.loocv_r2 is not None:
+        diag_parts.append(f"LOOCV R²：`{doe.loocv_r2:.3f}`")
+    if doe.loocv_rmse is not None:
+        diag_parts.append(f"LOOCV RMSE：`{doe.loocv_rmse:.3f}`")
+    if doe.ul94_modeling:
+        diag_parts.append(f"UL94 建模：`{doe.ul94_modeling}`")
+
     lines: list[str] = [
         "## 5. 确定性统计 DoE 数值建议",
         f"- 推荐方法：`{doe.method}` | 置信度：`{doe.confidence}` | 有效轮次数：`{doe.n_runs_used}`",
-        "- 说明：以下仅为基于历史数据的无量纲敏感度趋势与综合合意度（0~1）排序，不包含未来实验性能数值的预测。",
+        f"- 模型诊断：{' | '.join(diag_parts)}",
+        "- 说明：以下仅为基于历史数据的无量纲敏感度趋势、LOOCV 拟合度与综合合意度/采集评分（0~1）排序，不包含未来实验性能数值的预测。",
     ]
 
     if doe.notes:
@@ -1647,6 +2755,9 @@ def render_doe_markdown_section(doe: DoeRecommendation) -> str:
 
 
 __all__ = [
+    "Matern52GaussianProcess",
+    "OrdinalCumulativeLogistic",
     "generate_doe_recommendation",
+    "generate_scheffe_mixture_candidates",
     "render_doe_markdown_section",
 ]

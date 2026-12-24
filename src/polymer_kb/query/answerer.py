@@ -45,8 +45,49 @@ from polymer_kb.runtime import redact_secrets
 ABSTAIN_TEXT = "ABSTAIN: insufficient evidence in provided context"
 STRUCTURED_HEADER = "[Verified Structured Properties]"
 MECHANISM_HEADER = "[Literature Mechanism Context]"
+NEAR_MISS_HEADER = "[Near-Miss Diagnostic (did NOT pass hard gate)]"
+EMPTY_GATE_NOTE = "No verified grade satisfied all hard-gate constraints."
+_READONLY_BRIDGE_OPEN_TAG = '<verified_gated_facts readonly="true">'
+_READONLY_BRIDGE_CLOSE_TAG = "</verified_gated_facts>"
+_READONLY_BRIDGE_HEADER = (
+    "[Read-Only Verified Gated Grades (context only — DO NOT alter or invent "
+    "numbers; cite literature passages below as [doc_id|block_id|p.N])]"
+)
+_READONLY_BRIDGE_MAX_ENTRIES = 8
+_READONLY_BRIDGE_MAX_CHARS = 1200
+_BRIDGE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_BRIDGE_DELIM_TAG_RE = re.compile(
+    r"<\s*/?\s*(?:verified_gated_facts|untrusted_evidence)\b[^>]*>",
+    re.IGNORECASE,
+)
+_BRIDGE_TAG_LIKE_RE = re.compile(r"<\s*/?\s*[A-Za-z][^<>]*>?")
+_BRIDGE_SECTION_HEADER_RE = re.compile(
+    r"\b(Passages|Draft\s+Answer|Pre-check\s+Alerts|Question)\s*:",
+    re.IGNORECASE,
+)
+_BRIDGE_COND_TAIL_RE = re.compile(r"\s+\([^()]*\)$")
+_FOREIGN_GRADE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:"
+    r"Grade[\s-]+[A-Za-z0-9]+|"
+    r"[A-Za-z]{2,}\d+[A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|"
+    r"[A-Za-z]+-(?:[A-Za-z]*\d+[A-Za-z0-9]*|[A-Z]{1,4})"
+    r")(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+_BRIDGE_GRADE_STOPWORDS = frozenset(
+    {
+        "pa6", "pa66", "pa12", "pa11", "pa46", "pa610", "pa612",
+        "pbt", "pet", "petg", "rpet", "pbat", "peek", "pekk", "pei", "pps", "psu", "pes",
+        "pc", "abs", "pom", "pmma", "ps", "pp", "pe", "hdpe", "ldpe", "lldpe", "uhmwpe",
+        "pla", "plla", "pdla", "tpu", "pu", "pi", "pdms", "pvdf", "ptfe", "pvc",
+        "gf15", "gf20", "gf30", "gf33", "gf35", "gf40", "gf50",
+        "cf10", "cf15", "cf20", "cf30", "cf40",
+        "ul-94", "ul94", "v-0", "v-1", "v-2", "5va", "5vb", "iso", "astm",
+    }
+)
 NO_MECHANISM_NOTE = "No grounded literature mechanism was available."
 _NO_MECHANISM_WARNING = "no_grounded_literature_mechanism"
+_MODE_A_EMPTY_GATE_LITERATURE_WARNING = "mode_a_empty_gate_literature_preserved"
 _VERIFICATION_FALLBACK_WARNING = "answer_verification_fallback"
 _VERIFICATION_CITATION_GUARD_WARNING = "answer_verification_citation_guard_fallback"
 _UNCITED_ABSTAIN_WARNING = "answer_uncited_abstained"
@@ -563,6 +604,178 @@ class _MechanismSynthesis:
     verification_patch_count: int = 0
 
 
+def _sanitize_bridge_field(
+    raw: Any,
+    *,
+    neutralize_kv_delimiters: bool = False,
+) -> str:
+    """Neutralize prompt-injection control chars, delimiter tags, fake headers, and citations."""
+
+    if raw is None:
+        return ""
+    text = _BRIDGE_CTRL_RE.sub(" ", str(raw))
+    text = _BRIDGE_DELIM_TAG_RE.sub(" ", text)
+    text = _BRIDGE_TAG_LIKE_RE.sub(" ", text)
+    text = _BRIDGE_SECTION_HEADER_RE.sub(lambda m: f"{m.group(1)}_", text)
+    text = _CITATION_RE.sub(
+        lambda m: f"({m.group(1)}/{m.group(2)}/p.{m.group(3)})",
+        text,
+    )
+    if neutralize_kv_delimiters:
+        text = text.replace(":", " ").replace(";", " ").replace("=", " ")
+    return " ".join(text.split())
+
+
+def _trim_at_token_boundary(text: str, budget: int) -> str:
+    """Trim ``text`` to at most ``budget`` chars without slicing inside a token or number."""
+
+    if budget <= 0:
+        return ""
+    if len(text) <= budget:
+        return text
+    for sep in ("; ", " | ", " "):
+        parts = text.split(sep)
+        if len(parts) <= 1:
+            continue
+        acc = parts[0]
+        if len(acc) > budget:
+            continue
+        for part in parts[1:]:
+            candidate = f"{acc}{sep}{part}"
+            if len(candidate) > budget:
+                break
+            acc = candidate
+        return acc.rstrip(";,| ")
+    return ""
+
+
+def _render_near_miss_lines(near_miss_candidates: Sequence[Mapping[str, Any]]) -> list[str]:
+    if not near_miss_candidates:
+        return []
+    lines = [NEAR_MISS_HEADER]
+    for cand in near_miss_candidates:
+        if not isinstance(cand, Mapping):
+            continue
+        grade = _sanitize_bridge_field(cand.get("canonical_grade") or cand.get("grade_id") or "unknown")
+        family = _sanitize_bridge_field(cand.get("polymer_family") or "")
+        sat = cand.get("satisfied_count")
+        total = cand.get("total_predicates")
+        meta_parts: list[str] = []
+        if family:
+            meta_parts.append(family)
+        if sat is not None and total is not None:
+            meta_parts.append(f"matched={_sanitize_bridge_field(sat)}/{_sanitize_bridge_field(total)}")
+        meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
+        raw_gaps = cand.get("predicate_gaps")
+        if isinstance(raw_gaps, Sequence) and not isinstance(raw_gaps, (str, bytes)):
+            gap_text = "; ".join(
+                cleaned for g in raw_gaps if (cleaned := _sanitize_bridge_field(g))
+            )
+        else:
+            gap_text = ""
+        if gap_text:
+            lines.append(f"- near_miss_grade={grade}{meta}: {gap_text}")
+        else:
+            lines.append(f"- near_miss_grade={grade}{meta}")
+    return lines if len(lines) > 1 else []
+
+
+def _format_bridge_fact_value(fact: GatedPropertyFact) -> str:
+    prop_name = _sanitize_bridge_field(fact.property_name_std, neutralize_kv_delimiters=True)
+    if fact.enum_value_std:
+        val_str = _sanitize_bridge_field(fact.enum_value_std, neutralize_kv_delimiters=True)
+    elif fact.raw_value_str not in (None, ""):
+        raw_val = _sanitize_bridge_field(fact.raw_value_str, neutralize_kv_delimiters=True)
+        raw_unit = _sanitize_bridge_field(fact.raw_unit, neutralize_kv_delimiters=True)
+        val_str = f"{raw_val} {raw_unit}".strip() if raw_unit else raw_val
+    elif fact.si_lower is not None and fact.si_upper is not None:
+        si_unit = _sanitize_bridge_field(fact.si_unit, neutralize_kv_delimiters=True)
+        unit = f" {si_unit}" if si_unit else ""
+        if abs(fact.si_lower - fact.si_upper) <= 1e-12:
+            val_str = f"{_fmt(fact.si_lower)}{unit}"
+        else:
+            val_str = f"{_fmt(fact.si_lower)}-{_fmt(fact.si_upper)}{unit}"
+    elif fact.si_lower is not None:
+        si_unit = _sanitize_bridge_field(fact.si_unit, neutralize_kv_delimiters=True)
+        unit = f" {si_unit}" if si_unit else ""
+        val_str = f"{_fmt(fact.si_lower)}{unit}"
+    elif fact.si_upper is not None:
+        si_unit = _sanitize_bridge_field(fact.si_unit, neutralize_kv_delimiters=True)
+        unit = f" {si_unit}" if si_unit else ""
+        val_str = f"{_fmt(fact.si_upper)}{unit}"
+    else:
+        val_str = "null"
+
+    cond = fact.conditions
+    tags: list[str] = []
+    if cond.condition_state and cond.condition_state != "unspecified":
+        tags.append(_sanitize_bridge_field(cond.condition_state, neutralize_kv_delimiters=True))
+    if cond.condition_temp_c is not None:
+        tags.append(f"{_fmt(cond.condition_temp_c)} °C")
+    if cond.condition_humidity_pct is not None:
+        tags.append(f"{_fmt(cond.condition_humidity_pct)}% RH")
+    if cond.condition_load_mpa is not None:
+        tags.append(f"{_fmt(cond.condition_load_mpa)} MPa load")
+    if cond.condition_thickness_mm is not None:
+        tags.append(f"{_fmt(cond.condition_thickness_mm)} mm")
+    if cond.test_standard_raw:
+        std_clean = _sanitize_bridge_field(cond.test_standard_raw, neutralize_kv_delimiters=True)
+        if std_clean:
+            tags.append(std_clean)
+    cond_str = f" ({', '.join(tags)})" if tags else ""
+    return f"{prop_name}={val_str}{cond_str}"
+
+
+def _render_readonly_gated_bridge(gated: GatedQueryResult | None) -> str:
+    """Render a compact, XML-bounded read-only Mode A summary for Mode C synthesis/verification."""
+
+    if gated is None or gated.abstained or not gated.rows:
+        return ""
+    grouped: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    for fact in gated.rows:
+        grade_clean = (
+            _sanitize_bridge_field(fact.canonical_grade, neutralize_kv_delimiters=True)
+            or "unknown"
+        )
+        doc_clean = _sanitize_bridge_field(fact.doc_id, neutralize_kv_delimiters=True)
+        fam_clean = _sanitize_bridge_field(fact.polymer_family, neutralize_kv_delimiters=True)
+        key = (grade_clean, doc_clean)
+        if key not in grouped:
+            if len(grouped) >= _READONLY_BRIDGE_MAX_ENTRIES:
+                continue
+            grouped[key] = (fam_clean, [])
+        family, items = grouped[key]
+        rendered_val = _format_bridge_fact_value(fact)
+        if rendered_val not in items:
+            items.append(rendered_val)
+        if not family and fam_clean:
+            grouped[key] = (fam_clean, items)
+
+    if not grouped:
+        return ""
+
+    inner_lines: list[str] = [_READONLY_BRIDGE_HEADER]
+    # Reserve space for opening/closing XML tags and separating newlines.
+    wrapper_len = len(_READONLY_BRIDGE_OPEN_TAG) + len(_READONLY_BRIDGE_CLOSE_TAG) + 2
+    total_len = wrapper_len + len(inner_lines[0])
+    for (grade, _doc_id), (family, items) in grouped.items():
+        fam_label = f" [{family}]" if family else ""
+        entry = f"- {grade}{fam_label}: {'; '.join(items)}"
+        projected = total_len + 1 + len(entry)
+        if projected > _READONLY_BRIDGE_MAX_CHARS:
+            if len(inner_lines) == 1:
+                budget = _READONLY_BRIDGE_MAX_CHARS - total_len - 1
+                trimmed = _trim_at_token_boundary(entry, budget)
+                if trimmed and ": " in trimmed:
+                    inner_lines.append(trimmed)
+            break
+        inner_lines.append(entry)
+        total_len = projected
+    if len(inner_lines) <= 1:
+        return ""
+    return "\n".join([_READONLY_BRIDGE_OPEN_TAG, *inner_lines, _READONLY_BRIDGE_CLOSE_TAG])
+
+
 def render_gated_facts_answer(
     gated: GatedQueryResult,
 ) -> tuple[str, list[AnswerCitation], list[str]]:
@@ -605,6 +818,11 @@ def render_gated_facts_answer(
                     verified=True,
                 )
             )
+    if not gated.rows and not gated.buckets and gated.abstained:
+        lines.append(EMPTY_GATE_NOTE)
+    near_miss_candidates = getattr(gated, "near_miss_candidates", None) or []
+    if not gated.rows and near_miss_candidates:
+        lines.extend(_render_near_miss_lines(near_miss_candidates))
     warnings = _warning_names(gated)
     for warning in warnings:
         lines.append(f"NOTE: {warning}")
@@ -619,11 +837,19 @@ def dashscope_answer_synthesizer(
 ) -> SynthesizeFn:
     """Build a temperature-0 synthesizer cached by the query and passages."""
 
-    def synthesize(query: str, passages: Sequence[Mapping[str, Any]]) -> str:
-        content_hash = _answer_content_hash(query, passages)
+    def synthesize(
+        query: str,
+        passages: Sequence[Mapping[str, Any]],
+        *,
+        gated_bridge: str = "",
+    ) -> str:
+        content_hash = _answer_content_hash(query, passages, gated_bridge=gated_bridge)
         messages = (
             {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": _user_prompt(query, passages)},
+            {
+                "role": "user",
+                "content": _user_prompt(query, passages, gated_bridge=gated_bridge),
+            },
         )
         response = client.extract_structured(
             content_hash,
@@ -652,11 +878,15 @@ def dashscope_answer_stream_synthesizer(
         *,
         on_token: TokenCallback | None = None,
         cancel_event: threading.Event | None = None,
+        gated_bridge: str = "",
     ) -> str:
-        content_hash = _answer_content_hash(query, passages)
+        content_hash = _answer_content_hash(query, passages, gated_bridge=gated_bridge)
         messages = (
             {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": _user_prompt(query, passages)},
+            {
+                "role": "user",
+                "content": _user_prompt(query, passages, gated_bridge=gated_bridge),
+            },
         )
         response = client.stream_chat(
             content_hash,
@@ -770,11 +1000,98 @@ def _rel_close(a: float, b: float, tol: float = _LINT_SI_REL_TOL) -> bool:
     return abs(a - b) / denom <= tol
 
 
+def _parse_bridge_verified_measurements(
+    gated_bridge: str,
+) -> list[tuple[str, list[_Measurement]]]:
+    """Extract ``[(grade_name_lower, [verified_measurements])]`` strictly from prop=val slots.
+
+    Excludes grade-code digits, polymer family tags, and test-standard/condition digits.
+    """
+
+    if not gated_bridge:
+        return []
+    entries: list[tuple[str, list[_Measurement]]] = []
+    for raw_line in gated_bridge.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("- ") or ": " not in line:
+            continue
+        grade_header, facts_part = line[2:].split(": ", 1)
+        grade_name = re.sub(r"\s+\[[^\[\]]+\]$", "", grade_header).strip().lower()
+        if not grade_name:
+            continue
+        meas: list[_Measurement] = []
+        for fact_token in facts_part.split("; "):
+            stripped_cond = _BRIDGE_COND_TAIL_RE.sub("", fact_token.strip())
+            if "=" not in stripped_cond:
+                continue
+            _prop_name, val_part = stripped_cond.split("=", 1)
+            meas.extend(_extract_measurements(val_part))
+        if meas:
+            entries.append((grade_name, meas))
+    return entries
+
+
+def _grade_mentioned(grade_lower: str, text_lower: str) -> bool:
+    if not grade_lower:
+        return False
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(grade_lower)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, text_lower) is not None
+
+
+def _select_bridge_measurements_for_segment(
+    clean_seg: str,
+    bridge_entries: Sequence[tuple[str, list[_Measurement]]],
+) -> list[_Measurement]:
+    if not bridge_entries:
+        return []
+    seg_lower = clean_seg.lower()
+    matched: list[_Measurement] = []
+    matched_grades: set[str] = set()
+    for grade_lower, meas in sorted(bridge_entries, key=lambda pair: -len(pair[0])):
+        if _grade_mentioned(grade_lower, seg_lower):
+            matched_grades.add(grade_lower)
+            matched.extend(meas)
+    if matched_grades:
+        return matched
+    # If segment names a foreign grade code not present in the bridge, do NOT borrow
+    # another grade's verified Mode A values.
+    for tok_match in _FOREIGN_GRADE_TOKEN_RE.finditer(clean_seg):
+        tok = tok_match.group(0).strip().lower()
+        if tok in _BRIDGE_GRADE_STOPWORDS:
+            continue
+        if any(tok == g or tok in g for g, _ in bridge_entries):
+            continue
+        return []
+    out: list[_Measurement] = []
+    for _grade_lower, meas in bridge_entries:
+        out.extend(meas)
+    return out
+
+
+def _matches_verified_measurement(
+    raw_unit: str,
+    val: float,
+    si_val: float,
+    canonical_unit: str,
+    dimension: str,
+    verified: Sequence[_Measurement],
+) -> bool:
+    same_dim = [m for m in verified if m.dimension == dimension]
+    if dimension == "concentration":
+        return any(
+            m.canonical_unit == canonical_unit and _rel_close(m.value, val)
+            for m in same_dim
+        )
+    return any(_rel_close(m.si_value, si_val) for m in same_dim)
+
+
 def _check_segment_measurements(
     seg_id: str,
     clean_seg: str,
     target_measurements: Sequence[_Measurement],
     target_nums: set[str],
+    *,
+    bridge_measurements: Sequence[_Measurement] = (),
 ) -> tuple[list[str], list[str], bool]:
     """Return ``(critical_alerts, general_alerts, has_critical)`` for one segment."""
 
@@ -789,6 +1106,12 @@ def _check_segment_measurements(
     for match in _LINT_ZH_CONC_PREFIX_RE.finditer(clean_seg):
         entries.append((match.group(2), match.group(1)))
 
+    combined_for_mismatch = (
+        [*target_measurements, *bridge_measurements]
+        if bridge_measurements
+        else list(target_measurements)
+    )
+
     for group_val, raw_unit in entries:
         norm_num = _normalize_number_token(group_val)
         spec = _unit_spec(raw_unit)
@@ -798,7 +1121,13 @@ def _check_segment_measurements(
             if val is None:
                 continue
             si_val = val * factor
-            same_dim = [m for m in target_measurements if m.dimension == dimension]
+            # Verified Mode A value+unit (or valid SI conversion) passes cleanly
+            # even when a literature passage contains a different unit/scale.
+            if bridge_measurements and _matches_verified_measurement(
+                raw_unit, val, si_val, canonical_unit, dimension, bridge_measurements
+            ):
+                continue
+            same_dim = [m for m in combined_for_mismatch if m.dimension == dimension]
             if dimension == "concentration":
                 same_basis = [m for m in same_dim if m.canonical_unit == canonical_unit]
                 opp_basis = [m for m in same_dim if m.canonical_unit != canonical_unit]
@@ -867,6 +1196,8 @@ def _check_segment_measurements(
 def _analyze_draft_lint(
     draft: str,
     passages: Sequence[Mapping[str, Any]],
+    *,
+    gated_bridge: str = "",
 ) -> tuple[list[str], set[str]]:
     """Return ``(alerts, critical_defect_seg_ids)`` for ``draft`` against ``passages``."""
 
@@ -875,6 +1206,8 @@ def _analyze_draft_lint(
     segments = segment_draft_for_verification(draft)
     if not segments:
         return [], set()
+
+    bridge_entries = _parse_bridge_verified_measurements(gated_bridge)
 
     passage_by_coord: dict[tuple[str, str, int], tuple[str, set[str], list[_Measurement]]] = {}
     all_texts: list[str] = []
@@ -936,18 +1269,25 @@ def _analyze_draft_lint(
                 matched_measurements.extend(entry[2])
         if matched_lower_parts:
             target_lower = "\n".join(matched_lower_parts)
-            target_nums = matched_nums
-            target_measurements = matched_measurements
+            target_nums = set(matched_nums)
+            target_measurements = list(matched_measurements)
         else:
             target_lower = all_lower
-            target_nums = all_nums
-            target_measurements = all_measurements
+            target_nums = set(all_nums)
+            target_measurements = list(all_measurements)
 
         clean_seg = _CITATION_RE.sub(" ", seg.text)
+        seg_bridge_measurements = _select_bridge_measurements_for_segment(
+            clean_seg, bridge_entries
+        )
 
         # 1a. Unit-aware numeric & SI conversion check (wt%/vol% & >=100x scale mismatches).
         seg_crit, seg_gen, has_crit = _check_segment_measurements(
-            seg.seg_id, clean_seg, target_measurements, target_nums
+            seg.seg_id,
+            clean_seg,
+            target_measurements,
+            target_nums,
+            bridge_measurements=seg_bridge_measurements,
         )
         if has_crit:
             critical_seg_ids.add(seg.seg_id)
@@ -994,10 +1334,14 @@ def _analyze_draft_lint(
 def lint_draft_against_passages(
     draft: str,
     passages: Sequence[Mapping[str, Any]],
+    *,
+    gated_bridge: str = "",
 ) -> list[str]:
     """Fast deterministic symbolic pre-guard linting a draft against passages."""
 
-    alerts, _critical_seg_ids = _analyze_draft_lint(draft, passages)
+    alerts, _critical_seg_ids = _analyze_draft_lint(
+        draft, passages, gated_bridge=gated_bridge
+    )
     return alerts
 
 
@@ -1391,6 +1735,8 @@ def _sanitize_citations(
 def _deterministic_fallback_guard_ex(
     draft: str,
     passages: Sequence[Mapping[str, Any]],
+    *,
+    gated_bridge: str = "",
 ) -> tuple[str, bool]:
     """Fail-closed guard applied when Stage-2 verification fails or is unparseable.
 
@@ -1400,7 +1746,9 @@ def _deterministic_fallback_guard_ex(
     if not draft or not draft.strip() or draft.strip() == ABSTAIN_TEXT:
         return ABSTAIN_TEXT, False
     candidate = draft
-    _alerts, critical_seg_ids = _analyze_draft_lint(candidate, passages)
+    _alerts, critical_seg_ids = _analyze_draft_lint(
+        candidate, passages, gated_bridge=gated_bridge
+    )
     if critical_seg_ids:
         segments = segment_draft_for_verification(candidate)
         if segments:
@@ -1434,8 +1782,12 @@ def _deterministic_fallback_guard_ex(
 def _deterministic_fallback_guard(
     draft: str,
     passages: Sequence[Mapping[str, Any]],
+    *,
+    gated_bridge: str = "",
 ) -> str:
-    guarded, _stripped_fab = _deterministic_fallback_guard_ex(draft, passages)
+    guarded, _stripped_fab = _deterministic_fallback_guard_ex(
+        draft, passages, gated_bridge=gated_bridge
+    )
     return guarded
 
 
@@ -1476,7 +1828,13 @@ def dashscope_answer_verifier(
             **call_kwargs,
         )
 
-    def verify(query: str, passages: Sequence[Mapping[str, Any]], draft: str) -> str:
+    def verify(
+        query: str,
+        passages: Sequence[Mapping[str, Any]],
+        draft: str,
+        *,
+        gated_bridge: str = "",
+    ) -> str:
         fallback_local.used_fallback = False
         outcome_local.status = "verified_pass"
         outcome_local.patch_count = 0
@@ -1485,14 +1843,23 @@ def dashscope_answer_verifier(
         segments = segment_draft_for_verification(draft)
         if not segments:
             return ABSTAIN_TEXT
-        lint_hints = lint_draft_against_passages(draft, passages)
-        content_hash = _verifier_content_hash(query, passages, draft, lint_hints=lint_hints)
+        lint_hints = lint_draft_against_passages(
+            draft, passages, gated_bridge=gated_bridge
+        )
+        content_hash = _verifier_content_hash(
+            query, passages, draft, lint_hints=lint_hints, gated_bridge=gated_bridge
+        )
         messages = (
             {"role": "system", "content": _DIFF_VERIFIER_SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": _verifier_user_prompt(
-                    query, passages, draft, segments, lint_hints=lint_hints
+                    query,
+                    passages,
+                    draft,
+                    segments,
+                    lint_hints=lint_hints,
+                    gated_bridge=gated_bridge,
                 ),
             },
         )
@@ -1527,7 +1894,9 @@ def dashscope_answer_verifier(
             logger.warning(
                 "answer verifier returned unparseable payload; applying deterministic fallback guard"
             )
-            return _deterministic_fallback_guard(draft, passages)
+            return _deterministic_fallback_guard(
+                draft, passages, gated_bridge=gated_bridge
+            )
         applied = apply_verification_diff(draft, segments, payload)
         if applied is None:
             fallback_local.used_fallback = True
@@ -1536,7 +1905,9 @@ def dashscope_answer_verifier(
             logger.warning(
                 "answer verifier returned unrecognized verdict; applying deterministic fallback guard"
             )
-            return _deterministic_fallback_guard(draft, passages)
+            return _deterministic_fallback_guard(
+                draft, passages, gated_bridge=gated_bridge
+            )
         verdict = str(payload.get("verdict") or "").strip().lower()
         if verdict == "pass":
             outcome_local.status = "verified_pass"
@@ -1810,9 +2181,14 @@ def _mode_c(
     cancel_event: threading.Event | None = None,
 ) -> GroundedAnswer:
     gated = response.gated_structured_facts
-    if response.abstained or gated is None or gated.abstained:
+    if response.abstained or gated is None:
+        return _abstained(response, reason=_abstain_reason(response))
+    empty_gate_preserved = bool(gated.abstained and response.mechanism_context)
+    if gated.abstained and not empty_gate_preserved:
         return _abstained(response, reason=_abstain_reason(response))
     structured, citations, warnings = render_gated_facts_answer(gated)
+    if empty_gate_preserved:
+        warnings = [*warnings, _MODE_A_EMPTY_GATE_LITERATURE_WARNING]
     mechanism_text: str | None = None
     mechanism_missing = True
     verification_status: str | None = None
@@ -1833,6 +2209,15 @@ def _mode_c(
             citations = [*citations, *mechanism.citations]
             warnings = [*warnings, *mechanism.warnings]
             mechanism_missing = False
+        elif empty_gate_preserved:
+            return _abstained(
+                response,
+                reason=mechanism.reason or _abstain_reason(response),
+                citations=mechanism.citations,
+                warnings=[*warnings, *mechanism.warnings],
+                verification_status=verification_status,
+                verification_patch_count=verification_patch_count,
+            )
     if mechanism_missing:
         warnings = [*warnings, _NO_MECHANISM_WARNING]
     answer_text = _join_sections(structured, mechanism_text)
@@ -1871,6 +2256,11 @@ def _synthesize_mechanism(
             citations=[],
         )
     passages = [_passage(item) for item in response.mechanism_context]
+    gated_bridge = (
+        _render_readonly_gated_bridge(response.gated_structured_facts)
+        if response.route.mode == "C"
+        else ""
+    )
     if response.route.mode == "C":
         mech_query = getattr(response, "mechanism_query", None)
         if isinstance(mech_query, str) and mech_query.strip():
@@ -1890,6 +2280,7 @@ def _synthesize_mechanism(
         passages,
         on_token=on_token,
         cancel_event=cancel_event,
+        gated_bridge=gated_bridge,
     )
     if cancel_event is not None and cancel_event.is_set():
         return _MechanismSynthesis(
@@ -1977,11 +2368,11 @@ def _synthesize_mechanism(
         )
     _emit_stage(on_stage, "verifying", {"passages": len(passages)})
     repaired, verifier_fallback, status, patch_count = _repair_answer(
-        verify_fn, synthesis_query, passages, raw_answer
+        verify_fn, synthesis_query, passages, raw_answer, gated_bridge=gated_bridge
     )
     if repaired is None:
         guarded_raw, stripped_fab_fb = _deterministic_fallback_guard_ex(
-            raw_answer, passages
+            raw_answer, passages, gated_bridge=gated_bridge
         )
         fb_warnings = (
             (_VERIFICATION_FALLBACK_WARNING, _FABRICATED_CITATIONS_STRIPPED_WARNING)
@@ -2114,9 +2505,10 @@ def _call_synthesizer(
     *,
     on_token: TokenCallback | None = None,
     cancel_event: threading.Event | None = None,
+    gated_bridge: str = "",
 ) -> str:
     kwargs: dict[str, Any] = {}
-    if on_token is not None or cancel_event is not None:
+    if on_token is not None or cancel_event is not None or gated_bridge:
         try:
             params = inspect.signature(synthesize_fn).parameters
             accepts_var_kw = any(
@@ -2126,6 +2518,8 @@ def _call_synthesizer(
                 kwargs["on_token"] = on_token
             if cancel_event is not None and (accepts_var_kw or "cancel_event" in params):
                 kwargs["cancel_event"] = cancel_event
+            if gated_bridge and (accepts_var_kw or "gated_bridge" in params):
+                kwargs["gated_bridge"] = gated_bridge
         except (TypeError, ValueError):
             pass
     raw_answer = synthesize_fn(query, passages, **kwargs)
@@ -2301,6 +2695,8 @@ def _repair_answer(
     query: str,
     passages: Sequence[Mapping[str, Any]],
     raw_answer: str,
+    *,
+    gated_bridge: str = "",
 ) -> tuple[str | None, bool, str, int]:
     """Return ``(repaired_text, used_fallback, status, patch_count)``.
 
@@ -2318,7 +2714,10 @@ def _repair_answer(
         outcome_local.status = None
         outcome_local.patch_count = 0
     try:
-        repaired = verify_fn(query, passages, raw_answer)
+        if gated_bridge and _supports_kwarg(verify_fn, "gated_bridge"):
+            repaired = verify_fn(query, passages, raw_answer, gated_bridge=gated_bridge)  # type: ignore[call-arg]
+        else:
+            repaired = verify_fn(query, passages, raw_answer)
     except Exception:  # noqa: BLE001 - a verifier glitch must not fail the answer
         return None, True, "fallback", 0
     used_fallback = (
@@ -2500,9 +2899,17 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
-def _answer_content_hash(query: str, passages: Sequence[Mapping[str, Any]]) -> str:
+def _answer_content_hash(
+    query: str,
+    passages: Sequence[Mapping[str, Any]],
+    *,
+    gated_bridge: str = "",
+) -> str:
+    body: dict[str, Any] = {"passages": [dict(item) for item in passages], "query": query}
+    if gated_bridge:
+        body["gated_bridge"] = gated_bridge
     payload = json.dumps(
-        {"passages": [dict(item) for item in passages], "query": query},
+        body,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -2512,9 +2919,16 @@ def _answer_content_hash(query: str, passages: Sequence[Mapping[str, Any]]) -> s
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _user_prompt(query: str, passages: Sequence[Mapping[str, Any]]) -> str:
+def _user_prompt(
+    query: str,
+    passages: Sequence[Mapping[str, Any]],
+    *,
+    gated_bridge: str = "",
+) -> str:
     blocks = [_render_passage(passage) for passage in passages]
     context = "\n\n".join(blocks) if blocks else "(no passages)"
+    if gated_bridge:
+        return f"Question:\n{query}\n\n{gated_bridge}\n\nPassages:\n{context}"
     return f"Question:\n{query}\n\nPassages:\n{context}"
 
 
@@ -2525,12 +2939,13 @@ def _verifier_user_prompt(
     segments: Sequence[_DraftSegment] | None = None,
     *,
     lint_hints: Sequence[str] | None = None,
+    gated_bridge: str = "",
 ) -> str:
     if segments:
         numbered = "\n".join(f"{seg.seg_id}: {seg.text}" for seg in segments)
     else:
         numbered = draft
-    prompt = f"{_user_prompt(query, passages)}\n\nDraft Answer:\n{numbered}"
+    prompt = f"{_user_prompt(query, passages, gated_bridge=gated_bridge)}\n\nDraft Answer:\n{numbered}"
     if lint_hints:
         hints_block = "\n".join(f"- {hint}" for hint in lint_hints)
         prompt += f"\n\nPre-check Alerts (verify carefully against Passages):\n{hints_block}"
@@ -2676,6 +3091,7 @@ def _verifier_content_hash(
     draft: str,
     *,
     lint_hints: Sequence[str] | None = None,
+    gated_bridge: str = "",
 ) -> str:
     body: dict[str, Any] = {
         "draft": draft,
@@ -2684,6 +3100,8 @@ def _verifier_content_hash(
     }
     if lint_hints:
         body["lint_hints"] = list(lint_hints)
+    if gated_bridge:
+        body["gated_bridge"] = gated_bridge
     payload = json.dumps(
         body,
         ensure_ascii=False,

@@ -66,6 +66,7 @@ from polymer_kb.domain.bilingual import (
 from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
+from polymer_kb.domain.text_clean import clean_mineru_text
 from polymer_kb.experiments.models import (
     ExperimentAdviseResult,
     ExternalLiteratureRef,
@@ -77,6 +78,8 @@ from polymer_kb.query.answerer import (
     GroundedAnswer,
     SynthesizeFn,
     VerifyAnswerFn,
+    _is_highlight_metadata_sentence,
+    _split_highlight_sentences,
     dashscope_answer_stream_synthesizer,
     dashscope_answer_synthesizer,
     dashscope_answer_verifier,
@@ -184,6 +187,7 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         enforce_per_item_floor=True,
         enable_crag_retry=True,
         enable_adjacent_context=True,
+        mode_c_preserve_literature_on_empty_gate=True,
     )
     embed_fn = (
         dashscope_embedder(client, model_id=embedding_model)
@@ -1577,24 +1581,35 @@ class PolymerKBService:
         if request.include_literature:
 
             def _search_public_literature(lit_q: str) -> list[ExternalLiteratureRef]:
-                lit_resp = self.search_literature_evidence(
-                    LiteratureSearchRequest(
-                        query=lit_q,
-                        caller_scope_filter="public",
+                items: Sequence[Any]
+                if type(self).search_literature_evidence is PolymerKBService.search_literature_evidence:
+                    retriever = self._require_retriever()
+                    base_cfg = getattr(retriever, "config", None)
+                    config = build_mode_d_literature_retrieval_config(
+                        base_cfg if isinstance(base_cfg, RetrievalConfig) else None,
                         top_k=request.top_k,
-                        experiment_id="E4b",
                     )
-                )
-                doc_ids = [item.doc_id for item in lit_resp.results if item.doc_id]
+                    lit_result = retriever.search_literature(
+                        lit_q,
+                        caller_scope_filter="public",
+                        config=config,
+                    )
+                    items = lit_result.items
+                else:
+                    lit_resp = self.search_literature_evidence(
+                        LiteratureSearchRequest(
+                            query=lit_q,
+                            caller_scope_filter="public",
+                            top_k=request.top_k,
+                            experiment_id="E4b",
+                        )
+                    )
+                    items = lit_resp.results
+                doc_ids = [item.doc_id for item in items if item.doc_id]
                 file_names = self._lookup_doc_file_names(doc_ids, caller_scope_filter="public")
                 refs: list[ExternalLiteratureRef] = []
-                for item in lit_resp.results:
-                    highlights = extract_evidence_highlights([item], lit_q, max_items=1)
-                    excerpt = (
-                        str(highlights[0]["excerpt"])
-                        if highlights and highlights[0].get("excerpt")
-                        else (item.body_text or "").strip()[:320]
-                    )
+                for item in items:
+                    excerpt = _build_mode_d_literature_excerpt(item, lit_q)
                     refs.append(
                         ExternalLiteratureRef(
                             doc_id=item.doc_id,
@@ -2042,6 +2057,34 @@ class PolymerKBService:
             yield conn
 
 
+def build_mode_d_literature_retrieval_config(
+    base_cfg: RetrievalConfig | None,
+    *,
+    top_k: int,
+) -> RetrievalConfig:
+    """Build an E4b Mode D literature config preserving all W9-06/W10 tuning knobs."""
+
+    if isinstance(base_cfg, RetrievalConfig):
+        return replace(
+            base_cfg,
+            use_dense=True,
+            use_bm25=True,
+            use_exact=True,
+            use_rerank=True,
+            include_property_cards=True,
+            enable_mode_a_routing=False,
+            top_k=top_k,
+            experiment_id="E4b",
+            filter_literature_noise=True,
+            mode_c_preserve_literature_on_empty_gate=False,
+        )
+    return replace(
+        RetrievalConfig.for_experiment("E4b"),
+        enable_mode_a_routing=False,
+        top_k=top_k,
+    )
+
+
 def _retrieval_config(
     *,
     experiment_id: str | None,
@@ -2109,6 +2152,9 @@ def _answer_cache_key(
                 "enable_crag_retry": bool(cfg.enable_crag_retry),
                 "enforce_per_item_floor": bool(cfg.enforce_per_item_floor),
                 "enable_adjacent_context": bool(cfg.enable_adjacent_context),
+                "mode_c_preserve_literature_on_empty_gate": bool(
+                    cfg.mode_c_preserve_literature_on_empty_gate
+                ),
             }
             if cfg is not None
             else None
@@ -2189,6 +2235,33 @@ def _routed_response(response: QueryResponse) -> RoutedQueryResponse:
         ],
         mechanism_context=[_evidence_payload(item) for item in response.mechanism_context],
     )
+
+
+def _build_mode_d_literature_excerpt(item: Any, lit_q: str) -> str:
+    """Build a Mode D literature excerpt preserving full prose and neighbor context."""
+
+    raw_body = (getattr(item, "body_text", "") or "").strip()
+    surrounding = (getattr(item, "surrounding_context", "") or "").strip()
+    cleaned_body = ""
+    if raw_body:
+        sentences = _split_highlight_sentences(raw_body)
+        non_meta = [s.strip() for s in sentences if s.strip() and not _is_highlight_metadata_sentence(s)]
+        if non_meta:
+            cleaned_body = clean_mineru_text(" ".join(non_meta), mode="storage").strip()
+    if not cleaned_body and raw_body:
+        highlights = extract_evidence_highlights([item], lit_q, max_items=1)
+        cleaned_body = (
+            str(highlights[0]["excerpt"]).strip()
+            if highlights and highlights[0].get("excerpt")
+            else clean_mineru_text(raw_body, mode="storage").strip()
+        )
+    if surrounding:
+        cleaned_surrounding = clean_mineru_text(surrounding, mode="storage").strip()
+        if cleaned_surrounding and cleaned_surrounding not in cleaned_body:
+            if cleaned_body:
+                return f"{cleaned_body}\n[Adjacent context]\n{cleaned_surrounding}"
+            return cleaned_surrounding
+    return cleaned_body
 
 
 def _evidence_payload(item: EvidenceItem) -> EvidenceItemPayload:

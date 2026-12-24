@@ -867,6 +867,11 @@ class DoeRecommendation(BaseModel):
     active_factors: list[DoeFactorSummary] = Field(default_factory=list)
     candidates: list[DoeCandidateRun] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    surrogate_model: str = "linear_ridge"
+    loocv_r2: float | None = None
+    loocv_rmse: float | None = None
+    uncertainty_tier: Literal["low", "medium", "high"] | None = None
+    ul94_modeling: str | None = None
 
 
 class ExperimentAdviseResult(BaseModel):
@@ -880,6 +885,9 @@ class ExperimentAdviseResult(BaseModel):
     literature_refs: list[ExternalLiteratureRef] = Field(default_factory=list)
     guardrail_warnings: list[ProposalGuardrailWarning] = Field(default_factory=list)
     doe_recommendation: DoeRecommendation | None = None
+    blocked_by_guardrail: bool = False
+    self_repair_attempted: bool = False
+    self_repair_succeeded: bool = False
 
 
 __all__ = [

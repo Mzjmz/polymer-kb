@@ -811,7 +811,7 @@ def test_audit_proposal_guardrails_external_citations_and_run_refs() -> None:
     assert len(ext_warns) == 2
     assert any("doc_valid|blk_10|p.9" in w.message for w in ext_warns)
     assert any("doc_ghost|blk_1|p.2" in w.message for w in ext_warns)
-    assert all(w.severity == "warning" for w in ext_warns)
+    assert all(w.severity == "blocker" for w in ext_warns)
 
     assert len(run_warns) == 2
     assert any("Run-99" in w.message for w in run_warns)

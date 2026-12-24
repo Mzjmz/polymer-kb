@@ -366,6 +366,7 @@ class RetrievalConfig:
     enable_adjacent_context: bool = False
     soft_family_boost: float = 0.08
     cross_lingual_secondary_weight: float = 0.15
+    mode_c_preserve_literature_on_empty_gate: bool = False
 
     @classmethod
     def for_experiment(cls, experiment_id: ExperimentId) -> RetrievalConfig:
@@ -1970,6 +1971,33 @@ class HybridRetriever:
                 raise
 
             if gated.abstained:
+                if (
+                    cfg.mode_c_preserve_literature_on_empty_gate
+                    and gated.gated_structured_facts is not None
+                    and gated.abstention_reason == "empty_intersection"
+                ):
+                    with stage_lock:
+                        gate_passed.set()
+                        to_flush = list(buffered_stages)
+                        buffered_stages.clear()
+                    for st, det in to_flush:
+                        _stage_once(st, det)
+                    literature, matched_candidate = lit_future.result()
+                    mechanism = [] if literature.abstained else literature.items
+                    if mechanism and gated.gated_structured_facts is not None:
+                        _emit_structured(on_structured, decision, gated.gated_structured_facts)
+                    return _response(
+                        query=query_text,
+                        route=decision,
+                        config=cfg,
+                        abstained=not mechanism,
+                        reason=None if mechanism else "empty_intersection",
+                        gated=gated.gated_structured_facts,
+                        supplementary=[],
+                        mechanism=mechanism,
+                        mechanism_query=matched_candidate,
+                        bilingual_en_query=literature.bilingual_en_query,
+                    )
                 with stage_lock:
                     gate_aborted.set()
                     buffered_stages.clear()
@@ -2003,6 +2031,27 @@ class HybridRetriever:
                 on_stage=_stage_once,
             )
             if gated.abstained:
+                if (
+                    cfg.mode_c_preserve_literature_on_empty_gate
+                    and gated.gated_structured_facts is not None
+                    and gated.abstention_reason == "empty_intersection"
+                ):
+                    literature, matched_candidate = _run_mode_c_literature(_stage_once)
+                    mechanism = [] if literature.abstained else literature.items
+                    if mechanism and gated.gated_structured_facts is not None:
+                        _emit_structured(on_structured, decision, gated.gated_structured_facts)
+                    return _response(
+                        query=query_text,
+                        route=decision,
+                        config=cfg,
+                        abstained=not mechanism,
+                        reason=None if mechanism else "empty_intersection",
+                        gated=gated.gated_structured_facts,
+                        supplementary=[],
+                        mechanism=mechanism,
+                        mechanism_query=matched_candidate,
+                        bilingual_en_query=literature.bilingual_en_query,
+                    )
                 return gated
             if gated.gated_structured_facts is not None:
                 _emit_structured(on_structured, decision, gated.gated_structured_facts)
