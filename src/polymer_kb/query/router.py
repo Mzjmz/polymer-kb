@@ -32,6 +32,7 @@ from polymer_kb.query.models import MultiPropertyFilterQuery, PropertyPredicate
 
 RouteMode = Literal["A", "B", "C"]
 TrustLevel = Literal["model_extracted", "expert_verified"]
+QueryIntent = Literal["mechanism", "comparison", "screening", "hybrid", "lookup"]
 LLMParser = Callable[[str], MultiPropertyFilterQuery | None]
 
 _PARSE_FAILED = "structured_parse_failed"
@@ -601,6 +602,17 @@ class RouteDecision:
     trigger_reasons: tuple[str, ...]
     has_mechanism_intent: bool
     routing_enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class QueryIntentSignals:
+    """Lightweight intent, comparison, family, and exact-code signals."""
+
+    is_comparison: bool = False
+    comparison_targets: tuple[str, ...] = ()
+    soft_families: tuple[str, ...] = ()
+    has_exact_code: bool = False
+    suggested_intent: QueryIntent = "mechanism"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1945,12 +1957,354 @@ def dashscope_structured_query_parser(
     return parse
 
 
+_COMPARISON_CUE_RE = re.compile(
+    r"对比|差异|区别|优缺点|相比|孰优孰劣|比较不同|"
+    r"比较(?!(?:高|低|大|小|好|差|强|弱|多|少|常见|突出|明显|显著|接近|容易|难|宽|窄|长|短|慢|快|稳定|脆弱))"
+    r".{1,25}(?:和|与|及|跟|两者|二者|之间|差异|区别|性能|机理)|"
+    r"(?:和|与|及|跟).{1,20}比较(?!(?:高|低|大|小|好|差|强|弱|多|少|常见|突出|明显|显著|接近|容易|难|宽|窄|长|短|慢|快|稳定|脆弱))|"
+    r"对照(?!组|样|实验|试验|样品|空白)|"
+    r"\b(?:vs\.?|versus|compare[ds]?|comparing|comparison|compared\s+(?:with|to)|"
+    r"differences?\s+between|pros\s+and\s+cons|advantages?\s+and\s+disadvantages?|"
+    r"in\s+contrast\s+to)\b",
+    re.IGNORECASE,
+)
+_SOFT_FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Specific / compound forms before shorter prefixes.
+    # Full ZH/EN names match case-insensitively; short ASCII acronyms are STRICTLY
+    # case-sensitive so "pp.", "PP. 12-18", "pS", "pe.", "pi." never false-trigger polymer families.
+    (re.compile(r"尼龙\s*66|聚酰胺\s*66|nylon\s*66|polyamide\s*66", re.IGNORECASE), "PA66"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*66(?![A-Za-z0-9])"), "PA66"),
+    (re.compile(r"尼龙\s*6(?!6)|聚酰胺\s*6(?!6)|nylon\s*6(?!6)|polyamide\s*6(?!6)", re.IGNORECASE), "PA6"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*6(?!6)(?![A-Za-z0-9])"), "PA6"),
+    (re.compile(r"聚碳酸酯|polycarbonate", re.IGNORECASE), "PC"),
+    (re.compile(r"(?<![A-Za-z0-9])PC(?![A-Za-z0-9])"), "PC"),
+    (
+        re.compile(
+            r"环氧树脂|环氧(?!丙烷|乙烷|氯丙烷|大豆油|化)|(?<![A-Za-z0-9])epoxy(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        ),
+        "EPOXY",
+    ),
+    (re.compile(r"(?<![A-Za-z0-9])EP(?![A-Za-z0-9])"), "EPOXY"),
+    (re.compile(r"聚乳酸|polylactic\s+acid", re.IGNORECASE), "PLA"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:PLLA|PDLA|PLA)(?![A-Za-z0-9])"), "PLA"),
+    (re.compile(r"聚醚醚酮|polyetheretherketone", re.IGNORECASE), "PEEK"),
+    (re.compile(r"(?<![A-Za-z0-9])PEEK(?![A-Za-z0-9])"), "PEEK"),
+    (re.compile(r"热塑性聚氨酯|thermoplastic\s+polyurethane", re.IGNORECASE), "TPU"),
+    (re.compile(r"(?<![A-Za-z0-9])TPU(?![A-Za-z0-9])"), "TPU"),
+    (re.compile(r"聚氨酯|polyurethane", re.IGNORECASE), "PU"),
+    (re.compile(r"(?<![A-Za-z0-9])PU(?![A-Za-z0-9])"), "PU"),
+    (re.compile(r"聚苯砜|聚醚砜|聚砜|polysulfone|polyethersulfone|polyphenylsulfone", re.IGNORECASE), "PSU"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:PSU|PES|PPSU)(?![A-Za-z0-9])"), "PSU"),
+    (re.compile(r"聚对苯二甲酸[-‐‑]?己二酸丁二醇酯|polybutylene\s+adipate\s+terephthalate", re.IGNORECASE), "PBAT"),
+    (re.compile(r"(?<![A-Za-z0-9])PBAT(?![A-Za-z0-9])"), "PBAT"),
+    (re.compile(r"聚对苯二甲酸乙二醇酯|polyethylene\s+terephthalate", re.IGNORECASE), "PET"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:rPET|PET)(?![A-Za-z0-9])"), "PET"),
+    (re.compile(r"超高分子量聚乙烯|高密度聚乙烯|低密度聚乙烯|聚乙烯|polyethylene", re.IGNORECASE), "PE"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:LLDPE|UHMWPE|HDPE|LDPE|PE)(?![A-Za-z0-9])"), "PE"),
+    (re.compile(r"聚丙烯|polypropylene", re.IGNORECASE), "PP"),
+    (re.compile(r"(?<![A-Za-z0-9])PP(?![A-Za-z0-9]|\.\s*\d)"), "PP"),
+    (re.compile(r"聚酰亚胺|polyimide", re.IGNORECASE), "PI"),
+    (re.compile(r"(?<![A-Za-z0-9])PI(?![A-Za-z0-9])"), "PI"),
+    (re.compile(r"聚二甲基硅氧烷|硅橡胶|polydimethylsiloxane|polysiloxane|silicone", re.IGNORECASE), "PDMS"),
+    (re.compile(r"(?<![A-Za-z0-9])PDMS(?![A-Za-z0-9])"), "PDMS"),
+    (re.compile(r"聚偏氟乙烯|polyvinylidene\s+fluoride", re.IGNORECASE), "PVDF"),
+    (re.compile(r"(?<![A-Za-z0-9])PVDF(?![A-Za-z0-9])"), "PVDF"),
+)
+_SUBTYPE_PARENT_PAIRS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("LLDPE", "UHMWPE", "HDPE", "LDPE"), "PE"),
+    (("PES", "PPSU"), "PSU"),
+    (("PLLA", "PDLA"), "PLA"),
+    (("rPET",), "PET"),
+)
+_COMPARISON_ACRONYM_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9-]+|[A-Z][A-Z0-9]{1,9}[a-z]?)(?![A-Za-z0-9])"
+)
+_COMPARISON_ACRONYM_DENY = frozenset(
+    {
+        "ISO",
+        "ASTM",
+        "IEC",
+        "DIN",
+        "JIS",
+        "GB",
+        "EN",
+        "UL",
+        "UL94",
+        "VS",
+        "THE",
+        "AND",
+        "FOR",
+        "WITH",
+        "BETWEEN",
+        "FROM",
+        "INTO",
+        "WHAT",
+        "WHY",
+        "HOW",
+        "LOI",
+        "HDT",
+        "PHRR",
+        "HRR",
+        "TGA",
+        "DSC",
+        "DMA",
+        "SEM",
+        "TEM",
+        "XRD",
+        "XPS",
+        "FTIR",
+        "MPA",
+        "GPA",
+        "KPA",
+    }
+)
+_EXACT_CODE_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
+_EXACT_CODE_FAMILY_DENY = frozenset({"PA6", "PA66", "PA46", "PA11", "PA12", "PA610"})
+
+
+def _extract_soft_families(text: str) -> tuple[str, ...]:
+    """Extract valid canonical polymer families mentioned in ``text``.
+
+    Case-sensitive for short ASCII acronyms so ``pp.`` / ``pS`` / ``pe.`` never
+    false-trigger, and excludes ``MULTI``.
+    """
+
+    matches: list[tuple[int, int, str]] = []
+    for pattern, family in _SOFT_FAMILY_SPECS:
+        if family not in POLYMER_FAMILIES or family == "MULTI":
+            continue
+        for found in pattern.finditer(text):
+            matches.append((found.start(), found.end(), family))
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for _start, _end, family in _greedy_spans(matches):
+        if family not in seen:
+            seen.add(family)
+            ordered.append(family)
+    return tuple(ordered)
+
+
+_COMPARISON_BRAND_DENY = frozenset(
+    {
+        "compare",
+        "comparing",
+        "compared",
+        "comparison",
+        "vs",
+        "versus",
+        "between",
+        "and",
+        "or",
+        "of",
+        "in",
+        "for",
+        "on",
+        "with",
+        "to",
+        "from",
+        "the",
+        "pa66",
+        "pa6",
+        "pc",
+        "pe",
+        "pp",
+        "pet",
+        "pbt",
+        "pla",
+        "peek",
+        "psu",
+        "pvdf",
+        "pdms",
+        "ptfe",
+        "pu",
+        "tpu",
+        "abs",
+        "pom",
+        "pps",
+        "pei",
+        "pes",
+        "pbat",
+        "pbs",
+        "pmma",
+        "ep",
+        "epoxy",
+        "pi",
+    }
+)
+
+
+def _extract_comparison_targets(
+    text: str,
+    soft_families: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Extract distinct entity/family targets from a comparison query."""
+
+    targets: list[str] = []
+    seen: set[str] = set()
+
+    def _add(item: str) -> None:
+        cleaned = item.strip()
+        if not cleaned:
+            return
+        key = cleaned.casefold()
+        if key in seen:
+            return
+        seen.add(key)
+        targets.append(cleaned)
+
+    # Collect explicit grade spans first so trailing code pieces (e.g. "A3WG6" inside
+    # "Ultramid A3WG6") are not emitted redundantly.
+    raw_grade_spans = [
+        *_brand_middle_spans(text),
+        *_brand_spans(text),
+        *_brand_num3_spans(text),
+    ]
+    grade_spans: list[_Span] = []
+    grade_surfaces: list[str] = []
+    for start, end, surface in _greedy_spans(raw_grade_spans):
+        parts = surface.split()
+        if len(parts) >= 2 and parts[0].casefold() in _COMPARISON_BRAND_DENY:
+            continue
+        if len(parts) >= 2 and parts[-1].upper() in _NOT_GRADE_TOKENS:
+            continue
+        if len(parts) >= 2 and _EXACT_CODE_YEAR_RE.fullmatch(parts[-1]):
+            continue
+        if len(parts) >= 2 and "-" in parts[0] and not any(
+            ch.isdigit() or ch.isupper() for ch in parts[0]
+        ):
+            continue
+        grade_spans.append(_Span(start, end))
+        grade_surfaces.append(surface)
+
+    # Gather uppercase acronyms and chemical/material hyphenated codes (rejecting
+    # pure lowercase English adjectives like "flame-retardant" and 4-digit years).
+    code_tokens: list[str] = []
+    for found in _COMPARISON_ACRONYM_RE.finditer(text):
+        if _covered(found.start(), found.end(), grade_spans):
+            continue
+        token = found.group(0)
+        up = token.upper()
+        if up in _COMPARISON_ACRONYM_DENY or len(token) == 1:
+            continue
+        if _EXACT_CODE_YEAR_RE.fullmatch(token):
+            continue
+        if "-" in token and not any(ch.isdigit() or ch.isupper() for ch in token):
+            continue
+        code_tokens.append(token)
+
+    code_upper_set = {tok.upper() for tok in code_tokens}
+
+    # Suppress redundant parent families when either:
+    # - a more specific subtype acronym is explicitly present (HDPE -> PE, PES -> PSU); or
+    # - specific compound targets starting with "<FAMILY>-" or "<FAMILY>/" are present
+    #   (e.g. PA66-GF30 / PA66-CF30 suppress bare PA66).
+    suppressed_parents: set[str] = set()
+    for subtypes, parent in _SUBTYPE_PARENT_PAIRS:
+        if any(st.upper() in code_upper_set for st in subtypes) and parent not in code_upper_set:
+            suppressed_parents.add(parent)
+    for family in soft_families:
+        fam_up = family.upper()
+        if fam_up not in code_upper_set and any(
+            tok.startswith((f"{fam_up}-", f"{fam_up}/")) for tok in code_upper_set
+        ):
+            suppressed_parents.add(family)
+
+    for family in soft_families:
+        if family in suppressed_parents:
+            continue
+        _add(family)
+
+    for grade in grade_surfaces:
+        _add(grade)
+
+    for token in code_tokens:
+        up = token.upper()
+        if up == "EP" and "EPOXY" in soft_families:
+            continue
+        _add(token)
+
+    return tuple(targets[:6])
+
+
+def _has_exact_code_signal(text: str) -> bool:
+    """True when ``text`` contains a concrete grade, standard, or sample code."""
+
+    tokens = extract_exact_tokens(
+        text,
+        include_domain_acronyms=False,
+        expand_compounds=False,
+        allow_standalone_numbers=False,
+    )
+    for token in tokens:
+        if _EXACT_CODE_YEAR_RE.fullmatch(token):
+            continue
+        if token in _EXACT_CODE_FAMILY_DENY:
+            continue
+        return True
+    return False
+
+
+def detect_query_intent_signals(query: str) -> QueryIntentSignals:
+    """Analyze a query for comparison, family, exact-code, and intent cues.
+
+    Purely deterministic and zero-LLM; does not alter ``route_query`` behavior.
+    """
+
+    if not isinstance(query, str):
+        raise TypeError("query must be a string")
+    prepared = _prepare(query)
+    if not prepared.strip():
+        return QueryIntentSignals()
+
+    soft_families = _extract_soft_families(prepared)
+    is_comparison = _COMPARISON_CUE_RE.search(prepared) is not None
+    comparison_targets = (
+        _extract_comparison_targets(prepared, soft_families)
+        if is_comparison
+        else ()
+    )
+    has_exact_code = _has_exact_code_signal(prepared)
+
+    route = route_query(query)
+    has_mech = route.has_mechanism_intent
+    is_screening = _screening(prepared)
+    is_lookup = _LOOKUP_RE.search(prepared) is not None
+
+    if is_comparison:
+        suggested_intent: QueryIntent = "comparison"
+    elif route.mode == "C":
+        suggested_intent = "hybrid"
+    elif route.mode == "A":
+        if is_screening:
+            suggested_intent = "screening"
+        else:
+            suggested_intent = "lookup"
+    elif is_screening:
+        suggested_intent = "screening"
+    elif is_lookup and not has_mech:
+        suggested_intent = "lookup"
+    else:
+        suggested_intent = "mechanism"
+
+    return QueryIntentSignals(
+        is_comparison=is_comparison,
+        comparison_targets=comparison_targets,
+        soft_families=soft_families,
+        has_exact_code=has_exact_code,
+        suggested_intent=suggested_intent,
+    )
+
+
 __all__ = [
     "LLMParser",
+    "QueryIntent",
+    "QueryIntentSignals",
     "RouteDecision",
     "RouteMode",
     "StructuredParseError",
     "dashscope_structured_query_parser",
+    "detect_query_intent_signals",
     "extract_structured_filter_prefix",
     "parse_structured_query",
     "route_query",

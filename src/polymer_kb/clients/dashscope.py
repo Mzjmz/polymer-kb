@@ -756,6 +756,8 @@ class DashScopeClient:
         extra_body: Mapping[str, Any] | None = None,
         max_tokens: int | None = None,
         enable_thinking: bool | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
     ) -> ExtractionResponse:
         """Extract JSON at temperature 0, replaying ``cache_dir`` on a hit.
 
@@ -795,7 +797,12 @@ class DashScopeClient:
         )
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
-        payload = self._post_json(self._url("chat/completions"), body)
+        payload = self._post_json(
+            self._url("chat/completions"),
+            body,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
         content, parsed = _chat_message(payload)
         stored = self._store(
             _EXTRACTION_NS,
@@ -1314,7 +1321,14 @@ class DashScopeClient:
                 "dashscope_api_key is required when the response is not already cached"
             )
 
-    def _post_json(self, url: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    def _post_json(
+        self,
+        url: str,
+        body: Mapping[str, Any],
+        *,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> dict[str, Any]:
         if self._offline_replay_only:
             raise CacheMissInOfflineModeError(
                 "offline replay has no cached response for this request"
@@ -1331,12 +1345,22 @@ class DashScopeClient:
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
+        retry_limit = (
+            self._max_retries
+            if max_retries is None
+            else max(0, int(max_retries))
+        )
+        post_kwargs: dict[str, Any] = {"content": payload_bytes, "headers": headers}
+        if timeout is not None:
+            if isinstance(timeout, bool) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
+                raise ValueError("timeout must be a positive finite number")
+            post_kwargs["timeout"] = httpx.Timeout(float(timeout))
         attempt = 0
         while True:
             try:
-                response = self._client.post(url, content=payload_bytes, headers=headers)
+                response = self._client.post(url, **post_kwargs)
             except _TRANSIENT_HTTPX as exc:
-                if attempt >= self._max_retries:
+                if attempt >= retry_limit:
                     raise DashScopeError(
                         f"DashScope request failed ({type(exc).__name__})"
                     ) from None
@@ -1355,7 +1379,7 @@ class DashScopeClient:
                 if not isinstance(payload, dict):
                     raise DashScopeError("DashScope response was not a JSON object")
                 return payload
-            if response.status_code in _RETRYABLE_STATUS and attempt < self._max_retries:
+            if response.status_code in _RETRYABLE_STATUS and attempt < retry_limit:
                 self._sleep_before_retry(attempt, response)
                 attempt += 1
                 continue

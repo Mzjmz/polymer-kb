@@ -1726,12 +1726,9 @@ class PolymerKBService:
                     built = self._built_answer_verifier
                     if built is None:
                         settings = get_settings()
-                        verifier_model = (
-                            (getattr(settings, "verifier_model", "") or "").strip()
-                            or (getattr(settings, "answer_model", "qwen-plus") or "qwen-plus").strip()
-                        )
+                        verifier_model = (getattr(settings, "verifier_model", "") or "").strip()
                         verifier_client = self._get_verifier_client()
-                        if _accepts_kwarg(dashscope_answer_verifier, "model_id"):
+                        if verifier_model and _accepts_kwarg(dashscope_answer_verifier, "model_id"):
                             built = dashscope_answer_verifier(
                                 verifier_client,
                                 model_id=verifier_model,

@@ -27,6 +27,13 @@ from polymer_kb.query.answerer import render_gated_facts_answer
 from polymer_kb.runtime import redact_secrets
 
 _audit_logger = logging.getLogger("polymer_kb.gateway.audit")
+_MAX_STREAM_BUFFER_CHARS = 256_000
+
+
+def _read_field(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
 
 STAGE_LABELS: dict[str, str] = {
     "routing": "正在分析问题并路由模式...",
@@ -108,6 +115,9 @@ def create_streaming_router(
             cancel_event = threading.Event()
             last_stage_name: str | None = "routing"
             release_llm_slot: Callable[[], None] | None = None
+            streamed_chunks: list[str] = []
+            streamed_chars = 0
+            streamed_truncated = False
 
             def _elapsed_ms() -> float:
                 return round((time.perf_counter() - started_at) * 1000.0, 1)
@@ -172,8 +182,15 @@ def create_streaming_router(
                 _push("evidence", {"highlights": list(highlights)})
 
             def _emit_token(delta: str) -> None:
+                nonlocal streamed_chars, streamed_truncated
                 if cancel_event.is_set() or not delta:
                     return
+                if not streamed_truncated:
+                    if streamed_chars + len(delta) <= _MAX_STREAM_BUFFER_CHARS:
+                        streamed_chunks.append(delta)
+                        streamed_chars += len(delta)
+                    else:
+                        streamed_truncated = True
                 _push("token", {"delta": delta, "stage": "synthesizing"})
 
             def _worker() -> None:
@@ -277,6 +294,56 @@ def create_streaming_router(
                             {**payload, "elapsed_ms": _elapsed_ms()},
                         )
                     elif kind == "done":
+                        if (
+                            streamed_chunks and "".join(streamed_chunks).strip()
+                        ) or streamed_truncated:
+                            abstained = bool(_read_field(payload, "abstained", False))
+                            final_answer = str(_read_field(payload, "answer_text", "") or "")
+                            mech_text = _read_field(
+                                payload, "mechanism_answer_text", None
+                            )
+                            verification_status = _read_field(
+                                payload, "verification_status", None
+                            )
+                            verification_patch_count = int(
+                                _read_field(payload, "verification_patch_count", 0) or 0
+                            )
+                            if abstained:
+                                yield format_sse_event(
+                                    "answer_abstained",
+                                    {
+                                        "answer_text": final_answer,
+                                        "abstention_reason": _read_field(
+                                            payload, "abstention_reason", None
+                                        ),
+                                        "verification_status": verification_status,
+                                    },
+                                )
+                            else:
+                                route = _read_field(payload, "route", None)
+                                mode = _read_field(route, "mode", None)
+                                if mode == "C":
+                                    final_target = (
+                                        str(mech_text) if mech_text is not None else ""
+                                    )
+                                else:
+                                    final_target = final_answer
+                                streamed_text = "".join(streamed_chunks)
+                                if (
+                                    streamed_truncated
+                                    or final_target.strip() != streamed_text.strip()
+                                ):
+                                    yield format_sse_event(
+                                        "answer_revised",
+                                        {
+                                            "answer_text": final_answer,
+                                            "mechanism_answer_text": mech_text,
+                                            "verification_status": verification_status,
+                                            "verification_patch_count": (
+                                                verification_patch_count
+                                            ),
+                                        },
+                                    )
                         yield format_sse_event("done", payload)
                         break
                     elif kind == "error":
