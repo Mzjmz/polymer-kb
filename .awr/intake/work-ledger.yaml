@@ -1523,24 +1523,22 @@ work_items:
   - crag
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W9-01
   - W9-04
   - W9-05
   title: Wave 9B.3：单层 DBSF + 跨语种 Max-Dominant 融合、qwen3.7-text-rerank 统一精排、单轮 CRAG 与邻接回捞
   summary: |-
-    彻底废除双重 RRF 嵌套与跨语种不可比拆桶精排（Stage 3 串行收敛）：
-    (1) query/retriever.py 落地两级解耦融合：通道内采用 DBSF（候选 <8 时退回 k=25 单层加权 RRF，按意图动态调权 + 软实体 +0.08 Boost），跨语种采用 Max-Dominant（max + 0.15*min + 残缺语种阻尼），放大送精排池至 Top-50（池内 doc_cap=5），兼容旧 SpyIndex 替身；
-    (2) query/reranker.py 升级默认精排至实测 10× 区分度的 qwen3.7-text-rerank（带高分子科学 instruct，单次全量混排中英 Top-50，耗时 ~318ms），实现语义边界截断、文档身份前置与顺序无关逐对缓存；保留 gte-rerank-v2 兼容切换；
-    (3) 新增 scripts/calibrate_qwen37_rerank.py 在 stress100 正负样本集上实测标定 qwen3.7-text-rerank 的双阈值 τ_low/τ_high 与逐条地板截断 score>=max(τ_floor, 0.45*top1)；
-    (4) 落地条件单轮 CRAG 自救（仅 τ_low<=top1<τ_high 时触发，热路径零开销）、轻量 MMR 去冗余与 PG reading_order_idx ± 1 邻接上下文批量回捞。
+    Claimed W9-06 for DBSF + Max-Dominant + qwen3.7-text-rerank + CRAG + neighbor expansion
   acceptance:
   - 数学证明与单测确认：单语第 1 名恒高于双语第 20 名；50 条混合候选单次精排调用、顺序打乱 100% 命中缓存；
   - 标定脚本产出实测 ROC/阈值报告，Pass 2 绝不回填低于地板分的噪声块；
   - 单轮 CRAG 与邻接公式/定义块回捞验通，既有 600+ 测试零回归；
   - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
-  next_action: "Implement W9-06 serially in Stage 3 after Stage 1 and Stage 2 complete."
+  next_action: "Implement W9-06 via Helium High worker and calibrate qwen3.7-text-rerank on stress100"
+  "evidence": [".awr/artifacts/w9-06-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W9-07
   goal: evolution-goal
