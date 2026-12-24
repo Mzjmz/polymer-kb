@@ -26,7 +26,7 @@ _STRING_FIELDS = frozenset(
     }
 )
 _INT_FIELDS = frozenset({"page_no"})
-_BOOL_FIELDS = frozenset({"is_searchable"})
+_BOOL_FIELDS = frozenset({"is_searchable", "is_noise"})
 FILTER_FIELDS = _STRING_FIELDS | _INT_FIELDS | _BOOL_FIELDS
 _OPS = frozenset({"eq", "neq", "in_list", "gte", "lte"})
 _OP_SYMBOL = {
@@ -210,10 +210,13 @@ class RetrievalFilter:
     polymer_family: str | None = None
     canonical_grade: str | None = None
     trust_level: str | None = None
+    exclude_noise: bool | None = None
 
     def __post_init__(self) -> None:
         if type(self.is_searchable) is not bool:
             raise ValueError("is_searchable must be a bool")
+        if self.exclude_noise is not None and type(self.exclude_noise) is not bool:
+            raise ValueError("exclude_noise must be a bool or None")
         if not isinstance(self.caller_scope_filter, str):
             raise ValueError("caller_scope_filter must be a string")  # noqa: TRY004
         for name in ("chunk_kinds", "block_ids", "chunk_ids"):
@@ -236,6 +239,8 @@ class RetrievalFilter:
         _apply_eq(builder, "polymer_family", self.polymer_family)
         _apply_eq(builder, "canonical_grade", self.canonical_grade)
         _apply_eq(builder, "trust_level", self.trust_level)
+        if self.exclude_noise is True:
+            builder.eq("is_noise", False)
         return builder
 
     def to_milvus_expr(self) -> str:

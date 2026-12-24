@@ -1077,14 +1077,25 @@ def merge_cross_lingual_hits(
     if pre_rerank_doc_cap <= 0:
         return merged_all[:limit]
 
+    # Cap child slices per parent block before doc-cap pruning so one long split
+    # block cannot starve sibling blocks from the same document before reranking.
+    max_slices_per_block = 2
+    block_counts: dict[str, int] = {}
     doc_counts: dict[str, int] = {}
     selected: list[SearchHit] = []
     deferred: list[SearchHit] = []
     for hit in merged_all:
+        bid = hit.block_id
+        is_child = bool(bid) and _is_v2_child_chunk_id(hit.chunk_id)
+        if is_child and block_counts.get(bid, 0) >= max_slices_per_block:
+            deferred.append(hit)
+            continue
         count = doc_counts.get(hit.doc_id, 0)
         if count < pre_rerank_doc_cap:
             selected.append(hit)
             doc_counts[hit.doc_id] = count + 1
+            if is_child:
+                block_counts[bid] = block_counts.get(bid, 0) + 1
             if len(selected) >= limit:
                 return selected
         else:
@@ -1407,6 +1418,38 @@ def select_diverse_ranked_hits(
 
     selected.sort(key=lambda item: (-item[2], item[0]))
     return [(hit, score) for _idx, hit, score in selected]
+
+
+def _is_v2_child_chunk_id(chunk_id: str) -> bool:
+    return bool(re.search(r"#[ct]\d+$", chunk_id))
+
+
+def _dedup_child_chunks_by_block_id(
+    ranked: Sequence[tuple[SearchHit, float]],
+) -> list[tuple[SearchHit, float]]:
+    """Keep only the highest-scoring child slice per parent ``block_id``.
+
+    Only collapses duplicates involving V2 child chunk IDs (``#c{i}`` /
+    ``#t{i}``) so distinct legacy V1 blocks or test fixtures sharing a
+    placeholder ``block_id`` remain untouched.
+    """
+
+    seen_child_blocks: set[str] = set()
+    seen_any_blocks: set[str] = set()
+    out: list[tuple[SearchHit, float]] = []
+    for hit, score in ranked:
+        bid = hit.block_id
+        if bid:
+            is_child = _is_v2_child_chunk_id(hit.chunk_id)
+            if is_child and (bid in seen_child_blocks or bid in seen_any_blocks):
+                continue
+            if not is_child and bid in seen_child_blocks:
+                continue
+            seen_any_blocks.add(bid)
+            if is_child:
+                seen_child_blocks.add(bid)
+        out.append((hit, score))
+    return out
 
 
 def _item_dict(item: EvidenceItem) -> dict[str, Any]:
@@ -1934,6 +1977,7 @@ class HybridRetriever:
                 abstention_reason="no_evidence",
                 bilingual_en_query=en_query,
             )
+        ranked = _dedup_child_chunks_by_block_id(ranked)
         tau_low, _tau_high, tau_floor = self._resolve_thresholds(cfg)
         is_unified = self._supports_unified_rerank()
         use_item_floor = (
@@ -2180,7 +2224,10 @@ class HybridRetriever:
                 bilingual_en_query=en_query_out,
             )
         if not cfg.use_rerank:
-            items = [_evidence(hit) for hit in merged[: cfg.top_k]]
+            deduped_merged = [
+                h for h, _s in _dedup_child_chunks_by_block_id([(h, h.score) for h in merged])
+            ]
+            items = [_evidence(hit) for hit in deduped_merged[: cfg.top_k]]
             if cfg.enable_adjacent_context and (self.conn is not None or self.database_url):
                 items = _expand_adjacent_context(
                     items,
@@ -2394,7 +2441,10 @@ class HybridRetriever:
                 bilingual_en_query=en_query,
             )
         if not cfg.use_rerank:
-            items = [_evidence(hit) for hit in merged[: cfg.top_k]]
+            deduped_merged = [
+                h for h, _s in _dedup_child_chunks_by_block_id([(h, h.score) for h in merged])
+            ]
+            items = [_evidence(hit) for hit in deduped_merged[: cfg.top_k]]
             if cfg.enable_adjacent_context and (self.conn is not None or self.database_url):
                 items = _expand_adjacent_context(
                     items,
@@ -2506,9 +2556,9 @@ class HybridRetriever:
                 bilingual_en_query=en_query,
             )
         combined_scored.sort(key=lambda item: (-item[2], item[0]))
-        ranked: list[tuple[SearchHit, float]] = [
-            (hit, score) for _idx, hit, score in combined_scored
-        ]
+        ranked: list[tuple[SearchHit, float]] = _dedup_child_chunks_by_block_id(
+            [(hit, score) for _idx, hit, score in combined_scored]
+        )
         diversity_active = (
             cfg.max_chunks_per_doc is not None
             and cfg.max_chunks_per_doc > 0
@@ -2640,7 +2690,10 @@ class HybridRetriever:
                 abstention_reason="no_evidence",
             )
         if not cfg.use_rerank:
-            items = [_evidence(hit) for hit in hits[: cfg.top_k]]
+            deduped_hits = [
+                h for h, _s in _dedup_child_chunks_by_block_id([(h, h.score) for h in hits])
+            ]
+            items = [_evidence(hit) for hit in deduped_hits[: cfg.top_k]]
             if cfg.enable_adjacent_context and (self.conn is not None or self.database_url):
                 items = _expand_adjacent_context(
                     items,
@@ -2800,6 +2853,9 @@ class HybridRetriever:
             callable(channel_fn)
             and cfg.experiment_id not in ("E0", "E1")
         ):
+            extra_kwargs: dict[str, Any] = {}
+            if bool(getattr(self.index_store, "is_v2_schema", False)):
+                extra_kwargs["exclude_noise"] = cfg.filter_literature_noise
             ch_results = channel_fn(
                 query_text,
                 query_vector=vector,
@@ -2811,6 +2867,7 @@ class HybridRetriever:
                 use_bm25=cfg.use_bm25,
                 use_exact=cfg.use_exact,
                 alias_registry=alias_registry,
+                **extra_kwargs,
             )
             return fuse_channel_hits(
                 ch_results,

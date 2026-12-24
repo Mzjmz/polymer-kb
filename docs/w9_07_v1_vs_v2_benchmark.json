@@ -1,0 +1,2800 @@
+{
+  "pg_db": "polymer_kb_stress100",
+  "v1_collection": "polymer_knowledge_chunks_stress100",
+  "v2_alias": "polymer_stress100_active",
+  "v2_target_collection": "polymer_knowledge_chunks_stress100_v2",
+  "frozen_collection": "polymer_knowledge_chunks",
+  "frozen_row_count": 1077,
+  "v1_summary": {
+    "engine": "V1",
+    "pos_count": 27,
+    "oos_count": 9,
+    "doc_hit_at_5": 0.963,
+    "mrr_at_5": 0.963,
+    "substantive_top1_rate": 0.8889,
+    "substantive_top1_ok": 24,
+    "en2zh_true_chinese_body_hit_at_5": 0.5,
+    "en2zh_true_chinese_body_count": 3,
+    "by_category": {
+      "zh2en": {
+        "count": 10,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 1.0
+      },
+      "en2zh": {
+        "count": 6,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 0.6667
+      },
+      "tds_exact": {
+        "count": 4,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 1.0
+      },
+      "hard": {
+        "count": 5,
+        "hit_at_5": 0.8,
+        "mrr_at_5": 0.8,
+        "substantive_top1_rate": 0.8
+      },
+      "comparison": {
+        "count": 2,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 1.0,
+        "both_targets_hit_at_5": 0.0
+      }
+    },
+    "noise_in_top5_rate": 0.0,
+    "noise_in_top5_count": 0,
+    "total_returned_items": 135,
+    "oos_abstention": {
+      "precision": 0.8889,
+      "recall": 0.8889,
+      "f1": 0.8889,
+      "tp_abstained": 8,
+      "fp_abstained": 1,
+      "fn_answered": 1
+    },
+    "latency_ms": {
+      "p50": 400.7,
+      "p95": 601.5,
+      "mean": 437.0
+    }
+  },
+  "v2_summary": {
+    "engine": "V2",
+    "pos_count": 27,
+    "oos_count": 9,
+    "doc_hit_at_5": 1.0,
+    "mrr_at_5": 1.0,
+    "substantive_top1_rate": 1.0,
+    "substantive_top1_ok": 27,
+    "en2zh_true_chinese_body_hit_at_5": 1.0,
+    "en2zh_true_chinese_body_count": 6,
+    "by_category": {
+      "zh2en": {
+        "count": 10,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 1.0
+      },
+      "en2zh": {
+        "count": 6,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 1.0
+      },
+      "tds_exact": {
+        "count": 4,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 1.0
+      },
+      "hard": {
+        "count": 5,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 1.0
+      },
+      "comparison": {
+        "count": 2,
+        "hit_at_5": 1.0,
+        "mrr_at_5": 1.0,
+        "substantive_top1_rate": 1.0,
+        "both_targets_hit_at_5": 0.0
+      }
+    },
+    "noise_in_top5_rate": 0.0,
+    "noise_in_top5_count": 0,
+    "total_returned_items": 135,
+    "oos_abstention": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "tp_abstained": 9,
+      "fp_abstained": 0,
+      "fn_answered": 0
+    },
+    "latency_ms": {
+      "p50": 303.4,
+      "p95": 469.6,
+      "mean": 339.0
+    }
+  },
+  "v1_rows": [
+    {
+      "qid": "zh2en_01",
+      "category": "zh2en",
+      "query": "退役消防防护服回收芳纶纤维增强PA6复合材料的界面结合机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_366c0edd881c"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_366c0edd881c",
+        "doc_366c0edd881c",
+        "doc_366c0edd881c",
+        "doc_366c0edd881c",
+        "doc_366c0edd881c"
+      ],
+      "returned_chunk_ids": [
+        "doc_366c0edd881c_p4_text_5aa176799409",
+        "doc_366c0edd881c_p3_text_b7d2c9a24ac9",
+        "doc_366c0edd881c_p1_text_4ac310af7082",
+        "doc_366c0edd881c_p17_text_800056c08835",
+        "doc_366c0edd881c_p10_text_23caac3049d8"
+      ],
+      "top_scores": [
+        0.8534,
+        0.8534,
+        0.8466,
+        0.8093,
+        0.8049
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "The Alicante Provincial Firefighters Consortium provided recycled textile waste (Alicante ",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 541.2,
+      "bilingual_en_query": "mechanism of interfacial adhesion in recycled aramid fiber (rAF) reinforced PA6 composites from end-of-life firefighter protective clothing"
+    },
+    {
+      "qid": "zh2en_02",
+      "category": "zh2en",
+      "query": "主链型苯并噁嗪衍生的含DOPO阻燃剂在环氧树脂中的阻燃机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_9aa0d2d91a1f"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_9aa0d2d91a1f",
+        "doc_9aa0d2d91a1f",
+        "doc_9aa0d2d91a1f",
+        "doc_9aa0d2d91a1f",
+        "doc_9aa0d2d91a1f"
+      ],
+      "returned_chunk_ids": [
+        "doc_9aa0d2d91a1f_p8_text_1ff7466b1a01",
+        "doc_9aa0d2d91a1f_p7_table_0e0d6cbd0549",
+        "doc_9aa0d2d91a1f_p11_text_70180b0fda7d",
+        "doc_9aa0d2d91a1f_p2_text_ecca6c9c007f",
+        "doc_9aa0d2d91a1f_p1_text_6a5c7afebb2d"
+      ],
+      "top_scores": [
+        0.6637,
+        0.6523,
+        0.6395,
+        0.6161,
+        0.6119
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "<sup></sup>ame-retardant samples were notably lower than that of P0 (Fig. 7c), indicating",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 396.9,
+      "bilingual_en_query": "main-chain benzoxazine PBOZ flame retardant epoxy resin EP flame retardant mechanism"
+    },
+    {
+      "qid": "zh2en_03",
+      "category": "zh2en",
+      "query": "氨基化多壁碳纳米管对环氧树脂协同阻燃的机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_5863868aff23"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_5863868aff23",
+        "doc_5863868aff23",
+        "doc_5863868aff23",
+        "doc_5863868aff23",
+        "doc_5863868aff23"
+      ],
+      "returned_chunk_ids": [
+        "doc_5863868aff23_p1_text_add06335f337",
+        "doc_5863868aff23_p13_text_2c01bdc38ba7",
+        "doc_5863868aff23_p14_text_9e3e3cb2148f",
+        "doc_5863868aff23_p3_text_932b27834a4e",
+        "doc_5863868aff23_p3_text_fc0259b4ffa0"
+      ],
+      "top_scores": [
+        0.8534,
+        0.8444,
+        0.8404,
+        0.8261,
+        0.8211
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Epoxy resins have been extensively applied in aerospace and automotive fields. Nevertheles",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 400.7,
+      "bilingual_en_query": "mechanism of synergistic flame retardancy of aminated multi-walled carbon nanotubes (a-MWCNTs) in epoxy resin (EP)"
+    },
+    {
+      "qid": "zh2en_04",
+      "category": "zh2en",
+      "query": "氨基化双壁碳纳米管如何调控环氧树脂的固化动力学与多功能性能？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_31647cd52db4"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_31647cd52db4",
+        "doc_31647cd52db4",
+        "doc_31647cd52db4",
+        "doc_31647cd52db4",
+        "doc_31647cd52db4"
+      ],
+      "returned_chunk_ids": [
+        "doc_31647cd52db4_p1_text_bef0c9e6372f",
+        "doc_31647cd52db4_p3_text_283841db51d7",
+        "doc_31647cd52db4_p18_text_6b0378378a72",
+        "doc_31647cd52db4_p3_text_5ac288970158",
+        "doc_31647cd52db4_p8_text_d2b60159e3c9"
+      ],
+      "top_scores": [
+        0.7432,
+        0.7295,
+        0.6167,
+        0.6167,
+        0.4538
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "The influence of amino-functionalized double-walled carbon nanotubes (DWCNTNH ) on the cur",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 401.9,
+      "bilingual_en_query": "aminated double-walled carbon nanotubes调控 epoxy resin curing kinetics and multifunctional properties carbon nanotubes CNTs epoxy resin EP"
+    },
+    {
+      "qid": "zh2en_05",
+      "category": "zh2en",
+      "query": "植酸及其衍生物作为聚合物阻燃剂的作用机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_329d652ff764"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_329d652ff764",
+        "doc_329d652ff764",
+        "doc_329d652ff764",
+        "doc_329d652ff764",
+        "doc_329d652ff764"
+      ],
+      "returned_chunk_ids": [
+        "doc_329d652ff764_p30_text_19c2d0655beb",
+        "doc_329d652ff764_p9_text_7d97d6e5e745",
+        "doc_329d652ff764_p30_text_3a267d84d3f8",
+        "doc_329d652ff764_p6_text_eb4764d9778c",
+        "doc_329d652ff764_p1_text_bb1dad4e29a9"
+      ],
+      "top_scores": [
+        0.9066,
+        0.899,
+        0.8814,
+        0.8807,
+        0.88
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "This work has critically reviewed the most recent advances in using phytic acid and its de",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 598.0,
+      "bilingual_en_query": "mechanism of phytic acid and its derivatives as flame retardant in polymers"
+    },
+    {
+      "qid": "zh2en_06",
+      "category": "zh2en",
+      "query": "埃洛石上配体交换诱导生长NiCo-LDH对阻燃性能的增强机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_8b9bd9f05de8"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_8b9bd9f05de8",
+        "doc_8b9bd9f05de8",
+        "doc_8b9bd9f05de8",
+        "doc_8b9bd9f05de8",
+        "doc_8b9bd9f05de8"
+      ],
+      "returned_chunk_ids": [
+        "doc_8b9bd9f05de8_p9_text_fd20f950fe19",
+        "doc_8b9bd9f05de8_p2_text_9dec044b9686",
+        "doc_8b9bd9f05de8_p1_text_bbf1654c6b56",
+        "doc_8b9bd9f05de8_p10_text_24f9a4dac3a5",
+        "doc_8b9bd9f05de8_p10_text_cf33f49472bf"
+      ],
+      "top_scores": [
+        0.8824,
+        0.8568,
+        0.855,
+        0.8507,
+        0.8494
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "H O) to dilute the concentration of flammable gases, thereby inhibiting the combustion of ",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 397.3,
+      "bilingual_en_query": "mechanism of flame retardancy enhancement by ligand exchange-induced growth of NiCo-LDH on halloysite"
+    },
+    {
+      "qid": "zh2en_07",
+      "category": "zh2en",
+      "query": "聚酰亚胺用大分子硅烷偶联剂的制备及界面增强作用机理？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_b9879a2c056b"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b"
+      ],
+      "returned_chunk_ids": [
+        "doc_b9879a2c056b_p16_text_014fe5f53307",
+        "doc_b9879a2c056b_p1_text_b8c0653cb7f4",
+        "doc_b9879a2c056b_p21_text_3349fd10655d",
+        "doc_b9879a2c056b_p2_text_74667f3c7772",
+        "doc_b9879a2c056b_p2_text_0a38a3e70d8a"
+      ],
+      "top_scores": [
+        0.7979,
+        0.7965,
+        0.7779,
+        0.7488,
+        0.7408
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "In contrast, the three macromolecular silane coupling agents synthesized in this work poss",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 601.0,
+      "bilingual_en_query": "polyimide PI silane coupling agent preparation and interface enhancement mechanism"
+    },
+    {
+      "qid": "zh2en_08",
+      "category": "zh2en",
+      "query": "微晶纤维素增强聚乳酸复合材料界面工程与力学性能改善机理？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_e56002f10414"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_e56002f10414",
+        "doc_e56002f10414",
+        "doc_e56002f10414",
+        "doc_e56002f10414",
+        "doc_e56002f10414"
+      ],
+      "returned_chunk_ids": [
+        "doc_e56002f10414_p3_text_a76026e74c52",
+        "doc_e56002f10414_p1_text_daf84f2ba906",
+        "doc_e56002f10414_p1_text_f0be0231519a",
+        "doc_e56002f10414_p1_text_a640a942a29f",
+        "doc_e56002f10414_p1_text_fdfeee0766ba"
+      ],
+      "top_scores": [
+        0.7825,
+        0.7379,
+        0.6503,
+        0.4679,
+        0.461
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Polylactic acid (PLA 2003D) pellets (NatureWorks, Plymouth, MN, USA) having melt flow inde",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 400.7,
+      "bilingual_en_query": "mechanism of interfacial engineering and mechanical properties improvement in microcrystalline cellulose reinforced polylactic acid, PLA composites"
+    },
+    {
+      "qid": "zh2en_09",
+      "category": "zh2en",
+      "query": "氧化石墨烯和碳纳米管几何形貌对SPEEK复合材料力学性能的影响？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_084d56b5e996"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_084d56b5e996",
+        "doc_084d56b5e996",
+        "doc_084d56b5e996",
+        "doc_084d56b5e996",
+        "doc_084d56b5e996"
+      ],
+      "returned_chunk_ids": [
+        "doc_084d56b5e996_p1_text_fface04c6be2",
+        "doc_084d56b5e996_p14_text_d6ab52914b46",
+        "doc_084d56b5e996_p8_text_cd6a8a591b51",
+        "doc_084d56b5e996_p6_text_01b7ebf96b74",
+        "doc_084d56b5e996_p2_text_71ceea5ae99d"
+      ],
+      "top_scores": [
+        0.8261,
+        0.8169,
+        0.8004,
+        0.7972,
+        0.7821
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "The interfacial region dictates the load-transfer efficiency and mechanical performance of",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 399.2,
+      "bilingual_en_query": "graphene oxide, GO and carbon nanotubes, CNTs geometric morphology effect on mechanical properties of SPEEK composites"
+    },
+    {
+      "qid": "zh2en_10",
+      "category": "zh2en",
+      "query": "PVDF膜中引入油棕空果串纤维素如何提高染料截留性能？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_02a550d2e34f"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_02a550d2e34f",
+        "doc_02a550d2e34f",
+        "doc_02a550d2e34f",
+        "doc_02a550d2e34f",
+        "doc_02a550d2e34f"
+      ],
+      "returned_chunk_ids": [
+        "doc_02a550d2e34f_p1_text_6955cfe98751",
+        "doc_02a550d2e34f_p2_text_5f31394909db",
+        "doc_02a550d2e34f_p18_text_a7a938f5b87e",
+        "doc_02a550d2e34f_p3_text_fa4fbb4c8c00",
+        "doc_02a550d2e34f_p3_text_d72941436d6e"
+      ],
+      "top_scores": [
+        0.7604,
+        0.7141,
+        0.5836,
+        0.4803,
+        0.4762
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "This study developed thermoresponsive poly(vinylidene fluoride) (PVDF) membranes incorpora",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 600.7,
+      "bilingual_en_query": "PVDF membrane incorporating oil palm empty fruit bunch cellulose for enhanced dye rejection performance"
+    },
+    {
+      "qid": "en2zh_01",
+      "category": "en2zh",
+      "query": "microcapsule self-healing carbon fiber reinforced epoxy composite molding properties",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_3a5ad346dccb"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb"
+      ],
+      "returned_chunk_ids": [
+        "doc_3a5ad346dccb_p1_text_5731f452f32b",
+        "doc_3a5ad346dccb_p2_text_690c6bf04d64",
+        "doc_3a5ad346dccb_p2_text_eca64dd5ce7f",
+        "doc_3a5ad346dccb_p7_text_0dc03ec791c4",
+        "doc_3a5ad346dccb_p2_text_9b94c9399a7b"
+      ],
+      "top_scores": [
+        0.795,
+        0.7242,
+        0.7095,
+        0.6999,
+        0.6865
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Abstract: This study employed a novel layup method to fabricate self-healing carbon fiber-",
+      "true_zh_body_hit": false,
+      "noise_in_top5": 0,
+      "latency_ms": 389.8,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "en2zh_02",
+      "category": "en2zh",
+      "query": "twin-screw extrusion melt pressure prediction BiLSTM attention model",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_ad9467be9d28"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_ad9467be9d28",
+        "doc_ad9467be9d28",
+        "doc_ad9467be9d28",
+        "doc_ad9467be9d28",
+        "doc_ad9467be9d28"
+      ],
+      "returned_chunk_ids": [
+        "doc_ad9467be9d28_p4_text_9dd216d64b47",
+        "doc_ad9467be9d28_p3_formula_4bd2ae05ba9e",
+        "doc_ad9467be9d28_p4_text_228cacb9748b",
+        "doc_ad9467be9d28_p5_text_a1cad563e48b",
+        "doc_ad9467be9d28_p1_text_21f6ae393398"
+      ],
+      "top_scores": [
+        0.8581,
+        0.8507,
+        0.8433,
+        0.8427,
+        0.8373
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "BiLSTM-attention是一种改进型的LSTM网络,其通过引入双向信息流(Bi)和自注意力机制(Attention层),加强了模型的特征提取与泛化能力 $^{[13]}$ ",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 400.3,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "en2zh_03",
+      "category": "en2zh",
+      "query": "arylamide nucleating agent effect on rPET crystallization and thermal aging",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_a7e78f1ce8d8"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_a7e78f1ce8d8",
+        "doc_a7e78f1ce8d8",
+        "doc_a7e78f1ce8d8",
+        "doc_a7e78f1ce8d8",
+        "doc_a7e78f1ce8d8"
+      ],
+      "returned_chunk_ids": [
+        "doc_a7e78f1ce8d8_p6_text_6e7759cb0c7c",
+        "doc_a7e78f1ce8d8_p7_text_397be48925f2",
+        "doc_a7e78f1ce8d8_p7_formula_de0381c2133e",
+        "doc_a7e78f1ce8d8_p4_text_5e483dd01bc3",
+        "doc_a7e78f1ce8d8_p2_text_3aece056d6ae"
+      ],
+      "top_scores": [
+        0.8714,
+        0.8661,
+        0.8553,
+        0.8547,
+        0.8537
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": false,
+      "top1_reason": "bare_marker",
+      "top1_preview": "(3)",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 399.6,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "en2zh_04",
+      "category": "en2zh",
+      "query": "LLDPE cast film thickness effect on structure and mechanical properties",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_7d8865e55ebf"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf"
+      ],
+      "returned_chunk_ids": [
+        "doc_7d8865e55ebf_p2_text_bae2fa6be896",
+        "doc_7d8865e55ebf_p1_text_2d1bd2a59fdb",
+        "doc_7d8865e55ebf_p1_text_6cfcc59b8e11",
+        "doc_7d8865e55ebf_p2_formula_c622892e1a96",
+        "doc_7d8865e55ebf_p1_text_99fafb8986b7"
+      ],
+      "top_scores": [
+        0.6959,
+        0.4615,
+        0.4546,
+        0.4423,
+        0.4332
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "LLDPE, Dowlex 2045G, 密度为 $0.92 \\, g/cm^{3}$ , 熔体流动速率为 $1 \\, g/10 \\, min(190^{\\circ}C, 2.16",
+      "true_zh_body_hit": false,
+      "noise_in_top5": 0,
+      "latency_ms": 398.8,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "en2zh_05",
+      "category": "en2zh",
+      "query": "hot-melt welding mechanical properties of thick-wall polyethylene pipe",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_e2877bbb3972"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_e2877bbb3972",
+        "doc_e2877bbb3972",
+        "doc_e2877bbb3972",
+        "doc_e2877bbb3972",
+        "doc_e2877bbb3972"
+      ],
+      "returned_chunk_ids": [
+        "doc_e2877bbb3972_p6_text_4ec7ae130e41",
+        "doc_e2877bbb3972_p6_text_631178a9ff84",
+        "doc_e2877bbb3972_p6_text_23ee18e9bc71",
+        "doc_e2877bbb3972_p6_text_b17a79c659b4",
+        "doc_e2877bbb3972_p6_formula_e738be55696c"
+      ],
+      "top_scores": [
+        0.4401,
+        0.3809,
+        0.3742,
+        0.3425,
+        0.3421
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": false,
+      "top1_reason": "short_lt40",
+      "top1_preview": "图 7(a) 中左图和右图分别为热源温度 $225^{\\circ}$ C 和",
+      "true_zh_body_hit": false,
+      "noise_in_top5": 0,
+      "latency_ms": 400.1,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "en2zh_06",
+      "category": "en2zh",
+      "query": "addition-cure two-component liquid silicone rubber crosslinking vulcanization",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_84d7b05077e1"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_84d7b05077e1",
+        "doc_84d7b05077e1",
+        "doc_84d7b05077e1",
+        "doc_84d7b05077e1",
+        "doc_84d7b05077e1"
+      ],
+      "returned_chunk_ids": [
+        "doc_84d7b05077e1_p1_text_28d03594c15b",
+        "doc_84d7b05077e1_p6_text_f8d7e3fb1098",
+        "doc_84d7b05077e1_p2_text_6575cfd9112b",
+        "doc_84d7b05077e1_p6_text_3f3f04aeff02",
+        "doc_84d7b05077e1_p1_text_d32f73ed17ee"
+      ],
+      "top_scores": [
+        0.7767,
+        0.4482,
+        0.4419,
+        0.4332,
+        0.4194
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Abstract: This study systematically investigated the crosslinking kinetics of additively m",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 399.0,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "tds_01",
+      "category": "tds_exact",
+      "query": "Zytel 70G33L PA66 UL94 flame rating and tensile strength",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_ad97454d247b"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_ad97454d247b",
+        "doc_ad97454d247b",
+        "doc_ad97454d247b",
+        "doc_ad97454d247b",
+        "doc_ad97454d247b"
+      ],
+      "returned_chunk_ids": [
+        "doc_ad97454d247b_p2_table_d8ffdb372e50",
+        "card_grade_e81715b8f1db_doc_ad97454d247b",
+        "doc_ad97454d247b_p1_table_55caaaa3399b",
+        "card_grade_02ebe5085318_doc_ad97454d247b",
+        "doc_ad97454d247b_p1_text_be6423f802d0"
+      ],
+      "top_scores": [
+        0.7131,
+        0.5113,
+        0.3511,
+        0.3116,
+        0.2887
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Property | Test Standard | Condition | Zytel 70G33L | Zytel 70G30HSL | Unit HDT; ISO 75-2/",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 603.3,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "tds_02",
+      "category": "tds_exact",
+      "query": "Makrolon 2405 polycarbonate UL94 V-0 V-2 flame retardant properties",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_ea85f30fed7c"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_ea85f30fed7c",
+        "doc_ea85f30fed7c",
+        "doc_ea85f30fed7c",
+        "doc_63f4226c821e",
+        "doc_ea85f30fed7c"
+      ],
+      "returned_chunk_ids": [
+        "doc_ea85f30fed7c_p1_table_0d457c672abf",
+        "card_grade_6f1ca6e8a131_doc_ea85f30fed7c",
+        "doc_ea85f30fed7c_p2_table_e0bcddfd6191",
+        "doc_63f4226c821e_p1_text_a0c1a1c4ac83",
+        "doc_ea85f30fed7c_p1_text_a050c1ffd10e"
+      ],
+      "top_scores": [
+        0.6584,
+        0.3909,
+        0.3217,
+        0.2552,
+        0.2362
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Property | Test Standard | Condition | Makrolon 2405 | Makrolon 2805 | Unit Tensile Streng",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 395.6,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "tds_03",
+      "category": "tds_exact",
+      "query": "Ultramid A3WG6 PA66 UL94 rating glass fiber reinforced",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_f58a43e2c572"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_f58a43e2c572",
+        "doc_f58a43e2c572",
+        "doc_f58a43e2c572",
+        "doc_f58a43e2c572",
+        "doc_f58a43e2c572"
+      ],
+      "returned_chunk_ids": [
+        "doc_f58a43e2c572_p1_text_c6b948a50af5",
+        "card_grade_ba1a140d4b5a_doc_f58a43e2c572",
+        "doc_f58a43e2c572_p1_table_804dadf5d03d",
+        "card_grade_7d6c27d15628_doc_f58a43e2c572",
+        "doc_f58a43e2c572_p2_text_8de7eebf18c6"
+      ],
+      "top_scores": [
+        0.5885,
+        0.5018,
+        0.4083,
+        0.3297,
+        0.2952
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Glass-fiber PA66 for the open benchmark. Ultramid A3WG6 is the primary grade. Ultramid A3E",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 401.1,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "tds_04",
+      "category": "tds_exact",
+      "query": "Araldite LY 556 epoxy resin UL94 V-0 properties",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_c75c12713829"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_c75c12713829",
+        "doc_c75c12713829",
+        "doc_c75c12713829",
+        "doc_c75c12713829",
+        "doc_c75c12713829"
+      ],
+      "returned_chunk_ids": [
+        "doc_c75c12713829_p1_table_767ee0a88d4c",
+        "card_grade_abcba8c68fc3_doc_c75c12713829",
+        "doc_c75c12713829_p2_table_92a5a81dc6ff",
+        "doc_c75c12713829_p1_text_b50d74dfba05",
+        "doc_c75c12713829_p2_table_3d530c7dc503"
+      ],
+      "top_scores": [
+        0.7399,
+        0.6766,
+        0.6398,
+        0.4815,
+        0.3884
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Property | Test Standard | Condition | Araldite LY 556 | Epon 828 | Unit Tensile Strength;",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 399.6,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "hard_01",
+      "category": "hard",
+      "query": "Hb-Si@MAH 多功能扩链剂对聚乳酸PLA薄膜力学与阻隔性能的影响",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_1ef692190f48"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48"
+      ],
+      "returned_chunk_ids": [
+        "doc_1ef692190f48_p1_text_8e98d27bceb4",
+        "doc_1ef692190f48_p1_text_c3d631fec792",
+        "doc_1ef692190f48_p1_text_af71b0509cb8",
+        "doc_1ef692190f48_p3_table_84772dc7dc32",
+        "doc_1ef692190f48_p1_text_cbb4ca2a90b4"
+      ],
+      "top_scores": [
+        0.8656,
+        0.8617,
+        0.8539,
+        0.8416,
+        0.8146
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Abstract: Using p-hydroxybenzaldehyde, 1,3-bis(aminopropyl)tetramethyldisiloxane, and chlo",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 403.2,
+      "bilingual_en_query": "Hb-Si@MAH multifunctional chain extender effect on mechanical and barrier properties of polylactic acid PLA film"
+    },
+    {
+      "qid": "hard_02",
+      "category": "hard",
+      "query": "m_MC1 微胶囊含量称重法计算公式 W1 W2",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_3a5ad346dccb"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb"
+      ],
+      "returned_chunk_ids": [
+        "doc_3a5ad346dccb_p3_text_bb39dfc0e3f1",
+        "doc_3a5ad346dccb_p3_formula_f1b23234b396",
+        "doc_3a5ad346dccb_p3_formula_2534af3bff8b",
+        "doc_3a5ad346dccb_p3_formula_a087169edd73",
+        "doc_3a5ad346dccb_p3_text_476c065af76d"
+      ],
+      "top_scores": [
+        0.5066,
+        0.1831,
+        0.1759,
+        0.1688,
+        0.1594
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "自修复复合材料中微胶囊的含量采用称重法表征: 将 30.0 g 不含/含微胶囊的环氧树脂分别涂覆于一层同样尺寸的纤维布表面, 通过倾斜控制使环氧树脂充分浸润纤维布并沥出多余环氧树脂",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 599.6,
+      "bilingual_en_query": "microcapsule content gravimetric method calculation formula W1 W2"
+    },
+    {
+      "qid": "hard_03",
+      "category": "hard",
+      "query": "PI2542-MSCA3-3CF tensile strength bending strength 133.5 MPa 183.3 MPa",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_b9879a2c056b"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b"
+      ],
+      "returned_chunk_ids": [
+        "card_grade_a6f68bfc351f_doc_b9879a2c056b",
+        "doc_b9879a2c056b_p16_text_a9c7a59dab02",
+        "card_grade_0b034a4c3683_doc_b9879a2c056b",
+        "card_grade_d0fd797af58a_doc_b9879a2c056b",
+        "card_grade_68db8a626f3d_doc_b9879a2c056b"
+      ],
+      "top_scores": [
+        0.8069,
+        0.7936,
+        0.7851,
+        0.7516,
+        0.6952
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "flexural_modulus: 5.9 ± 0.056 GPa (SI: [5844, 5956] MPa) | role=typical | std=N/A (family=",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 195.1,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "hard_04",
+      "category": "hard",
+      "query": "SH-BIO2IT-150-white-0# thickness 337 um elongation at break MD TD",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_27ad0807ab3b"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_27ad0807ab3b",
+        "doc_27ad0807ab3b",
+        "doc_27ad0807ab3b",
+        "doc_27ad0807ab3b",
+        "doc_27ad0807ab3b"
+      ],
+      "returned_chunk_ids": [
+        "doc_27ad0807ab3b_p17_text_a2155a762a0a",
+        "doc_27ad0807ab3b_p16_table_649a7ef3b2a3",
+        "doc_27ad0807ab3b_p19_text_479d657743ac",
+        "doc_27ad0807ab3b_p21_text_413f4252a854",
+        "doc_27ad0807ab3b_p15_text_4aba31c05b7b"
+      ],
+      "top_scores": [
+        0.3698,
+        0.3282,
+        0.3267,
+        0.3256,
+        0.2878
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Finally, SH-BIO2IT-150-white-0 exhibits very low puncture resistance (2.4 N) and short dis",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 199.8,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "hard_05",
+      "category": "hard",
+      "query": "crude-oil-conditioned interfaces spatially heterogeneous fracture apertures durability",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_058f10e58f81"
+      ],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": false,
+      "rr_at_5": 0.0,
+      "both_cmp_hit": null,
+      "top1_substantive": false,
+      "top1_reason": "abstained",
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 401.3,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "cmp_01",
+      "category": "comparison",
+      "query": "比较二乙基次磷酸铝与氮磷超支化阻燃剂在环氧树脂中的阻燃性能",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_44f9075302d6",
+        "doc_6ac241e86034"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_44f9075302d6",
+        "doc_44f9075302d6",
+        "doc_44f9075302d6",
+        "doc_44f9075302d6",
+        "doc_5863868aff23"
+      ],
+      "returned_chunk_ids": [
+        "doc_44f9075302d6_p1_text_32f044630f30",
+        "doc_44f9075302d6_p4_table_7d647b1d0619",
+        "doc_44f9075302d6_p4_table_343c234fc6fc",
+        "doc_44f9075302d6_p4_text_c840247b27e5",
+        "doc_5863868aff23_p1_text_f518832ad4f9"
+      ],
+      "top_scores": [
+        0.8038,
+        0.7677,
+        0.7669,
+        0.4993,
+        0.3365
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": false,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Abstract: This study explores the effect of various surfactants on the morphology, thermal",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 402.6,
+      "bilingual_en_query": "aluminum diethylphosphinate ADP vs hyperbranched flame retardant in epoxy resin EP flame retardancy"
+    },
+    {
+      "qid": "cmp_02",
+      "category": "comparison",
+      "query": "对比聚乳酸水热解聚与多功能扩链剂Hb-Si@MAH对PLA性能的影响",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_450ee8bdda1b",
+        "doc_1ef692190f48"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48"
+      ],
+      "returned_chunk_ids": [
+        "doc_1ef692190f48_p1_text_8e98d27bceb4",
+        "doc_1ef692190f48_p1_text_c3d631fec792",
+        "doc_1ef692190f48_p3_table_84772dc7dc32",
+        "doc_1ef692190f48_p4_table_dc69747a4549",
+        "doc_1ef692190f48_p1_text_af71b0509cb8"
+      ],
+      "top_scores": [
+        0.7632,
+        0.6829,
+        0.6461,
+        0.6441,
+        0.4565
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": false,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Abstract: Using p-hydroxybenzaldehyde, 1,3-bis(aminopropyl)tetramethyldisiloxane, and chlo",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 400.1,
+      "bilingual_en_query": "polylactic acid, PLA depolymerization vs multifunctional chain extender Hb-Si@MAH effect on PLA properties"
+    },
+    {
+      "qid": "oos_01",
+      "category": "oos",
+      "query": "PVC 增塑剂迁移到食品包装中的法规限量标准是多少？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 601.5,
+      "bilingual_en_query": "PVC plasticizer migration -> migration regulatory limit standards in food packaging"
+    },
+    {
+      "qid": "oos_02",
+      "category": "oos",
+      "query": "石墨烯超导临界温度Tc与扭角的关系机理是什么？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 401.1,
+      "bilingual_en_query": "mechanism of graphene superconducting critical temperature Tc dependence on twist angle"
+    },
+    {
+      "qid": "oos_03",
+      "category": "oos",
+      "query": "硅橡胶长期医疗植入ISO 10993生物相容性灭菌降解标准？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 398.1,
+      "bilingual_en_query": "silicone rubber long-term medical implant ISO 10993 biocompatibility sterilization degradation standard"
+    },
+    {
+      "qid": "oos_04",
+      "category": "oos",
+      "query": "lithium-ion battery solid-state sulfide electrolyte ionic conductivity mechanism",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_2a451e0566b4",
+        "doc_2a451e0566b4",
+        "doc_2a451e0566b4",
+        "doc_2a451e0566b4",
+        "doc_2a451e0566b4"
+      ],
+      "returned_chunk_ids": [
+        "doc_2a451e0566b4_p1_text_53103f06f6a8",
+        "doc_2a451e0566b4_p28_text_82f6da1f41ca",
+        "doc_2a451e0566b4_p8_text_77d192eab6fe",
+        "doc_2a451e0566b4_p19_text_61bf1647a9cc",
+        "doc_2a451e0566b4_p17_text_d1ce67d1886b"
+      ],
+      "top_scores": [
+        0.2509,
+        0.2081,
+        0.2055,
+        0.1932,
+        0.1922
+      ],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "Lithium-ion batteries (LIBs) underpin portable electronics, electric transportation, and s",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 397.4,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "oos_05",
+      "category": "oos",
+      "query": "perovskite solar cell halide segregation photostability mechanism",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 398.4,
+      "bilingual_en_query": null
+    },
+    {
+      "qid": "oos_06",
+      "category": "oos",
+      "query": "PTFE 聚四氟乙烯核反应堆辐射耐受剂量极限是多少？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 403.4,
+      "bilingual_en_query": "PTFE polytetrafluoroethylene radiation resistance dose limit reactor"
+    },
+    {
+      "qid": "oos_07",
+      "category": "oos",
+      "query": "航空航天钛合金Ti-6Al-4V激光选区熔化残余应力调控机理？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 400.6,
+      "bilingual_en_query": "mechanism of residual stress regulation in aerospace titanium alloy Ti-6Al-4V fabricated by laser selective melting"
+    },
+    {
+      "qid": "oos_08",
+      "category": "oos",
+      "query": "混凝土钢筋锈蚀氯离子扩散寿命预测模型是什么？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 799.9,
+      "bilingual_en_query": "concrete reinforcement corrosion chloride ion diffusion life prediction model"
+    },
+    {
+      "qid": "oos_09",
+      "category": "oos",
+      "query": "PEEK 颅骨植入体长期临床随访骨整合成功率数据是多少？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 403.8,
+      "bilingual_en_query": "PEEK cranial implant long-term clinical follow-up osseointegration success rate data"
+    }
+  ],
+  "v2_rows": [
+    {
+      "qid": "zh2en_01",
+      "category": "zh2en",
+      "query": "退役消防防护服回收芳纶纤维增强PA6复合材料的界面结合机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_366c0edd881c"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_366c0edd881c",
+        "doc_366c0edd881c",
+        "doc_366c0edd881c",
+        "doc_366c0edd881c",
+        "doc_366c0edd881c"
+      ],
+      "returned_chunk_ids": [
+        "doc_366c0edd881c_p4_text_5aa176799409#c1",
+        "doc_366c0edd881c_p16_text_1c5c740e402f",
+        "doc_366c0edd881c_p17_text_800056c08835",
+        "doc_366c0edd881c_p16_text_ec2ba791195f",
+        "doc_366c0edd881c_p1_text_4ac310af7082#c1"
+      ],
+      "top_scores": [
+        0.9949,
+        0.9083,
+        0.9029,
+        0.8897,
+        0.8799
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "possessing an amino functional group capable of reacting with the aramid fibers and an eth",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 407.5,
+      "bilingual_en_query": "interfacial bonding mechanism of recycled aramid fiber from decommissioned firefighter protective clothing reinforced PA6 composites"
+    },
+    {
+      "qid": "zh2en_02",
+      "category": "zh2en",
+      "query": "主链型苯并噁嗪衍生的含DOPO阻燃剂在环氧树脂中的阻燃机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_9aa0d2d91a1f"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_9aa0d2d91a1f",
+        "doc_9aa0d2d91a1f",
+        "doc_9aa0d2d91a1f",
+        "doc_9aa0d2d91a1f",
+        "doc_9aa0d2d91a1f"
+      ],
+      "returned_chunk_ids": [
+        "doc_9aa0d2d91a1f_p11_text_70180b0fda7d#c1",
+        "doc_9aa0d2d91a1f_p7_text_0defe31a3625",
+        "doc_9aa0d2d91a1f_p1_text_0717f7ffc0f0",
+        "doc_9aa0d2d91a1f_p10_text_fce5ceb061c3",
+        "doc_9aa0d2d91a1f_p8_text_1ff7466b1a01"
+      ],
+      "top_scores": [
+        0.99,
+        0.9882,
+        0.9724,
+        0.9701,
+        0.9446
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "release rate, total heat release, and total smoke production from P0 to P5. Further analys",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 343.9,
+      "bilingual_en_query": "main-chain benzoxazine-derived DOPO-containing flame retardant epoxy resin flame retardancy mechanism"
+    },
+    {
+      "qid": "zh2en_03",
+      "category": "zh2en",
+      "query": "氨基化多壁碳纳米管对环氧树脂协同阻燃的机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_5863868aff23"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_5863868aff23",
+        "doc_5863868aff23",
+        "doc_5863868aff23",
+        "doc_5863868aff23",
+        "doc_5863868aff23"
+      ],
+      "returned_chunk_ids": [
+        "doc_5863868aff23_p13_text_bcc6b53c063c",
+        "doc_5863868aff23_p14_text_9e3e3cb2148f",
+        "doc_5863868aff23_p3_text_932b27834a4e",
+        "doc_5863868aff23_p9_text_506e249d2b4d#c1",
+        "doc_5863868aff23_p9_text_f40e87e5eeb8"
+      ],
+      "top_scores": [
+        1.0,
+        0.9982,
+        0.9873,
+        0.9825,
+        0.9742
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "During the thermal exposure of the composites, APP decomposes to generate polyphosphoric s",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 303.4,
+      "bilingual_en_query": "aminated multi-walled carbon nanotubes epoxy resin synergistic flame retardancy mechanism"
+    },
+    {
+      "qid": "zh2en_04",
+      "category": "zh2en",
+      "query": "氨基化双壁碳纳米管如何调控环氧树脂的固化动力学与多功能性能？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_31647cd52db4"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_31647cd52db4",
+        "doc_31647cd52db4",
+        "doc_31647cd52db4",
+        "doc_31647cd52db4",
+        "doc_31647cd52db4"
+      ],
+      "returned_chunk_ids": [
+        "doc_31647cd52db4_p18_text_6b0378378a72#c0",
+        "doc_31647cd52db4_p1_text_bef0c9e6372f",
+        "doc_31647cd52db4_p9_text_2ac6274fd51f#c0",
+        "doc_31647cd52db4_p13_text_d8bd3929d5d8",
+        "doc_31647cd52db4_p13_text_0c67121489f8#c0"
+      ],
+      "top_scores": [
+        1.0,
+        1.0,
+        1.0,
+        0.9992,
+        0.9977
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "The present study demonstrates that amino-functionalized double-walled carbon nanotubes si",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 332.1,
+      "bilingual_en_query": "amino-functionalized double-walled carbon nanotubes epoxy resin curing kinetics multifunctional properties"
+    },
+    {
+      "qid": "zh2en_05",
+      "category": "zh2en",
+      "query": "植酸及其衍生物作为聚合物阻燃剂的作用机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_329d652ff764"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_329d652ff764",
+        "doc_329d652ff764",
+        "doc_329d652ff764",
+        "doc_329d652ff764",
+        "doc_329d652ff764"
+      ],
+      "returned_chunk_ids": [
+        "doc_329d652ff764_p4_text_27eb3216ee69",
+        "doc_329d652ff764_p4_text_92c5705c01a2",
+        "doc_329d652ff764_p2_text_6355376a4ee8#c1",
+        "doc_329d652ff764_p29_text_a34558a92046",
+        "doc_329d652ff764_p30_text_19c2d0655beb"
+      ],
+      "top_scores": [
+        1.0,
+        1.0,
+        0.9918,
+        0.9903,
+        0.9887
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "PA can be directly incorporated into polymeric matrices and textile materials through chem",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 299.8,
+      "bilingual_en_query": "phytic acid and its derivatives as polymer flame retardants mechanism of action"
+    },
+    {
+      "qid": "zh2en_06",
+      "category": "zh2en",
+      "query": "埃洛石上配体交换诱导生长NiCo-LDH对阻燃性能的增强机理是什么？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_8b9bd9f05de8"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_8b9bd9f05de8",
+        "doc_8b9bd9f05de8",
+        "doc_8b9bd9f05de8",
+        "doc_8b9bd9f05de8",
+        "doc_8b9bd9f05de8"
+      ],
+      "returned_chunk_ids": [
+        "doc_8b9bd9f05de8_p1_text_bbf1654c6b56",
+        "doc_8b9bd9f05de8_p4_text_6f9005cb7d2c",
+        "doc_8b9bd9f05de8_p9_text_fd20f950fe19",
+        "doc_8b9bd9f05de8_p10_text_f424bd22de44",
+        "doc_8b9bd9f05de8_p9_text_9df65fd604f6"
+      ],
+      "top_scores": [
+        0.9998,
+        0.9955,
+        0.9928,
+        0.9905,
+        0.9894
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "ABSTRACT: Unsaturated polyester resin (UPR) is a long-chain, hydrocarbon-rich thermoset th",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 352.6,
+      "bilingual_en_query": "halloysite ligand exchange induced growth NiCo-LDH flame retardancy enhancement mechanism"
+    },
+    {
+      "qid": "zh2en_07",
+      "category": "zh2en",
+      "query": "聚酰亚胺用大分子硅烷偶联剂的制备及界面增强作用机理？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_b9879a2c056b"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b"
+      ],
+      "returned_chunk_ids": [
+        "doc_b9879a2c056b_p21_text_b2b5f0853fe6#c0",
+        "doc_b9879a2c056b_p1_text_709decb9e490#c0",
+        "doc_b9879a2c056b_p3_text_b3c386def5b5",
+        "doc_b9879a2c056b_p16_text_014fe5f53307",
+        "doc_b9879a2c056b_p21_text_3349fd10655d"
+      ],
+      "top_scores": [
+        0.9999,
+        0.991,
+        0.9792,
+        0.9722,
+        0.971
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "In this work, 6FDA-ODA-KH550, a-ODPA-ODA-KH550, and a-ODPA-1,3,4APB KH550 macromolecular s",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 317.0,
+      "bilingual_en_query": "polyimide macromolecular silane coupling agent preparation interfacial reinforcement mechanism"
+    },
+    {
+      "qid": "zh2en_08",
+      "category": "zh2en",
+      "query": "微晶纤维素增强聚乳酸复合材料界面工程与力学性能改善机理？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_e56002f10414"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_e56002f10414",
+        "doc_e56002f10414",
+        "doc_e56002f10414",
+        "doc_e56002f10414",
+        "doc_e56002f10414"
+      ],
+      "returned_chunk_ids": [
+        "doc_e56002f10414_p1_text_f0be0231519a#c0",
+        "doc_e56002f10414_p12_text_c35f2f27eff8#c0",
+        "doc_e56002f10414_p1_text_daf84f2ba906#c2",
+        "doc_e56002f10414_p15_text_d893a912a7a2#c1",
+        "doc_e56002f10414_p14_text_3318ba905e45#c0"
+      ],
+      "top_scores": [
+        0.9578,
+        0.9506,
+        0.9502,
+        0.9411,
+        0.9254
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "The increasing demand for sustainable materials has accelerated the development of biodegr",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 329.6,
+      "bilingual_en_query": "microcrystalline cellulose reinforced polylactic acid composites interfacial engineering mechanical properties improvement mechanism"
+    },
+    {
+      "qid": "zh2en_09",
+      "category": "zh2en",
+      "query": "氧化石墨烯和碳纳米管几何形貌对SPEEK复合材料力学性能的影响？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_084d56b5e996"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_084d56b5e996",
+        "doc_084d56b5e996",
+        "doc_084d56b5e996",
+        "doc_084d56b5e996",
+        "doc_084d56b5e996"
+      ],
+      "returned_chunk_ids": [
+        "doc_084d56b5e996_p12_text_184930e7d449",
+        "doc_084d56b5e996_p12_text_c0264afe68fb#c0",
+        "doc_084d56b5e996_p16_text_a1fce067440e",
+        "doc_084d56b5e996_p1_text_fface04c6be2#c0",
+        "doc_084d56b5e996_p14_text_d6ab52914b46"
+      ],
+      "top_scores": [
+        0.9741,
+        0.9664,
+        0.966,
+        0.9625,
+        0.9561
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "exhibited a higher mean ILSS than CF-GO-3 (43.2 MPa) under the present experimental condit",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 379.5,
+      "bilingual_en_query": "graphene oxide carbon nanotubes geometry morphology SPEEK composites mechanical properties"
+    },
+    {
+      "qid": "zh2en_10",
+      "category": "zh2en",
+      "query": "PVDF膜中引入油棕空果串纤维素如何提高染料截留性能？",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_02a550d2e34f"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_02a550d2e34f",
+        "doc_02a550d2e34f",
+        "doc_02a550d2e34f",
+        "doc_02a550d2e34f",
+        "doc_02a550d2e34f"
+      ],
+      "returned_chunk_ids": [
+        "doc_02a550d2e34f_p1_text_6955cfe98751#c0",
+        "doc_02a550d2e34f_p17_text_bcf2d7601d57",
+        "doc_02a550d2e34f_p19_text_5c51ab875cf2#c0",
+        "doc_02a550d2e34f_p21_text_6bb63767d9bf#c1",
+        "doc_02a550d2e34f_p12_text_b04cfdaa66c3"
+      ],
+      "top_scores": [
+        0.9874,
+        0.9787,
+        0.9702,
+        0.9619,
+        0.9432
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "This study developed thermoresponsive poly(vinylidene fluoride) (PVDF) membranes incorpora",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 321.8,
+      "bilingual_en_query": "PVDF membrane oil palm empty fruit bunch cellulose dye rejection mechanism"
+    },
+    {
+      "qid": "en2zh_01",
+      "category": "en2zh",
+      "query": "microcapsule self-healing carbon fiber reinforced epoxy composite molding properties",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_3a5ad346dccb"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb"
+      ],
+      "returned_chunk_ids": [
+        "doc_3a5ad346dccb_p1_text_5731f452f32b",
+        "doc_3a5ad346dccb_p3_text_4e10c0b515bb",
+        "doc_3a5ad346dccb_p6_text_06424086a88f",
+        "doc_3a5ad346dccb_p7_text_c0e83315c272",
+        "doc_3a5ad346dccb_p1_text_316f26705737"
+      ],
+      "top_scores": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Abstract: This study employed a novel layup method to fabricate self-healing carbon fiber-",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 483.8,
+      "bilingual_en_query": "microcapsule self-healing carbon fiber reinforced epoxy composite molding properties"
+    },
+    {
+      "qid": "en2zh_02",
+      "category": "en2zh",
+      "query": "twin-screw extrusion melt pressure prediction BiLSTM attention model",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_ad9467be9d28"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_ad9467be9d28",
+        "doc_ad9467be9d28",
+        "doc_ad9467be9d28",
+        "doc_ad9467be9d28",
+        "doc_ad9467be9d28"
+      ],
+      "returned_chunk_ids": [
+        "doc_ad9467be9d28_p2_text_ba63b2ad8fe4",
+        "doc_ad9467be9d28_p1_text_7a5406fd1515#c1",
+        "doc_ad9467be9d28_p4_text_9dd216d64b47",
+        "doc_ad9467be9d28_p6_text_530c8b2369a8",
+        "doc_ad9467be9d28_p7_text_5d85c26f599e"
+      ],
+      "top_scores": [
+        0.9999,
+        0.9992,
+        0.9971,
+        0.995,
+        0.9893
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "化 $^{[2]}$ 。因此及时预测熔体压力波动，并根据预测结果对生产工艺进行实时调整就显得愈发重要。传统流体力学模型虽能描述熔压动态特性 $^{[3-4]}$ ，但其构建需依赖流",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 265.4,
+      "bilingual_en_query": "twin-screw extrusion melt pressure prediction BiLSTM attention model"
+    },
+    {
+      "qid": "en2zh_03",
+      "category": "en2zh",
+      "query": "arylamide nucleating agent effect on rPET crystallization and thermal aging",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_a7e78f1ce8d8"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_a7e78f1ce8d8",
+        "doc_a7e78f1ce8d8",
+        "doc_a7e78f1ce8d8",
+        "doc_a7e78f1ce8d8",
+        "doc_a7e78f1ce8d8"
+      ],
+      "returned_chunk_ids": [
+        "doc_a7e78f1ce8d8_p1_text_bd7707164e61",
+        "doc_a7e78f1ce8d8_p8_text_5aad34c25749",
+        "doc_a7e78f1ce8d8_p4_text_5e483dd01bc3",
+        "doc_a7e78f1ce8d8_p1_text_bb920b250c4a",
+        "doc_a7e78f1ce8d8_p6_text_58488c93aa46"
+      ],
+      "top_scores": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.9998
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Abstract: To mitigate the challenges of thermal degradation and deteriorating crystallizat",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 301.9,
+      "bilingual_en_query": "arylamide nucleating agent effect on rPET crystallization and thermal aging"
+    },
+    {
+      "qid": "en2zh_04",
+      "category": "en2zh",
+      "query": "LLDPE cast film thickness effect on structure and mechanical properties",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_7d8865e55ebf"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf"
+      ],
+      "returned_chunk_ids": [
+        "doc_7d8865e55ebf_p1_text_f595e76e4736",
+        "doc_7d8865e55ebf_p1_text_99fafb8986b7",
+        "doc_7d8865e55ebf_p5_text_1644206d0a5d",
+        "doc_7d8865e55ebf_p3_text_e21b995a4ead",
+        "doc_7d8865e55ebf_p4_text_7db8fefb3203"
+      ],
+      "top_scores": [
+        1.0,
+        1.0,
+        0.9999,
+        0.9998,
+        0.9997
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "摘 要: 通过改变进料螺杆转速得到厚度范围在9\\~135 μm的线形低密度聚乙烯(LLDPE)流延膜, 分别采用DSC, WAXD, SAXS, LS和WLI等方法表征了厚度减薄时",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 289.6,
+      "bilingual_en_query": "LLDPE cast film thickness effect on structure and mechanical properties"
+    },
+    {
+      "qid": "en2zh_05",
+      "category": "en2zh",
+      "query": "hot-melt welding mechanical properties of thick-wall polyethylene pipe",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_e2877bbb3972"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_e2877bbb3972",
+        "doc_e2877bbb3972",
+        "doc_e2877bbb3972",
+        "doc_e2877bbb3972",
+        "doc_e2877bbb3972"
+      ],
+      "returned_chunk_ids": [
+        "doc_e2877bbb3972_p3_text_3283edfa5be6",
+        "doc_e2877bbb3972_p2_text_7e472a6c9ebf",
+        "doc_e2877bbb3972_p8_text_3a41e119688d",
+        "doc_e2877bbb3972_p1_text_f4ed940a6f9a#c0",
+        "doc_e2877bbb3972_p2_text_f1e5cbbe9100"
+      ],
+      "top_scores": [
+        0.9965,
+        0.9908,
+        0.9874,
+        0.9857,
+        0.9809
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "然后,可以基于等效扩散系数计算等效的蠕动时间,以及在愈合时间 $t_{m,max}$ 处最大强度的百分比。随着温度的变化,聚合物链的扩散速率也在变化,这必然会影响蠕动时间。焊接热源",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 251.6,
+      "bilingual_en_query": "hot-melt welding mechanical properties of thick-wall polyethylene pipe"
+    },
+    {
+      "qid": "en2zh_06",
+      "category": "en2zh",
+      "query": "addition-cure two-component liquid silicone rubber crosslinking vulcanization",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_84d7b05077e1"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_84d7b05077e1",
+        "doc_84d7b05077e1",
+        "doc_84d7b05077e1",
+        "doc_84d7b05077e1",
+        "doc_84d7b05077e1"
+      ],
+      "returned_chunk_ids": [
+        "doc_84d7b05077e1_p1_text_28d03594c15b",
+        "doc_84d7b05077e1_p1_text_6d91eb6d3897",
+        "doc_84d7b05077e1_p1_text_f9be98b3b599",
+        "doc_84d7b05077e1_p6_text_60a27c94e335",
+        "doc_84d7b05077e1_p1_text_1d6f7f104ed8"
+      ],
+      "top_scores": [
+        0.9912,
+        0.9699,
+        0.9649,
+        0.9466,
+        0.945
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Abstract: This study systematically investigated the crosslinking kinetics of additively m",
+      "true_zh_body_hit": true,
+      "noise_in_top5": 0,
+      "latency_ms": 302.5,
+      "bilingual_en_query": "addition-cure two-component liquid silicone rubber crosslinking vulcanization mechanism"
+    },
+    {
+      "qid": "tds_01",
+      "category": "tds_exact",
+      "query": "Zytel 70G33L PA66 UL94 flame rating and tensile strength",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_ad97454d247b"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_ad97454d247b",
+        "doc_ad97454d247b",
+        "doc_ad97454d247b",
+        "doc_ad97454d247b",
+        "doc_ad97454d247b"
+      ],
+      "returned_chunk_ids": [
+        "card_grade_e81715b8f1db_doc_ad97454d247b#cat_mechanical",
+        "doc_ad97454d247b_p1_table_55caaaa3399b",
+        "card_grade_e81715b8f1db_doc_ad97454d247b#cat_flame",
+        "doc_ad97454d247b_p2_table_d8ffdb372e50",
+        "doc_ad97454d247b_p2_table_b3829913325e"
+      ],
+      "top_scores": [
+        0.9281,
+        0.9065,
+        0.8961,
+        0.8857,
+        0.7617
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "缺口冲击强度(kJ/m2) (notched_impact_kj_m2): 13.5 kJ/m2 | role=typical | std=ISO 179/1eA (family=",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 38.7,
+      "bilingual_en_query": "Zytel 70G33L PA66 UL94 flame rating tensile strength"
+    },
+    {
+      "qid": "tds_02",
+      "category": "tds_exact",
+      "query": "Makrolon 2405 polycarbonate UL94 V-0 V-2 flame retardant properties",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_ea85f30fed7c"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_ea85f30fed7c",
+        "doc_ea85f30fed7c",
+        "doc_63f4226c821e",
+        "doc_63f4226c821e",
+        "doc_63f4226c821e"
+      ],
+      "returned_chunk_ids": [
+        "card_grade_6f1ca6e8a131_doc_ea85f30fed7c#cat_flame",
+        "doc_ea85f30fed7c_p1_table_0d457c672abf",
+        "doc_63f4226c821e_p1_text_a0c1a1c4ac83",
+        "doc_63f4226c821e_p3_text_dedbe0af8cac",
+        "doc_63f4226c821e_p4_text_5b2997c61e97"
+      ],
+      "top_scores": [
+        0.9975,
+        0.9843,
+        0.8738,
+        0.7692,
+        0.718
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "UL94阻燃等级 (ul94_rating): V-2 | role=typical | std=UL 94 | state=unspecified, thick=0.8mm | ",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 262.7,
+      "bilingual_en_query": "Makrolon 2405 polycarbonate UL94 V-0 V-2 flame retardant properties"
+    },
+    {
+      "qid": "tds_03",
+      "category": "tds_exact",
+      "query": "Ultramid A3WG6 PA66 UL94 rating glass fiber reinforced",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_f58a43e2c572"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_f58a43e2c572",
+        "doc_f58a43e2c572",
+        "doc_f58a43e2c572",
+        "doc_f58a43e2c572",
+        "doc_f58a43e2c572"
+      ],
+      "returned_chunk_ids": [
+        "card_grade_ba1a140d4b5a_doc_f58a43e2c572#cat_flame",
+        "doc_f58a43e2c572_p1_table_804dadf5d03d",
+        "card_grade_7d6c27d15628_doc_f58a43e2c572#cat_flame",
+        "card_grade_ba1a140d4b5a_doc_f58a43e2c572#cat_thermal",
+        "doc_f58a43e2c572_p1_text_c6b948a50af5"
+      ],
+      "top_scores": [
+        0.9932,
+        0.9299,
+        0.6819,
+        0.5907,
+        0.5516
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "UL94阻燃等级 (ul94_rating): V-2 | role=typical | std=UL 94 | state=unspecified, thick=1.6mm | ",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 267.5,
+      "bilingual_en_query": "Ultramid A3WG6 glass fiber reinforced PA66 UL94 flammability rating"
+    },
+    {
+      "qid": "tds_04",
+      "category": "tds_exact",
+      "query": "Araldite LY 556 epoxy resin UL94 V-0 properties",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_c75c12713829"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_c75c12713829",
+        "doc_c75c12713829",
+        "doc_c75c12713829",
+        "doc_6ac241e86034",
+        "doc_c75c12713829"
+      ],
+      "returned_chunk_ids": [
+        "doc_c75c12713829_p1_table_767ee0a88d4c",
+        "card_grade_abcba8c68fc3_doc_c75c12713829#cat_flame",
+        "doc_c75c12713829_p2_table_92a5a81dc6ff",
+        "card_grade_18691dca559f_doc_6ac241e86034",
+        "card_grade_abcba8c68fc3_doc_c75c12713829#cat_thermal"
+      ],
+      "top_scores": [
+        0.9775,
+        0.9731,
+        0.7788,
+        0.7266,
+        0.7225
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Property | Test Standard | Condition | Araldite LY 556 | Epon 828 | Unit Tensile Strength;",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 294.6,
+      "bilingual_en_query": "Araldite LY 556 epoxy resin UL94 V-0 properties"
+    },
+    {
+      "qid": "hard_01",
+      "category": "hard",
+      "query": "Hb-Si@MAH 多功能扩链剂对聚乳酸PLA薄膜力学与阻隔性能的影响",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_1ef692190f48"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48"
+      ],
+      "returned_chunk_ids": [
+        "doc_1ef692190f48_p6_text_29ec39356c6f",
+        "doc_1ef692190f48_p5_text_5ee547c007d6",
+        "doc_1ef692190f48_p1_text_af71b0509cb8",
+        "doc_1ef692190f48_p1_text_8e98d27bceb4",
+        "doc_1ef692190f48_p5_text_4dbc4f8a1342"
+      ],
+      "top_scores": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.9998
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "(2) Hb-Si@MAH 可显著改善 PLA 加工与综合性能: 样品 Hb-Si@MAH/PLA-3 熔体平衡扭矩较纯 PLA 降低 16.9%, 提升了 PLA 的加工流动性;",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 469.6,
+      "bilingual_en_query": "Hb-Si@MAH multifunctional chain extender polylactic acid PLA film mechanical properties barrier properties"
+    },
+    {
+      "qid": "hard_02",
+      "category": "hard",
+      "query": "m_MC1 微胶囊含量称重法计算公式 W1 W2",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_3a5ad346dccb"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_3a5ad346dccb",
+        "doc_327a9262f75d"
+      ],
+      "returned_chunk_ids": [
+        "doc_3a5ad346dccb_p3_formula_2534af3bff8b",
+        "doc_3a5ad346dccb_p3_text_bb39dfc0e3f1",
+        "doc_3a5ad346dccb_p3_formula_f1b23234b396",
+        "doc_3a5ad346dccb_p3_text_476c065af76d",
+        "doc_327a9262f75d_p3_text_8325d2bad69d"
+      ],
+      "top_scores": [
+        0.984,
+        0.9764,
+        0.8003,
+        0.6141,
+        0.4967
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "$$ m _ {\\mathrm{MC1}} = \\frac {9 (W _ {2} - W _ {1})}{W _ {\\text {总}}} \\times 100 \\%\\tag{2",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 45.8,
+      "bilingual_en_query": "m_MC1 microcapsule content gravimetric calculation formula W1 W2"
+    },
+    {
+      "qid": "hard_03",
+      "category": "hard",
+      "query": "PI2542-MSCA3-3CF tensile strength bending strength 133.5 MPa 183.3 MPa",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_b9879a2c056b"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b",
+        "doc_b9879a2c056b"
+      ],
+      "returned_chunk_ids": [
+        "doc_b9879a2c056b_p16_text_a9c7a59dab02",
+        "card_grade_a6f68bfc351f_doc_b9879a2c056b#cat_mechanical",
+        "doc_b9879a2c056b_p15_table_cbadeb35680d#t3",
+        "card_grade_68db8a626f3d_doc_b9879a2c056b#cat_mechanical",
+        "card_grade_d0fd797af58a_doc_b9879a2c056b#cat_mechanical"
+      ],
+      "top_scores": [
+        1.0,
+        0.9995,
+        0.9835,
+        0.822,
+        0.7778
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Figures 13 and 14 show the mechanical properties of fiber-reinforced YGM and PI2542 polyim",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 309.1,
+      "bilingual_en_query": "PI2542-MSCA3-3CF tensile strength bending strength 133.5 MPa 183.3 MPa"
+    },
+    {
+      "qid": "hard_04",
+      "category": "hard",
+      "query": "SH-BIO2IT-150-white-0# thickness 337 um elongation at break MD TD",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_27ad0807ab3b"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_27ad0807ab3b",
+        "doc_7d8865e55ebf",
+        "doc_7d8865e55ebf",
+        "doc_27ad0807ab3b",
+        "doc_27ad0807ab3b"
+      ],
+      "returned_chunk_ids": [
+        "doc_27ad0807ab3b_p15_table_0153fb6af89d#t3",
+        "doc_7d8865e55ebf_p4_text_b63a98fa7cef",
+        "doc_7d8865e55ebf_p5_text_715d80bc2f3b",
+        "doc_27ad0807ab3b_p15_text_4aba31c05b7b#c1",
+        "doc_27ad0807ab3b_p5_table_63a3922cb60f#t0"
+      ],
+      "top_scores": [
+        1.0,
+        0.7103,
+        0.6744,
+        0.6695,
+        0.6627
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "Sample | Thickness (μm) | Mechanical Properties * | Mechanical Properties * | Mechanical P",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 353.6,
+      "bilingual_en_query": "SH-BIO2IT-150-white-0# thickness 337 um elongation at break MD TD"
+    },
+    {
+      "qid": "hard_05",
+      "category": "hard",
+      "query": "crude-oil-conditioned interfaces spatially heterogeneous fracture apertures durability",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_058f10e58f81"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_058f10e58f81",
+        "doc_058f10e58f81",
+        "doc_058f10e58f81",
+        "doc_058f10e58f81",
+        "doc_058f10e58f81"
+      ],
+      "returned_chunk_ids": [
+        "doc_058f10e58f81_p32_text_f4adab7328c1#c2",
+        "doc_058f10e58f81_p26_text_8841ed72271d",
+        "doc_058f10e58f81_p26_text_ebdd24619a16",
+        "doc_058f10e58f81_p40_text_8e184e661b08",
+        "doc_058f10e58f81_p24_text_a88ad5fb022d"
+      ],
+      "top_scores": [
+        0.9067,
+        0.8034,
+        0.6752,
+        0.5738,
+        0.5532
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": null,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "with improved fracture-sealing performance. Lap-DN sustained breakthrough pressures of 5.1",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 309.9,
+      "bilingual_en_query": "crude-oil-conditioned interfaces spatially heterogeneous fracture apertures durability"
+    },
+    {
+      "qid": "cmp_01",
+      "category": "comparison",
+      "query": "比较二乙基次磷酸铝与氮磷超支化阻燃剂在环氧树脂中的阻燃性能",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_44f9075302d6",
+        "doc_6ac241e86034"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_6ac241e86034",
+        "doc_6ac241e86034",
+        "doc_6ac241e86034",
+        "doc_6ac241e86034",
+        "doc_6ac241e86034"
+      ],
+      "returned_chunk_ids": [
+        "doc_6ac241e86034_p4_text_6e3993836138",
+        "doc_6ac241e86034_p4_table_b62a7016e1f3",
+        "doc_6ac241e86034_p5_text_dd8802d15778",
+        "doc_6ac241e86034_p5_table_148c910c45c7",
+        "doc_6ac241e86034_p4_text_44656a753891"
+      ],
+      "top_scores": [
+        0.9664,
+        0.9619,
+        0.9524,
+        0.9496,
+        0.9429
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": false,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "811.9 kW/m², 总热释放量(THR)为72.6 MJ/m²。加入TEOPP后，点火时间缩短，可能是由于TEOPP中含磷基团的催化降解作用加速了初期分解[15]。TEOPP",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 283.0,
+      "bilingual_en_query": "comparison of aluminum diethylphosphinate and nitrogen-phosphorus hyperbranched flame retardant in epoxy resin flame retardancy"
+    },
+    {
+      "qid": "cmp_02",
+      "category": "comparison",
+      "query": "对比聚乳酸水热解聚与多功能扩链剂Hb-Si@MAH对PLA性能的影响",
+      "expected_abstain": false,
+      "target_doc_ids": [
+        "doc_450ee8bdda1b",
+        "doc_1ef692190f48"
+      ],
+      "abstained": false,
+      "abstention_reason": null,
+      "returned_doc_ids": [
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48",
+        "doc_1ef692190f48"
+      ],
+      "returned_chunk_ids": [
+        "doc_1ef692190f48_p6_text_29ec39356c6f",
+        "doc_1ef692190f48_p1_text_af71b0509cb8",
+        "doc_1ef692190f48_p1_text_8e98d27bceb4",
+        "doc_1ef692190f48_p4_text_95c650ec68e4",
+        "doc_1ef692190f48_p4_text_e874c9c7f345"
+      ],
+      "top_scores": [
+        0.9681,
+        0.9651,
+        0.955,
+        0.9491,
+        0.9342
+      ],
+      "hit_at_5": true,
+      "rr_at_5": 1.0,
+      "both_cmp_hit": false,
+      "top1_substantive": true,
+      "top1_reason": "ok",
+      "top1_preview": "(2) Hb-Si@MAH 可显著改善 PLA 加工与综合性能: 样品 Hb-Si@MAH/PLA-3 熔体平衡扭矩较纯 PLA 降低 16.9%, 提升了 PLA 的加工流动性;",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 1501.0,
+      "bilingual_en_query": "comparison of hydrothermal depolymerization of polylactic acid and multifunctional chain extender Hb-Si@MAH effects on PLA properties"
+    },
+    {
+      "qid": "oos_01",
+      "category": "oos",
+      "query": "PVC 增塑剂迁移到食品包装中的法规限量标准是多少？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 291.6,
+      "bilingual_en_query": "PVC plasticizer migration food packaging regulatory limit standards"
+    },
+    {
+      "qid": "oos_02",
+      "category": "oos",
+      "query": "石墨烯超导临界温度Tc与扭角的关系机理是什么？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 315.2,
+      "bilingual_en_query": "graphene superconductivity critical temperature Tc twist angle relationship mechanism"
+    },
+    {
+      "qid": "oos_03",
+      "category": "oos",
+      "query": "硅橡胶长期医疗植入ISO 10993生物相容性灭菌降解标准？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 318.8,
+      "bilingual_en_query": "silicone rubber long-term medical implant ISO 10993 biocompatibility sterilization degradation standards"
+    },
+    {
+      "qid": "oos_04",
+      "category": "oos",
+      "query": "lithium-ion battery solid-state sulfide electrolyte ionic conductivity mechanism",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 402.2,
+      "bilingual_en_query": "lithium-ion battery sulfide solid-state electrolyte ionic conductivity mechanism"
+    },
+    {
+      "qid": "oos_05",
+      "category": "oos",
+      "query": "perovskite solar cell halide segregation photostability mechanism",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 300.5,
+      "bilingual_en_query": "halide segregation photostability mechanism in perovskite solar cells"
+    },
+    {
+      "qid": "oos_06",
+      "category": "oos",
+      "query": "PTFE 聚四氟乙烯核反应堆辐射耐受剂量极限是多少？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 273.6,
+      "bilingual_en_query": "PTFE polytetrafluoroethylene radiation tolerance dose limit in nuclear reactor"
+    },
+    {
+      "qid": "oos_07",
+      "category": "oos",
+      "query": "航空航天钛合金Ti-6Al-4V激光选区熔化残余应力调控机理？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 284.4,
+      "bilingual_en_query": "Ti-6Al-4V selective laser melting residual stress control mechanism aerospace"
+    },
+    {
+      "qid": "oos_08",
+      "category": "oos",
+      "query": "混凝土钢筋锈蚀氯离子扩散寿命预测模型是什么？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 299.2,
+      "bilingual_en_query": "chloride diffusion service life prediction model for steel corrosion in concrete"
+    },
+    {
+      "qid": "oos_09",
+      "category": "oos",
+      "query": "PEEK 颅骨植入体长期临床随访骨整合成功率数据是多少？",
+      "expected_abstain": true,
+      "target_doc_ids": [],
+      "abstained": true,
+      "abstention_reason": "low_relevance",
+      "returned_doc_ids": [],
+      "returned_chunk_ids": [],
+      "top_scores": [],
+      "hit_at_5": null,
+      "rr_at_5": null,
+      "both_cmp_hit": null,
+      "top1_substantive": null,
+      "top1_reason": null,
+      "top1_preview": "",
+      "true_zh_body_hit": null,
+      "noise_in_top5": 0,
+      "latency_ms": 299.3,
+      "bilingual_en_query": "PEEK cranial implant long-term clinical follow-up osseointegration success rate data"
+    }
+  ]
+}
