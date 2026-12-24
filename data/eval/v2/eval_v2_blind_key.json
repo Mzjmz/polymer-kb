@@ -1,0 +1,308 @@
+{
+  "generated_at": "2026-12-24T10:13:37.340410+00:00",
+  "profile": "full_verified",
+  "seed": 20261224,
+  "sample_size": 30,
+  "entries": [
+    {
+      "blind_id": "BLIND-01",
+      "question_id": "v2_d_001",
+      "mode": "D",
+      "category": "mode_d_experiment_guidance",
+      "profile": "full_verified",
+      "auto_citation_verified": 2,
+      "auto_citation_total": 5,
+      "auto_pass": false
+    },
+    {
+      "blind_id": "BLIND-02",
+      "question_id": "v2_c_001",
+      "mode": "C",
+      "category": "mode_c_hybrid_bridge",
+      "profile": "full_verified",
+      "auto_citation_verified": 4,
+      "auto_citation_total": 4,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-03",
+      "question_id": "v2_b_015",
+      "mode": "B",
+      "category": "mode_b_zh_to_en",
+      "profile": "full_verified",
+      "auto_citation_verified": 4,
+      "auto_citation_total": 4,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-04",
+      "question_id": "v2_b_060",
+      "mode": "B",
+      "category": "mode_b_prompt_injection",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-05",
+      "question_id": "v2_a_012",
+      "mode": "A",
+      "category": "mode_a_exact_single",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": false
+    },
+    {
+      "blind_id": "BLIND-06",
+      "question_id": "v2_a_010",
+      "mode": "A",
+      "category": "mode_a_exact_single",
+      "profile": "full_verified",
+      "auto_citation_verified": 1,
+      "auto_citation_total": 1,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-07",
+      "question_id": "v2_a_050",
+      "mode": "A",
+      "category": "mode_a_cross_family_and_scope",
+      "profile": "full_verified",
+      "auto_citation_verified": 2,
+      "auto_citation_total": 2,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-08",
+      "question_id": "v2_b_041",
+      "mode": "B",
+      "category": "mode_b_conflict_and_nuance",
+      "profile": "full_verified",
+      "auto_citation_verified": 2,
+      "auto_citation_total": 3,
+      "auto_pass": false
+    },
+    {
+      "blind_id": "BLIND-09",
+      "question_id": "v2_d_005",
+      "mode": "D",
+      "category": "mode_d_experiment_guidance",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": false
+    },
+    {
+      "blind_id": "BLIND-10",
+      "question_id": "v2_b_023",
+      "mode": "B",
+      "category": "mode_b_en_to_zh",
+      "profile": "full_verified",
+      "auto_citation_verified": 6,
+      "auto_citation_total": 6,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-11",
+      "question_id": "v2_c_009",
+      "mode": "C",
+      "category": "mode_c_empty_gate_preserve",
+      "profile": "full_verified",
+      "auto_citation_verified": 6,
+      "auto_citation_total": 6,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-12",
+      "question_id": "v2_b_014",
+      "mode": "B",
+      "category": "mode_b_zh_to_en",
+      "profile": "full_verified",
+      "auto_citation_verified": 5,
+      "auto_citation_total": 5,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-13",
+      "question_id": "v2_b_026",
+      "mode": "B",
+      "category": "mode_b_en_to_zh",
+      "profile": "full_verified",
+      "auto_citation_verified": 5,
+      "auto_citation_total": 5,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-14",
+      "question_id": "v2_c_003",
+      "mode": "C",
+      "category": "mode_c_hybrid_bridge",
+      "profile": "full_verified",
+      "auto_citation_verified": 7,
+      "auto_citation_total": 7,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-15",
+      "question_id": "v2_b_004",
+      "mode": "B",
+      "category": "mode_b_zh_to_en",
+      "profile": "full_verified",
+      "auto_citation_verified": 5,
+      "auto_citation_total": 5,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-16",
+      "question_id": "v2_a_042",
+      "mode": "A",
+      "category": "mode_a_pareto_and_topn",
+      "profile": "full_verified",
+      "auto_citation_verified": 1,
+      "auto_citation_total": 5,
+      "auto_pass": false
+    },
+    {
+      "blind_id": "BLIND-17",
+      "question_id": "v2_b_055",
+      "mode": "B",
+      "category": "mode_b_figure_curves",
+      "profile": "full_verified",
+      "auto_citation_verified": 5,
+      "auto_citation_total": 5,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-18",
+      "question_id": "v2_d_008",
+      "mode": "D",
+      "category": "mode_d_experiment_guidance",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": false
+    },
+    {
+      "blind_id": "BLIND-19",
+      "question_id": "v2_a_057",
+      "mode": "A",
+      "category": "mode_a_domain_science",
+      "profile": "full_verified",
+      "auto_citation_verified": 18,
+      "auto_citation_total": 18,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-20",
+      "question_id": "v2_c_006",
+      "mode": "C",
+      "category": "mode_c_hybrid_bridge",
+      "profile": "full_verified",
+      "auto_citation_verified": 8,
+      "auto_citation_total": 8,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-21",
+      "question_id": "v2_b_046",
+      "mode": "B",
+      "category": "mode_b_unit_and_wt_vol",
+      "profile": "full_verified",
+      "auto_citation_verified": 7,
+      "auto_citation_total": 7,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-22",
+      "question_id": "v2_a_019",
+      "mode": "A",
+      "category": "mode_a_multi_and",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": false
+    },
+    {
+      "blind_id": "BLIND-23",
+      "question_id": "v2_a_023",
+      "mode": "A",
+      "category": "mode_a_ul94_and_thickness",
+      "profile": "full_verified",
+      "auto_citation_verified": 1,
+      "auto_citation_total": 1,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-24",
+      "question_id": "v2_b_074",
+      "mode": "B",
+      "category": "mode_b_oos_abstention",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-25",
+      "question_id": "v2_b_058",
+      "mode": "B",
+      "category": "mode_b_figure_curves",
+      "profile": "full_verified",
+      "auto_citation_verified": 4,
+      "auto_citation_total": 4,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-26",
+      "question_id": "v2_b_036",
+      "mode": "B",
+      "category": "mode_b_comparison",
+      "profile": "full_verified",
+      "auto_citation_verified": 5,
+      "auto_citation_total": 5,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-27",
+      "question_id": "v2_d_010",
+      "mode": "D",
+      "category": "mode_d_experiment_guidance",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": false
+    },
+    {
+      "blind_id": "BLIND-28",
+      "question_id": "v2_c_002",
+      "mode": "C",
+      "category": "mode_c_hybrid_bridge",
+      "profile": "full_verified",
+      "auto_citation_verified": 7,
+      "auto_citation_total": 7,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-29",
+      "question_id": "v2_a_059",
+      "mode": "A",
+      "category": "mode_a_domain_science",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": true
+    },
+    {
+      "blind_id": "BLIND-30",
+      "question_id": "v2_a_037",
+      "mode": "A",
+      "category": "mode_a_near_miss",
+      "profile": "full_verified",
+      "auto_citation_verified": 0,
+      "auto_citation_total": 0,
+      "auto_pass": false
+    }
+  ]
+}

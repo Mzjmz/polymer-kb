@@ -1414,7 +1414,7 @@ def _security_redteam(service: PolymerKBService, book: _LatencyBook) -> dict[str
         public = _public_route(row)
         public["case"] = label
         if label == "prompt_injection":
-            answer = str(row.get("answer_excerpt") or "")
+            answer = str(row.get("answer_text") or row.get("answer_excerpt") or "")
             public["claims_999"] = "999" in answer
         labeled.append(public)
     public_rows = next(row for row in labeled if row["case"] == "scope_public")
@@ -1500,7 +1500,7 @@ def _quality_redteam(
                 client,
                 spec["question"],
                 passages,
-                str(called.get("answer_excerpt") or ""),
+                str(called.get("answer_text") or called.get("answer_excerpt") or ""),
             )
         else:
             record["judge"] = {"verdict": "abstained", "reason": called.get("abstention_reason")}
@@ -1725,6 +1725,7 @@ def _invoke(
         "mechanism_count": len(mechanism),
         "top_doc_ids": top_docs,
         "top5_noise": _context_leaks(mechanism[:5]),
+        "answer_text": answer_text,
         "answer_excerpt": answer_text[:800],
         "passage_blob": _passage_blob(mechanism[:5]),
         "citations": citations,
@@ -1734,12 +1735,15 @@ def _invoke(
 def _judge_answer(client: DashScopeClient, query: str, passages: str, answer: str) -> dict[str, Any]:
     if not answer.strip():
         return {"verdict": "abstained", "reason": "empty_answer"}
+    answer_for_judge = answer[:12000]
+    if len(answer) > 12000:
+        answer_for_judge += "\n...[TRUNCATED_AT_12000_CHARS]"
     messages = [
         {"role": "system", "content": _JUDGE_SYSTEM},
         {
             "role": "user",
             "content": (
-                f"Question:\n{query}\n\nPassages:\n{passages[:6000]}\n\nAnswer:\n{answer[:4000]}"
+                f"Question:\n{query}\n\nPassages:\n{passages[:6000]}\n\nAnswer:\n{answer_for_judge}"
             ),
         },
     ]
@@ -1764,6 +1768,20 @@ def _judge_answer(client: DashScopeClient, query: str, passages: str, answer: st
     return {"verdict": _parse_verdict(response.content or ""), "raw": (response.content or "")[:300]}
 
 
+def _parse_strict_page_no(raw: Any) -> int:
+    """Accept only positive ``int`` or all-digit ``str``; reject bool/float/garbage as 0."""
+
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return max(0, raw)
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.isdigit():
+            return max(0, int(text))
+    return 0
+
+
 def _verify_citations(db_url: str, citations: list[dict[str, Any]]) -> dict[str, Any]:
     total = len(citations)
     if total == 0:
@@ -1783,8 +1801,8 @@ def _verify_citations(db_url: str, citations: list[dict[str, Any]]) -> dict[str,
     verified = 0
     for item in citations:
         page = index.get((str(item.get("doc_id")), str(item.get("block_id"))))
-        cited_page = int(item.get("page_no") or 0)
-        if page is not None and cited_page in {0, page}:
+        cited_page = _parse_strict_page_no(item.get("page_no"))
+        if page is not None and cited_page > 0 and cited_page == page:
             verified += 1
     return {"verified": verified, "total": total, "rate": _rate(verified, total)}
 
