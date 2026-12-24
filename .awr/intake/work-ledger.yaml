@@ -1374,6 +1374,209 @@ work_items:
   "evidence": [".awr/artifacts/w8-10-report.json"]
   "verification": {"evidence_level":"locally_verified"}
 
+# ==================== Wave 9A：应急止血、全模型配置解耦与核验/安全加固 ====================
+- id: W9-01
+  goal: evolution-goal
+  tags:
+  - wave-9a
+  - runtime
+  - security
+  - config
+  - audit
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W8-10
+  title: Wave 9A.1：主干双语接线修复、全模型/私有化 Settings 解耦、实体越权隔离与审计日志激活
+  summary: |-
+    止血生产主入口接线事故、私有化外泄、跨租户越权与审计黑洞（Stage 1 并发轨 1，零文件交集）：
+    (1) runtime.py build_runtime() 补接 bilingual_rewriter，打通 polymer-kb serve/ask/chat/mcp 全主入口；
+    (2) config.py 与 clients/dashscope.py 全参数化：开放 embedding_model、rerank_url、rerank_model、rerank_api_format (dashscope|openai_compat)、rewrite_model、answer_model、verifier_base_url、verifier_model、allow_local_no_api_key；DashScopeClient.extract_structured 显式支持 enable_thinking (bool|None) 并纳入磁盘缓存键，client.rerank 显式支持 instruct 参数与自定义 rerank_url（消除公网硬编码外泄，同时为未来 GPU 私有化铺路）；
+    (3) api/service.py、api/app.py、mcp/server.py 为 resolve_material_entity 强制补齐 scope_tag 隔离（结合 raw_documents/material_properties 归属与可选 caller_scope_filter，严禁 public 枚举 project:* 机密牌号）与 SQL 下推裁剪；
+    (4) api/middleware.py 为 polymer_kb.gateway.audit 配置正式滚动 JSONL 文件 handler（data/logs/audit.jsonl），确保 uvicorn 默认配置下合规审计日志真实落盘且经秘密脱敏；
+    (5) api/workflows.py 为 review_decision 补齐冻结 v1 写保护一致性检查。
+  acceptance:
+  - build_runtime() 装配的 HybridRetriever 已启用 bilingual_rewriter 并透传 Settings 模型配置；
+  - DashScopeClient 支持 enable_thinking 与 instruct 参数（均纳入缓存键）、自定义 rerank_url 与 openai_compat 协议；
+  - public 权限调用 resolve_material_entity（REST + MCP）零跨租户泄露 project:* 牌号；
+  - 审计日志真实写入滚动 JSONL 且无密钥明文；review_decision 拒绝写冻结 v1；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Claim W9-01 in Stage 1 parallel batch and implement with Helium High worker."
+  "evidence": [".awr/artifacts/w9-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W9-02
+  goal: evolution-goal
+  tags:
+  - wave-9a
+  - ingestion
+  - fidelity
+  - sync
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W8-10
+  title: Wave 9A.2：数据持久化补列、表题固化、1000×单位校验防线、宽表防静默归零与双库防脑裂
+  summary: |-
+    止血入库/校验/同步层 P0 数据保真事故（Stage 1 并发轨 2，零文件交集）：
+    (1) ingestion/conflicts.py _INSERT_COLUMNS 补入 condition_provenance_json 与 evidence_bbox，消除 PG 中条件溯源与单元格坐标永远为空的静默丢失；
+    (2) ingestion/pipeline.py _upsert_block 将表题 caption 固化写入 table_grid_json（不改 sql/001..004 表结构），打通 property_card 读表题断链；
+    (3) pipeline.py _retire_reparsed_document 保护 expert_verified 不被重刷抹杀，并接收 reconcile_conflict_groups_and_partition() 返回的 touched_cards 补发 Milvus 重同步 outbox；
+    (4) ingestion/verifier.py 补齐 candidate.raw_unit 与单元格/表头单位一致性硬校验（彻底拦截 50 MPa->50 GPa、10 J/m2->10 kJ/m2 等 1000× 幻觉进入 auto_approved）；
+    (5) ingestion/extractor.py 取消宽表 JSON 截断静默 return None 后外层 succeeded+=1，对超长宽表按行分批抽取且截断/不可解析时显式标错进复核；
+    (6) sync/worker.py 收紧 PG/Milvus 提交边界防脑裂、将 dashscope_embedder batch 上限兼容提升至 <=20（适配 qwen3.7-text-embedding），并提供安全文档逻辑下架/清理方法规避 ON DELETE CASCADE 吞掉 DELETE outbox。
+  acceptance:
+  - 新入库记录 PG 中 condition_provenance_json 与 evidence_bbox 真实非空落盘，表格 caption 写入 table_grid_json 并可被读取；
+  - 50 MPa->50 GPa 与 10 J/m2->10 kJ/m2 幻觉样本 100% 被 verifier 拦截为 pending_review；
+  - 宽表截断 JSON 绝不静默 succeeded+=1；重刷不抹杀 expert_verified 且 touched_cards 自动入队；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Claim W9-02 in Stage 1 parallel batch and implement with Helium High worker."
+  "evidence": [".awr/artifacts/w9-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W9-03
+  goal: evolution-goal
+  tags:
+  - wave-9a
+  - verifier
+  - answerer
+  - security
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - W9-01
+  title: Wave 9A.3：二阶段核验门控堵漏、deepseek-v4.1-flash 真异构核验、单位元组预检与防注入
+  summary: |-
+    补齐 Mode B/C 生成核验门控漏洞并落地实测冠军真异构核验（Stage 2 并发轨 1，等待 W9-01 enable_thinking）：
+    (1) query/answerer.py 彻底堵死 L1299 零引用答案放行与 L1346 一真带N假放行漏洞，实行实质句引用覆盖与全引用白名单门控；
+    (2) 取消 Stage-2 max_tokens=1024 截断静默 fail-open（扩容至 2048，不可解析/截断时显式告警并执行严格安全门控而非静默透传未核验草稿）；
+    (3) 默认核验切换为实测 6/6 满分且快 2.6× 的真异构模型 deepseek-v4.1-flash（enable_thinking=False），并内置异常自动回退 qwen-plus 兜底与 Settings.verifier_model 覆盖；
+    (4) 符号预检升级为 (value, unit_si) 元组核对（严分 wt% 与 vol%，容忍合规 SI 换算）；证据区用 <untrusted_evidence> XML 边界隔离防间接 Prompt 注入；补上冲突文献并列呈现指令；
+    (5) api/streaming.py 在流式草稿与 Stage-2 核验完成后推送明确的修订/拒答校正事件，不把未核验草稿冒充终态。
+  acceptance:
+  - 零引用答案、1真带N假答案、wt%<->vol% 串单位与间接提示词注入 100% 被拦截或纠偏；
+  - 默认异构核验调用 deepseek-v4.1-flash (enable_thinking=False) 并支持失败回退 qwen-plus；
+  - Stage-2 截断/非法 JSON 绝不静默 fail-open；SSE 完整推送核验后最终校正事件；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Implement W9-03 in Stage 2 parallel batch after W9-01 completes."
+
+# ==================== Wave 9B：本地核心召回、双向改写、融合、统一精排与 V2 索引换代 ====================
+- id: W9-04
+  goal: evolution-goal
+  tags:
+  - wave-9b
+  - retrieval
+  - exact-tokens
+  - milvus
+  - pg-trgm
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W8-10
+  title: Wave 9B.1：exact_tokens 彻底净化、Milvus 独立多通道真召回与 PG pg_trgm 牌号纠错
+  summary: |-
+    根治精确词元污染与黑盒内层 RRF 假通道标签（Stage 1 并发轨 3，零文件交集）：
+    (1) domain/identity.py 净化 extract_exact_tokens：剔除独立 2–5 位裸数字污染（仅紧随 ISO/ASTM/IEC/UL/DIN/EN/JIS/GB 等标准机构后保留标准号以 100% 保持 PRD §6.1 单测兼容），修复边界正则保留 @/_/. 语义（Hb-Si@MAH 绝不劈成 HB，m_MC1 完整保留），补充高分子高频纯字母科技术语白名单（Tg/HDT/LOI/PHRR/PEEK/PVDF/DOPO/MWCNTs/ADP/MCA/APP 等）与复合牌号分级拆解；
+    (2) sync/milvus_store.py 与 sync/pg_fallback.py 新增独立多通道召回 channel_search()（并发分别查 Dense、BM25、Exact-TEXT_MATCH，只读搜索切 consistency_level="Bounded"），返回真实单通道 provenance 与 raw_score（同时保留 hybrid_search 向后兼容）；
+    (3) 新增 sql/005_pg_trgm_and_search_indexes.sql（严禁修改 sql/001..004），为非冻结库启用 pg_trgm 1.6 GIN 索引并支持带 scope_tag 的模糊牌号纠错召回。
+  acceptance:
+  - extract_exact_tokens 100% 通过 PRD §6.1 全套单测，同时 Hb-Si@MAH 不产 HB、2024/23 独立裸数字被剔除、Tg/PEEK/DOPO 正确提取；
+  - MilvusVectorStore.channel_search 返回真实分通道结果并启用 TEXT_MATCH 与 Bounded 一致性；
+  - sql/005 可在 polymer_kb_stress100 幂等执行且不触碰冻结 v1；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Claim W9-04 in Stage 1 parallel batch and implement with Helium High worker."
+  "evidence": [".awr/artifacts/w9-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W9-05
+  goal: evolution-goal
+  tags:
+  - wave-9b
+  - query-rewrite
+  - bilingual
+  - router
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - W9-01
+  title: Wave 9B.2：Single-Pass 双向结构化 Query Planner、对比拆解与词表分层去毒
+  summary: |-
+    将单向硬注入词表翻译升级为双向意图感知结构化改写器（Stage 2 并发轨 2，等待 W9-01 enable_thinking）：
+    (1) domain/bilingual.py 升级 Single-Pass Structured Query Planner（默认 deepseek-v4.1-flash enable_thinking=False，独立短超时 3.0s，异常/超时秒退 qwen-flash/确定性词典），一次输出 query_lang、intent、standalone_query、bilingual_queries.{zh,en}、sub_queries(<=3)、soft_entities、lexical_synonyms；
+    (2) 实现 ZH<->EN 完全双向对称（英文问句同样产出中文检索句，打通 29 篇中文期刊检索盲区），同时兼容旧版 BilingualRewriteFn 回调签名；
+    (3) 词表严格分为 Level-1 Strict Mapping 与 Level-2 Soft Expansion，彻底删除有毒 must_use_terms 强注入（含磷阻燃剂->DOPO、相容剂->maleic anhydride、气相->gas-phase 等），补全 PVDF/PDMS/PBAT/PSU/PPSU 等主流高分子；
+    (4) query/router.py 协同暴露对比/多跳与软元数据信号，不破坏 Mode A 硬门控触发规则。
+  acceptance:
+  - EN->ZH 与 ZH->EN 均准确产出对应语种检索句且绝不臆造强注入 DOPO/MA；
+  - 对比问句拆出 <=3 个原子子查询，软实体信号仅作 Boost 不硬过滤；
+  - 改写独立短超时 <=3.5s 可控降级；兼容旧单测；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Implement W9-05 in Stage 2 parallel batch after W9-01 completes."
+
+- id: W9-06
+  goal: evolution-goal
+  tags:
+  - wave-9b
+  - fusion
+  - dbsf
+  - rerank
+  - crag
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - W9-01
+  - W9-04
+  - W9-05
+  title: Wave 9B.3：单层 DBSF + 跨语种 Max-Dominant 融合、qwen3.7-text-rerank 统一精排、单轮 CRAG 与邻接回捞
+  summary: |-
+    彻底废除双重 RRF 嵌套与跨语种不可比拆桶精排（Stage 3 串行收敛）：
+    (1) query/retriever.py 落地两级解耦融合：通道内采用 DBSF（候选 <8 时退回 k=25 单层加权 RRF，按意图动态调权 + 软实体 +0.08 Boost），跨语种采用 Max-Dominant（max + 0.15*min + 残缺语种阻尼），放大送精排池至 Top-50（池内 doc_cap=5），兼容旧 SpyIndex 替身；
+    (2) query/reranker.py 升级默认精排至实测 10× 区分度的 qwen3.7-text-rerank（带高分子科学 instruct，单次全量混排中英 Top-50，耗时 ~318ms），实现语义边界截断、文档身份前置与顺序无关逐对缓存；保留 gte-rerank-v2 兼容切换；
+    (3) 新增 scripts/calibrate_qwen37_rerank.py 在 stress100 正负样本集上实测标定 qwen3.7-text-rerank 的双阈值 τ_low/τ_high 与逐条地板截断 score>=max(τ_floor, 0.45*top1)；
+    (4) 落地条件单轮 CRAG 自救（仅 τ_low<=top1<τ_high 时触发，热路径零开销）、轻量 MMR 去冗余与 PG reading_order_idx ± 1 邻接上下文批量回捞。
+  acceptance:
+  - 数学证明与单测确认：单语第 1 名恒高于双语第 20 名；50 条混合候选单次精排调用、顺序打乱 100% 命中缓存；
+  - 标定脚本产出实测 ROC/阈值报告，Pass 2 绝不回填低于地板分的噪声块；
+  - 单轮 CRAG 与邻接公式/定义块回捞验通，既有 600+ 测试零回归；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Implement W9-06 serially in Stage 3 after Stage 1 and Stage 2 complete."
+
+- id: W9-07
+  goal: evolution-goal
+  tags:
+  - wave-9b
+  - v2-index
+  - chunking
+  - milvus
+  - benchmark
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - W9-02
+  - W9-04
+  - W9-06
+  title: Wave 9B.4：V2 蓝绿索引升级（Parent-Child + 双列中英 BM25 + qwen3.7-text-embedding）与 V1/V2 实测 A/B 对比
+  summary: |-
+    落地新一代检索表示层并产出量化成绩单（Stage 4 串行收官，绝对不动冻结 v1）：
+    (1) sync/property_card.py 新增版本化 V2 构建器（保持 v1 render_property_card_line 等函数 100% 兼容）：结构感知 Parent-Child 切块（正文 450–600 tokens + 15% overlap；宽/长表每 8–12 行切片并重放表题 caption + 多级表头 + 命中脚注；属性卡剔除 N/A 按 5 大类别拆卡并附中英双语物性名，零硬截断损坏 bbox_json）+ 零成本 Contextual Header；
+    (2) sync/milvus_store.py 新增 V2 Schema 与 Alias 蓝绿管理工具：适配本机 Milvus 2.5.4 的双列原生 BM25（searchable_text_zh 中文分词 + searchable_text_en 英文词干/停用词，bm25_k1=1.2/b=0.4）+ exact_tokens(TEXT_MATCH) + 入库期确定性标量 is_noise / chunk_lang（废除查询期 40 条盲捞过滤）；
+    (3) 新增 scripts/rebuild_v2_index.py 使用 qwen3.7-text-embedding（dim=1024, batch=20）蓝绿构建 polymer_knowledge_chunks_stress100_v2 并挂接 Alias；
+    (4) 新增 scripts/bench_v1_vs_v2_retrieval.py 跑通 V1 旧引擎 vs V2 新引擎完整量化 A/B 对比（Hit@5、MRR@5、EN->ZH 召回、宽表尾行召回、拒答精确率、P95 延迟）并确认冻结 v1 total_diff=0。
+  acceptance:
+  - V2 蓝绿集合构建完成且冻结 polymer_knowledge_chunks 保持 1077 行 / total_diff=0；
+  - 丰富 TDS 属性卡尾部指标与宽表尾行 100% 完整索引，零 bbox_json 截断损坏，N/A 噪声清零；
+  - V1 vs V2 A/B 对比报告落盘并展示可量化召回与跨语种精度提升；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Implement W9-07 serially in Stage 4 after W9-06 completes."
+
+
 
 
 
