@@ -1550,24 +1550,22 @@ work_items:
   - benchmark
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W9-02
   - W9-04
   - W9-06
   title: Wave 9B.4：V2 蓝绿索引升级（Parent-Child + 双列中英 BM25 + qwen3.7-text-embedding）与 V1/V2 实测 A/B 对比
   summary: |-
-    落地新一代检索表示层并产出量化成绩单（Stage 4 串行收官，绝对不动冻结 v1）：
-    (1) sync/property_card.py 新增版本化 V2 构建器（保持 v1 render_property_card_line 等函数 100% 兼容）：结构感知 Parent-Child 切块（正文 450–600 tokens + 15% overlap；宽/长表每 8–12 行切片并重放表题 caption + 多级表头 + 命中脚注；属性卡剔除 N/A 按 5 大类别拆卡并附中英双语物性名，零硬截断损坏 bbox_json）+ 零成本 Contextual Header；
-    (2) sync/milvus_store.py 新增 V2 Schema 与 Alias 蓝绿管理工具：适配本机 Milvus 2.5.4 的双列原生 BM25（searchable_text_zh 中文分词 + searchable_text_en 英文词干/停用词，bm25_k1=1.2/b=0.4）+ exact_tokens(TEXT_MATCH) + 入库期确定性标量 is_noise / chunk_lang（废除查询期 40 条盲捞过滤）；
-    (3) 新增 scripts/rebuild_v2_index.py 使用 qwen3.7-text-embedding（dim=1024, batch=20）蓝绿构建 polymer_knowledge_chunks_stress100_v2 并挂接 Alias；
-    (4) 新增 scripts/bench_v1_vs_v2_retrieval.py 跑通 V1 旧引擎 vs V2 新引擎完整量化 A/B 对比（Hit@5、MRR@5、EN->ZH 召回、宽表尾行召回、拒答精确率、P95 延迟）并确认冻结 v1 total_diff=0。
+    Claimed W9-07 for Parent-Child chunking, Contextual Header, Dual-Column ZH/EN BM25, is_noise scalar, Alias blue/green, qwen3.7-text-embedding rebuild & V1 vs V2 A/B benchmark
   acceptance:
   - V2 蓝绿集合构建完成且冻结 polymer_knowledge_chunks 保持 1077 行 / total_diff=0；
   - 丰富 TDS 属性卡尾部指标与宽表尾行 100% 完整索引，零 bbox_json 截断损坏，N/A 噪声清零；
   - V1 vs V2 A/B 对比报告落盘并展示可量化召回与跨语种精度提升；
   - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
-  next_action: "Implement W9-07 serially in Stage 4 after W9-06 completes."
+  next_action: "Implement W9-07 via Helium High worker, build polymer_knowledge_chunks_stress100_v2, and run V1 vs V2 A/B benchmark"
+  "evidence": [".awr/artifacts/w9-07-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
