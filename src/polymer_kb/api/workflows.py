@@ -265,7 +265,7 @@ def _extract_dbname_from_dsn(dsn: str | None) -> str:
 
 
 def _frozen_db_names(settings: Any) -> set[str]:
-    names: set[str] = set()
+    names: set[str] = {"polymer_kb"}
     pg_db = (getattr(settings, "pg_database", "") or "").strip().rstrip("/")
     if pg_db:
         names.add(pg_db.lower())
@@ -273,6 +273,18 @@ def _frozen_db_names(settings: Any) -> set[str]:
     if dsn_db:
         names.add(dsn_db.lower())
     return names
+
+
+def _current_conn_db_name(conn: Any) -> str:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute("SELECT current_database() AS db_name")
+        row = cursor.fetchone()
+    if isinstance(row, dict):
+        raw = row.get("db_name")
+        return str(raw).strip().rstrip("/") if raw is not None else ""
+    if isinstance(row, (tuple, list)) and row and row[0] is not None:
+        return str(row[0]).strip().rstrip("/")
+    return ""
 
 
 def _resolve_target_db_name(
@@ -711,6 +723,7 @@ def create_workflows_router(
     def review_decision(
         review_id: int,
         body: ReviewDecisionRequest,
+        allow_v1_write: bool = Query(default=False),
     ) -> ReviewDecisionResponse | JSONResponse:
         if review_id <= 0:
             return error_envelope(
@@ -732,9 +745,38 @@ def create_workflows_router(
         effective_scope = enforce_scope(body.caller_scope_filter)
         policy = _resolve_policy(policy_provider)
         _require_writer_role(policy)
+        if allow_v1_write and policy.mode == "api_key":
+            _require_admin_role(policy)
+
+        active_settings = get_settings()
+        frozen_dbs = _frozen_db_names(active_settings)
+        if not allow_v1_write and getattr(service, "_conn", None) is None:
+            target_db = _resolve_target_db_name(service, settings=active_settings)
+            if target_db and target_db.lower() in frozen_dbs:
+                return error_envelope(
+                    status_code=409,
+                    code="FROZEN_V1_WRITE_BLOCKED",
+                    message=(
+                        "Refusing write to frozen v1 database; pass allow_v1_write=true "
+                        "or target an isolated database."
+                    ),
+                    request_id=get_current_request_id(),
+                )
 
         try:
             with _service_connection(service) as conn:
+                if not allow_v1_write:
+                    live_db = _current_conn_db_name(conn)
+                    if live_db and live_db.lower() in frozen_dbs:
+                        return error_envelope(
+                            status_code=409,
+                            code="FROZEN_V1_WRITE_BLOCKED",
+                            message=(
+                                "Refusing write to frozen v1 database; pass allow_v1_write=true "
+                                "or target an isolated database."
+                            ),
+                            request_id=get_current_request_id(),
+                        )
                 use_tx = (
                     getattr(service, "_conn", None) is None
                     and callable(getattr(conn, "transaction", None))

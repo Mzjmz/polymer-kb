@@ -161,6 +161,7 @@ class IngestionResult:
     outbox_parsed_chunk_count: int
     outbox_property_card_count: int
     superseded_doc_ids: list[str]
+    extraction_parse_failures: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready copy of this result."""
@@ -294,7 +295,7 @@ def ingest_mineru_payload(
     )
     store = load_grade_store_from_db(conn)
     primary_id = _register_primary(store, metadata)
-    drafts, extracted, candidates = _extract_documents_blocks(
+    drafts, extracted, candidates, parse_failures = _extract_documents_blocks(
         blocks,
         store,
         metadata,
@@ -320,6 +321,7 @@ def ingest_mineru_payload(
             drafts=drafts,
             extracted=extracted,
             candidates=candidates,
+            parse_failures=parse_failures,
         )
 
 
@@ -422,6 +424,7 @@ def _ingest_mineru_payload(
     drafts: list[VerifiedPropertyDraft],
     extracted: int,
     candidates: int,
+    parse_failures: Sequence[Mapping[str, Any]] = (),
 ) -> IngestionResult:
     clean_scope_tag = _optional_text(metadata.scope_tag, limit=64)
     if not clean_scope_tag:
@@ -448,7 +451,7 @@ def _ingest_mineru_payload(
     # Retire this doc's previous parse, then older revisions, before any new
     # property row is inserted. Otherwise the new value is scored against the
     # row it is about to replace.
-    _retire_reparsed_document(conn, doc_id)
+    reparse_touched = _retire_reparsed_document(conn, doc_id)
     superseded = _other_revision_ids(conn, group, doc_id)
     if superseded:
         supersede_document_revision(conn, group, doc_id)
@@ -465,6 +468,15 @@ def _ingest_mineru_payload(
             payload={"block_id": block.block_id, "reason_code": reason},
         )
 
+    for failure in parse_failures:
+        _open_block_review(
+            conn,
+            block_id=str(failure.get("block_id") or ""),
+            doc_id=doc_id,
+            reason_code="extraction_json_parse_failed",
+            is_safe=False,
+            payload=dict(failure),
+        )
     _set_status(conn, doc_id, "extracted")
     created = sync_grade_store_to_db(conn, store)
     persistable = [draft for draft in drafts if draft.grade_id]
@@ -482,6 +494,7 @@ def _ingest_mineru_payload(
         )
     _set_status(conn, doc_id, "ready_for_index")
     parsed_count, card_count = _enqueue_current_outbox(conn, doc_id)
+    total_card_outbox = card_count + len(reparse_touched)
     statuses = [snapshot.review_status for snapshot in snapshots]
     return IngestionResult(
         doc_id=doc_id,
@@ -505,8 +518,9 @@ def _ingest_mineru_payload(
         safe_deferral_count=sum(draft.is_safe_deferral for draft in drafts),
         grades_created=len(created),
         outbox_parsed_chunk_count=parsed_count,
-        outbox_property_card_count=card_count,
+        outbox_property_card_count=total_card_outbox,
         superseded_doc_ids=superseded,
+        extraction_parse_failures=len(parse_failures),
     )
 
 
@@ -522,8 +536,9 @@ def _extract_documents_blocks(
     prompt_version: str,
     schema_version: str,
     allow_paper_plus_minus: bool = False,
-) -> tuple[list[VerifiedPropertyDraft], int, int]:
+) -> tuple[list[VerifiedPropertyDraft], int, int, list[dict[str, Any]]]:
     drafts: list[VerifiedPropertyDraft] = []
+    parse_failures: list[dict[str, Any]] = []
     extracted = 0
     candidates = 0
     for block in blocks:
@@ -552,6 +567,15 @@ def _extract_documents_blocks(
                 from_cache=False,
                 cache_key=None,
                 extraction_meta_json={"error": type(exc).__name__},
+            )
+        if extraction.parse_failed:
+            parse_failures.append(
+                {
+                    "block_id": block.block_id,
+                    "reason_code": "extraction_json_parse_failed",
+                    "error_reason": extraction.error_reason or "llm_json_parse_failed",
+                    "extraction_meta_json": dict(extraction.extraction_meta_json),
+                }
             )
         if extraction.deferral_reason == "extraction_failed_deferred":
             verified = verify_block_extraction(
@@ -584,7 +608,7 @@ def _extract_documents_blocks(
                 doc_type=metadata.doc_type,
             )
         )
-    return drafts, extracted, candidates
+    return drafts, extracted, candidates, parse_failures
 
 
 def _grade_context(
@@ -787,7 +811,25 @@ def _retire_missing_blocks(
         _enqueue_parsed_chunk(conn, row["block_id"], doc_id, "DELETE")
 
 
+def _table_grid_payload(block: ParsedBlockDraft) -> Any:
+    grid = block.table_grid_json
+    if grid is None:
+        return None
+    caption = (block.caption or "").strip() if block.block_type == "table" else ""
+    if not caption:
+        return grid
+    if isinstance(grid, Mapping):
+        copied = dict(grid)
+        if not str(copied.get("caption") or "").strip():
+            copied["caption"] = caption
+        return copied
+    if isinstance(grid, list):
+        return {"cells": list(grid), "caption": caption}
+    return grid
+
+
 def _upsert_block(conn: Connection[Any], block: ParsedBlockDraft) -> None:
+    table_grid = _table_grid_payload(block)
     row = {
         "block_id": block.block_id,
         "doc_id": block.doc_id,
@@ -801,9 +843,7 @@ def _upsert_block(conn: Connection[Any], block: ParsedBlockDraft) -> None:
         "content_text": block.content_text,
         "content_html": block.content_html,
         "content_latex": block.content_latex,
-        "table_grid_json": Jsonb(block.table_grid_json)
-        if block.table_grid_json is not None
-        else None,
+        "table_grid_json": Jsonb(table_grid) if table_grid is not None else None,
         "linked_footnote_ids": Jsonb(list(block.linked_footnote_ids or [])),
         "linked_footnote_text": block.linked_footnote_text,
         "is_cross_page_merged": block.is_cross_page_merged,
@@ -849,18 +889,27 @@ def _upsert_block(conn: Connection[Any], block: ParsedBlockDraft) -> None:
     )
 
 
-def _retire_reparsed_document(conn: Connection[Any], doc_id: str) -> None:
+def _retire_reparsed_document(
+    conn: Connection[Any],
+    doc_id: str,
+    *,
+    force_supersede_expert: bool = False,
+) -> list[tuple[str, str]]:
     """Supersede a previous parse of ``doc_id`` before new rows are inserted.
 
-    Latest property rows of this document become ``superseded``. Open review
-    items are dismissed with ``reviewer_note='reparsed'``. Affected conflict
-    partitions are reconciled so a surviving peer is not left in a dead group.
+    By default, ``expert_verified`` / ``approved`` rows are preserved and only
+    model-extracted rows are superseded. Pass ``force_supersede_expert=True``
+    to retire those as well. Open review items belonging to retired rows (or
+    block-level items) are dismissed with ``reviewer_note='reparsed'``.
+    Affected conflict partitions are reconciled and every touched property card
+    (including peer documents' cards and retired cards of ``doc_id``) is
+    enqueued on ``milvus_sync_outbox``.
     """
 
     latest = _fetchall(
         conn,
         """
-        SELECT prop_id, grade_id, property_name_std
+        SELECT prop_id, grade_id, property_name_std, trust_level, review_status
         FROM material_properties
         WHERE doc_id = %(doc_id)s
           AND is_latest_revision = TRUE
@@ -872,7 +921,7 @@ def _retire_reparsed_document(conn: Connection[Any], doc_id: str) -> None:
     open_reviews = _fetchall(
         conn,
         """
-        SELECT review_id
+        SELECT review_id, prop_id
         FROM review_queue
         WHERE doc_id = %(doc_id)s
           AND status = 'open'
@@ -881,9 +930,20 @@ def _retire_reparsed_document(conn: Connection[Any], doc_id: str) -> None:
         """,
         {"doc_id": doc_id},
     )
-    if not latest and not open_reviews:
-        return
-    if latest:
+    to_retire = (
+        latest
+        if force_supersede_expert
+        else [
+            row
+            for row in latest
+            if row.get("trust_level") != "expert_verified"
+            and row.get("review_status") != "approved"
+        ]
+    )
+    retired_ids = [str(row["prop_id"]) for row in to_retire]
+    if not to_retire and not open_reviews:
+        return []
+    if retired_ids:
         conn.execute(
             """
             UPDATE material_properties
@@ -891,28 +951,48 @@ def _retire_reparsed_document(conn: Connection[Any], doc_id: str) -> None:
                 is_latest_revision = FALSE,
                 conflict_group_id = NULL,
                 updated_at = NOW()
-            WHERE doc_id = %(doc_id)s
-              AND is_latest_revision = TRUE
+            WHERE prop_id = ANY(%(retired_ids)s)
             """,
-            {"doc_id": doc_id},
+            {"retired_ids": retired_ids},
         )
     if open_reviews:
-        conn.execute(
-            """
-            UPDATE review_queue
-            SET status = 'dismissed',
-                reviewer_note = 'reparsed',
-                resolved_at = NOW()
-            WHERE doc_id = %(doc_id)s
-              AND status = 'open'
-            """,
-            {"doc_id": doc_id},
-        )
+        if force_supersede_expert:
+            conn.execute(
+                """
+                UPDATE review_queue
+                SET status = 'dismissed',
+                    reviewer_note = 'reparsed',
+                    resolved_at = NOW()
+                WHERE doc_id = %(doc_id)s
+                  AND status = 'open'
+                """,
+                {"doc_id": doc_id},
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE review_queue
+                SET status = 'dismissed',
+                    reviewer_note = 'reparsed',
+                    resolved_at = NOW()
+                WHERE doc_id = %(doc_id)s
+                  AND status = 'open'
+                  AND (prop_id IS NULL OR prop_id = ANY(%(retired_ids)s))
+                """,
+                {"doc_id": doc_id, "retired_ids": retired_ids},
+            )
     partitions = {
-        (str(row["grade_id"]), str(row["property_name_std"])) for row in latest
+        (str(row["grade_id"]), str(row["property_name_std"])) for row in to_retire
     }
+    retired_cards = {(str(row["grade_id"]), doc_id) for row in to_retire}
+    touched_cards: set[tuple[str, str]] = set(retired_cards)
     if partitions:
-        reconcile_conflict_groups_and_partition(conn, partitions)
+        summary = reconcile_conflict_groups_and_partition(conn, partitions)
+        touched_cards.update(summary.touched_cards)
+    ordered_cards = sorted(touched_cards)
+    for grade_id, card_doc_id in ordered_cards:
+        enqueue_property_card_outbox(conn, grade_id, card_doc_id, "UPSERT")
+    return ordered_cards
 
 
 def _open_block_review(

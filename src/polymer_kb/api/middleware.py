@@ -12,6 +12,7 @@ import asyncio
 import hmac
 import json
 import logging
+import logging.handlers
 import math
 import re
 import threading
@@ -22,6 +23,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -43,6 +45,8 @@ from polymer_kb.config import get_settings
 from polymer_kb.runtime import redact_secrets
 
 AUDIT_LOGGER_NAME = "polymer_kb.gateway.audit"
+_AUDIT_HANDLER_TAG = "_polymer_kb_audit_handler"
+_audit_config_lock = threading.RLock()
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _MAX_BODY_INSPECT_BYTES = 2 * 1024 * 1024
@@ -72,6 +76,61 @@ _CORS_EXPOSE_HEADERS = "X-Request-ID, Mcp-Session-Id"
 _EMPTY_SETTINGS = object()
 
 _audit_logger = logging.getLogger(AUDIT_LOGGER_NAME)
+
+
+def configure_audit_logger(settings: Any | None = None) -> logging.Handler | None:
+    """Attach an idempotent UTF-8 rotating JSONL file handler for audit logs.
+
+    Preserves ``logger.propagate = True`` so pytest ``caplog`` continues to
+    capture audit records alongside disk persistence.
+    """
+
+    active = settings if settings is not None else get_settings()
+    if not bool(getattr(active, "gateway_audit_log_enabled", True)):
+        return None
+    raw_log_file = getattr(active, "gateway_audit_log_file", None)
+    log_file = Path(raw_log_file) if raw_log_file else Path("data/logs/audit.jsonl")
+    max_bytes = int(getattr(active, "gateway_audit_log_max_bytes", 10 * 1024 * 1024))
+    backup_count = int(getattr(active, "gateway_audit_log_backup_count", 5))
+    resolved_target = str(log_file.resolve())
+
+    with _audit_config_lock:
+        logger = logging.getLogger(AUDIT_LOGGER_NAME)
+        if logger.level == logging.NOTSET or logger.level > logging.INFO:
+            logger.setLevel(logging.INFO)
+        logger.propagate = True
+
+        for existing in list(logger.handlers):
+            if not getattr(existing, _AUDIT_HANDLER_TAG, False):
+                continue
+            existing_path = str(Path(getattr(existing, "baseFilename", "")).resolve())
+            existing_max = getattr(existing, "maxBytes", None)
+            existing_backups = getattr(existing, "backupCount", None)
+            existing_stream = getattr(existing, "stream", None)
+            is_open = existing_stream is None or not getattr(existing_stream, "closed", False)
+            if (
+                existing_path == resolved_target
+                and existing_max == max_bytes
+                and existing_backups == backup_count
+                and is_open
+            ):
+                return existing
+            logger.removeHandler(existing)
+            with suppress(Exception):
+                existing.close()
+
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            log_file,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        setattr(handler, _AUDIT_HANDLER_TAG, True)
+        logger.addHandler(handler)
+        return handler
 
 
 def error_envelope(
@@ -115,6 +174,7 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
 
 _GET_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
     {
+        "/api/v1/entities/resolve",
         "/api/v1/projects",
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
@@ -380,6 +440,7 @@ class GatewayGovernanceMiddleware:
         self._rate_limiter_loaded = False
         self._rate_limiter_cache: TokenBucketRateLimiter | None = None
         self._audit_log_enabled_cache: bool | None = audit_log_enabled
+        self._audit_handler_configured = False
         self._semaphores: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, asyncio.Semaphore
         ] = weakref.WeakKeyDictionary()
@@ -442,11 +503,11 @@ class GatewayGovernanceMiddleware:
             return self._rate_limiter_cache
 
     def _is_audit_log_enabled(self, *, exempt_request: bool) -> bool:
+        if exempt_request:
+            return False
         with self._lock:
             if self._audit_log_enabled_cache is not None:
                 return self._audit_log_enabled_cache
-            if exempt_request and not self._settings_loaded:
-                return True
             self._audit_log_enabled_cache = bool(
                 self._get_settings_lazy().gateway_audit_log_enabled
             )
@@ -461,10 +522,12 @@ class GatewayGovernanceMiddleware:
                 self._semaphores[loop] = sem
             return sem
 
-    def _redact_for_log(self, text: str) -> str:
+    def _redact_for_log(self, text: str, *, exempt_request: bool = False) -> str:
         with self._lock:
             settings_for_redaction = (
-                self._settings_cache if self._settings_loaded else _EMPTY_SETTINGS
+                self._settings_cache
+                if self._settings_loaded
+                else (_EMPTY_SETTINGS if exempt_request else None)
             )
         return redact_secrets(text, settings=settings_for_redaction)
 
@@ -481,6 +544,20 @@ class GatewayGovernanceMiddleware:
     ) -> None:
         if not self._is_audit_log_enabled(exempt_request=exempt_request):
             return
+        if not self._audit_handler_configured:
+            with self._lock:
+                should_configure = not self._audit_handler_configured
+            if should_configure:
+                active_settings = self._get_settings_lazy()
+                configured_ok = True
+                if getattr(active_settings, "gateway_audit_log_file", None) is not None:
+                    try:
+                        configure_audit_logger(active_settings)
+                    except OSError:
+                        configured_ok = False
+                if configured_ok:
+                    with self._lock:
+                        self._audit_handler_configured = True
         record = {
             "timestamp": datetime.now(UTC).isoformat(),
             "request_id": request_id,
@@ -492,7 +569,10 @@ class GatewayGovernanceMiddleware:
             "status_code": status_code,
             "latency_ms": round((time.perf_counter() - started_at) * 1000.0, 2),
         }
-        payload = self._redact_for_log(json.dumps(record, ensure_ascii=False))
+        payload = self._redact_for_log(
+            json.dumps(record, ensure_ascii=False),
+            exempt_request=exempt_request,
+        )
         _audit_logger.info(payload)
 
     async def _buffer_and_check_json_scope(
@@ -798,7 +878,10 @@ class GatewayGovernanceMiddleware:
                 request_id,
                 method,
                 path,
-                self._redact_for_log(f"{type(exc).__name__}: {exc}"),
+                self._redact_for_log(
+                    f"{type(exc).__name__}: {exc}",
+                    exempt_request=exempt_request,
+                ),
             )
             if response_started:
                 raise
@@ -852,6 +935,7 @@ __all__ = [
     "AUDIT_LOGGER_NAME",
     "GatewayGovernanceMiddleware",
     "TokenBucketRateLimiter",
+    "configure_audit_logger",
     "error_envelope",
     "install_gateway_middleware",
     "is_heavy_llm_path",

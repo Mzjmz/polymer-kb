@@ -50,6 +50,8 @@ _RECORD_FIELDS = (
     "temperature",
     "usage",
 )
+_RERANK_API_FORMATS = frozenset({"dashscope", "openai_compat"})
+_RESERVED_CHAT_KEYS = frozenset({"model", "messages", "response_format", "temperature"})
 _SENSITIVE_KEYS = frozenset(
     {
         "api_key",
@@ -154,6 +156,8 @@ def compute_extraction_cache_key(
     model_id: str,
     prompt_version: str,
     schema_version: str,
+    *,
+    enable_thinking: bool | None = None,
 ) -> str:
     """Return the PRD §4.2 key for one structured extraction.
 
@@ -161,9 +165,15 @@ def compute_extraction_cache_key(
     ``[content_hash, model_id, prompt_version, schema_version]``. Message
     text is not part of the key; callers fold that identity into
     ``content_hash``. Any one of the four values changes the digest.
+    Explicit ``enable_thinking`` is folded in only when provided (not
+    ``None``) so existing PRD §4.2 cache keys (including calls passing
+    ``extra_body``) remain 100% unchanged.
     """
 
-    return _sha256_json([content_hash, model_id, prompt_version, schema_version])
+    base: list[Any] = [content_hash, model_id, prompt_version, schema_version]
+    if enable_thinking is not None:
+        return _sha256_json([*base, {"enable_thinking": enable_thinking}], sort_keys=True)
+    return _sha256_json(base)
 
 
 def compute_embedding_cache_key(text: str, model_id: str, dimensions: int) -> str:
@@ -177,21 +187,31 @@ def compute_rerank_cache_key(
     documents: Sequence[str],
     model_id: str,
     top_n: int | None,
+    *,
+    instruct: str | None = None,
+    rerank_api_format: str = "dashscope",
 ) -> str:
     """Return the disk key for one rerank request.
 
     Document order is significant because result indexes point into that
     list. ``top_n`` is part of the key so a shorter cutoff cannot reuse a
-    longer response.
+    longer response. ``instruct`` is folded in only when not ``None``, and
+    ``rerank_api_format`` is folded in only when not ``"dashscope"``.
     """
 
-    return _sha256_json([query, list(documents), model_id, top_n])
+    base: list[Any] = [query, list(documents), model_id, top_n]
+    if instruct is not None:
+        base.append(instruct)
+    if rerank_api_format != "dashscope":
+        base.append({"rerank_api_format": rerank_api_format})
+    return _sha256_json(base)
 
 
-def _sha256_json(value: Any) -> str:
+def _sha256_json(value: Any, *, sort_keys: bool = False) -> str:
     encoded = json.dumps(
         value,
         ensure_ascii=False,
+        sort_keys=sort_keys,
         separators=(",", ":"),
         allow_nan=False,
     )
@@ -203,6 +223,22 @@ def _require_zero_temperature(temperature: object) -> None:
         raise NonZeroTemperatureError("temperature must be exactly 0")
     if temperature != 0:
         raise NonZeroTemperatureError("temperature must be exactly 0")
+
+
+def _validate_enable_thinking(
+    enable_thinking: bool | None,
+    extra: Mapping[str, Any],
+) -> None:
+    if enable_thinking is None:
+        return
+    if not isinstance(enable_thinking, bool):
+        raise TypeError("enable_thinking must be a boolean or None")
+    if "enable_thinking" in extra:
+        extra_val = extra["enable_thinking"]
+        if not isinstance(extra_val, bool) or extra_val != enable_thinking:
+            raise ValueError(
+                "conflicting enable_thinking values between parameter and extra_body"
+            )
 
 
 def _retry_after_delay(response: httpx.Response) -> float | None:
@@ -358,11 +394,17 @@ def _chat_body(
     messages: Sequence[Mapping[str, Any]],
     response_format: Mapping[str, Any] | None,
     extra: Mapping[str, Any],
+    *,
+    enable_thinking: bool | None = None,
 ) -> dict[str, Any]:
-    body: dict[str, Any] = dict(extra)
-    for key in list(body):
-        if str(key).lower() in _SENSITIVE_KEYS:
-            del body[key]
+    body: dict[str, Any] = {}
+    for key, value in extra.items():
+        lowered = str(key).lower()
+        if lowered in _SENSITIVE_KEYS or lowered in _RESERVED_CHAT_KEYS:
+            continue
+        body[str(key)] = value
+    if enable_thinking is not None:
+        body["enable_thinking"] = enable_thinking
     body["model"] = model_id
     body["messages"] = [dict(message) for message in messages]
     if response_format is not None:
@@ -467,6 +509,8 @@ def _rerank_rows(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         raw = output["results"]
     elif isinstance(payload.get("results"), list):
         raw = payload["results"]
+    elif isinstance(payload.get("data"), list):
+        raw = payload["data"]
     if not isinstance(raw, list):
         raise DashScopeError("DashScope rerank response missing results")
     rows: list[Mapping[str, Any]] = []
@@ -486,14 +530,22 @@ def _parse_rerank(
         index_raw = item.get("index")
         if isinstance(index_raw, bool) or not isinstance(index_raw, int):
             raise DashScopeError("DashScope rerank result missing index")
+        if index_raw < 0 or index_raw >= len(documents):
+            raise DashScopeError(
+                f"DashScope rerank result index {index_raw} out of range for "
+                f"{len(documents)} documents"
+            )
         document = _rerank_document(item.get("document"))
-        if document is None and 0 <= index_raw < len(documents):
+        if document is None:
             document = documents[index_raw]
+        score_raw = item.get("relevance_score")
+        if score_raw is None:
+            score_raw = item.get("score")
         items.append(
             RerankItem(
                 index=index_raw,
                 relevance_score=_finite_float(
-                    item.get("relevance_score"),
+                    score_raw,
                     "relevance_score",
                 ),
                 document=document,
@@ -600,6 +652,8 @@ class DashScopeClient:
         api_key: str | None = None,
         base_url: str = DEFAULT_BASE_URL,
         rerank_url: str = DEFAULT_RERANK_URL,
+        rerank_api_format: str = "dashscope",
+        allow_empty_api_key: bool = False,
         offline_replay_only: bool = False,
         transport: httpx.BaseTransport | None = None,
         http_client: httpx.Client | None = None,
@@ -631,10 +685,20 @@ class DashScopeClient:
             raise DashScopeConfigError("dashscope base_url is required")
         if not str(rerank_url).strip():
             raise DashScopeConfigError("dashscope rerank_url is required")
+        normalized_rerank_format = str(rerank_api_format).strip().lower()
+        if normalized_rerank_format not in _RERANK_API_FORMATS:
+            raise ValueError(
+                f"rerank_api_format must be one of {sorted(_RERANK_API_FORMATS)}, "
+                f"got {rerank_api_format!r}"
+            )
         self._cache_dir = Path(cache_dir)
         self._api_key = (api_key or "").strip()
         self._base_url = str(base_url).strip()
         self._rerank_url = str(rerank_url).strip()
+        self.rerank_url = self._rerank_url
+        self._rerank_api_format = normalized_rerank_format
+        self.rerank_api_format = self._rerank_api_format
+        self._allow_empty_api_key = bool(allow_empty_api_key)
         self._offline_replay_only = offline_replay_only
         self._max_retries = max_retries
         self._retry_backoff_s = float(retry_backoff_s)
@@ -691,6 +755,7 @@ class DashScopeClient:
         response_format: Mapping[str, Any] | None = None,
         extra_body: Mapping[str, Any] | None = None,
         max_tokens: int | None = None,
+        enable_thinking: bool | None = None,
     ) -> ExtractionResponse:
         """Extract JSON at temperature 0, replaying ``cache_dir`` on a hit.
 
@@ -703,11 +768,13 @@ class DashScopeClient:
         extra = dict(extra_body) if extra_body is not None else {}
         if "temperature" in extra:
             _require_zero_temperature(extra["temperature"])
+        _validate_enable_thinking(enable_thinking, extra)
         cache_key = compute_extraction_cache_key(
             content_hash,
             model_id,
             prompt_version,
             schema_version,
+            enable_thinking=enable_thinking,
         )
         cached = self._load(_EXTRACTION_NS, cache_key)
         if cached is not None:
@@ -719,7 +786,13 @@ class DashScopeClient:
             )
             return _extraction_from_record(cached, from_cache=True)
         self._ensure_live("extraction")
-        body = _chat_body(model_id, messages, response_format, extra)
+        body = _chat_body(
+            model_id,
+            messages,
+            response_format,
+            extra,
+            enable_thinking=enable_thinking,
+        )
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
         payload = self._post_json(self._url("chat/completions"), body)
@@ -747,6 +820,7 @@ class DashScopeClient:
         temperature: float = 0.0,
         extra_body: Mapping[str, Any] | None = None,
         max_tokens: int | None = None,
+        enable_thinking: bool | None = None,
         *,
         on_token: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
@@ -765,11 +839,13 @@ class DashScopeClient:
         extra = dict(extra_body) if extra_body is not None else {}
         if "temperature" in extra:
             _require_zero_temperature(extra["temperature"])
+        _validate_enable_thinking(enable_thinking, extra)
         cache_key = compute_extraction_cache_key(
             content_hash,
             model_id,
             prompt_version,
             schema_version,
+            enable_thinking=enable_thinking,
         )
         cached = self._load(_EXTRACTION_NS, cache_key)
         if cached is not None:
@@ -801,7 +877,13 @@ class DashScopeClient:
                 from_cache=False,
             )
 
-        body = _chat_body(model_id, messages, None, extra)
+        body = _chat_body(
+            model_id,
+            messages,
+            None,
+            extra,
+            enable_thinking=enable_thinking,
+        )
         body["stream"] = True
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
@@ -811,10 +893,11 @@ class DashScopeClient:
             raise DashScopeError("DashScope request body is not JSON serializable") from None
         payload_bytes = encoded.encode("utf-8")
         headers = {
-            "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
         url = self._url("chat/completions")
 
         chunks: list[str] = []
@@ -1092,12 +1175,14 @@ class DashScopeClient:
         documents: Sequence[str],
         model_id: str = DEFAULT_RERANK_MODEL,
         top_n: int | None = None,
+        instruct: str | None = None,
     ) -> RerankResponse:
         """Rerank ``documents`` and sort by descending relevance score.
 
-        The request goes to ``rerank_url``. Both ``output.results`` and a
-        top-level ``results`` array are accepted. A second call with the
-        same query, documents, model, and ``top_n`` is served from disk.
+        The request goes to ``rerank_url``. Both ``output.results``, a
+        top-level ``results`` array, and a top-level ``data`` array are
+        accepted. A second call with the same query, documents, model,
+        ``top_n``, and ``instruct`` is served from disk.
         """
 
         if top_n is not None and (
@@ -1107,24 +1192,42 @@ class DashScopeClient:
         docs = _as_text_list(documents, "documents")
         if not docs:
             return RerankResponse(results=[], model_id=model_id, from_cache=False)
-        cache_key = compute_rerank_cache_key(query, docs, model_id, top_n)
+        cache_key = compute_rerank_cache_key(
+            query,
+            docs,
+            model_id,
+            top_n,
+            instruct=instruct,
+            rerank_api_format=self._rerank_api_format,
+        )
         cached = self._load(_RERANK_NS, cache_key)
         if cached is not None:
             if cached.get("model_id") != model_id:
                 raise DashScopeError(f"corrupt cache file {cache_key}.json")
             return _rerank_from_record(cached, from_cache=True)
         self._ensure_live("rerank")
-        parameters: dict[str, Any] = {"return_documents": True}
-        if top_n is not None:
-            parameters["top_n"] = top_n
-        payload = self._post_json(
-            self._rerank_url,
-            {
+        if self._rerank_api_format == "openai_compat":
+            body: dict[str, Any] = {
+                "model": model_id,
+                "query": query,
+                "documents": docs,
+            }
+            if top_n is not None:
+                body["top_n"] = top_n
+            if instruct is not None:
+                body["instruct"] = instruct
+        else:
+            parameters: dict[str, Any] = {"return_documents": True}
+            if top_n is not None:
+                parameters["top_n"] = top_n
+            if instruct is not None:
+                parameters["instruct"] = instruct
+            body = {
                 "model": model_id,
                 "input": {"query": query, "documents": docs},
                 "parameters": parameters,
-            },
-        )
+            }
+        payload = self._post_json(self._rerank_url, body)
         items = _parse_rerank(payload, docs)
         if top_n is not None:
             items = items[:top_n]
@@ -1206,7 +1309,7 @@ class DashScopeClient:
             raise CacheMissInOfflineModeError(
                 f"offline replay has no cached {kind} response for this request"
             )
-        if not self._api_key:
+        if not self._api_key and not self._allow_empty_api_key:
             raise DashScopeConfigError(
                 "dashscope_api_key is required when the response is not already cached"
             )
@@ -1216,7 +1319,7 @@ class DashScopeClient:
             raise CacheMissInOfflineModeError(
                 "offline replay has no cached response for this request"
             )
-        if not self._api_key:
+        if not self._api_key and not self._allow_empty_api_key:
             raise DashScopeConfigError(
                 "dashscope_api_key is required when the response is not already cached"
             )
@@ -1225,10 +1328,9 @@ class DashScopeClient:
         except (TypeError, ValueError):
             raise DashScopeError("DashScope request body is not JSON serializable") from None
         payload_bytes = encoded.encode("utf-8")
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
         attempt = 0
         while True:
             try:

@@ -10,14 +10,122 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 _MARKS = ("®", "™", "©")
-_STANDARD_BODIES = frozenset({"ISO", "ASTM", "IEC", "UL", "DIN", "EN", "JIS"})
-_FLAME_EXACT = frozenset({"5VA", "5VB", "HB"})
-_PIECE_RE = re.compile(r"[A-Z0-9]+(?:[-/][A-Z0-9]+)*")
+_STANDARD_BODIES = frozenset({"ISO", "ASTM", "IEC", "UL", "DIN", "EN", "JIS", "GB", "GB/T"})
+_FLAME_EXACT_STANDALONE = frozenset({"5VA", "5VB", "HB"})
+_FLAME_EXACT_COMPOUND = frozenset({"5VA", "5VB"})
+_SCIENTIFIC_ACRONYMS = frozenset(
+    {
+        "TG",
+        "TM",
+        "TC",
+        "HDT",
+        "VICAT",
+        "LOI",
+        "PHRR",
+        "THR",
+        "CTI",
+        "MFR",
+        "MVR",
+        "CTE",
+        "DSC",
+        "TGA",
+        "DMA",
+        "FTIR",
+        "XRD",
+        "SEM",
+        "TEM",
+        "XPS",
+        "PEEK",
+        "PEKK",
+        "PVDF",
+        "PTFE",
+        "PSU",
+        "PPSU",
+        "PES",
+        "PEI",
+        "PPS",
+        "PBI",
+        "LCP",
+        "PBAT",
+        "PBS",
+        "PLA",
+        "ABS",
+        "SAN",
+        "POM",
+        "PBT",
+        "PET",
+        "PMMA",
+        "PPO",
+        "PPE",
+        "EPDM",
+        "PDMS",
+        "PTMG",
+        "DOPO",
+        "MWCNT",
+        "MWCNTS",
+        "SWCNT",
+        "SWCNTS",
+        "CNT",
+        "CNTS",
+        "ADP",
+        "MCA",
+        "APP",
+        "POSS",
+        "BDP",
+        "RDP",
+        "IFR",
+        "MAH",
+        "GMA",
+        "EGMA",
+        "POE",
+        "SEBS",
+        "UHMWPE",
+        "HDPE",
+        "LDPE",
+        "LLDPE",
+        "CFRP",
+        "GFRP",
+        "IFSS",
+        "ILSS",
+    }
+)
+_PIECE_RE = re.compile(r"[A-Z0-9]+(?:[-/@_][A-Z0-9]+)*")
 _FLAME_V_RE = re.compile(r"V-?([012])")
 _STANDARD_CLAUSE_RE = re.compile(r"\d{2,5}(?:[-/]\d+)*(?:[-/][A-Z0-9]+)?")
-_LEADING_BODY_RE = re.compile(
-    r"(ISO|ASTM|IEC|UL|DIN|EN|JIS)(\d{2,5}(?:[-/]\d+)*(?:[-/][A-Z0-9]+)?)"
+_YEAR_RE = re.compile(r"(?:19|20)\d{2}")
+_UNIT_NOISE_WORDS = frozenset(
+    {
+        "MPA",
+        "GPA",
+        "KPA",
+        "PA",
+        "WT",
+        "VOL",
+        "MM",
+        "CM",
+        "UM",
+        "NM",
+        "HZ",
+        "KHZ",
+        "MHZ",
+        "GHZ",
+        "MIN",
+        "HR",
+        "SEC",
+        "DEG",
+        "PPM",
+        "BAR",
+        "KG",
+        "MG",
+        "ML",
+    }
 )
+_UNIT_HYPHEN_NOISE_RE = re.compile(r"^\d+(?:\.\d+)?(?:[-/]\d+(?:\.\d+)?)*-([A-Z]+)$")
+_STD_LETTER_RE = re.compile(r"^[A-Z]$")
+_LEADING_BODY_RE = re.compile(
+    r"(GB/T|ISO|ASTM|IEC|UL|DIN|EN|JIS|GB)[-/]?([A-Z]?\d{2,5}(?:[-/]\d+)*(?:[-/][A-Z0-9]+)?)"
+)
+_EMAIL_TLD_RE = re.compile(r"^\.[A-Z]{2,4}(?![A-Z0-9])")
 
 
 class ParserSchemaContractError(AssertionError):
@@ -152,17 +260,36 @@ def assert_parser_schema_contract(payload: Any, expected_required_keys: Any) -> 
 def extract_exact_tokens(
     text: str,
     alias_registry: Mapping[str, Iterable[str]] | None = None,
+    *,
+    include_domain_acronyms: bool = True,
+    expand_compounds: bool = True,
+    allow_standalone_numbers: bool = False,
 ) -> list[str]:
-    """Exact grade, standard, and flame tokens shared by index and query.
+    """Exact grade, standard, and flame tokens shared symmetrically by index and query.
 
     Tokens are uppercased, de-duplicated, and kept in first-seen order. The
     function never emits a truncated prefix: ``70G33`` is not derived from
     ``70G33L``. An alias hits only as a bounded phrase, and a canonical token
     that would be a truncated prefix of a source token is dropped.
+
+    Defaults emit purified search/indexing tokens: controlled polymer/materials
+    scientific acronyms are included, hyphenated/slashed compound codes are
+    expanded (e.g. ``PA66-GF30`` -> ``PA66-GF30``, ``PA66``, ``GF30``), and
+    standalone 2-5 digit numeric pollution (years, temps, page numbers) is
+    dropped unless immediately following a standard body.
+
+    For strict commercial grade/model code detection (used by
+    ``ingestion.grade_resolver._model_tokens``), call
+    :func:`extract_grade_model_tokens`.
     """
 
     prepared = _prepare_token_text(text)
-    tokens = _scan_tokens(prepared)
+    tokens = _scan_tokens(
+        prepared,
+        include_domain_acronyms=include_domain_acronyms,
+        expand_compounds=expand_compounds,
+        allow_standalone_numbers=allow_standalone_numbers,
+    )
     if not alias_registry:
         return tokens
 
@@ -171,11 +298,46 @@ def extract_exact_tokens(
         if not _alias_hits(haystack, alias):
             continue
         for phrase in _canonical_phrases(canonicals):
-            for token in _tokens_from_canonical(phrase):
+            for token in _tokens_from_canonical(
+                phrase,
+                include_domain_acronyms=include_domain_acronyms,
+                expand_compounds=expand_compounds,
+                allow_standalone_numbers=allow_standalone_numbers,
+            ):
                 if any(_is_truncated_prefix(token, existing) for existing in tokens):
                     continue
                 tokens.append(token)
     return _dedupe(tokens)
+
+
+def extract_search_exact_tokens(
+    text: str,
+    alias_registry: Mapping[str, Iterable[str]] | None = None,
+) -> list[str]:
+    """Alias for :func:`extract_exact_tokens` with purified search defaults."""
+
+    return extract_exact_tokens(
+        text,
+        alias_registry,
+        include_domain_acronyms=True,
+        expand_compounds=True,
+        allow_standalone_numbers=False,
+    )
+
+
+def extract_grade_model_tokens(
+    text: str,
+    alias_registry: Mapping[str, Iterable[str]] | None = None,
+) -> list[str]:
+    """Strict grade/model tokens for entity resolution (no acronyms or expansion)."""
+
+    return extract_exact_tokens(
+        text,
+        alias_registry,
+        include_domain_acronyms=False,
+        expand_compounds=False,
+        allow_standalone_numbers=True,
+    )
 
 
 def _as_boxes(
@@ -298,46 +460,236 @@ def _prepare_token_text(text: str) -> str:
     return cleaned.upper()
 
 
-def _scan_tokens(prepared: str) -> list[str]:
+def _scan_tokens(
+    prepared: str,
+    *,
+    include_domain_acronyms: bool = False,
+    expand_compounds: bool = False,
+    allow_standalone_numbers: bool = True,
+) -> list[str]:
     tokens: list[str] = []
+    after_std_body = False
+    pending_std_letter: str | None = None
+    prev_end = 0
     for match in _PIECE_RE.finditer(prepared):
-        tokens.extend(_tokens_from_piece(match.group(0)))
+        piece = match.group(0)
+        gap = prepared[prev_end : match.start()]
+        if gap and not gap.isspace():
+            after_std_body = False
+            pending_std_letter = None
+        prev_end = match.end()
+
+        if "@" in piece and _EMAIL_TLD_RE.match(prepared[match.end() :]) is not None:
+            after_std_body = False
+            pending_std_letter = None
+            continue
+
+        # Handle split standard designations like "ASTM D 638" -> ["ASTM", "D638"].
+        if after_std_body and _STD_LETTER_RE.fullmatch(piece) is not None:
+            pending_std_letter = piece
+            after_std_body = False
+            continue
+        if pending_std_letter is not None and _STANDARD_CLAUSE_RE.fullmatch(piece):
+            combined = f"{pending_std_letter}{piece}"
+            pending_std_letter = None
+            parts = re.split(r"[-/]", combined)
+            # Emit letter+number (e.g. D638) and strip trailing standard year suffixes.
+            head = parts[0]
+            if _is_alpha_digit(head):
+                tokens.append(head)
+            after_std_body = False
+            continue
+        pending_std_letter = None
+
+        emitted, is_std_body = _tokens_from_piece(
+            piece,
+            after_std_body=after_std_body,
+            include_domain_acronyms=include_domain_acronyms,
+            expand_compounds=expand_compounds,
+            allow_standalone_numbers=allow_standalone_numbers,
+        )
+        tokens.extend(emitted)
+        after_std_body = is_std_body
     return _dedupe(tokens)
 
 
-def _tokens_from_piece(piece: str) -> list[str]:
+def _is_alpha_digit(token: str) -> bool:
+    return any(char.isdigit() for char in token) and any(char.isalpha() for char in token)
+
+
+def _is_year_token(token: str) -> bool:
+    return _YEAR_RE.fullmatch(token) is not None
+
+
+def _is_unit_or_year_noise_compound(piece: str) -> bool:
+    unit_match = _UNIT_HYPHEN_NOISE_RE.fullmatch(piece)
+    if unit_match is not None and unit_match.group(1) in _UNIT_NOISE_WORDS:
+        return True
+    parts = re.split(r"[-/]", piece)
+    return len(parts) >= 2 and _is_year_token(parts[0])
+
+
+def _is_valid_compound_segment(segment: str, *, include_domain_acronyms: bool) -> bool:
+    if not segment or segment == "HB":
+        return False
+    if _FLAME_V_RE.fullmatch(segment) is not None:
+        return True
+    if segment in _FLAME_EXACT_COMPOUND:
+        return True
+    if include_domain_acronyms and segment in _SCIENTIFIC_ACRONYMS:
+        return True
+    return _is_alpha_digit(segment)
+
+
+def _expand_compound_subsegments(
+    piece: str,
+    *,
+    include_domain_acronyms: bool,
+) -> list[str]:
+    sub_tokens: list[str] = []
+    # Split on '/' first so flame ratings like V-0 remain intact in PA66/V-0.
+    for slash_part in piece.split("/"):
+        if not slash_part or slash_part == piece:
+            continue
+        flame = _FLAME_V_RE.fullmatch(slash_part)
+        if flame is not None:
+            sub_tokens.append(f"V-{flame.group(1)}")
+        elif _is_valid_compound_segment(
+            slash_part, include_domain_acronyms=include_domain_acronyms
+        ):
+            sub_tokens.append(slash_part)
+    for part in re.split(r"[-/]", piece):
+        if not part or part == piece or part == "HB":
+            continue
+        flame = _FLAME_V_RE.fullmatch(part)
+        if flame is not None:
+            sub_tokens.append(f"V-{flame.group(1)}")
+        elif _is_valid_compound_segment(
+            part, include_domain_acronyms=include_domain_acronyms
+        ):
+            sub_tokens.append(part)
+    return sub_tokens
+
+
+def _tokens_from_piece(
+    piece: str,
+    *,
+    after_std_body: bool = False,
+    include_domain_acronyms: bool = False,
+    expand_compounds: bool = False,
+    allow_standalone_numbers: bool = True,
+) -> tuple[list[str], bool]:
+    # 1. Standalone flame ratings (V-0/V0, 5VA, 5VB, HB).
     flame = _FLAME_V_RE.fullmatch(piece)
     if flame is not None:
-        return [f"V-{flame.group(1)}"]
-    if piece in _FLAME_EXACT or piece in _STANDARD_BODIES:
-        return [piece]
+        return [f"V-{flame.group(1)}"], False
+    if piece in _FLAME_EXACT_STANDALONE:
+        return [piece], False
+
+    # 2. Standalone standard bodies (ISO, ASTM, ..., GB, GB/T) or slashed bodies (ISO/IEC).
+    if piece in _STANDARD_BODIES:
+        return [piece], True
+    if "/" in piece and all(part in _STANDARD_BODIES for part in piece.split("/")):
+        return [part for part in piece.split("/") if part], True
+
+    # 3. Standalone pure-alpha scientific acronyms (opt-in for search/indexing only).
+    if include_domain_acronyms and piece in _SCIENTIFIC_ACRONYMS:
+        return [piece], False
+
+    # 4. Attached standard body + clause (e.g., ISO527, UL94, GB/T1040, ASTMD638, ISO-527-2).
     leading = _LEADING_BODY_RE.fullmatch(piece)
     if leading is not None:
-        return [leading.group(1), *_tokens_from_piece(leading.group(2))]
-    if _STANDARD_CLAUSE_RE.fullmatch(piece):
+        body = leading.group(1)
+        clause = leading.group(2)
+        clause_tokens, _ = _tokens_from_piece(
+            clause,
+            after_std_body=True,
+            include_domain_acronyms=include_domain_acronyms,
+            expand_compounds=expand_compounds,
+            allow_standalone_numbers=allow_standalone_numbers,
+        )
+        return [body, *clause_tokens], False
+
+    # 5. Pure numeric / clause tokens ONLY when immediately following a standard body.
+    if after_std_body and _STANDARD_CLAUSE_RE.fullmatch(piece):
+        parts = re.split(r"[-/]", piece)
+        is_multi_part = len(parts) >= 2
         emitted: list[str] = []
-        for part in re.split(r"[-/]", piece):
-            has_digit = any(char.isdigit() for char in part)
-            has_alpha = any(char.isalpha() for char in part)
+        for idx, part in enumerate(parts):
+            flame_part = _FLAME_V_RE.fullmatch(part)
             if part.isdigit():
+                # Strip standard year suffixes like "-2018" from "GB/T1040-2018".
+                if is_multi_part and idx == len(parts) - 1 and _is_year_token(part):
+                    continue
                 if len(part) >= 2:
                     emitted.append(part)
-            elif (has_digit and has_alpha) or part in _FLAME_EXACT or part in _STANDARD_BODIES:
+            elif flame_part is not None:
+                emitted.append(f"V-{flame_part.group(1)}")
+            elif (
+                _is_alpha_digit(part)
+                or part in _FLAME_EXACT_COMPOUND
+                or part in _STANDARD_BODIES
+            ):
                 emitted.append(part)
-        return emitted
-    if any(char.isdigit() for char in piece) and any(char.isalpha() for char in piece):
-        return [piece]
-    if re.fullmatch(r"\d{2,5}", piece):
-        return [piece]
-    return []
+        return emitted, False
+
+    # 6. Chemical / sample identifiers containing '@' or '_' are handled atomically
+    #    so compounds like "Hb-Si@MAH" never split into "HB", and "m_MC1" stays intact.
+    if "@" in piece or "_" in piece:
+        parts = [part for part in re.split(r"[-/@_]", piece) if part]
+        if _is_alpha_digit(piece) or any(part in _SCIENTIFIC_ACRONYMS for part in parts):
+            return [piece], False
+        return [], False
+
+    # 7. Hyphenated / slashed compound codes (e.g., PA66-GF30, PLA/PBAT, HB-100, low-Tg).
+    if "-" in piece or "/" in piece:
+        if _is_unit_or_year_noise_compound(piece):
+            return [], False
+        if not expand_compounds:
+            return ([piece] if _is_alpha_digit(piece) else []), False
+        sub_tokens = _expand_compound_subsegments(
+            piece, include_domain_acronyms=include_domain_acronyms
+        )
+        if _is_alpha_digit(piece):
+            return [piece, *sub_tokens], False
+        parts = [part for part in re.split(r"[-/]", piece) if part]
+        if parts and all(
+            _is_valid_compound_segment(
+                part, include_domain_acronyms=include_domain_acronyms
+            )
+            for part in parts
+        ):
+            return [piece, *sub_tokens], False
+        return sub_tokens, False
+
+    # 8. Atomic alphanumeric tokens (grades like 70G33L, 70G30HSL, NC010, PA66).
+    if _is_alpha_digit(piece):
+        return [piece], False
+
+    # Pure standalone numbers are dropped for search indexing (P0-3) but kept
+    # when allow_standalone_numbers=True for legacy grade_resolver compatibility.
+    if allow_standalone_numbers and re.fullmatch(r"\d{2,5}", piece):
+        return [piece], False
+    return [], False
 
 
-def _tokens_from_canonical(phrase: str) -> list[str]:
-    scanned = _scan_tokens(_prepare_token_text(phrase))
+def _tokens_from_canonical(
+    phrase: str,
+    *,
+    include_domain_acronyms: bool = False,
+    expand_compounds: bool = False,
+    allow_standalone_numbers: bool = True,
+) -> list[str]:
+    scanned = _scan_tokens(
+        _prepare_token_text(phrase),
+        include_domain_acronyms=include_domain_acronyms,
+        expand_compounds=expand_compounds,
+        allow_standalone_numbers=allow_standalone_numbers,
+    )
     if scanned:
         return scanned
     explicit = re.sub(r"\s+", " ", _prepare_token_text(phrase)).strip()
-    if explicit and re.fullmatch(r"[A-Z0-9]+(?:[-/][A-Z0-9]+)*", explicit):
+    if explicit and re.fullmatch(r"[A-Z0-9]+(?:[-/@_][A-Z0-9]+)*", explicit):
         return [explicit]
     return []
 

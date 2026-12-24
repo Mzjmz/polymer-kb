@@ -6,6 +6,7 @@ Milvus. The default service builds a retriever on the first retrieval call.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -54,6 +55,16 @@ from polymer_kb.api.workflows import create_workflows_router
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
 _DEFAULT_WEB_DIST_DIR = Path(__file__).resolve().parents[3] / "web" / "dist"
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
 def _resolve_spa_index(dist_dir: Path | None) -> Path | None:
@@ -228,8 +239,23 @@ def create_app(
         polymer_family: str | None = None,
         manufacturer: str | None = None,
         limit: int = Query(default=10, ge=1, le=100),
+        caller_scope_filter: str = "public",
     ) -> ResolveEntityResponse:
         _require_authenticated()
+        effective_scope = _enforce_scope(caller_scope_filter)
+        if _accepts_kwarg(resolved.resolve_material_entity, "caller_scope_filter"):
+            return resolved.resolve_material_entity(
+                query,
+                polymer_family=polymer_family,
+                manufacturer=manufacturer,
+                limit=limit,
+                caller_scope_filter=effective_scope,
+            )
+        if policy_provider.get().mode == "api_key" and effective_scope != "public":
+            raise TypeError(
+                "resolve_material_entity must accept caller_scope_filter "
+                "for non-public scope enforcement"
+            )
         return resolved.resolve_material_entity(
             query,
             polymer_family=polymer_family,

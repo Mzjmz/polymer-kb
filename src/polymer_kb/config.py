@@ -51,6 +51,18 @@ class Settings(BaseSettings):
     mineru_api_key: str = Field(default="", repr=False)
     dashscope_api_key: str = Field(default="", repr=False)
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    dashscope_rerank_url: str = (
+        "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+    )
+    rerank_api_format: Literal["dashscope", "openai_compat"] = "dashscope"
+    embedding_model: str = "text-embedding-v3"
+    rerank_model: str = "gte-rerank-v2"
+    rewrite_model: str = "qwen-flash"
+    answer_model: str = "qwen-plus"
+    verifier_base_url: str = ""
+    verifier_api_key: str = Field(default="", repr=False)
+    verifier_model: str = ""
+    allow_local_no_api_key: bool = False
     enable_headerless_table_merge: bool = False
 
     gateway_auth_mode: Literal["none", "api_key"] = "none"
@@ -64,6 +76,9 @@ class Settings(BaseSettings):
     gateway_enable_mcp_http: bool = True
     gateway_enable_openai_compat: bool = False
     gateway_audit_log_enabled: bool = True
+    gateway_audit_log_file: Path = Path("data/logs/audit.jsonl")
+    gateway_audit_log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
+    gateway_audit_log_backup_count: int = Field(default=5, ge=1, le=50)
     gateway_web_dist_dir: Path = Path("web/dist")
 
     project_root: Path = Field(default_factory=lambda: _PROJECT_ROOT)
@@ -94,6 +109,9 @@ class Settings(BaseSettings):
         object.__setattr__(self, "eval_dir", _under_root(root, self.eval_dir))
         object.__setattr__(
             self, "gateway_web_dist_dir", _under_root(root, self.gateway_web_dist_dir)
+        )
+        object.__setattr__(
+            self, "gateway_audit_log_file", _under_root(root, self.gateway_audit_log_file)
         )
         if self.gateway_api_keys_file is not None:
             object.__setattr__(

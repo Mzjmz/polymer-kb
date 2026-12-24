@@ -9,9 +9,11 @@ BM25 output fields are omitted on upsert; Milvus fills them from the functions.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -24,7 +26,7 @@ from pymilvus import (
     RRFRanker,
 )
 
-from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.identity import extract_search_exact_tokens
 from polymer_kb.sync.filter_builder import MilvusFilterBuilder, RetrievalFilter
 from polymer_kb.sync.property_card import (
     ChunkDocument,
@@ -32,7 +34,35 @@ from polymer_kb.sync.property_card import (
     prepare_chunk_document,
 )
 
+logger = logging.getLogger(__name__)
+
 DENSE_DIM = 1024
+_CHANNEL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=6,
+    thread_name_prefix="milvus-channel",
+)
+_TEXT_MATCH_NON_RETRY_MARKERS = (
+    "timeout",
+    "timed out",
+    "deadline",
+    "unavailable",
+    "connection",
+    "unauthenticated",
+    "permission denied",
+)
+_TEXT_MATCH_EXPR_ERROR_MARKERS = (
+    "text_match",
+    "syntax",
+    "parse",
+    "invalid expression",
+    "invalid expr",
+    "expr",
+    "failed to create query plan",
+    "enable_match",
+    "not match enabled",
+    "match is not enabled",
+    "unsupported",
+)
 _DEFAULT_SCOPE_TAG_MAX_LENGTH = 64
 CHANNEL_DENSE = "dense"
 CHANNEL_BM25 = "bm25"
@@ -125,6 +155,22 @@ class VectorIndexBackend(Protocol):
         alias_registry: Mapping[str, Any] | None = None,
     ) -> list[SearchHit]: ...
 
+    def channel_search(
+        self,
+        query_text: str,
+        *,
+        query_vector: Sequence[float] | None = None,
+        retrieval_filter: RetrievalFilter | None = None,
+        dense_limit: int = 40,
+        bm25_limit: int = 40,
+        exact_limit: int = 20,
+        use_dense: bool = True,
+        use_bm25: bool = True,
+        use_exact: bool = True,
+        alias_registry: Mapping[str, Any] | None = None,
+        consistency_level: str | None = None,
+    ) -> dict[str, list[SearchHit]]: ...
+
     def close(self) -> None: ...
 
 
@@ -138,14 +184,18 @@ class MilvusIndexStore:
         *,
         dense_dim: int = DENSE_DIM,
         timeout: float = 30,
+        search_consistency_level: str = "Bounded",
     ) -> None:
         if dense_dim != DENSE_DIM:
             raise ValueError(f"dense_dim must be {DENSE_DIM}")
         if not isinstance(collection_name, str) or not _COLLECTION_NAME.fullmatch(collection_name):
             raise ValueError(f"invalid Milvus collection name: {collection_name!r}")
+        if not isinstance(search_consistency_level, str) or not search_consistency_level.strip():
+            raise ValueError("search_consistency_level must be a non-empty string")
         self.collection_name = collection_name
         self.dense_dim = dense_dim
         self._timeout = timeout
+        self._search_consistency_level = search_consistency_level
         self._ready = False
         self._ready_lock = threading.RLock()
         self._scope_tag_max_length: int = _DEFAULT_SCOPE_TAG_MAX_LENGTH
@@ -308,6 +358,7 @@ class MilvusIndexStore:
         use_exact: bool = True,
         rrf_k: int = 60,
         alias_registry: Mapping[str, Any] | None = None,
+        consistency_level: str | None = None,
     ) -> list[SearchHit]:
         if not isinstance(query_text, str):
             raise TypeError("query_text must be a string")
@@ -316,6 +367,9 @@ class MilvusIndexStore:
         if isinstance(rrf_k, bool) or not isinstance(rrf_k, int) or rrf_k < 1:
             raise ValueError("rrf_k must be a positive int")
         _check_filter(retrieval_filter)
+        eff_consistency = (
+            consistency_level if consistency_level is not None else "Strong"
+        )
 
         def _run() -> list[SearchHit]:
             return self._hybrid_search_loaded(
@@ -328,6 +382,7 @@ class MilvusIndexStore:
                 use_exact=use_exact,
                 rrf_k=rrf_k,
                 alias_registry=alias_registry,
+                consistency_level=eff_consistency,
             )
 
         return self._run_with_ready_retry(_run)
@@ -344,13 +399,16 @@ class MilvusIndexStore:
         use_exact: bool,
         rrf_k: int,
         alias_registry: Mapping[str, Any] | None,
+        consistency_level: str = "Strong",
     ) -> list[SearchHit]:
         filt = retrieval_filter or RetrievalFilter()
         expr = filt.to_milvus_expr()
         vector = _query_vector(query_vector, self.dense_dim) if use_dense else None
         exact_query = ""
         if use_exact:
-            exact_query = " ".join(extract_exact_tokens(query_text, alias_registry))
+            exact_query = " ".join(
+                extract_search_exact_tokens(query_text, alias_registry)
+            )
         requests: list[tuple[str, AnnSearchRequest]] = []
         if use_dense and vector is not None:
             requests.append(
@@ -405,7 +463,7 @@ class MilvusIndexStore:
                 filter=expr,
                 limit=top_k,
                 output_fields=list(_TEXT_FIELDS),
-                consistency_level="Strong",
+                consistency_level=consistency_level,
                 timeout=self._timeout,
             )
             return _hits_from_results(raw, (name,))
@@ -415,10 +473,183 @@ class MilvusIndexStore:
             ranker=RRFRanker(k=rrf_k),
             limit=top_k,
             output_fields=list(_TEXT_FIELDS),
-            consistency_level="Strong",
+            consistency_level=consistency_level,
             timeout=self._timeout,
         )
         return _hits_from_results(raw, channels)
+
+    def channel_search(
+        self,
+        query_text: str,
+        *,
+        query_vector: Sequence[float] | None = None,
+        retrieval_filter: RetrievalFilter | None = None,
+        dense_limit: int = 40,
+        bm25_limit: int = 40,
+        exact_limit: int = 20,
+        use_dense: bool = True,
+        use_bm25: bool = True,
+        use_exact: bool = True,
+        alias_registry: Mapping[str, Any] | None = None,
+        consistency_level: str | None = None,
+    ) -> dict[str, list[SearchHit]]:
+        if not isinstance(query_text, str):
+            raise TypeError("query_text must be a string")
+        for name, value in (
+            ("dense_limit", dense_limit),
+            ("bm25_limit", bm25_limit),
+            ("exact_limit", exact_limit),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive int")
+        _check_filter(retrieval_filter)
+        eff_consistency = (
+            consistency_level
+            if consistency_level is not None
+            else self._search_consistency_level
+        )
+
+        def _run() -> dict[str, list[SearchHit]]:
+            return self._channel_search_loaded(
+                query_text,
+                query_vector=query_vector,
+                retrieval_filter=retrieval_filter,
+                dense_limit=dense_limit,
+                bm25_limit=bm25_limit,
+                exact_limit=exact_limit,
+                use_dense=use_dense,
+                use_bm25=use_bm25,
+                use_exact=use_exact,
+                alias_registry=alias_registry,
+                consistency_level=eff_consistency,
+            )
+
+        return self._run_with_ready_retry(_run)
+
+    def _channel_search_loaded(
+        self,
+        query_text: str,
+        *,
+        query_vector: Sequence[float] | None,
+        retrieval_filter: RetrievalFilter | None,
+        dense_limit: int,
+        bm25_limit: int,
+        exact_limit: int,
+        use_dense: bool,
+        use_bm25: bool,
+        use_exact: bool,
+        alias_registry: Mapping[str, Any] | None,
+        consistency_level: str,
+    ) -> dict[str, list[SearchHit]]:
+        filt = retrieval_filter or RetrievalFilter()
+        expr = filt.to_milvus_expr()
+        vector = _query_vector(query_vector, self.dense_dim) if use_dense else None
+        exact_tokens = (
+            extract_search_exact_tokens(query_text, alias_registry) if use_exact else []
+        )
+        exact_query = " ".join(exact_tokens)
+        results: dict[str, list[SearchHit]] = {
+            CHANNEL_DENSE: [],
+            CHANNEL_BM25: [],
+            CHANNEL_EXACT: [],
+        }
+        client = self.client
+
+        def _run_dense() -> list[SearchHit]:
+            assert vector is not None
+            raw = client.search(
+                collection_name=self.collection_name,
+                data=[vector],
+                anns_field="dense_vector",
+                search_params={
+                    "metric_type": "COSINE",
+                    "params": {"ef": max(64, dense_limit)},
+                },
+                filter=expr,
+                limit=dense_limit,
+                output_fields=list(_TEXT_FIELDS),
+                consistency_level=consistency_level,
+                timeout=self._timeout,
+            )
+            return _hits_from_results(raw, (CHANNEL_DENSE,))
+
+        def _run_bm25() -> list[SearchHit]:
+            raw = client.search(
+                collection_name=self.collection_name,
+                data=[query_text],
+                anns_field="sparse_bm25",
+                search_params={"metric_type": "BM25"},
+                filter=expr,
+                limit=bm25_limit,
+                output_fields=list(_TEXT_FIELDS),
+                consistency_level=consistency_level,
+                timeout=self._timeout,
+            )
+            return _hits_from_results(raw, (CHANNEL_BM25,))
+
+        def _run_exact() -> list[SearchHit]:
+            escaped = _escape_text_match(exact_query)
+            match_clause = f"TEXT_MATCH(exact_tokens, '{escaped}')"
+            exact_expr = f"{expr} and {match_clause}" if expr else match_clause
+            try:
+                raw = client.search(
+                    collection_name=self.collection_name,
+                    data=[exact_query],
+                    anns_field="sparse_exact",
+                    search_params={"metric_type": "BM25"},
+                    filter=exact_expr,
+                    limit=exact_limit,
+                    output_fields=list(_TEXT_FIELDS),
+                    consistency_level=consistency_level,
+                    timeout=self._timeout,
+                )
+            except Exception as exc:
+                if not _is_text_match_expr_error(exc):
+                    raise
+                logger.warning(
+                    "TEXT_MATCH filter failed on collection %s for query %r; "
+                    "retrying sparse_exact with base filter: %s",
+                    self.collection_name,
+                    exact_query,
+                    exc,
+                )
+                raw = client.search(
+                    collection_name=self.collection_name,
+                    data=[exact_query],
+                    anns_field="sparse_exact",
+                    search_params={"metric_type": "BM25"},
+                    filter=expr,
+                    limit=exact_limit,
+                    output_fields=list(_TEXT_FIELDS),
+                    consistency_level=consistency_level,
+                    timeout=self._timeout,
+                )
+            return _hits_from_results(raw, (CHANNEL_EXACT,))
+
+        tasks: list[tuple[str, Callable[[], list[SearchHit]]]] = []
+        if use_dense and vector is not None:
+            tasks.append((CHANNEL_DENSE, _run_dense))
+        if use_bm25 and query_text.strip():
+            tasks.append((CHANNEL_BM25, _run_bm25))
+        if use_exact and exact_query:
+            tasks.append((CHANNEL_EXACT, _run_exact))
+
+        if not tasks:
+            return results
+        if len(tasks) == 1:
+            name, fn = tasks[0]
+            results[name] = fn()
+            return results
+
+        futures = {name: _CHANNEL_EXECUTOR.submit(fn) for name, fn in tasks}
+        try:
+            for name, future in futures.items():
+                results[name] = future.result()
+        except BaseException:
+            for future in futures.values():
+                future.cancel()
+            raise
+        return results
 
     def close(self) -> None:
         with self._ready_lock:
@@ -427,6 +658,27 @@ class MilvusIndexStore:
             self._client = None
         if client is not None:
             client.close()
+
+
+def _is_text_match_expr_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return False
+    text = str(exc).casefold()
+    if any(marker in text for marker in _TEXT_MATCH_NON_RETRY_MARKERS):
+        return False
+    return any(marker in text for marker in _TEXT_MATCH_EXPR_ERROR_MARKERS)
+
+
+def _escape_text_match(value: str) -> str:
+    """Escape a string literal inside Milvus ``TEXT_MATCH(field, '...')``."""
+
+    return (
+        value.replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\x00", "")
+    )
 
 
 def _is_collection_not_ready(exc: BaseException) -> bool:

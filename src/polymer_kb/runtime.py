@@ -6,6 +6,7 @@ Importing this module performs no disk or network IO and does not import
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import Sequence
@@ -193,7 +194,7 @@ def collect_configured_secrets(settings: Any | None = None) -> tuple[str, ...]:
             return ()
 
     secrets: set[str] = set()
-    for attr in ("pg_password", "dashscope_api_key", "mineru_api_key"):
+    for attr in ("pg_password", "dashscope_api_key", "mineru_api_key", "verifier_api_key"):
         value = getattr(resolved, attr, "")
         if isinstance(value, str) and value:
             secrets.add(value)
@@ -279,16 +280,44 @@ def build_runtime(
     else:
         client_cls = dashscope_client_cls
 
+    from polymer_kb.domain.bilingual import dashscope_bilingual_query_rewriter
     from polymer_kb.query.reranker import dashscope_reranker
     from polymer_kb.query.retriever import HybridRetriever
     from polymer_kb.query.router import dashscope_structured_query_parser
     from polymer_kb.sync.worker import dashscope_embedder
 
+    client_kwargs: dict[str, Any] = {
+        "api_key": resolved_settings.dashscope_api_key,
+        "base_url": resolved_settings.dashscope_base_url,
+        "trust_env": not direct,
+    }
+    optional_client_kwargs: dict[str, Any] = {
+        "rerank_url": getattr(resolved_settings, "dashscope_rerank_url", None),
+        "rerank_api_format": getattr(resolved_settings, "rerank_api_format", "dashscope"),
+        "allow_empty_api_key": bool(
+            getattr(resolved_settings, "allow_local_no_api_key", False)
+        ),
+    }
+    try:
+        client_params = inspect.signature(client_cls).parameters
+    except (TypeError, ValueError):
+        client_params = {}
+    has_var_kw = any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in client_params.values()
+    )
+    for key, value in optional_client_kwargs.items():
+        if key == "rerank_url" and not value:
+            continue
+        if has_var_kw or key in client_params:
+            client_kwargs[key] = value
+
+    embedding_model = getattr(resolved_settings, "embedding_model", "text-embedding-v3")
+    rerank_model = getattr(resolved_settings, "rerank_model", "gte-rerank-v2")
+    rewrite_model = getattr(resolved_settings, "rewrite_model", "qwen-flash")
+
     client = client_cls(
         resolved_settings.llm_cache_dir,
-        api_key=resolved_settings.dashscope_api_key,
-        base_url=resolved_settings.dashscope_base_url,
-        trust_env=not direct,
+        **client_kwargs,
     )
     store: Any = None
     try:
@@ -308,11 +337,15 @@ def build_runtime(
 
         retriever = HybridRetriever(
             index_store=store,
-            embed_fn=dashscope_embedder(client),
-            rerank_fn=dashscope_reranker(client),
+            embed_fn=dashscope_embedder(client, model_id=embedding_model),
+            rerank_fn=dashscope_reranker(client, model_id=rerank_model),
             database_url=target.database_url,
             conn=None,
             llm_parser=dashscope_structured_query_parser(client),
+            bilingual_rewriter=dashscope_bilingual_query_rewriter(
+                client,
+                model_id=rewrite_model,
+            ),
         )
         retriever._owned_dashscope_client = client
 

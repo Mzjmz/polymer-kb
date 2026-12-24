@@ -18,7 +18,10 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from polymer_kb.domain.families import POLYMER_FAMILIES
-from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.identity import (
+    extract_exact_tokens,
+    extract_grade_model_tokens,
+)
 
 _MARKS = ("®", "™", "©")
 _POLYMER_FAMILIES = POLYMER_FAMILIES
@@ -706,7 +709,11 @@ def _peel_color(cleaned: str) -> tuple[str, str | None]:
 def _model_tokens(text: str) -> list[str]:
     if not text:
         return []
-    return [token for token in extract_exact_tokens(text) if not _is_color_code(token)]
+    return [
+        token
+        for token in extract_grade_model_tokens(text)
+        if not _is_color_code(token)
+    ]
 
 
 def _significant_brand(text: str) -> str:

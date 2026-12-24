@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -47,6 +47,7 @@ _CANDIDATE_FIELDS = (
     "evidence_quote",
     "evidence_page",
 )
+_MAX_SERIALIZED_PROMPT_CHARS = 18_000
 _UL94_ENUM = "V-0, V-1, V-2, HB, 5VA, 5VB"
 
 
@@ -220,6 +221,8 @@ class BlockExtractionResult(BaseModel):
     from_cache: bool = False
     cache_key: str | None = None
     extraction_meta_json: dict[str, Any] = Field(default_factory=dict)
+    parse_failed: bool = False
+    error_reason: str | None = None
 
 
 def extract_block_properties(
@@ -268,6 +271,8 @@ def extract_block_properties(
     cache_flags: list[bool] = []
     cache_key: str | None = None
     failed_chunks: list[dict[str, Any]] = []
+    parse_failed = False
+    error_reason: str | None = None
     last_error: DashScopeError | None = None
     succeeded = 0
     for batch_idx, orig_data_rows in enumerate(batches):
@@ -304,6 +309,10 @@ def extract_block_properties(
         merged.extend(_remap_source_rows(result.candidates, order))
         metas.append(result.extraction_meta_json)
         cache_flags.append(result.from_cache)
+        if result.parse_failed:
+            parse_failed = True
+            if error_reason is None:
+                error_reason = result.error_reason or "llm_json_parse_failed"
         if cache_key is None:
             cache_key = result.cache_key
     if succeeded == 0:
@@ -322,6 +331,9 @@ def extract_block_properties(
     }
     if failed_chunks:
         meta["failed_chunks"] = failed_chunks
+        parse_failed = True
+        if error_reason is None:
+            error_reason = "partial_chunk_failure"
     errors = [item.get("parse_error") for item in metas if item.get("parse_error")]
     if errors:
         meta["parse_error"] = errors[0]
@@ -334,6 +346,8 @@ def extract_block_properties(
         from_cache=bool(meta["from_cache"]),
         cache_key=cache_key,
         extraction_meta_json=meta,
+        parse_failed=parse_failed,
+        error_reason=error_reason,
     )
 
 
@@ -363,6 +377,13 @@ def _extract_call(
         kwargs["max_tokens"] = max_tokens
     response = dashscope_client.extract_structured(**kwargs)
     candidates, parse_error = _parse_candidates(response.parsed_json, response.content)
+    parse_failed = parse_error is not None
+    error_reason: str | None = None
+    if parse_failed:
+        if _detect_truncation(response, response.content):
+            error_reason = "llm_output_truncated"
+        else:
+            error_reason = "llm_json_parse_failed"
     meta: dict[str, Any] = {
         "from_cache": response.from_cache,
         "cache_key": response.cache_key,
@@ -384,6 +405,8 @@ def _extract_call(
         from_cache=response.from_cache,
         cache_key=response.cache_key,
         extraction_meta_json=meta,
+        parse_failed=parse_failed,
+        error_reason=error_reason,
     )
 
 
@@ -416,8 +439,23 @@ def _row_chunk_plan(
     covered = set(header_rows)
     data_rows = [index for index in range(len(cells)) if index not in covered]
     effective_rows = _effective_rows_per_call(cells, max_table_rows_per_call, max_cells_per_call)
-    if effective_rows < 1 or len(data_rows) <= effective_rows:
+    if effective_rows < 1 or len(data_rows) <= 1:
         return None
+    if len(data_rows) <= effective_rows:
+        # Measure data rows alone so fixed overhead (caption, footnotes, headers,
+        # static prompt keys) never triggers unnecessary chunking on small tables.
+        data_payload_len = len(
+            json.dumps(
+                [cells[index] for index in data_rows],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        )
+        if data_payload_len <= _MAX_SERIALIZED_PROMPT_CHARS:
+            return None
+        ratio = _MAX_SERIALIZED_PROMPT_CHARS / max(data_payload_len, 1)
+        shrunk = max(1, int(len(data_rows) * ratio))
+        effective_rows = min(shrunk, len(data_rows) - 1)
     return header_rows, data_rows, effective_rows
 
 
@@ -570,6 +608,50 @@ def _parse_candidates(parsed: Any, content: str) -> tuple[list[ExtractedProperty
         except ValidationError:
             continue
     return candidates, None
+
+
+def _detect_truncation(response: Any, content: str) -> bool:
+    finish_reason = getattr(response, "finish_reason", None)
+    if isinstance(finish_reason, str) and finish_reason.strip().casefold() == "length":
+        return True
+    usage = getattr(response, "usage", None)
+    if isinstance(usage, Mapping):
+        usage_reason = usage.get("finish_reason")
+        if isinstance(usage_reason, str) and usage_reason.strip().casefold() == "length":
+            return True
+    return _looks_truncated_json(content)
+
+
+def _looks_truncated_json(content: str) -> bool:
+    text = (content or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        newline = text.find("\n")
+        if newline != -1:
+            text = text[newline + 1 :]
+        text = text.strip()
+    if not text or text[0] not in "{[":
+        return False
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+            continue
+        if in_string:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+    return in_string or depth > 0
 
 
 def _load_json(content: str) -> Any | None:

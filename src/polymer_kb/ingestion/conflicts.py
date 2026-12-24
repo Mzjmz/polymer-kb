@@ -20,7 +20,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from psycopg import Connection
@@ -72,8 +72,10 @@ _INSERT_COLUMNS = (
     "source_col_idx",
     "bound_col_header",
     "bound_footnote_markers",
+    "condition_provenance_json",
     "evidence_quote",
     "evidence_page",
+    "evidence_bbox",
     "trust_level",
     "review_status",
     "conflict_group_id",
@@ -153,6 +155,8 @@ class PropertyRowSnapshot:
     verifier_report_json: dict[str, Any] | None
     llm_self_note: str | None
     extraction_meta_json: dict[str, Any] | None
+    condition_provenance_json: dict[str, Any] = field(default_factory=dict)
+    evidence_bbox: Any = None
 
     @property
     def partition(self) -> tuple[str, str]:
@@ -1179,8 +1183,10 @@ def _snapshot_from_draft(draft: Any) -> PropertyRowSnapshot:
         source_col_idx=_int_or_none(_get(draft, "source_col_idx")),
         bound_col_header=_text(_get(draft, "bound_col_header")),
         bound_footnote_markers=tuple(markers),
+        condition_provenance_json=_object(_get(draft, "condition_provenance_json")),
         evidence_quote=_text(_get(draft, "evidence_quote")),
         evidence_page=evidence_page,
+        evidence_bbox=_json_or_none(_get(draft, "evidence_bbox")),
         trust_level=_text(_get(draft, "trust_level")) or "model_extracted",
         review_status=_text(_get(draft, "review_status")) or "pending_review",
         conflict_group_id=_text(_get(draft, "conflict_group_id")),
@@ -1230,8 +1236,10 @@ def _snapshot_from_record(record: Mapping[str, Any]) -> PropertyRowSnapshot:
         source_col_idx=_int_or_none(record.get("source_col_idx")),
         bound_col_header=_text(record.get("bound_col_header")),
         bound_footnote_markers=tuple(markers or ()),
+        condition_provenance_json=_object(record.get("condition_provenance_json")),
         evidence_quote=_text(record.get("evidence_quote")),
         evidence_page=evidence_page,
+        evidence_bbox=_json_or_none(record.get("evidence_bbox")),
         trust_level=str(record["trust_level"]),
         review_status=str(record["review_status"]),
         conflict_group_id=_text(record.get("conflict_group_id")),
@@ -1293,8 +1301,14 @@ def _insert_params(row: PropertyRowSnapshot) -> dict[str, Any]:
         "source_col_idx": row.source_col_idx,
         "bound_col_header": row.bound_col_header,
         "bound_footnote_markers": Jsonb(list(row.bound_footnote_markers)),
+        "condition_provenance_json": Jsonb(dict(row.condition_provenance_json))
+        if row.condition_provenance_json
+        else Jsonb({}),
         "evidence_quote": row.evidence_quote,
         "evidence_page": row.evidence_page,
+        "evidence_bbox": Jsonb(row.evidence_bbox)
+        if row.evidence_bbox is not None
+        else None,
         "trust_level": row.trust_level,
         "review_status": row.review_status,
         "conflict_group_id": row.conflict_group_id,
@@ -1705,6 +1719,16 @@ def _object_or_none(value: Any) -> dict[str, Any] | None:
         return None
     if isinstance(value, dict):
         return dict(value)
+    return None
+
+
+def _json_or_none(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, list):
+        return list(value)
     return None
 
 

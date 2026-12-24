@@ -12,6 +12,7 @@ without reading other documents' outbox rows.
 from __future__ import annotations
 
 import argparse
+import logging
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -34,6 +35,8 @@ from polymer_kb.sync.property_card import (
 
 Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
 
+logger = logging.getLogger(__name__)
+
 _NOT_READY = frozenset({"pending", "parsed", "extracted"})
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _ERROR_LIMIT = 2000
@@ -46,8 +49,10 @@ def dashscope_embedder(
     dimensions: int = 1024,
     batch_size: int = 10,
 ) -> Embedder:
-    """Embed with ``client.embed_texts`` in slices of at most 10 texts.
+    """Embed with ``client.embed_texts`` in bounded slices.
 
+    ``text-embedding-v3`` caps batches at 10 texts; ``qwen3*`` embedding models
+    (such as ``qwen3.7-text-embedding``) support up to 20 texts per batch.
     Empty strings never reach DashScope. Callers that know the chunk id should
     pass that id instead of an empty string; a remaining blank becomes ``"_"``.
     """
@@ -56,7 +61,8 @@ def dashscope_embedder(
         raise ValueError("batch_size must be a positive integer")
     if isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions < 1:
         raise ValueError("dimensions must be a positive integer")
-    limit = min(batch_size, 10)
+    max_batch = 20 if model_id.strip().casefold().startswith("qwen3") else 10
+    limit = min(batch_size, max_batch)
 
     def embed(texts: Sequence[str]) -> list[list[float]]:
         if isinstance(texts, str):
@@ -373,10 +379,25 @@ class MilvusSyncWorker:
             size = self.embed_batch_size
             for start in range(0, len(chunk_ids), size):
                 slice_ids = chunk_ids[start : start + size]
+                applied_ids: list[str] = []
                 try:
                     with conn.transaction():
-                        outcomes = self._apply_batch(conn, slice_ids, registry)
-                except Exception:  # noqa: BLE001 - roll the batch back and retry each chunk
+                        outcomes = self._apply_batch(
+                            conn,
+                            slice_ids,
+                            registry,
+                            applied_ids=applied_ids,
+                        )
+                except Exception as exc:  # noqa: BLE001 - roll the batch back and retry each chunk
+                    if applied_ids:
+                        logger.warning(
+                            "PG/Milvus split-brain window in run_once batch: Milvus applied %s "
+                            "before PG commit failed (%s: %s). Outbox rows remain retriable; "
+                            "Milvus upsert/delete is idempotent on retry.",
+                            applied_ids,
+                            type(exc).__name__,
+                            redact_secrets(str(exc)),
+                        )
                     self._apply_each(conn, slice_ids, registry, summary)
                     continue
                 for outcome in outcomes:
@@ -460,6 +481,8 @@ class MilvusSyncWorker:
         conn: Connection[Any],
         chunk_ids: Sequence[str],
         registry: Mapping[str, Any],
+        *,
+        applied_ids: list[str] | None = None,
     ) -> list[_Outcome]:
         plans: list[_ChunkPlan] = []
         for chunk_id in sorted(chunk_ids):
@@ -476,8 +499,12 @@ class MilvusSyncWorker:
                 batch_size=self.embed_batch_size,
             )
             self.index_store.upsert_chunks(embedded)
+            if applied_ids is not None:
+                applied_ids.extend(chunk.chunk_id for chunk in embedded)
         if delete_ids:
             self.index_store.delete_chunks(delete_ids)
+            if applied_ids is not None:
+                applied_ids.extend(delete_ids)
         for plan in plans:
             _finish_plan(conn, plan)
         return [_Outcome(plan.action, plan.folded) for plan in plans]
@@ -491,11 +518,27 @@ class MilvusSyncWorker:
     ) -> None:
         for chunk_id in chunk_ids:
             seq_ids: list[int] = []
+            applied_ids: list[str] = []
             try:
                 with conn.transaction():
-                    outcome = self._process_locked(conn, chunk_id, registry, seq_ids)
+                    outcome = self._process_locked(
+                        conn,
+                        chunk_id,
+                        registry,
+                        seq_ids,
+                        applied_ids=applied_ids,
+                    )
                 _account_success(summary, outcome)
             except Exception as exc:
+                if applied_ids:
+                    logger.warning(
+                        "PG/Milvus split-brain window for chunk_ids=%s: Milvus applied before "
+                        "PG commit failed (%s: %s). Outbox rows remain retriable; "
+                        "Milvus upsert/delete is idempotent on retry.",
+                        applied_ids,
+                        type(exc).__name__,
+                        redact_secrets(str(exc)),
+                    )
                 if not seq_ids:
                     raise
                 _account_failure(summary, seq_ids, exc)
@@ -508,13 +551,15 @@ class MilvusSyncWorker:
         chunk_id: str,
         registry: Mapping[str, Any],
         seq_ids: list[int],
+        *,
+        applied_ids: list[str] | None = None,
     ) -> _Outcome:
         rows = self._lock_pending(conn, chunk_id)
         if rows is None:
             return _Outcome("skip", 0)
         seq_ids.extend(int(row["seq_id"]) for row in rows)
         plan = self._plan_from_rows(conn, rows, registry)
-        self._commit_plan(conn, plan)
+        self._commit_plan(conn, plan, applied_ids=applied_ids)
         return _Outcome(plan.action, plan.folded)
 
     def _lock_pending(self, conn: Connection[Any], chunk_id: str) -> list[dict[str, Any]] | None:
@@ -602,13 +647,23 @@ class MilvusSyncWorker:
             return _ChunkPlan(action="upsert_card", chunk=card, **base)
         raise ValueError(f"unsupported chunk_kind: {kind!r}")
 
-    def _commit_plan(self, conn: Connection[Any], plan: _ChunkPlan) -> None:
+    def _commit_plan(
+        self,
+        conn: Connection[Any],
+        plan: _ChunkPlan,
+        *,
+        applied_ids: list[str] | None = None,
+    ) -> None:
         if plan.action == "defer":
             return
         if plan.chunk is None:
             self.index_store.delete_chunks([plan.chunk_id])
+            if applied_ids is not None:
+                applied_ids.append(plan.chunk_id)
         else:
             self._upsert(plan.chunk)
+            if applied_ids is not None:
+                applied_ids.append(plan.chunk.chunk_id)
         _finish_plan(conn, plan)
 
     def _upsert(self, chunk: ChunkDocument) -> None:
@@ -645,6 +700,175 @@ def _acted(summary: SyncBatchSummary) -> int:
         + summary.deleted_property_cards
         + summary.failed_chunks
     )
+
+
+def retire_document_for_deletion(
+    conn: Connection[Any],
+    doc_id: str,
+    *,
+    force_supersede_expert: bool = True,
+) -> dict[str, Any]:
+    """Soft-retire ``doc_id`` without triggering ``ON DELETE CASCADE`` on the outbox.
+
+    ``sql/001_init_schema.sql`` constrains ``raw_documents.parse_status`` to
+    ``('pending', 'parsed', 'extracted', 'ready_for_index', 'failed')`` and does
+    not allow ``'deleted'``. Instead, this helper marks
+    ``is_latest_revision = FALSE`` (and moves unready ``parse_status`` values to
+    ``'failed'`` so the outbox worker does not defer DELETEs as Branch 0),
+    deactivates every ``parsed_blocks`` row, supersedes ``material_properties``
+    rows, dismisses open review items, reconciles peer conflict groups, and
+    enqueues ``DELETE`` outbox events for all parsed chunks and property cards
+    of ``doc_id`` so Milvus never retains ghost vectors. Does not commit.
+    """
+
+    from polymer_kb.ingestion.conflicts import (
+        enqueue_property_card_outbox,
+        reconcile_conflict_groups_and_partition,
+    )
+
+    doc = _fetchone(
+        conn,
+        """
+        SELECT doc_id, parse_status
+        FROM raw_documents
+        WHERE doc_id = %(doc_id)s
+        FOR UPDATE
+        """,
+        {"doc_id": doc_id},
+    )
+    if doc is None:
+        raise ValueError(f"doc_id {doc_id!r} not found")
+    all_props = _fetchall(
+        conn,
+        """
+        SELECT prop_id, grade_id, property_name_std, trust_level,
+               review_status, is_latest_revision
+        FROM material_properties
+        WHERE doc_id = %(doc_id)s
+        ORDER BY prop_id
+        FOR UPDATE
+        """,
+        {"doc_id": doc_id},
+    )
+    active_experts = [
+        str(row["prop_id"])
+        for row in all_props
+        if row.get("is_latest_revision") is True
+        and (
+            row.get("trust_level") == "expert_verified"
+            or row.get("review_status") == "approved"
+        )
+    ]
+    if not force_supersede_expert and active_experts:
+        listed = ", ".join(active_experts)
+        raise ValueError(
+            f"cannot retire doc_id={doc_id!r} with active expert_verified/approved "
+            f"properties [{listed}] when force_supersede_expert=False; "
+            "pass force_supersede_expert=True to retire them atomically."
+        )
+    new_status = "failed" if str(doc["parse_status"]) in _NOT_READY else str(doc["parse_status"])
+    conn.execute(
+        """
+        UPDATE raw_documents
+        SET is_latest_revision = FALSE,
+            parse_status = %(parse_status)s,
+            updated_at = NOW()
+        WHERE doc_id = %(doc_id)s
+        """,
+        {"doc_id": doc_id, "parse_status": new_status},
+    )
+    blocks = _fetchall(
+        conn,
+        """
+        SELECT block_id
+        FROM parsed_blocks
+        WHERE doc_id = %(doc_id)s
+        ORDER BY block_id
+        FOR UPDATE
+        """,
+        {"doc_id": doc_id},
+    )
+    block_ids = [str(row["block_id"]) for row in blocks]
+    if block_ids:
+        conn.execute(
+            """
+            UPDATE parsed_blocks
+            SET is_active_parse = FALSE
+            WHERE doc_id = %(doc_id)s
+            """,
+            {"doc_id": doc_id},
+        )
+    doc_grades = sorted({str(row["grade_id"]) for row in all_props})
+    to_supersede = [
+        row
+        for row in all_props
+        if row.get("is_latest_revision") is True
+        and (
+            force_supersede_expert
+            or (
+                row.get("trust_level") != "expert_verified"
+                and row.get("review_status") != "approved"
+            )
+        )
+    ]
+    superseded_ids = [str(row["prop_id"]) for row in to_supersede]
+    if superseded_ids:
+        conn.execute(
+            """
+            UPDATE material_properties
+            SET review_status = 'superseded',
+                is_latest_revision = FALSE,
+                conflict_group_id = NULL,
+                updated_at = NOW()
+            WHERE prop_id = ANY(%(prop_ids)s)
+            """,
+            {"prop_ids": superseded_ids},
+        )
+    conn.execute(
+        """
+        UPDATE review_queue
+        SET status = 'dismissed',
+            reviewer_note = 'document_deleted',
+            resolved_at = NOW()
+        WHERE doc_id = %(doc_id)s
+          AND status = 'open'
+        """,
+        {"doc_id": doc_id},
+    )
+    for block_id in block_ids:
+        conn.execute(
+            """
+            INSERT INTO milvus_sync_outbox (
+                chunk_id, chunk_kind, doc_id, grade_id, op_type
+            ) VALUES (
+                %(chunk_id)s, 'parsed_chunk', %(doc_id)s, NULL, 'DELETE'
+            )
+            """,
+            {"chunk_id": block_id, "doc_id": doc_id},
+        )
+    for grade_id in doc_grades:
+        enqueue_property_card_outbox(conn, grade_id, doc_id, "DELETE")
+    partitions = {
+        (str(row["grade_id"]), str(row["property_name_std"])) for row in to_supersede
+    }
+    peer_cards: list[tuple[str, str]] = []
+    if partitions:
+        summary = reconcile_conflict_groups_and_partition(conn, partitions)
+        peer_cards = [
+            (grade_id, card_doc_id)
+            for grade_id, card_doc_id in sorted(summary.touched_cards)
+            if card_doc_id != doc_id
+        ]
+        for grade_id, card_doc_id in peer_cards:
+            enqueue_property_card_outbox(conn, grade_id, card_doc_id, "UPSERT")
+    return {
+        "doc_id": doc_id,
+        "retired_blocks": len(block_ids),
+        "superseded_properties": len(superseded_ids),
+        "deleted_parsed_chunk_events": len(block_ids),
+        "deleted_property_card_events": len(doc_grades),
+        "touched_peer_cards": peer_cards,
+    }
 
 
 def _account_success(summary: SyncBatchSummary, outcome: _Outcome) -> None:

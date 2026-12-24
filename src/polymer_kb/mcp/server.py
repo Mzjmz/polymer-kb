@@ -49,6 +49,16 @@ DocTypeName = Literal["TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPOR
 TrustLevelName = Literal["model_extracted", "expert_verified"]
 
 
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
 def create_mcp_server(
     service: PolymerKBService | None = None,
     *,
@@ -102,10 +112,26 @@ def create_mcp_server(
         polymer_family: str | None = None,
         manufacturer: str | None = None,
         limit: int = 10,
+        caller_scope_filter: str = "public",
     ) -> ResolveEntityResponse:
         """Resolve a grade by canonical name, approved alias, or exact token."""
 
         _require_principal()
+        effective_scope = _enforce_scope(caller_scope_filter)
+        if _accepts_kwarg(resolved.resolve_material_entity, "caller_scope_filter"):
+            return resolved.resolve_material_entity(
+                query,
+                polymer_family=polymer_family,
+                manufacturer=manufacturer,
+                limit=limit,
+                caller_scope_filter=effective_scope,
+            )
+        policy = _resolve_policy()
+        if policy is not None and policy.mode == "api_key" and effective_scope != "public":
+            raise TypeError(
+                "resolve_material_entity must accept caller_scope_filter "
+                "for non-public scope enforcement"
+            )
         return resolved.resolve_material_entity(
             query,
             polymer_family=polymer_family,

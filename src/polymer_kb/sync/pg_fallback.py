@@ -18,7 +18,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from polymer_kb.db.connection import connect
-from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.identity import extract_search_exact_tokens
 from polymer_kb.sync.filter_builder import RetrievalFilter
 from polymer_kb.sync.milvus_store import (
     CHANNEL_BM25,
@@ -216,7 +216,7 @@ class PgLocalFallbackStore:
         filt = retrieval_filter or RetrievalFilter()
         vector = _query_vector(query_vector, self.dense_dim) if use_dense else None
         exact_query = (
-            extract_exact_tokens(query_text, alias_registry) if use_exact else []
+            extract_search_exact_tokens(query_text, alias_registry) if use_exact else []
         )
         where, params = _where(filt, None)
         sql = _SELECT if not where else f"{_SELECT} WHERE {where}"
@@ -233,6 +233,67 @@ class PgLocalFallbackStore:
             use_exact=use_exact and bool(exact_query),
         )
         return _fuse(documents, rankings, top_k=top_k, rrf_k=rrf_k)
+
+    def channel_search(
+        self,
+        query_text: str,
+        *,
+        query_vector: Sequence[float] | None = None,
+        retrieval_filter: RetrievalFilter | None = None,
+        dense_limit: int = 40,
+        bm25_limit: int = 40,
+        exact_limit: int = 20,
+        use_dense: bool = True,
+        use_bm25: bool = True,
+        use_exact: bool = True,
+        alias_registry: Mapping[str, Any] | None = None,
+        consistency_level: str | None = None,
+    ) -> dict[str, list[SearchHit]]:
+        del consistency_level
+        if not isinstance(query_text, str):
+            raise TypeError("query_text must be a string")
+        for name, value in (
+            ("dense_limit", dense_limit),
+            ("bm25_limit", bm25_limit),
+            ("exact_limit", exact_limit),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive int")
+        if retrieval_filter is not None and not isinstance(retrieval_filter, RetrievalFilter):
+            raise TypeError("retrieval_filter must be a RetrievalFilter")
+        self.ensure_ready()
+        filt = retrieval_filter or RetrievalFilter()
+        vector = _query_vector(query_vector, self.dense_dim) if use_dense else None
+        exact_query = (
+            extract_search_exact_tokens(query_text, alias_registry) if use_exact else []
+        )
+        where, params = _where(filt, None)
+        sql = _SELECT if not where else f"{_SELECT} WHERE {where}"
+        with connect(self._database_url) as conn:
+            rows = conn.execute(sql, params).fetchall()
+        documents = [_row_to_chunk(row) for row in rows]
+        by_id = {doc.chunk_id: doc for doc in documents}
+        rankings = _channel_rankings(
+            documents,
+            query_text=query_text,
+            query_vector=vector,
+            exact_query=exact_query,
+            use_dense=use_dense,
+            use_bm25=use_bm25 and bool(query_text.strip()),
+            use_exact=use_exact and bool(exact_query),
+        )
+        limits = {
+            CHANNEL_DENSE: dense_limit,
+            CHANNEL_BM25: bm25_limit,
+            CHANNEL_EXACT: exact_limit,
+        }
+        return {
+            channel: [
+                _hit(by_id[chunk_id], score, (channel,))
+                for chunk_id, score in rankings.get(channel, [])[: limits[channel]]
+            ]
+            for channel in (CHANNEL_DENSE, CHANNEL_BM25, CHANNEL_EXACT)
+        }
 
     def close(self) -> None:
         """Release nothing. Each call opens its own connection."""

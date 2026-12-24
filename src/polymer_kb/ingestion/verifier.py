@@ -126,6 +126,74 @@ _MANDATORY = {
     "ul94_rating": "condition_thickness_mm",
     "dielectric_constant": "condition_frequency_hz",
 }
+_DIMENSIONLESS_PROPERTIES = frozenset({"dielectric_constant", "ul94_rating"})
+_DIMENSIONLESS_UNITS = frozenset({"", "-", "1", "dimensionless", "enum", "none", "n/a"})
+_VISCOSITY_UNIT_RE = re.compile(r"(?i)(?<![A-Za-z])(?:m?Pa\s*[.*·]\s*s|cP)(?![A-Za-z])")
+_FILLER_PCT_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*(?:wt\.?|vol\.?)\s*%\s*"
+    r"(?:gf|cf|glass\s*fib(?:er|re)s?|carbon\s*fib(?:er|re)s?|mineral|talc|filler|md|ptfe|fr)\b"
+)
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[;。；：]|\.\s+|:\s+|\s+and\s+|\s+while\s+|\s+whereas\s+|\s+but\s+|,\s+)",
+    re.IGNORECASE,
+)
+_SOURCE_UNIT_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    # Stress (case-sensitive bare Pa so PA66 never matches; reject Pa·s viscosity!)
+    ("stress", "gpa", re.compile(r"(?i)(?<![A-Za-z])GPa(?![A-Za-z])")),
+    ("stress", "mpa", re.compile(r"(?i)(?<![A-Za-z])MPa(?![A-Za-z]|\s*[.*·]\s*s\b)")),
+    ("stress", "kpa", re.compile(r"(?i)(?<![A-Za-z])kPa(?![A-Za-z])")),
+    ("stress", "pa", re.compile(r"(?<![A-Za-z])Pa(?![A-Za-z0-9]|\s*[.*·]\s*s\b)")),
+    ("stress", "psi", re.compile(r"(?i)(?<![A-Za-z])psi(?![A-Za-z])")),
+    # Area impact (match before linear impact; support slash, dot/star, or space!)
+    (
+        "area_impact",
+        "kj/m2",
+        re.compile(r"(?i)(?<![A-Za-z])kJ(?:\s*[/*]\s*|\s+)m\^?-?2(?![A-Za-z0-9])"),
+    ),
+    (
+        "area_impact",
+        "j/m2",
+        re.compile(r"(?i)(?<![A-Za-z])J(?:\s*[/*]\s*|\s+)m\^?-?2(?![A-Za-z0-9])"),
+    ),
+    # Linear impact
+    ("linear_impact", "kj/m", re.compile(r"(?i)(?<![A-Za-z])kJ\s*/\s*m(?![A-Za-z0-9\^])")),
+    ("linear_impact", "j/m", re.compile(r"(?i)(?<![A-Za-z])J\s*/\s*m(?![A-Za-z0-9\^])")),
+    ("linear_impact", "ft*lb/in", re.compile(r"(?i)(?<![A-Za-z])ft[\s*\-]*lbf?\s*/\s*in(?![A-Za-z])")),
+    # Frequency
+    ("frequency", "ghz", re.compile(r"(?i)(?<![A-Za-z])GHz(?![A-Za-z])")),
+    ("frequency", "mhz", re.compile(r"(?i)(?<![A-Za-z])MHz(?![A-Za-z])")),
+    ("frequency", "khz", re.compile(r"(?i)(?<![A-Za-z])kHz(?![A-Za-z])")),
+    ("frequency", "hz", re.compile(r"(?i)(?<![A-Za-z])Hz(?![A-Za-z])")),
+    # Density
+    ("density", "g/cm3", re.compile(r"(?i)(?<![A-Za-z])(?:g\s*/\s*cm\^?3|g\s*/\s*cc)(?![A-Za-z0-9])")),
+    ("density", "kg/m3", re.compile(r"(?i)(?<![A-Za-z])kg\s*/\s*m\^?3(?![A-Za-z0-9])")),
+    # CTE (match before temperature so /K never triggers Kelvin!)
+    ("cte", "1e-6/k", re.compile(r"(?i)(?<![A-Za-z])(?:ppm|10\^-6|1e-6)\s*/\s*(?:°\s*)?[CK](?![A-Za-z])|ppm\s*/\s*deg\s*C(?![A-Za-z])")),
+    ("cte", "1e-5/k", re.compile(r"(?i)(?<![A-Za-z])(?:10\^-5|1e-5)\s*/\s*(?:°\s*)?[CK](?![A-Za-z])")),
+    ("cte", "1e-4/k", re.compile(r"(?i)(?<![A-Za-z])(?:10\^-4|1e-4)\s*/\s*(?:°\s*)?[CK](?![A-Za-z])")),
+    # Temperature
+    ("temperature", "degc", re.compile(r"(?i)(?:°\s*C|deg\s*C(?![A-Za-z]))")),
+    ("temperature", "degf", re.compile(r"(?i)(?:°\s*F|deg\s*F(?![A-Za-z]))")),
+    ("temperature", "k", re.compile(r"(?:°\s*K|\(\s*K\s*\)|\[\s*K\s*\]|(?<=\d)\s*K(?![A-Za-z/]))")),
+    # Volume resistivity (prefixed FIRST, case-sensitive for m vs M, masked!)
+    ("volume_resistivity", "tohm*cm", re.compile(r"(?<![A-Za-z])T(?:Ω|[Oo]hm)[\s*\-]*cm(?![A-Za-z])")),
+    ("volume_resistivity", "gohm*cm", re.compile(r"(?<![A-Za-z])G(?:Ω|[Oo]hm)[\s*\-]*cm(?![A-Za-z])")),
+    ("volume_resistivity", "mohm*cm", re.compile(r"(?<![A-Za-z])M(?:Ω|[Oo]hm)[\s*\-]*cm(?![A-Za-z])")),
+    ("volume_resistivity", "kohm*cm", re.compile(r"(?<![A-Za-z])[kK](?:Ω|[Oo]hm)[\s*\-]*cm(?![A-Za-z])")),
+    ("volume_resistivity", "milliohm*cm", re.compile(r"(?<![A-Za-z])m(?:Ω|[Oo]hm)[\s*\-]*cm(?![A-Za-z])")),
+    ("volume_resistivity", "ohm*cm", re.compile(r"(?i)(?<![A-Za-z])(?:Ω|ohm)[\s*\-]*cm(?![A-Za-z])")),
+    ("volume_resistivity", "tohm*m", re.compile(r"(?<![A-Za-z])T(?:Ω|[Oo]hm)[\s*\-]*m(?![A-Za-z0-9])")),
+    ("volume_resistivity", "gohm*m", re.compile(r"(?<![A-Za-z])G(?:Ω|[Oo]hm)[\s*\-]*m(?![A-Za-z0-9])")),
+    ("volume_resistivity", "mohm*m", re.compile(r"(?<![A-Za-z])M(?:Ω|[Oo]hm)[\s*\-]*m(?![A-Za-z0-9])")),
+    ("volume_resistivity", "kohm*m", re.compile(r"(?<![A-Za-z])[kK](?:Ω|[Oo]hm)[\s*\-]*m(?![A-Za-z0-9])")),
+    ("volume_resistivity", "milliohm*m", re.compile(r"(?<![A-Za-z])m(?:Ω|[Oo]hm)[\s*\-]*m(?![A-Za-z0-9])")),
+    ("volume_resistivity", "ohm*m", re.compile(r"(?i)(?<![A-Za-z])(?:Ω|ohm)[\s*\-]*m(?![A-Za-z0-9])")),
+    # Percentage basis (wt% vs vol%)
+    ("percent_basis", "wt%", re.compile(r"(?i)(?:wt\.?\s*%|%\s*wt(?![A-Za-z]))")),
+    ("percent_basis", "vol%", re.compile(r"(?i)(?:vol\.?\s*%|%\s*vol(?![A-Za-z]))")),
+    # Mold shrinkage
+    ("shrinkage", "mm/mm", re.compile(r"(?i)(?<![A-Za-z])mm\s*/\s*mm(?![A-Za-z])")),
+)
 
 
 class VerifierReport(BaseModel):
@@ -181,6 +249,7 @@ class VerifiedPropertyDraft(BaseModel):
     condition_provenance_json: dict[str, str] = Field(default_factory=dict)
     evidence_quote: str | None = None
     evidence_page: int | None = None
+    evidence_bbox: Any = None
     trust_level: Literal["model_extracted"] = "model_extracted"
     review_status: ReviewStatus = "pending_review"
     conflict_group_id: str | None = None
@@ -352,12 +421,18 @@ def _verify_loaded(
         doc_type=doc_type,
     )
     norm, norm_reasons = _normalize(candidate, allow_plus_minus=effective_plus_minus)
+    unit_mismatch_reasons = _check_source_unit_consistency(
+        candidate,
+        cell,
+        grid,
+        block,
+    )
     mandatory_reasons = _mandatory(candidate)
     check_1a = _dedupe(
         [*coordinate_reasons, *value_reasons, *role_reasons, *state_reasons, *grade.reasons]
     )
     check_1b = _dedupe(condition_reasons)
-    check_2 = _dedupe(norm_reasons)
+    check_2 = _dedupe([*norm_reasons, *unit_mismatch_reasons])
     check_3 = _dedupe(mandatory_reasons)
     reasons = _dedupe([*check_1a, *check_1b, *check_2, *check_3])
     admits = _admits(reasons, grade.grade_id, role, norm)
@@ -392,6 +467,12 @@ def _verify_loaded(
         if cell is not None and str(block.block_type).lower() == "table"
         else []
     )
+    cell_bbox = (
+        cell.get("bbox")
+        if cell is not None and isinstance(cell.get("bbox"), (list, dict)) and cell.get("bbox")
+        else None
+    )
+    evidence_bbox = cell_bbox if cell_bbox is not None else (list(block.bbox) if block.bbox else None)
     header = " | ".join(col_headers) if col_headers else None
     return _draft_from_parts(
         candidate,
@@ -406,6 +487,7 @@ def _verify_loaded(
         reasons=reasons,
         provenance=provenance,
         evidence_quote=quote,
+        evidence_bbox=evidence_bbox,
         bound_col_header=header,
         markers=markers,
         report=report,
@@ -1009,6 +1091,313 @@ def _close(left: float, right: float) -> bool:
     return abs(left - right) <= 1e-6 * scale + 1e-9
 
 
+def _normalize_unit_text(text: str) -> str:
+    """Normalize superscripts, unicode symbols, and degree markers for unit matching."""
+
+    return (
+        text.replace("℃", "°C")
+        .replace("℉", "°F")
+        .replace("Ω", "Ω")
+        .replace("⁻", "-")
+        .replace("⁺", "+")
+        .replace("⁰", "0")
+        .replace("¹", "1")
+        .replace("²", "2")
+        .replace("³", "3")
+        .replace("·", "*")
+        .replace("•", "*")
+        .replace("⋅", "*")
+        .replace("−", "-")
+        .replace("–", "-")
+        .replace("—", "-")
+        .replace("％", "%")
+    )
+
+
+_CANONICAL_UNIT_ALIASES: dict[str, tuple[str, str]] = {
+    "gpa": ("stress", "gpa"),
+    "mpa": ("stress", "mpa"),
+    "kpa": ("stress", "kpa"),
+    "pa": ("stress", "pa"),
+    "psi": ("stress", "psi"),
+    "kj/m2": ("area_impact", "kj/m2"),
+    "kj/m^2": ("area_impact", "kj/m2"),
+    "kj*m-2": ("area_impact", "kj/m2"),
+    "kj*m^-2": ("area_impact", "kj/m2"),
+    "kjm-2": ("area_impact", "kj/m2"),
+    "kjm^-2": ("area_impact", "kj/m2"),
+    "j/m2": ("area_impact", "j/m2"),
+    "j/m^2": ("area_impact", "j/m2"),
+    "j*m-2": ("area_impact", "j/m2"),
+    "j*m^-2": ("area_impact", "j/m2"),
+    "jm-2": ("area_impact", "j/m2"),
+    "jm^-2": ("area_impact", "j/m2"),
+    "kj/m": ("linear_impact", "kj/m"),
+    "j/m": ("linear_impact", "j/m"),
+    "ft*lb/in": ("linear_impact", "ft*lb/in"),
+    "ft-lb/in": ("linear_impact", "ft*lb/in"),
+    "ftlb/in": ("linear_impact", "ft*lb/in"),
+    "ft*lbf/in": ("linear_impact", "ft*lb/in"),
+    "ft-lbf/in": ("linear_impact", "ft*lb/in"),
+    "ftlbf/in": ("linear_impact", "ft*lb/in"),
+    "ghz": ("frequency", "ghz"),
+    "mhz": ("frequency", "mhz"),
+    "khz": ("frequency", "khz"),
+    "hz": ("frequency", "hz"),
+    "g/cm3": ("density", "g/cm3"),
+    "g/cm^3": ("density", "g/cm3"),
+    "g/cc": ("density", "g/cm3"),
+    "kg/m3": ("density", "kg/m3"),
+    "kg/m^3": ("density", "kg/m3"),
+    "ppm/k": ("cte", "1e-6/k"),
+    "ppm/°c": ("cte", "1e-6/k"),
+    "ppm/degc": ("cte", "1e-6/k"),
+    "ppm/c": ("cte", "1e-6/k"),
+    "10^-6/k": ("cte", "1e-6/k"),
+    "1e-6/k": ("cte", "1e-6/k"),
+    "10^-6/°c": ("cte", "1e-6/k"),
+    "1e-6/°c": ("cte", "1e-6/k"),
+    "10^-5/k": ("cte", "1e-5/k"),
+    "1e-5/k": ("cte", "1e-5/k"),
+    "10^-5/°c": ("cte", "1e-5/k"),
+    "1e-5/°c": ("cte", "1e-5/k"),
+    "10^-4/k": ("cte", "1e-4/k"),
+    "1e-4/k": ("cte", "1e-4/k"),
+    "10^-4/°c": ("cte", "1e-4/k"),
+    "1e-4/°c": ("cte", "1e-4/k"),
+    "°c": ("temperature", "degc"),
+    "degc": ("temperature", "degc"),
+    "c": ("temperature", "degc"),
+    "°f": ("temperature", "degf"),
+    "degf": ("temperature", "degf"),
+    "f": ("temperature", "degf"),
+    "k": ("temperature", "k"),
+    "°k": ("temperature", "k"),
+    "ω*cm": ("volume_resistivity", "ohm*cm"),
+    "ω-cm": ("volume_resistivity", "ohm*cm"),
+    "ωcm": ("volume_resistivity", "ohm*cm"),
+    "ohm*cm": ("volume_resistivity", "ohm*cm"),
+    "ohm-cm": ("volume_resistivity", "ohm*cm"),
+    "ohmcm": ("volume_resistivity", "ohm*cm"),
+    "ω*m": ("volume_resistivity", "ohm*m"),
+    "ω-m": ("volume_resistivity", "ohm*m"),
+    "ωm": ("volume_resistivity", "ohm*m"),
+    "ohm*m": ("volume_resistivity", "ohm*m"),
+    "ohm-m": ("volume_resistivity", "ohm*m"),
+    "ohmm": ("volume_resistivity", "ohm*m"),
+    "wt%": ("percent_basis", "wt%"),
+    "wt.%": ("percent_basis", "wt%"),
+    "%wt": ("percent_basis", "wt%"),
+    "vol%": ("percent_basis", "vol%"),
+    "vol.%": ("percent_basis", "vol%"),
+    "%vol": ("percent_basis", "vol%"),
+    "mm/mm": ("shrinkage", "mm/mm"),
+}
+
+
+_CASE_SENSITIVE_RESISTIVITY_ALIASES: dict[str, tuple[str, str]] = {
+    "TΩ*cm": ("volume_resistivity", "tohm*cm"),
+    "TΩ-cm": ("volume_resistivity", "tohm*cm"),
+    "TΩcm": ("volume_resistivity", "tohm*cm"),
+    "Tohm*cm": ("volume_resistivity", "tohm*cm"),
+    "Tohm-cm": ("volume_resistivity", "tohm*cm"),
+    "GΩ*cm": ("volume_resistivity", "gohm*cm"),
+    "GΩ-cm": ("volume_resistivity", "gohm*cm"),
+    "GΩcm": ("volume_resistivity", "gohm*cm"),
+    "Gohm*cm": ("volume_resistivity", "gohm*cm"),
+    "Gohm-cm": ("volume_resistivity", "gohm*cm"),
+    "MΩ*cm": ("volume_resistivity", "mohm*cm"),
+    "MΩ-cm": ("volume_resistivity", "mohm*cm"),
+    "MΩcm": ("volume_resistivity", "mohm*cm"),
+    "Mohm*cm": ("volume_resistivity", "mohm*cm"),
+    "Mohm-cm": ("volume_resistivity", "mohm*cm"),
+    "kΩ*cm": ("volume_resistivity", "kohm*cm"),
+    "kΩ-cm": ("volume_resistivity", "kohm*cm"),
+    "kΩcm": ("volume_resistivity", "kohm*cm"),
+    "kohm*cm": ("volume_resistivity", "kohm*cm"),
+    "kohm-cm": ("volume_resistivity", "kohm*cm"),
+    "mΩ*cm": ("volume_resistivity", "milliohm*cm"),
+    "mΩ-cm": ("volume_resistivity", "milliohm*cm"),
+    "mΩcm": ("volume_resistivity", "milliohm*cm"),
+    "mohm*cm": ("volume_resistivity", "milliohm*cm"),
+    "mohm-cm": ("volume_resistivity", "milliohm*cm"),
+    "TΩ*m": ("volume_resistivity", "tohm*m"),
+    "TΩ-m": ("volume_resistivity", "tohm*m"),
+    "TΩm": ("volume_resistivity", "tohm*m"),
+    "Tohm*m": ("volume_resistivity", "tohm*m"),
+    "Tohm-m": ("volume_resistivity", "tohm*m"),
+    "GΩ*m": ("volume_resistivity", "gohm*m"),
+    "GΩ-m": ("volume_resistivity", "gohm*m"),
+    "GΩm": ("volume_resistivity", "gohm*m"),
+    "Gohm*m": ("volume_resistivity", "gohm*m"),
+    "Gohm-m": ("volume_resistivity", "gohm*m"),
+    "MΩ*m": ("volume_resistivity", "mohm*m"),
+    "MΩ-m": ("volume_resistivity", "mohm*m"),
+    "MΩm": ("volume_resistivity", "mohm*m"),
+    "Mohm*m": ("volume_resistivity", "mohm*m"),
+    "Mohm-m": ("volume_resistivity", "mohm*m"),
+    "kΩ*m": ("volume_resistivity", "kohm*m"),
+    "kΩ-m": ("volume_resistivity", "kohm*m"),
+    "kΩm": ("volume_resistivity", "kohm*m"),
+    "kohm*m": ("volume_resistivity", "kohm*m"),
+    "kohm-m": ("volume_resistivity", "kohm*m"),
+    "mΩ*m": ("volume_resistivity", "milliohm*m"),
+    "mΩ-m": ("volume_resistivity", "milliohm*m"),
+    "mΩm": ("volume_resistivity", "milliohm*m"),
+    "mohm*m": ("volume_resistivity", "milliohm*m"),
+    "mohm-m": ("volume_resistivity", "milliohm*m"),
+}
+
+
+def _canonical_unit_pair(raw_unit: str | None) -> tuple[str, str] | None:
+    """Map a candidate ``raw_unit`` to ``(physical_dimension, canonical_token)``."""
+
+    if raw_unit is None:
+        return None
+    stripped = raw_unit.strip()
+    if not stripped or stripped.casefold() in _DIMENSIONLESS_UNITS:
+        return None
+    normalized = _normalize_unit_text(stripped)
+    if _VISCOSITY_UNIT_RE.fullmatch(normalized.strip()):
+        return None
+    compact_raw = re.sub(r"\s+", "", normalized)
+    sensitive = _CASE_SENSITIVE_RESISTIVITY_ALIASES.get(compact_raw)
+    if sensitive is not None:
+        return sensitive
+    compact = compact_raw.casefold()
+    direct = _CANONICAL_UNIT_ALIASES.get(compact)
+    if direct is not None:
+        return direct
+    for dimension, canonical, pattern in _SOURCE_UNIT_PATTERNS:
+        if pattern.fullmatch(normalized) or pattern.search(normalized):
+            return dimension, canonical
+    return None
+
+
+def _extract_source_units(texts: list[str]) -> dict[str, set[str]]:
+    """Extract explicit unit mentions grouped by physical dimension."""
+
+    found: dict[str, set[str]] = {}
+    for raw in texts:
+        if not raw:
+            continue
+        masked = _VISCOSITY_UNIT_RE.sub(" ", _normalize_unit_text(raw))
+        # Mask CTE, area-impact, and volume-resistivity spans so shorter units don't double-emit.
+        for dimension, canonical, pattern in _SOURCE_UNIT_PATTERNS:
+            if pattern.search(masked):
+                found.setdefault(dimension, set()).add(canonical)
+                if dimension in {"cte", "area_impact", "volume_resistivity"}:
+                    masked = pattern.sub(" ", masked)
+    return found
+
+
+def _text_unit_window(
+    content_text: str,
+    evidence_quote: str | None,
+    raw_value_str: str | None,
+) -> str:
+    """Return a tight clause-bounded snippet around the candidate value in prose."""
+
+    anchor_pos: tuple[int, int] | None = None
+    for probe in (evidence_quote, raw_value_str):
+        if not probe:
+            continue
+        token = _match_text(probe)
+        if not token:
+            continue
+        norm_text = content_text
+        idx = norm_text.find(probe.strip())
+        if idx != -1:
+            anchor_pos = (idx, idx + len(probe.strip()))
+            break
+        pattern = re.escape(token)
+        if token[0].isdigit():
+            pattern = rf"(?<!\d){pattern}"
+        if token[-1].isdigit():
+            pattern = rf"{pattern}(?!\d)(?!\.\d)"
+        match = re.search(pattern, norm_text)
+        if match is not None:
+            anchor_pos = (match.start(), match.end())
+            break
+    if anchor_pos is None:
+        return content_text
+    start, end = anchor_pos
+    # Expand to the enclosing clause boundary within a bounded span so dual units
+    # in the same clause stay visible while neighboring clauses cannot bleed in.
+    left_limit = max(0, start - 60)
+    right_limit = min(len(content_text), end + 60)
+    left_slice = content_text[left_limit:start]
+    clause_left = left_limit
+    for sep in _CLAUSE_SPLIT_RE.finditer(left_slice):
+        clause_left = left_limit + sep.end()
+    right_slice = content_text[end:right_limit]
+    clause_right = right_limit
+    sep_after = _CLAUSE_SPLIT_RE.search(right_slice)
+    if sep_after is not None:
+        clause_right = end + sep_after.start()
+    return content_text[clause_left:clause_right]
+
+
+def _check_source_unit_consistency(
+    candidate: ExtractedPropertyCandidate,
+    cell: dict[str, Any] | None,
+    grid: dict[str, Any],
+    block: ParsedBlockDraft,
+) -> list[str]:
+    """Downgrade when source states a same-dimension unit that disagrees with ``raw_unit``."""
+
+    if candidate.property_name_std in _DIMENSIONLESS_PROPERTIES:
+        return []
+    pair = _canonical_unit_pair(candidate.raw_unit)
+    if pair is None:
+        return []
+    dimension, cand_unit = pair
+    if cell is None:
+        return []
+    table = str(block.block_type).lower() == "table"
+    texts: list[str] = []
+    cell_text = str(cell.get("text") or "").strip()
+    if table:
+        if cell_text:
+            texts.append(cell_text)
+        for header in _texts(cell.get("col_headers")):
+            # Strip filler reinforcement loadings like "30 wt% GF" from grade headers.
+            cleaned = _FILLER_PCT_RE.sub(" ", header).strip()
+            if cleaned:
+                texts.append(cleaned)
+        texts.extend(_texts(cell.get("row_headers")))
+        exclusive = _exclusive_markers(grid, candidate.source_row_idx, candidate.source_col_idx)
+        for _label, note_text in _footnote_sources(grid, exclusive):
+            if note_text:
+                texts.append(note_text)
+        for sibling in _row_metadata_cells(grid, candidate.source_row_idx, candidate.source_col_idx):
+            sibling_text = str(sibling.get("text") or "").strip()
+            if sibling_text:
+                texts.append(sibling_text)
+        source_units = _extract_source_units(texts)
+        same_dim = source_units.get(dimension)
+        if not same_dim:
+            caption = (block.caption or "").strip() or str(grid.get("caption") or "").strip()
+            if caption:
+                caption_units = _extract_source_units([caption])
+                same_dim = caption_units.get(dimension)
+    elif block.content_text:
+        snippet = _text_unit_window(
+            block.content_text,
+            candidate.evidence_quote,
+            candidate.raw_value_str,
+        )
+        source_units = _extract_source_units([snippet])
+        same_dim = source_units.get(dimension)
+    else:
+        same_dim = None
+    if not same_dim:
+        return []
+    if cand_unit in same_dim:
+        return []
+    return ["unit_mismatch_with_source"]
+
+
 def _normalize(
     candidate: ExtractedPropertyCandidate,
     *,
@@ -1249,6 +1638,7 @@ def _draft_from_parts(
     reasons: list[str],
     provenance: dict[str, str],
     evidence_quote: str | None,
+    evidence_bbox: Any = None,
     bound_col_header: str | None,
     markers: list[str],
     report: VerifierReport,
@@ -1299,6 +1689,7 @@ def _draft_from_parts(
         condition_provenance_json=provenance,
         evidence_quote=evidence_quote,
         evidence_page=_page(candidate, block),
+        evidence_bbox=evidence_bbox,
         trust_level="model_extracted",
         review_status=status,
         conflict_group_id=None,

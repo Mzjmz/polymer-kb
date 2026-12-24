@@ -17,7 +17,9 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlparse
 
+import psycopg
 from psycopg.rows import dict_row
 
 from polymer_kb.api.auth import AuthPrincipal
@@ -54,7 +56,7 @@ from polymer_kb.api.schemas import (
     RoutedQueryRequest,
     RoutedQueryResponse,
 )
-from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.clients.dashscope import DEFAULT_RERANK_URL, DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.bilingual import dashscope_bilingual_query_rewriter
@@ -148,19 +150,48 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
     settings = get_settings()
     url = database_url or settings.database_url
     store = create_index_store(settings, database_url=url)
+    client_kwargs: dict[str, Any] = {
+        "api_key": settings.dashscope_api_key,
+        "base_url": settings.dashscope_base_url,
+    }
+    optional_client_kwargs: dict[str, Any] = {
+        "rerank_url": getattr(settings, "dashscope_rerank_url", None) or DEFAULT_RERANK_URL,
+        "rerank_api_format": getattr(settings, "rerank_api_format", "dashscope"),
+        "allow_empty_api_key": bool(getattr(settings, "allow_local_no_api_key", False)),
+    }
+    for key, value in optional_client_kwargs.items():
+        if _accepts_kwarg(DashScopeClient, key):
+            client_kwargs[key] = value
     client = DashScopeClient(
         settings.llm_cache_dir,
-        api_key=settings.dashscope_api_key,
-        base_url=settings.dashscope_base_url,
+        **client_kwargs,
+    )
+    embedding_model = getattr(settings, "embedding_model", "text-embedding-v3")
+    rerank_model = getattr(settings, "rerank_model", "gte-rerank-v2")
+    rewrite_model = getattr(settings, "rewrite_model", "qwen-flash")
+    embed_fn = (
+        dashscope_embedder(client, model_id=embedding_model)
+        if _accepts_kwarg(dashscope_embedder, "model_id")
+        else dashscope_embedder(client)
+    )
+    rerank_fn = (
+        dashscope_reranker(client, model_id=rerank_model)
+        if _accepts_kwarg(dashscope_reranker, "model_id")
+        else dashscope_reranker(client)
+    )
+    bilingual_rewriter = (
+        dashscope_bilingual_query_rewriter(client, model_id=rewrite_model)
+        if _accepts_kwarg(dashscope_bilingual_query_rewriter, "model_id")
+        else dashscope_bilingual_query_rewriter(client)
     )
     retriever = HybridRetriever(
         index_store=store,
-        embed_fn=dashscope_embedder(client),
-        rerank_fn=dashscope_reranker(client),
+        embed_fn=embed_fn,
+        rerank_fn=rerank_fn,
         database_url=url,
         conn=None,
         llm_parser=dashscope_structured_query_parser(client),
-        bilingual_rewriter=dashscope_bilingual_query_rewriter(client),
+        bilingual_rewriter=bilingual_rewriter,
     )
     retriever._owned_dashscope_client = client
     return retriever
@@ -206,6 +237,7 @@ class PolymerKBService:
         self._built_answer_verifier: VerifyAnswerFn | None = None
         self._built_experiment_advisor_fn: Callable[[str, str], str] | None = None
         self._answer_client: DashScopeClient | None = None
+        self._verifier_client: DashScopeClient | None = None
         self._owned_clients: list[DashScopeClient] = []
         self._owned_retriever: HybridRetriever | None = None
         self._init_lock = threading.RLock()
@@ -248,6 +280,7 @@ class PolymerKBService:
             self._built_answer_verifier = None
             self._built_experiment_advisor_fn = None
             self._answer_client = None
+            self._verifier_client = None
             retriever = self._owned_retriever
             self._owned_retriever = None
             if retriever is not None and self._retriever is retriever:
@@ -271,18 +304,23 @@ class PolymerKBService:
         polymer_family: str | None = None,
         manufacturer: str | None = None,
         limit: int = 10,
+        caller_scope_filter: str | None = None,
     ) -> ResolveEntityResponse:
         """Match a grade by canonical name, approved alias, or exact tokens.
 
         Token equality uses ``extract_exact_tokens`` on the whole surface.
         ``70G33`` does not match ``70G33L``. An unapproved color suffix such
         as ``NC010`` stays a different grade unless an approved alias says so.
+        When ``caller_scope_filter`` is provided, grades, aliases, and
+        relations are restricted to that scope (public allows orphan grades
+        that have zero links to non-public documents).
         """
 
         if type(limit) is not int or limit < 1:
             raise ValueError("limit must be a positive integer")
         family = _blank_to_none(polymer_family)
         maker = _blank_to_none(manufacturer)
+        scope = caller_scope_filter.strip() if caller_scope_filter is not None else None
         text = query if isinstance(query, str) else str(query)
         response = ResolveEntityResponse(
             query=text,
@@ -292,23 +330,35 @@ class PolymerKBService:
         if not text.strip():
             return response
         with self._connection() as conn:
+            has_exp_runs = False
+            params: dict[str, Any] = {"polymer_family": family, "manufacturer": maker}
+            grade_scope_sql = ""
+            if scope is not None:
+                has_exp_runs = _has_experiment_runs_table(conn)
+                params["scope"] = scope
+                grade_scope_sql = " AND " + _grade_scope_clause(
+                    "mg",
+                    scope=scope,
+                    include_experiment_runs=has_exp_runs,
+                )
             grades = _fetchall(
                 conn,
-                """
-                SELECT grade_id, canonical_grade, polymer_family, manufacturer,
-                       base_grade_code, color_variant_code
-                FROM material_grades
+                f"""
+                SELECT mg.grade_id, mg.canonical_grade, mg.polymer_family, mg.manufacturer,
+                       mg.base_grade_code, mg.color_variant_code
+                FROM material_grades mg
                 WHERE (%(polymer_family)s::text IS NULL
-                       OR UPPER(polymer_family) = UPPER(%(polymer_family)s))
+                       OR UPPER(mg.polymer_family) = UPPER(%(polymer_family)s))
                   AND (%(manufacturer)s::text IS NULL
-                       OR LOWER(BTRIM(manufacturer)) = LOWER(BTRIM(%(manufacturer)s)))
-                ORDER BY canonical_grade, grade_id
+                       OR LOWER(BTRIM(mg.manufacturer)) = LOWER(BTRIM(%(manufacturer)s)))
+                {grade_scope_sql}
+                ORDER BY mg.canonical_grade, mg.grade_id
                 """,
-                {"polymer_family": family, "manufacturer": maker},
+                params,
             )
             aliases = _fetchall(
                 conn,
-                """
+                f"""
                 SELECT ea.grade_id, ea.alias_text, ea.alias_normalized, ea.approved
                 FROM entity_aliases ea
                 JOIN material_grades mg ON mg.grade_id = ea.grade_id
@@ -317,8 +367,9 @@ class PolymerKBService:
                        OR UPPER(mg.polymer_family) = UPPER(%(polymer_family)s))
                   AND (%(manufacturer)s::text IS NULL
                        OR LOWER(BTRIM(mg.manufacturer)) = LOWER(BTRIM(%(manufacturer)s)))
+                {grade_scope_sql}
                 """,
-                {"polymer_family": family, "manufacturer": maker},
+                params,
             )
             by_grade: dict[str, list[dict[str, Any]]] = {}
             for alias in aliases:
@@ -353,7 +404,12 @@ class PolymerKBService:
             chosen = found[:limit]
             if not chosen:
                 return response
-            relations = _relations_for(conn, [item.grade_id for item in chosen])
+            relations = _relations_for(
+                conn,
+                [item.grade_id for item in chosen],
+                caller_scope_filter=scope,
+                include_experiment_runs=has_exp_runs,
+            )
         for item in chosen:
             item.relations = [
                 relation
@@ -1581,7 +1637,12 @@ class PolymerKBService:
         return lazy
 
     def _build_answer_synthesizer(self) -> SynthesizeFn:
-        return dashscope_answer_synthesizer(self._get_answer_client())
+        settings = get_settings()
+        answer_model = (getattr(settings, "answer_model", "qwen-plus") or "qwen-plus").strip()
+        client = self._get_answer_client()
+        if _accepts_kwarg(dashscope_answer_synthesizer, "model_id"):
+            return dashscope_answer_synthesizer(client, model_id=answer_model)
+        return dashscope_answer_synthesizer(client)
 
     def _answer_stream_synthesize_fn(self) -> Callable[..., str]:
         if self._synthesize_fn is not None:
@@ -1603,7 +1664,18 @@ class PolymerKBService:
                         raise RuntimeError("PolymerKBService is closed")
                     built = self._built_stream_synthesize_fn
                     if built is None:
-                        built = dashscope_answer_stream_synthesizer(self._get_answer_client())
+                        settings = get_settings()
+                        answer_model = (
+                            getattr(settings, "answer_model", "qwen-plus") or "qwen-plus"
+                        ).strip()
+                        client = self._get_answer_client()
+                        if _accepts_kwarg(dashscope_answer_stream_synthesizer, "model_id"):
+                            built = dashscope_answer_stream_synthesizer(
+                                client,
+                                model_id=answer_model,
+                            )
+                        else:
+                            built = dashscope_answer_stream_synthesizer(client)
                         self._built_stream_synthesize_fn = built
             return built(
                 query,
@@ -1653,7 +1725,19 @@ class PolymerKBService:
                         raise RuntimeError("PolymerKBService is closed")
                     built = self._built_answer_verifier
                     if built is None:
-                        built = dashscope_answer_verifier(self._get_answer_client())
+                        settings = get_settings()
+                        verifier_model = (
+                            (getattr(settings, "verifier_model", "") or "").strip()
+                            or (getattr(settings, "answer_model", "qwen-plus") or "qwen-plus").strip()
+                        )
+                        verifier_client = self._get_verifier_client()
+                        if _accepts_kwarg(dashscope_answer_verifier, "model_id"):
+                            built = dashscope_answer_verifier(
+                                verifier_client,
+                                model_id=verifier_model,
+                            )
+                        else:
+                            built = dashscope_answer_verifier(verifier_client)
                         self._built_answer_verifier = built
             return built(query, passages, draft)
 
@@ -1791,9 +1875,61 @@ class PolymerKBService:
                 settings.llm_cache_dir,
                 api_key=settings.dashscope_api_key,
                 base_url=settings.dashscope_base_url,
+                rerank_url=getattr(
+                    settings,
+                    "dashscope_rerank_url",
+                    "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+                ),
+                rerank_api_format=getattr(settings, "rerank_api_format", "dashscope"),
+                allow_empty_api_key=bool(
+                    getattr(settings, "allow_local_no_api_key", False)
+                ),
             )
             self._owned_clients.append(client)
             self._answer_client = client
+            return client
+
+    def _get_verifier_client(self) -> DashScopeClient:
+        if self._closed:
+            raise RuntimeError("PolymerKBService is closed")
+        cached = self._verifier_client
+        if cached is not None:
+            return cached
+        settings = get_settings()
+        verifier_base_url = (getattr(settings, "verifier_base_url", "") or "").strip()
+        verifier_api_key = (getattr(settings, "verifier_api_key", "") or "").strip()
+        if not verifier_base_url and not verifier_api_key:
+            return self._get_answer_client()
+        dashscope_base_url = (getattr(settings, "dashscope_base_url", "") or "").strip()
+        same_origin = (not verifier_base_url) or _same_endpoint_origin(
+            verifier_base_url,
+            dashscope_base_url,
+        )
+        effective_key = verifier_api_key or (
+            settings.dashscope_api_key if same_origin else ""
+        )
+        with self._init_lock:
+            if self._closed:
+                raise RuntimeError("PolymerKBService is closed")
+            cached = self._verifier_client
+            if cached is not None:
+                return cached
+            client = DashScopeClient(
+                settings.llm_cache_dir,
+                api_key=effective_key,
+                base_url=verifier_base_url or settings.dashscope_base_url,
+                rerank_url=getattr(
+                    settings,
+                    "dashscope_rerank_url",
+                    DEFAULT_RERANK_URL,
+                ),
+                rerank_api_format=getattr(settings, "rerank_api_format", "dashscope"),
+                allow_empty_api_key=bool(
+                    getattr(settings, "allow_local_no_api_key", False)
+                ),
+            )
+            self._owned_clients.append(client)
+            self._verifier_client = client
             return client
 
     def _readiness_checked(self) -> ReadinessResponse:
@@ -2103,10 +2239,120 @@ def _exact_token_match(query: str, canonical: str) -> bool:
     return set(query_tokens) == set(grade_tokens)
 
 
-def _relations_for(conn: Any, grade_ids: list[str]) -> list[EntityRelationSummary]:
+def _same_endpoint_origin(url_a: str, url_b: str) -> bool:
+    if not url_a or not url_b:
+        return False
+    parsed_a = urlparse(url_a.strip())
+    parsed_b = urlparse(url_b.strip())
+    if not parsed_a.scheme or not parsed_a.netloc or not parsed_b.scheme or not parsed_b.netloc:
+        return url_a.strip().rstrip("/") == url_b.strip().rstrip("/")
+    return (
+        parsed_a.scheme.lower() == parsed_b.scheme.lower()
+        and parsed_a.netloc.lower() == parsed_b.netloc.lower()
+    )
+
+
+def _has_experiment_runs_table(conn: Any) -> bool:
+    try:
+        row = _fetchone(
+            conn,
+            "SELECT to_regclass('experiment_runs') AS tbl",
+            {},
+        )
+    except psycopg.Error:
+        raise
+    except (AttributeError, NotImplementedError, TypeError):
+        return False
+    return bool(row is not None and row.get("tbl") is not None)
+
+
+def _grade_scope_clause(
+    grade_alias: str,
+    *,
+    scope: str,
+    include_experiment_runs: bool = False,
+) -> str:
+    mp_in_scope = (
+        f"EXISTS ("
+        f"SELECT 1 FROM material_properties mp_s "
+        f"JOIN raw_documents rd_s ON rd_s.doc_id = mp_s.doc_id "
+        f"WHERE mp_s.grade_id = {grade_alias}.grade_id "
+        f"AND rd_s.scope_tag = %(scope)s)"
+    )
+    exp_in_scope = (
+        f"EXISTS ("
+        f"SELECT 1 FROM experiment_runs er_s "
+        f"JOIN raw_documents rd_es ON rd_es.doc_id = er_s.doc_id "
+        f"WHERE er_s.grade_id = {grade_alias}.grade_id "
+        f"AND rd_es.scope_tag = %(scope)s)"
+    )
+    in_scope_sql = f"({mp_in_scope} OR {exp_in_scope})" if include_experiment_runs else mp_in_scope
+    if scope != "public":
+        return in_scope_sql
+    not_foreign_mp = (
+        f"NOT EXISTS ("
+        f"SELECT 1 FROM material_properties mp_f "
+        f"JOIN raw_documents rd_f ON rd_f.doc_id = mp_f.doc_id "
+        f"WHERE mp_f.grade_id = {grade_alias}.grade_id "
+        f"AND rd_f.scope_tag <> %(scope)s)"
+    )
+    not_foreign_er = (
+        f"NOT EXISTS ("
+        f"SELECT 1 FROM entity_relations rel_f "
+        f"JOIN raw_documents rd_rf ON rd_rf.doc_id = rel_f.doc_id "
+        f"WHERE (rel_f.source_grade_id = {grade_alias}.grade_id "
+        f"OR rel_f.target_grade_id = {grade_alias}.grade_id) "
+        f"AND rd_rf.scope_tag <> %(scope)s)"
+    )
+    not_foreign_parts = [not_foreign_mp, not_foreign_er]
+    if include_experiment_runs:
+        not_foreign_parts.append(
+            f"NOT EXISTS ("
+            f"SELECT 1 FROM experiment_runs er_f "
+            f"JOIN raw_documents rd_ef ON rd_ef.doc_id = er_f.doc_id "
+            f"WHERE er_f.grade_id = {grade_alias}.grade_id "
+            f"AND rd_ef.scope_tag <> %(scope)s)"
+        )
+    orphan_public = "(" + " AND ".join(not_foreign_parts) + ")"
+    return f"({in_scope_sql} OR {orphan_public})"
+
+
+def _relations_for(
+    conn: Any,
+    grade_ids: list[str],
+    *,
+    caller_scope_filter: str | None = None,
+    include_experiment_runs: bool = False,
+) -> list[EntityRelationSummary]:
+    params: dict[str, Any] = {"ids": grade_ids}
+    scope_sql = ""
+    if caller_scope_filter is not None:
+        params["scope"] = caller_scope_filter
+        src_clause = _grade_scope_clause(
+            "src",
+            scope=caller_scope_filter,
+            include_experiment_runs=include_experiment_runs,
+        )
+        tgt_clause = _grade_scope_clause(
+            "tgt",
+            scope=caller_scope_filter,
+            include_experiment_runs=include_experiment_runs,
+        )
+        doc_scope_sql = (
+            " AND (er.doc_id IS NULL OR EXISTS ("
+            "SELECT 1 FROM raw_documents rd_er "
+            "WHERE rd_er.doc_id = er.doc_id AND rd_er.scope_tag = %(scope)s))"
+            if caller_scope_filter == "public"
+            else (
+                " AND er.doc_id IS NOT NULL AND EXISTS ("
+                "SELECT 1 FROM raw_documents rd_er "
+                "WHERE rd_er.doc_id = er.doc_id AND rd_er.scope_tag = %(scope)s)"
+            )
+        )
+        scope_sql = f" AND {src_clause} AND {tgt_clause}{doc_scope_sql}"
     rows = _fetchall(
         conn,
-        """
+        f"""
         SELECT er.relation_id, er.source_grade_id, er.target_grade_id,
                er.relation_type, er.doc_id, er.metadata_json,
                src.canonical_grade AS source_canonical_grade,
@@ -2114,11 +2360,12 @@ def _relations_for(conn: Any, grade_ids: list[str]) -> list[EntityRelationSummar
         FROM entity_relations er
         JOIN material_grades src ON src.grade_id = er.source_grade_id
         JOIN material_grades tgt ON tgt.grade_id = er.target_grade_id
-        WHERE er.source_grade_id = ANY(%(ids)s)
-           OR er.target_grade_id = ANY(%(ids)s)
+        WHERE (er.source_grade_id = ANY(%(ids)s)
+               OR er.target_grade_id = ANY(%(ids)s))
+        {scope_sql}
         ORDER BY er.relation_id
         """,
-        {"ids": grade_ids},
+        params,
     )
     return [
         EntityRelationSummary(
