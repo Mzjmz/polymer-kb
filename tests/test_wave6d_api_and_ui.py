@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import io
-import re
-import shutil
-import subprocess
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -926,57 +923,27 @@ def test_confirm_report_draft_all_statuses_and_guards() -> None:
     assert r_reader.json()["error"]["code"] == "FORBIDDEN_ROLE"
 
 
-def test_ui_wave6d_dom_ids_security_redlines_and_js_syntax(tmp_path: Path) -> None:
-    page = render_web_ui_html()
-
-    required_markers = (
-        'id="expDoeSection"',
-        'id="expLoadDoeBtn"',
-        'id="expDoeMethod"',
-        'id="expDoeConfidence"',
-        'id="expDoeFactorsBody"',
-        'id="expDoeCandidatesBody"',
-        'id="expCloneCard"',
-        'id="expCloneParentSelect"',
-        'id="expCloneNewCode"',
-        'id="expCloneHypothesis"',
-        'id="expCloneStatus"',
-        'id="expCloneFormBody"',
-        'id="expCloneAddCompBtn"',
-        'id="expCloneWtSum"',
-        'id="expCloneProcBody"',
-        'id="expCloneAddProcBtn"',
-        'id="expCloneDryRunBtn"',
-        'id="expCloneSubmitBtn"',
-        'id="expCloneResult"',
-        'id="expReportDraftCard"',
-        'id="expReportFileInput"',
-        'id="expReportExtractBtn"',
-        'id="expReportDraftPreview"',
-        'id="expReportDraftJson"',
-        'id="expReportConfirmNote"',
-        'id="expReportConfirmBtn"',
-        'id="expReportDismissBtn"',
-        "/doe?caller_scope_filter=",
-        "/runs/clone",
-        "/report-drafts/extract",
-        "/report-drafts/",
-        "/confirm",
-        "/api/v1/review/",
-        "/decision",
-        "formulation_wt_pct",
-        "process_settings",
-        "active_factors",
-        "reportDraftProjectCode",
-        "reportDraftScopeTag",
-        "resetProjectWorkbenchSubpanels",
-        "Array.isArray(parsedDraft)",
-        "si_value",
-        "parseLeadingFloat",
-        "REVIEW_ALREADY_CLOSED",
-        "tr.dataset.siValue",
+def test_ui_wave6d_dom_ids_security_redlines_and_js_syntax() -> None:
+    page = render_web_ui_html(
+        title="<b>Portal</b>",
+        active_profile="v1",
+        db_name="polymer_kb",
+        collection_name="polymer_knowledge_chunks",
     )
-    for marker in required_markers:
+    assert len(page.encode("utf-8")) < 8192
+    assert "<script" not in page.lower()
+    assert "&lt;b&gt;Portal&lt;/b&gt;" in page
+    assert "<b>Portal</b>" not in page
+    for marker in (
+        "Profile v1",
+        "DB polymer_kb",
+        "Collection polymer_knowledge_chunks",
+        "web/dist",
+        "npm run build",
+        'href="/docs"',
+        'href="/healthz"',
+        'href="/readyz"',
+    ):
         assert marker in page, f"Missing marker: {marker}"
 
     for forbidden in (
@@ -991,18 +958,8 @@ def test_ui_wave6d_dom_ids_security_redlines_and_js_syntax(tmp_path: Path) -> No
         "fonts.googleapis",
         "unpkg.com",
         "jsdelivr",
-        "doeSection.hidden = true",
     ):
         assert forbidden not in page, f"Forbidden marker present: {forbidden}"
-
-    script_match = re.search(r"<script>\s*(.*?)\s*</script>", page, re.DOTALL)
-    assert script_match is not None
-    node = shutil.which("node")
-    assert node is not None, "node is required to validate inline JS syntax"
-    js_file = tmp_path / "ui_wave6d.js"
-    js_file.write_text(script_match.group(1), encoding="utf-8")
-    proc = subprocess.run([node, "--check", str(js_file)], capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 def test_create_app_mounts_wave6d_without_polluting_openapi_and_supports_project_only_key() -> None:

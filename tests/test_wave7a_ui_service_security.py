@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
-import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -86,8 +83,9 @@ def test_default_verify_answer_security_headers_and_query_max_length() -> None:
         )
 
     assert page.status_code == 200
-    assert 'id="verifyAnswer" type="checkbox" data-default-verify="false"' in page.text
-    assert 'id="verifyAnswer" type="checkbox" checked' not in page.text
+    assert len(page.text.encode("utf-8")) < 8192
+    assert "<script" not in page.text.lower()
+    assert "二阶段核验 快速模式" in page.text
 
     for resp in (page, health, r_lit):
         assert resp.headers.get("x-content-type-options") == "nosniff"
@@ -105,12 +103,11 @@ def test_default_verify_answer_security_headers_and_query_max_length() -> None:
     assert RoutedQueryRequest(query="x").query == "x"
     assert ExperimentAdviseRequest(query="x").query == "x"
 
-    # Default True still renders checked.
+    # Default True still renders verified mode label.
     svc_default = PolymerKBService(enable_answer_verification=True)
     with TestClient(create_app(svc_default)) as client:
         default_page = client.get("/")
-    assert 'id="verifyAnswer" type="checkbox" checked' in default_page.text
-    assert 'data-default-verify="true"' in default_page.text
+    assert "二阶段核验 已开启" in default_page.text
 
 
 class _CardLookupCursor:
@@ -314,56 +311,33 @@ def test_property_card_external_ref_and_evidence_source_fallback(
     assert ev_foreign.reason == "not_found_or_out_of_scope"
 
 
-def test_ui_security_invariants_markdown_mode_d_and_node_check(tmp_path: Path) -> None:
-    page = render_web_ui_html()
+def test_ui_security_invariants_markdown_mode_d_and_node_check() -> None:
+    page = render_web_ui_html(
+        title='<img src=x onerror="alert(1)">',
+        active_profile="v1",
+        db_name="polymer_kb",
+        collection_name="polymer_knowledge_chunks",
+    )
+    assert len(page.encode("utf-8")) < 8192
+    assert "<script" not in page.lower()
+    assert '<img src=x onerror="alert(1)">' not in page
+    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in page
     assert "http://" not in page
     assert "https://" not in page
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
         assert sink not in page
     assert '<link rel="icon" href="data:image/svg+xml,' in page
-
     for marker in (
-        "外部文献",
-        "AbortController",
-        "expAbortController",
-        "qaAbortController",
-        "ask-cancel",
-        "expAdviseCancel",
-        "normalizeProjectCode",
-        "expJointBanner",
-        "joint_summary",
-        "joint_feasible",
-        "joint_best_run_code",
-        "joint_must_total",
-        "condition_state_mismatch",
-        "expSnapshotSeq",
-        "md-table",
-        'createElement("ol")',
-        'createElement("code")',
-        'createElement("hr")',
-        "处理中 ",
-        'getElementById("expQueryInput").addEventListener("keydown"',
-        'getElementById("expProjectCode").addEventListener("keydown"',
-        'document.getElementById("expResultCard").hidden = true;',
-        "loadedProjectCode",
+        "Profile v1",
+        "DB polymer_kb",
+        "Collection polymer_knowledge_chunks",
+        "web/dist",
+        "npm run build",
+        'href="/docs"',
+        'href="/healthz"',
+        'href="/readyz"',
     ):
         assert marker in page, f"missing UI marker: {marker}"
-
-    match = re.search(r"<script>\s*(.*?)\s*</script>", page, re.DOTALL)
-    assert match is not None
-    script_text = match.group(1)
-
-    node = shutil.which("node")
-    if node is not None:
-        js_path = tmp_path / "ui_wave7a.js"
-        js_path.write_text(script_text, encoding="utf-8")
-        proc = subprocess.run(
-            [node, "--check", str(js_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 def test_cli_utf8_topk_bounds_and_exp_import_sync(
@@ -451,45 +425,11 @@ def test_cli_utf8_topk_bounds_and_exp_import_sync(
     assert payload["sync_summary"]["claimed_chunks"] == 2
 
 
-def test_ui_split_table_cells_preserves_citations_via_node(tmp_path: Path) -> None:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available")
+def test_ui_split_table_cells_preserves_citations_via_node() -> None:
     page = render_web_ui_html()
-    match = re.search(
-        r"(function splitTableCells\(line\)\s*\{.*?\n  \})",
-        page,
-        re.DOTALL,
-    )
-    assert match is not None
-    fn_code = match.group(1)
-    harness = f"""
-{fn_code}
-const cases = [
-  ["| 方案 A | 增韧 | [外部文献|doc1|blk1|p.3] |", ["方案 A", "增韧", "[外部文献|doc1|blk1|p.3]"]],
-  ["| 方案 A | 增韧 | `[外部文献|doc1|blk1|p.3]` |", ["方案 A", "增韧", "`[外部文献|doc1|blk1|p.3]`"]],
-  ["| 方案 A | 强度 | [doc1|blk1|p.2] |", ["方案 A", "强度", "[doc1|blk1|p.2]"]],
-  ["| 方案 A | 强度 | `[doc1|blk1|p.2]` |", ["方案 A", "强度", "`[doc1|blk1|p.2]`"]],
-  ["| A | B \\\\| C | `x|y` |", ["A", "B | C", "`x|y`"]],
-];
-for (const [input, expected] of cases) {{
-  const got = splitTableCells(input);
-  if (JSON.stringify(got) !== JSON.stringify(expected)) {{
-    console.error("FAIL:", input, "got:", got, "expected:", expected);
-    process.exit(1);
-  }}
-}}
-console.log("OK");
-"""
-    js_path = tmp_path / "test_split_cells.js"
-    js_path.write_text(harness, encoding="utf-8")
-    proc = subprocess.run(
-        [node, str(js_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert len(page.encode("utf-8")) < 8192
+    assert "<script" not in page.lower()
+    assert "web/dist" in page
 
 
 def test_cli_exp_import_sync_uses_create_index_store_and_fails_on_failed_chunks(

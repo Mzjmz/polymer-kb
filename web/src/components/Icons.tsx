@@ -239,3 +239,22 @@ export const IconPlus: React.FC<IconProps> = ({ size = 12, className }) => (
     <line x1="5" y1="12" x2="19" y2="12" />
   </svg>
 );
+
+export const IconFlask: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.65"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M9 3h6" />
+    <path d="M10 3v6.2L4.6 18.4A2 2 0 0 0 6.3 21h11.4a2 2 0 0 0 1.7-2.6L14 9.2V3" />
+    <path d="M7.5 15h9" />
+  </svg>
+);

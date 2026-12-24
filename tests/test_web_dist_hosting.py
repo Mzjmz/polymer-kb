@@ -32,7 +32,7 @@ _REST_PATHS = {
     "/api/v1/catalog/grades",
 }
 
-_SPA_ROUTES = ("/", "/explorer", "/catalog", "/integrations")
+_SPA_ROUTES = ("/", "/explorer", "/workbench", "/catalog", "/integrations")
 _SPA_HTML = "<!doctype html><html><body><div id=\"root\">Polymer Portal SPA</div></body></html>"
 _JS_BODY = "console.log('polymer-spa-ok');\n"
 _CSS_BODY = "body { color: #111; }\n"
@@ -159,7 +159,8 @@ def test_assets_and_index_reject_symlink_escape(tmp_path: Path) -> None:
         root_resp = client.get("/")
         assert root_resp.status_code == 200
         assert "OUTSIDE_WORKSPACE_SECRET" not in root_resp.text
-        assert "Polymer-KB 知识库问答台" in root_resp.text
+        assert "Polymer-KB 知识库控制台" in root_resp.text
+        assert "<script" not in root_resp.text.lower()
 
 
 def test_spa_shell_is_auth_exempt_but_traversal_and_apis_require_key(tmp_path: Path) -> None:
@@ -203,7 +204,8 @@ def test_fallback_to_legacy_console_when_web_dist_none_or_missing(tmp_path: Path
         with TestClient(app) as client:
             root = client.get("/")
             assert root.status_code == 200
-            assert "Polymer-KB 知识库问答台" in root.text
+            assert "Polymer-KB 知识库控制台" in root.text
+            assert "<script" not in root.text.lower()
             assert client.get("/assets/anything.js").status_code == 404
 
 

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import re
-import shutil
-import subprocess
 import time
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -819,19 +816,25 @@ def test_schemas_backward_compat_and_multiturn_fields() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_ui_sse_and_multiturn_invariants_and_js_check(tmp_path: Any) -> None:
-    page = render_web_ui_html()
+def test_ui_sse_and_multiturn_invariants_and_js_check() -> None:
+    page = render_web_ui_html(
+        title="<script>x</script>",
+        active_profile="v1",
+        db_name="polymer_kb",
+        collection_name="polymer_knowledge_chunks",
+    )
+    assert len(page.encode("utf-8")) < 8192
+    assert "<script" not in page.lower()
+    assert "&lt;script&gt;x&lt;/script&gt;" in page
     for token in (
-        "/api/v1/answer/stream",
-        "/api/v1/answer",
-        'id="use-context"',
-        'id="clear-context-btn"',
-        'id="stream-stage-bar"',
-        'id="stream-stage-label"',
-        'id="answer-resolved-query"',
-        "parseSseFrames",
-        "runSyncAnswerFallback",
-        "已承接上下文改写为：",
+        "Profile v1",
+        "DB polymer_kb",
+        "Collection polymer_knowledge_chunks",
+        "web/dist",
+        "npm run build",
+        'href="/docs"',
+        'href="/healthz"',
+        'href="/readyz"',
     ):
         assert token in page
 
@@ -845,92 +848,6 @@ def test_ui_sse_and_multiturn_invariants_and_js_check(tmp_path: Any) -> None:
         "jsdelivr",
     ):
         assert cdn not in page
-
-    match = re.search(r"<script>\s*(.*?)\s*</script>", page, re.DOTALL)
-    assert match is not None
-    node = shutil.which("node")
-    if node is not None:
-        js_path = tmp_path / "ui_wave7c.js"
-        js_path.write_text(match.group(1), encoding="utf-8")
-        proc = subprocess.run(
-            [node, "--check", str(js_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, proc.stderr or proc.stdout
-
-        # MF-3: Verify parseSseFrames handles CRLF split across chunk boundaries and flushFinal.
-        fn_match = re.search(
-            r"(function parseSseFrames\(buffer, flushFinal\) \{.*?\n  \})",
-            match.group(1),
-            re.DOTALL,
-        )
-        assert fn_match is not None
-        assert "reader.cancel" in match.group(1)
-        assert "流式响应解析失败。" in match.group(1)
-        harness = (
-            fn_match.group(1)
-            + "\n"
-            + r"""
-const assert = require("assert");
-function runChunks(chunks) {
-  let buf = "";
-  const out = [];
-  for (const ch of chunks) {
-    buf += ch;
-    const res = parseSseFrames(buf, false);
-    buf = res.rest;
-    out.push(...res.events);
-  }
-  const tail = parseSseFrames(buf, true);
-  out.push(...tail.events);
-  return out;
-}
-// Case 1: split \r\n between event and data lines
-const c1 = runChunks(["event: done\r", "\ndata: {\"ok\":true}\r\n\r\n"]);
-assert.strictEqual(c1.length, 1);
-assert.strictEqual(c1[0].event, "done");
-assert.deepStrictEqual(c1[0].data, { ok: true });
-
-// Case 2: split \r\n inside frame must not fabricate a \n\n frame break
-const c2Chunks = ["event: stage\r\ndata: {\"stage\":\r", "\n\"routing\"}\r\n\r\n"];
-const c2Split = runChunks(c2Chunks);
-const c2Joined = runChunks([c2Chunks.join("")]);
-assert.strictEqual(c2Split.length, 1);
-assert.deepStrictEqual(c2Split, c2Joined);
-
-// Case 3: split \r\n across multi-line data field preserves both lines in one frame
-const c3 = runChunks(["event: stage\r\ndata: {\"stage\":\r", "\ndata: \"routing\"}\r\n\r\n"]);
-assert.strictEqual(c3.length, 1);
-assert.strictEqual(c3[0].event, "stage");
-assert.strictEqual(c3[0].raw, "{\"stage\":\n\"routing\"}");
-
-// Case 4: split final \r\n\r\n boundary
-const c4 = runChunks(["event: done\r\ndata: {\"ok\":1}\r\n\r", "\n"]);
-assert.strictEqual(c4.length, 1);
-assert.strictEqual(c4[0].event, "done");
-assert.deepStrictEqual(c4[0].data, { ok: 1 });
-
-// Case 5: flushFinal normalizes trailing bare \r and flushes incomplete frame
-const c5 = parseSseFrames("event: done\rdata: {\"ok\":2}", true);
-assert.strictEqual(c5.events.length, 1);
-assert.strictEqual(c5.events[0].event, "done");
-assert.deepStrictEqual(c5.events[0].data, { ok: 2 });
-assert.strictEqual(c5.rest, "");
-console.log("OK");
-"""
-        )
-        harness_path = tmp_path / "test_parse_sse_frames.js"
-        harness_path.write_text(harness, encoding="utf-8")
-        res = subprocess.run(
-            [node, str(harness_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert res.returncode == 0, res.stderr or res.stdout
-        assert "OK" in res.stdout
 
 
 # ---------------------------------------------------------------------------

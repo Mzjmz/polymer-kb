@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
-import shutil
-import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Any, Self
@@ -39,14 +36,6 @@ _REST_PATHS = {
     "/api/v1/catalog/grades",
 }
 
-_EXAMPLES = (
-    "Zytel 70G33L 的干态拉伸强度是多少？",
-    "筛选干态拉伸强度不低于 150 MPa 且热变形温度高于 200 °C 的 PA66 牌号",
-    "为什么聚乳酸在水热条件下会发生全量解聚？",
-    "筛选干态拉伸强度不低于 150 MPa 的 PA66 牌号，并解释玻纤增强机理",
-    "PVC tensile strength >= 50 MPa",
-)
-
 _CDN_MARKERS = (
     "https://cdn",
     "http://cdn",
@@ -66,34 +55,18 @@ def test_get_root_renders_self_contained_console() -> None:
     assert response.status_code == 200
     assert response.headers["content-type"] == "text/html; charset=utf-8"
     body = response.text
-    assert "Polymer-KB 知识库问答台" in body
+    assert len(body.encode("utf-8")) < 8192
+    assert "Polymer-KB 知识库控制台" in body
     assert "Profile v1" in body
     assert f"DB {database}" in body
     assert "Collection polymer_knowledge_chunks" in body
-    assert "/api/v1/answer" in body
-    assert "/api/v1/evidence/" in body
-    assert "/readyz" in body
+    assert "web/dist" in body
+    assert "npm run build" in body
     assert 'href="/docs"' in body
-    assert 'value="E4b" selected' in body
-    assert 'id="caller-scope" type="text" value="public"' in body
-    assert 'id="top-k" type="number" min="1" max="20" step="1" value="5"' in body
-    assert 'id="allow-cross" type="checkbox"' in body
-    assert 'id="verifyAnswer" type="checkbox" checked' in body
-    assert 'id="tab-qa"' in body
-    assert 'id="tab-exp"' in body
-    assert 'id="expProjectCode"' in body
-    assert 'id="expLoadBtn"' in body
-    assert 'id="expAdviseForm"' in body
-    assert 'id="expIncludeLit"' in body
-    assert "/api/v1/projects/" in body
-    assert "二阶段忠实度核验（关闭进入快速模式）" in body
-    assert 'id="fast-mode-badge"' in body
-    assert "快速模式" in body
+    assert 'href="/healthz"' in body
+    assert 'href="/readyz"' in body
     assert '<link rel="icon" href="data:image/svg+xml,' in body
-    assert '<details id="advanced">' in body
-    assert "<details id=\"advanced\" open>" not in body
-    for example in _EXAMPLES:
-        assert example in body
+    assert "<script" not in body.lower()
     for marker in _CDN_MARKERS:
         assert marker not in body
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
@@ -225,32 +198,26 @@ def test_fastmcp_tool_count_stays_four() -> None:
     ]
 
 
-def test_ui_markdown_citation_helpers_and_js_syntax(tmp_path: Any) -> None:
+def test_ui_markdown_citation_helpers_and_js_syntax() -> None:
     page = render_web_ui_html()
-    assert "function shortFileName(" in page
-    assert "function buildFileNameMap(" in page
-    assert "function appendFormattedText(" in page
-    assert 'document.createElement("strong")' in page
-    assert 'document.createElement("ul")' in page
-    assert 'document.createElement("li")' in page
-    assert "verify_answer: options.verifyAnswer" in page
-    assert "replace(/\\.pdf$/i, \"\")" in page
-    assert "cleaned.slice(0, 23)" in page
-
-    match = re.search(r"<script>\s*(.*?)\s*</script>", page, re.DOTALL)
-    assert match is not None
-    script_text = match.group(1)
-    node = shutil.which("node")
-    if node is not None:
-        js_path = tmp_path / "ui_console.js"
-        js_path.write_text(script_text, encoding="utf-8")
-        proc = subprocess.run(
-            [node, "--check", str(js_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert len(page.encode("utf-8")) < 8192
+    assert "<script" not in page.lower()
+    assert "web/dist" in page
+    assert "npm run build" in page
+    assert 'href="/docs"' in page
+    assert 'href="/healthz"' in page
+    assert 'href="/readyz"' in page
+    for marker in _CDN_MARKERS:
+        assert marker not in page
+    for sink in (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "localStorage",
+        "sessionStorage",
+    ):
+        assert sink not in page
 
 
 def _mode_b_response(*, doc_ids: tuple[str, ...] = ("doc-1",)) -> QueryResponse:

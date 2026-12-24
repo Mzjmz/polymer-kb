@@ -26,6 +26,9 @@ export interface PropertyPredicate {
   value_si_min?: number | null;
   value_si_max?: number | null;
   enum_value_std?: string | null;
+  enum_values_std?: string[] | null;
+  ul94_at_least?: boolean;
+  thickness_envelope_max?: boolean;
   range_match_policy?: RangeMatchPolicy;
   allow_approximate?: boolean;
   value_role?: ValueRoleFilter;
@@ -49,11 +52,19 @@ export interface MultiPropertyFilterQuery {
   grade?: string | null;
   grades?: string[] | null;
   polymer_family?: string | null;
+  polymer_families?: string[] | null;
   manufacturer?: string | null;
   predicates: PropertyPredicate[];
   allow_cross_doc_join?: boolean;
   caller_scope_filter?: string;
+  extra_scope_filters?: string[] | null;
   min_trust_level?: TrustLevelName | null;
+  allow_partial_grade_comparison?: boolean;
+  sort_by?: string | null;
+  sort_direction?: "asc" | "desc";
+  top_n?: number | null;
+  compute_pareto?: boolean;
+  enable_near_miss?: boolean;
 }
 
 export interface CellCitation {
@@ -123,6 +134,30 @@ export interface ConditionBucketGroup {
   multi_source_values: boolean;
 }
 
+export interface NearMissGapItem {
+  property_name_std: string;
+  target_display?: string;
+  actual_display?: string;
+  met: boolean;
+  delta_pct?: number | null;
+  note?: string;
+}
+
+export interface NearMissCandidate {
+  grade_id?: string;
+  canonical_grade?: string;
+  polymer_family?: string;
+  manufacturer?: string | null;
+  doc_id?: string | null;
+  block_id?: string | null;
+  satisfied_count?: number;
+  matched_count?: number;
+  total_predicates?: number;
+  predicate_gaps?: string[];
+  gaps?: NearMissGapItem[];
+  [key: string]: unknown;
+}
+
 export interface GatedQueryResult {
   abstained: boolean;
   abstention_reason: string | null;
@@ -133,6 +168,8 @@ export interface GatedQueryResult {
   rows: GatedPropertyFact[];
   allowed_block_ids: string[];
   buckets: ConditionBucketGroup[];
+  near_miss_candidates?: NearMissCandidate[];
+  pareto_grade_ids?: string[];
 }
 
 export interface EntityRelationSummary {
@@ -265,8 +302,32 @@ export interface AnswerTokenEvent {
   elapsed_ms: number;
 }
 
+export interface AnswerRevisedEvent {
+  answer_text: string;
+  mechanism_answer_text?: string | null;
+  verification_status?: VerificationStatus | null;
+  verification_patch_count?: number;
+}
+
+export interface AnswerAbstainedEvent {
+  answer_text: string;
+  abstention_reason?: string | null;
+  verification_status?: VerificationStatus | null;
+}
+
+export interface ConversationTurnPayload {
+  query: string;
+  answer_summary?: string;
+  mode?: string | null;
+  grades?: string[];
+  polymer_families?: string[];
+  properties?: string[];
+  condition_state?: string | null;
+}
+
 export interface AnswerRequest extends RoutedQueryRequest {
   verify_answer?: boolean | null;
+  conversation_history?: ConversationTurnPayload[];
 }
 
 export interface AnswerResponse {
@@ -280,6 +341,7 @@ export interface AnswerResponse {
   citations: AnswerCitationPayload[];
   warnings: string[];
   query_response: RoutedQueryResponse;
+  resolved_query?: string | null;
   verification_status?: VerificationStatus | null;
   verification_patch_count?: number;
 }
@@ -471,6 +533,7 @@ export interface StructuredError {
     | "validation"
     | "unauthorized"
     | "forbidden"
+    | "conflict"
     | "rate_limited"
     | "not_found"
     | "server"
@@ -511,4 +574,515 @@ export interface QaHistoryEntry {
   requestId: string | null;
   response: AnswerResponse;
   highlights?: EvidenceHighlightItem[];
+}
+
+/* --------------------------------------------------------------------------
+ * Answer Feedback & PDF Evidence Viewer (Wave 11.2)
+ * -------------------------------------------------------------------------- */
+
+export type FeedbackRating = "up" | "down" | "flag";
+
+export interface AnswerFeedbackRequest {
+  query: string;
+  rating: FeedbackRating;
+  caller_scope_filter?: string;
+  request_id?: string | null;
+  resolved_query?: string | null;
+  route_mode?: string | null;
+  category?: string | null;
+  note?: string | null;
+  answer_excerpt?: string | null;
+  citations?: AnswerCitationPayload[];
+  allow_v1_write?: boolean;
+}
+
+export interface AnswerFeedbackCreateResponse {
+  feedback_id: number;
+  created_at: string;
+  scope_tag: string;
+  rating: FeedbackRating;
+  category?: string | null;
+  request_id?: string | null;
+}
+
+export interface AnswerFeedbackItem {
+  feedback_id: number;
+  created_at: string;
+  scope_tag: string;
+  request_id?: string | null;
+  query: string;
+  resolved_query?: string | null;
+  route_mode?: string | null;
+  rating: FeedbackRating;
+  category?: string | null;
+  note?: string | null;
+  answer_excerpt?: string | null;
+  citations?: Array<Record<string, unknown>>;
+  client_role?: string | null;
+}
+
+export interface AnswerFeedbackListResponse {
+  scope_tag: string;
+  total: number;
+  limit: number;
+  offset: number;
+  items: AnswerFeedbackItem[];
+}
+
+export interface PdfPageImageResult {
+  blobUrl: string;
+  pageNo: number;
+  pageCount: number;
+  width: number;
+  height: number;
+  bboxSpace: string;
+}
+
+/* --------------------------------------------------------------------------
+ * Workbench Contracts (Mode D, DoE, Clone Run, Import, Report Drafts, Review)
+ * 1:1 mirror of:
+ * - src/polymer_kb/experiments/models.py
+ * - src/polymer_kb/experiments/clone_and_draft.py
+ * - src/polymer_kb/api/schemas.py
+ * - src/polymer_kb/api/wave6d.py
+ * -------------------------------------------------------------------------- */
+
+export interface ProjectListEntry {
+  project_id: string;
+  project_code: string;
+  scope_tag: string;
+  title: string;
+  polymer_family: string;
+  status: string;
+  run_count: number;
+}
+
+export interface ProjectListResponse {
+  caller_scope_filter: string;
+  projects: ProjectListEntry[];
+}
+
+export interface TargetSpecItem {
+  property_name_std: string;
+  op: ">=" | "<=" | ">" | "<" | "==" | "range";
+  target_value?: number | null;
+  target_upper?: number | null;
+  unit?: string | null;
+  enum_value?: string | null;
+  condition_state?: ConditionState;
+  priority?: "must" | "should" | "nice";
+  notes?: string | null;
+}
+
+export interface FormulationComponentInput {
+  component_role: string;
+  material_name: string;
+  amount_value: number;
+  amount_unit?: string;
+  grade_ref?: string | null;
+  lot_no?: string | null;
+  notes?: string | null;
+}
+
+export interface ProcessParamInput {
+  stage: string;
+  param_name_std: string;
+  raw_value_str: string;
+  param_name_raw?: string | null;
+  si_value?: number | null;
+  si_unit?: string | null;
+  raw_json?: Record<string, unknown>;
+}
+
+export interface TestResultInput {
+  property_name_std: string;
+  raw_value_str: string;
+  raw_unit?: string | null;
+  property_name_raw?: string | null;
+  value_role?: "typical" | "nominal" | "min" | "max";
+  condition_state?: ConditionState;
+  test_standard_raw?: string | null;
+  specimen_code?: string | null;
+  condition_temp_c?: number | null;
+  condition_humidity_pct?: number | null;
+  condition_load_mpa?: number | null;
+  condition_thickness_mm?: number | null;
+  condition_frequency_hz?: number | null;
+}
+
+export interface OutcomeNoteInput {
+  outcome_type?: string;
+  severity?: "info" | "warning" | "blocker";
+  failure_category?: string | null;
+  summary_text: string;
+}
+
+export interface RunPropertySummary {
+  prop_id: string;
+  property_name_std: string;
+  raw_value_str: string | null;
+  raw_unit: string | null;
+  si_lower: number | null;
+  si_upper: number | null;
+  si_unit: string | null;
+  enum_value_std: string | null;
+  condition_state: string;
+  test_standard_raw: string | null;
+}
+
+export interface RunSummary {
+  run_id: string;
+  run_code: string;
+  parent_run_code: string | null;
+  run_date: string | null;
+  operator: string | null;
+  hypothesis_text: string | null;
+  overall_status: string;
+  changed_variables: string[];
+  formulation: FormulationComponentInput[];
+  process_params: ProcessParamInput[];
+  properties: RunPropertySummary[];
+  outcomes: OutcomeNoteInput[];
+}
+
+export interface TargetGapItem {
+  property_name_std: string;
+  op: string;
+  target_display: string;
+  priority: string;
+  best_run_code: string | null;
+  best_value_display: string | null;
+  met: boolean;
+  condition_mismatch: boolean;
+  gap_value: number | null;
+  gap_unit: string | null;
+  status_note: string;
+}
+
+export interface RunDelta {
+  parent_run_code: string;
+  child_run_code: string;
+  formulation_changes: string[];
+  process_changes: string[];
+  property_changes: string[];
+  child_status: string;
+}
+
+export interface RedlineItem {
+  run_code: string;
+  severity: string;
+  failure_category: string | null;
+  summary_text: string;
+  formulation_hint: string;
+  process_hint: string;
+}
+
+export interface ProjectAnalysisSnapshot {
+  project_id: string;
+  project_code: string;
+  scope_tag: string;
+  title: string;
+  polymer_family: string;
+  status: string;
+  target_spec: TargetSpecItem[];
+  constraints: Record<string, unknown>;
+  run_count: number;
+  runs: RunSummary[];
+  target_gaps: TargetGapItem[];
+  lineage_deltas: RunDelta[];
+  redlines: RedlineItem[];
+  joint_feasible: boolean;
+  joint_best_run_code: string | null;
+  joint_must_met_count: number;
+  joint_must_total: number;
+  joint_summary: string;
+}
+
+export interface DoeFactorSummary {
+  factor_key: string;
+  factor_kind: "formulation" | "process";
+  label: string;
+  unit: string;
+  observed_min: number;
+  observed_max: number;
+  best_run_value: number | null;
+  sensitivity_by_target: Record<string, number>;
+  effect_direction: string;
+}
+
+export interface DoeCandidateRun {
+  candidate_code: string;
+  strategy: string;
+  factor_settings: Record<string, number>;
+  formulation_wt_pct: Record<string, number>;
+  process_settings: Record<string, number>;
+  desirability_score: number;
+  rationale: string;
+  avoids_blockers: boolean;
+  wt_sum_ok: boolean;
+}
+
+export type DoeMethodName =
+  | "orthogonal_l4"
+  | "orthogonal_l8"
+  | "orthogonal_l9"
+  | "rsm_ccd"
+  | "steepest_ascent"
+  | "insufficient_data";
+
+export interface DoeRecommendation {
+  method: DoeMethodName;
+  confidence: "low" | "medium" | "high";
+  n_runs_used: number;
+  active_factors: DoeFactorSummary[];
+  candidates: DoeCandidateRun[];
+  notes: string[];
+  surrogate_model: string;
+  loocv_r2: number | null;
+  loocv_rmse: number | null;
+  uncertainty_tier: "low" | "medium" | "high" | null;
+  ul94_modeling: string | null;
+}
+
+export interface ProposalGuardrailWarning {
+  code: string;
+  severity: "warning" | "blocker";
+  message: string;
+}
+
+export interface ExternalLiteratureRef {
+  doc_id: string;
+  block_id: string;
+  page_no: number;
+  file_name: string | null;
+  excerpt: string;
+}
+
+export interface ExperimentAdviseRequest {
+  query: string;
+  caller_scope_filter?: string;
+  include_literature?: boolean;
+  top_k?: number;
+}
+
+export interface ExperimentAdviseResult {
+  project_code: string;
+  query: string;
+  mode: "D";
+  abstained: boolean;
+  abstention_reason: string | null;
+  proposal_text: string;
+  snapshot: ProjectAnalysisSnapshot;
+  literature_refs: ExternalLiteratureRef[];
+  guardrail_warnings: ProposalGuardrailWarning[];
+  doe_recommendation: DoeRecommendation | null;
+  blocked_by_guardrail: boolean;
+  self_repair_attempted: boolean;
+  self_repair_succeeded: boolean;
+}
+
+export interface ProposalRevisedEvent {
+  proposal_text: string;
+  blocked_by_guardrail: boolean;
+  self_repair_attempted: boolean;
+  self_repair_succeeded: boolean;
+  guardrail_warnings: ProposalGuardrailWarning[];
+  elapsed_ms?: number;
+}
+
+export interface AdviseStageEvent {
+  stage: string;
+  label: string;
+  elapsed_ms?: number;
+}
+
+export interface AdviseSnapshotEvent {
+  snapshot: ProjectAnalysisSnapshot;
+  doe_recommendation: DoeRecommendation;
+  elapsed_ms?: number;
+}
+
+export interface AdviseLiteratureEvent {
+  literature_refs: ExternalLiteratureRef[];
+  elapsed_ms?: number;
+}
+
+export interface AdviseTokenEvent {
+  delta: string;
+  elapsed_ms?: number;
+}
+
+export type RunOverallStatus =
+  | "passed"
+  | "partial"
+  | "failed"
+  | "aborted"
+  | "pending_test"
+  | "completed";
+
+export interface CloneRunRequest {
+  parent_run_code: string;
+  new_run_code: string;
+  run_date?: string | null;
+  operator?: string | null;
+  hypothesis_text?: string | null;
+  overall_status?: RunOverallStatus;
+  formulation?: FormulationComponentInput[];
+  process_params?: ProcessParamInput[];
+  test_results?: TestResultInput[];
+  outcomes?: OutcomeNoteInput[];
+  dry_run?: boolean;
+  enqueue_outbox?: boolean;
+  sync?: boolean;
+  allow_v1_write?: boolean;
+  allow_overwrite?: boolean;
+}
+
+export interface ValidationIssue {
+  severity: "error" | "warning";
+  run_code?: string | null;
+  field: string;
+  message: string;
+}
+
+export interface CloneRunResponse {
+  project_code: string;
+  parent_run_code: string | null;
+  new_run_code: string;
+  scope_tag: string;
+  dry_run: boolean;
+  valid: boolean;
+  wt_sum: number | null;
+  changed_variables: string[];
+  runs_imported: number;
+  properties_imported: number;
+  outcomes_imported: number;
+  outbox_enqueued: number;
+  issues: ValidationIssue[];
+  warnings: string[];
+  sync_summary: Record<string, unknown> | null;
+}
+
+export interface ExperimentRunInput {
+  run_code: string;
+  parent_run_code?: string | null;
+  run_date?: string | null;
+  operator?: string | null;
+  hypothesis_text?: string | null;
+  overall_status?: string;
+  changed_variables?: string[];
+  formulation?: FormulationComponentInput[];
+  process_params?: ProcessParamInput[];
+  test_results?: TestResultInput[];
+  outcomes?: OutcomeNoteInput[];
+}
+
+export interface ReportDraftExtractResponse {
+  review_id: number;
+  doc_id: string;
+  project_code: string;
+  scope_tag: string;
+  source_name: string;
+  review_status: string;
+  reason_code: string;
+  extractor_mode: "llm" | "heuristic";
+  draft: ExperimentRunInput;
+  valid: boolean;
+  issues: ValidationIssue[];
+  warnings: string[];
+  raw_excerpt: string;
+}
+
+export interface ConfirmDraftRequest {
+  draft?: ExperimentRunInput | null;
+  reviewer_note?: string;
+  enqueue_outbox?: boolean;
+  sync?: boolean;
+  allow_v1_write?: boolean;
+  allow_overwrite?: boolean;
+}
+
+export interface ImportIssuePayload {
+  severity: string;
+  sheet: string | null;
+  run_code: string | null;
+  field: string | null;
+  message: string;
+}
+
+export interface ProjectImportResponse {
+  project_code: string;
+  project_id: string;
+  scope_tag: string;
+  dry_run: boolean;
+  valid: boolean;
+  runs_imported: number;
+  properties_imported: number;
+  outcomes_imported: number;
+  outbox_enqueued: number;
+  issues: ImportIssuePayload[];
+  sync_summary: Record<string, unknown> | null;
+  warnings: string[];
+}
+
+export interface ReviewQueueItemPayload {
+  review_id: number;
+  prop_id: string | null;
+  block_id: string | null;
+  doc_id: string;
+  file_name: string | null;
+  scope_tag: string;
+  reason_code: string;
+  is_safe_deferral: boolean;
+  status: string;
+  reviewer_note: string | null;
+  payload_json: unknown;
+  created_at: string | null;
+  resolved_at: string | null;
+  grade_id: string | null;
+  canonical_grade: string | null;
+  property_name_std: string | null;
+  review_status: string | null;
+  trust_level: string | null;
+  raw_value_str: string | null;
+  raw_unit: string | null;
+  value_role: string | null;
+  condition_state: string | null;
+  conflict_group_id: string | null;
+  si_lower: number | null;
+  si_upper: number | null;
+}
+
+export interface ReviewQueueResponse {
+  scope_tag: string;
+  status: string;
+  total: number;
+  limit: number;
+  offset: number;
+  items: ReviewQueueItemPayload[];
+}
+
+export interface ReviewDecisionRequest {
+  action: "approve" | "edit_approve" | "reject" | "dismiss";
+  caller_scope_filter?: string;
+  raw_value_str?: string | null;
+  raw_unit?: string | null;
+  value_role?: "typical" | "nominal" | "min" | "max" | "unspecified" | null;
+  condition_state?: ConditionState | null;
+  reviewer_note?: string;
+  supersede_existing?: string[];
+}
+
+export interface ReviewDecisionResponse {
+  review_id: number;
+  action: string;
+  prop_id: string | null;
+  review_status: string;
+  trust_level: string | null;
+  conflict_group_id: string | null;
+  outbox_seq_ids: number[];
+  rechecked_singleton_ids: string[];
+  restored_auto_approved_ids: string[];
+  demoted_pending_ids: string[];
+  secondary_conflict_groups: Array<Record<string, unknown>>;
 }

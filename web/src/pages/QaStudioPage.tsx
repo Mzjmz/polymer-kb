@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { ApiClientError, apiClient } from "../api/client";
 import type {
   AnswerCitationPayload,
   EvidenceHighlightItem,
   EvidenceTarget,
+  FeedbackRating,
+  NearMissCandidate,
   VerificationStatus,
 } from "../api/types";
 import { FourElementCallout } from "../components/FourElementCallout";
@@ -17,7 +20,14 @@ import {
   ownLookup,
 } from "../utils/conditions";
 import { EXPERIMENT_IDS, QA_EXAMPLES, TRIGGER_REASON_LABELS, WARNING_LABELS } from "../utils/constants";
-import { copyToClipboard, formatRouteMode, normalizeRouteMode, shortenFileName } from "../utils/format";
+import { downloadComparisonCsv, downloadComparisonExcelXml } from "../utils/exportCompare";
+import {
+  copyToClipboard,
+  formatPropertyLabel,
+  formatRouteMode,
+  normalizeRouteMode,
+  shortenFileName,
+} from "../utils/format";
 import { renderSafeLatex } from "../utils/safeLatex";
 import { extractCitationKeys, makeCitationKey, renderSafeMarkdown } from "../utils/safeMarkdown";
 
@@ -208,8 +218,141 @@ function resolveVerificationBadge(
   return null;
 }
 
+const FEEDBACK_CATEGORIES: Array<{ value: string; label: string }> = [
+  { value: "numeric_error", label: "数值/单位偏差" },
+  { value: "citation_mismatch", label: "引用来源不符" },
+  { value: "condition_missed", label: "测试条件遗漏" },
+  { value: "incomplete_answer", label: "回答不完整" },
+  { value: "other", label: "其他问题" },
+];
+
+interface NearMissSectionProps {
+  candidates: NearMissCandidate[];
+  onInspect: (target: EvidenceTarget) => void;
+}
+
+const NearMissSection: React.FC<NearMissSectionProps> = ({ candidates, onInspect }) => {
+  if (!candidates || candidates.length === 0) return null;
+  return (
+    <div className="near-miss-card" style={{ marginTop: 14 }} aria-label="相近候选牌号诊断">
+      <div className="section-head" style={{ marginBottom: 8 }}>
+        <div className="section-title">
+          <span className="dot dot-warn" aria-hidden="true" />
+          <span>相近候选诊断（Near-Miss · 放宽参考）</span>
+        </div>
+        <span className="section-note">
+          未满足全部硬门控条件，以下为最接近目标的库内牌号与逐项差距
+        </span>
+      </div>
+      <div className="table-frame">
+        <table>
+          <thead>
+            <tr>
+              <th>候选牌号 / 家族</th>
+              <th className="num">条件命中率</th>
+              <th>逐项差距明细</th>
+              <th className="num">溯源 / 探索</th>
+            </tr>
+          </thead>
+          <tbody>
+            {candidates.map((cand, idx) => {
+              const gradeName = cand.canonical_grade || cand.grade_id || `候选 #${idx + 1}`;
+              const matched = cand.satisfied_count ?? cand.matched_count ?? 0;
+              const total = cand.total_predicates ?? (cand.gaps?.length ?? cand.predicate_gaps?.length ?? 0);
+              const structuredGaps = Array.isArray(cand.gaps) ? cand.gaps : [];
+              const textGaps = Array.isArray(cand.predicate_gaps) ? cand.predicate_gaps : [];
+              return (
+                <tr key={cand.grade_id || `${gradeName}-${idx}`}>
+                  <td>
+                    <div style={{ fontWeight: 600 }}>{gradeName}</div>
+                    <div className="section-note">
+                      {cand.polymer_family || "—"}
+                      {cand.manufacturer ? ` · ${cand.manufacturer}` : ""}
+                    </div>
+                  </td>
+                  <td className="num mono" style={{ whiteSpace: "nowrap" }}>
+                    <span className="pill pill-warn">
+                      {matched} / {total || "?"}
+                    </span>
+                  </td>
+                  <td>
+                    <div className="cond-line">
+                      {matched > 0 && structuredGaps.length === 0 ? (
+                        <span className="pill pill-ok">
+                          <span className="dot dot-ok" aria-hidden="true" />
+                          <span>已满足 {matched} 项条件</span>
+                        </span>
+                      ) : null}
+                      {structuredGaps.map((g, gIdx) => (
+                        <span
+                          key={`${g.property_name_std}-${gIdx}`}
+                          className={`pill ${g.met ? "pill-ok" : "pill-warn"}`}
+                          title={g.note}
+                        >
+                          <span
+                            className={`dot ${g.met ? "dot-ok" : "dot-warn"}`}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {formatPropertyLabel(g.property_name_std)}
+                            {g.actual_display ? `: ${g.actual_display}` : ""}
+                            {g.target_display ? ` vs ${g.target_display}` : ""}
+                            {typeof g.delta_pct === "number"
+                              ? ` (${g.delta_pct > 0 ? "+" : ""}${g.delta_pct.toFixed(1)}%)`
+                              : ""}
+                          </span>
+                        </span>
+                      ))}
+                      {textGaps.map((gapText, gIdx) => (
+                        <span
+                          key={`gap-${gIdx}`}
+                          className="pill pill-warn"
+                          title={gapText}
+                        >
+                          <span className="dot dot-warn" aria-hidden="true" />
+                          <span>{gapText}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                  <td className="num" style={{ whiteSpace: "nowrap" }}>
+                    {cand.block_id ? (
+                      <button
+                        type="button"
+                        className="link-action"
+                        onClick={() =>
+                          onInspect({
+                            blockId: cand.block_id!,
+                            titleHint: gradeName,
+                          })
+                        }
+                      >
+                        溯源 ↗
+                      </button>
+                    ) : cand.canonical_grade ? (
+                      <Link
+                        to={`/explorer?grade=${encodeURIComponent(cand.canonical_grade)}`}
+                        className="link-action"
+                      >
+                        去筛选 →
+                      </Link>
+                    ) : (
+                      <span className="section-note">—</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
 export const QaStudioPage: React.FC = () => {
   const {
+    scope,
     qaDraft,
     updateQaDraft,
     qaRunning,
@@ -220,6 +363,8 @@ export const QaStudioPage: React.FC = () => {
     qaStreamStructured,
     qaStreamHighlights,
     qaStreamText,
+    qaStreamNotice,
+    qaConversationTurns,
     qaHighlights,
     qaError,
     qaResult,
@@ -243,10 +388,73 @@ export const QaStudioPage: React.FC = () => {
   const [reqCopied, setReqCopied] = useState(false);
   const [copyFallback, setCopyFallback] = useState(false);
   const [topKInput, setTopKInput] = useState<string>(String(qaDraft.topK));
+  const [fbSelected, setFbSelected] = useState<FeedbackRating | null>(null);
+  const [fbCategory, setFbCategory] = useState<string>("numeric_error");
+  const [fbNote, setFbNote] = useState<string>("");
+  const [fbSubmitting, setFbSubmitting] = useState(false);
+  const [fbSubmittedRating, setFbSubmittedRating] = useState<FeedbackRating | null>(null);
+  const [fbStatusMsg, setFbStatusMsg] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
 
   useEffect(() => {
     setTopKInput(String(qaDraft.topK));
   }, [qaDraft.topK]);
+
+  useEffect(() => {
+    setFbSelected(null);
+    setFbCategory("numeric_error");
+    setFbNote("");
+    setFbSubmitting(false);
+    setFbSubmittedRating(null);
+    setFbStatusMsg(null);
+  }, [qaResult, qaRequestId]);
+
+  const submitAnswerFeedback = async (rating: FeedbackRating, withDetails: boolean) => {
+    if (!qaResult || fbSubmitting) return;
+    setFbSubmitting(true);
+    setFbStatusMsg(null);
+    const excerpt = (
+      qaResult.answer_text ||
+      qaResult.mechanism_answer_text ||
+      qaResult.structured_answer_text ||
+      ""
+    ).slice(0, 400);
+    try {
+      await apiClient.postFeedback({
+        query: qaResult.query,
+        rating,
+        caller_scope_filter: scope,
+        request_id: qaRequestId,
+        resolved_query: qaResult.resolved_query ?? null,
+        route_mode: qaResult.route.mode,
+        category: withDetails ? fbCategory : null,
+        note: withDetails && fbNote.trim() ? fbNote.trim() : null,
+        answer_excerpt: excerpt || null,
+        citations: qaResult.citations.slice(0, 10),
+      });
+      setFbSubmittedRating(rating);
+      setFbSelected(rating);
+      setFbStatusMsg({ tone: "ok", text: "感谢反馈，已记录至当前作用域反馈日志。" });
+    } catch (err) {
+      if (err instanceof ApiClientError && err.structured.status === 409) {
+        setFbStatusMsg({
+          tone: "warn",
+          text: "当前处于冻结的 v1 只读基线环境，反馈未写入数据库（只读保护已生效）。",
+        });
+      } else if (err instanceof ApiClientError) {
+        setFbStatusMsg({
+          tone: "warn",
+          text: `反馈暂未提交：${err.structured.reason}`,
+        });
+      } else {
+        setFbStatusMsg({
+          tone: "warn",
+          text: "反馈提交失败，请检查网络连接后重试。",
+        });
+      }
+    } finally {
+      setFbSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     if (qaFocusNonce > 0) {
@@ -444,7 +652,11 @@ export const QaStudioPage: React.FC = () => {
             结构化物性由 PostgreSQL 硬门控严格放行；机理与文献综合标注可信边界并支持单元格级溯源。
           </p>
         </div>
-        {!qaRunning && (qaResult !== null || qaError !== null || activeHistoryId !== null) ? (
+        {!qaRunning &&
+        (qaResult !== null ||
+          qaError !== null ||
+          activeHistoryId !== null ||
+          qaConversationTurns.length > 0) ? (
           <div className="page-lead-actions">
             <button
               type="button"
@@ -461,6 +673,27 @@ export const QaStudioPage: React.FC = () => {
           </div>
         ) : null}
       </div>
+
+      {qaConversationTurns.length > 0 ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            flexWrap: "wrap",
+            marginBottom: 10,
+          }}
+          role="status"
+        >
+          <span className="pill pill-subtle">
+            <span className="dot dot-hybrid" aria-hidden="true" />
+            <span>
+              连续对话 · 第 {qaConversationTurns.length} 轮（点「新建检索」清空上下文）
+            </span>
+          </span>
+        </div>
+      ) : null}
 
       <form
         className="composer"
@@ -626,10 +859,26 @@ export const QaStudioPage: React.FC = () => {
               </div>
             ) : (
               <div className="callout-body">
-                正在执行同步检索与合成（未启用阶段流）。不伪造阶段进度；若点击“停止等待”，仅中止前端等待，服务端状态将标记为未知。
+                正在执行检索与合成，等待服务端阶段流更新；点击“停止等待”将立即向网关发送中断信号并释放并发槽位。
               </div>
             )}
           </div>
+
+          {qaStreamNotice ? (
+            <div
+              className={`callout ${qaStreamNotice.kind === "abstained" ? "callout-warn" : "callout-accent"}`}
+              role="status"
+              aria-live="polite"
+            >
+              <div className="callout-title">
+                <span
+                  className={`dot ${qaStreamNotice.kind === "abstained" ? "dot-warn" : "dot-hybrid"}`}
+                  aria-hidden="true"
+                />
+                <span>{qaStreamNotice.message}</span>
+              </div>
+            </div>
+          ) : null}
 
           {qaStreamStructured ? (
             <section
@@ -674,6 +923,7 @@ export const QaStudioPage: React.FC = () => {
                 <PropertyFactTable
                   facts={liveStreamStructuredRows}
                   buckets={qaStreamStructured?.gated_structured_facts?.buckets}
+                  paretoGradeIds={qaStreamStructured?.gated_structured_facts?.pareto_grade_ids}
                   onInspect={openEvidence}
                   sortable
                 />
@@ -798,6 +1048,31 @@ export const QaStudioPage: React.FC = () => {
             </div>
           ) : null}
 
+          {qaResult.resolved_query && qaResult.resolved_query.trim() !== qaResult.query.trim() ? (
+            <div className="callout callout-accent" style={{ marginTop: 10, marginBottom: 10 }} role="status">
+              <div className="callout-title">
+                <span className="dot dot-hybrid" aria-hidden="true" />
+                <span>系统已结合上文补全为：{qaResult.resolved_query}</span>
+              </div>
+            </div>
+          ) : null}
+
+          {qaStreamNotice ? (
+            <div
+              className={`callout ${qaStreamNotice.kind === "abstained" ? "callout-warn" : "callout-accent"}`}
+              style={{ marginTop: 10, marginBottom: 10 }}
+              role="status"
+            >
+              <div className="callout-title">
+                <span
+                  className={`dot ${qaStreamNotice.kind === "abstained" ? "dot-warn" : "dot-hybrid"}`}
+                  aria-hidden="true"
+                />
+                <span>{qaStreamNotice.message}</span>
+              </div>
+            </div>
+          ) : null}
+
           {qaResult.route.trigger_reasons.length > 0 ? (
             <div className="trigger-reasons" aria-label="路由触发原因">
               <span className="section-note">触发原因：</span>
@@ -858,6 +1133,12 @@ export const QaStudioPage: React.FC = () => {
                   </Link>
                 </div>
               </div>
+              {gated?.near_miss_candidates && gated.near_miss_candidates.length > 0 ? (
+                <NearMissSection
+                  candidates={gated.near_miss_candidates}
+                  onInspect={openEvidence}
+                />
+              ) : null}
             </div>
           ) : (
             <>
@@ -869,17 +1150,47 @@ export const QaStudioPage: React.FC = () => {
                       <span className="dot dot-ok" aria-hidden="true" />
                       <span>硬门控已放行数值（Mode A）</span>
                     </div>
-                    <span className="section-note" title="v_searchable_properties">
-                      来自 PostgreSQL 硬门控放行视图
-                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      {gatedRows.length > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => downloadComparisonCsv(gatedRows, gated?.pareto_grade_ids)}
+                          >
+                            导出对比表 (CSV)
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() =>
+                              downloadComparisonExcelXml(gatedRows, gated?.pareto_grade_ids)
+                            }
+                          >
+                            导出 Excel
+                          </button>
+                        </>
+                      ) : null}
+                      <span className="section-note" title="v_searchable_properties">
+                        来自 PostgreSQL 硬门控放行视图
+                      </span>
+                    </div>
                   </div>
 
                   {gatedRows.length > 0 ? (
                     <PropertyFactTable
                       facts={gatedRows}
                       buckets={gated?.buckets}
+                      paretoGradeIds={gated?.pareto_grade_ids}
                       onInspect={openEvidence}
                       sortable
+                    />
+                  ) : null}
+
+                  {gated?.near_miss_candidates && gated.near_miss_candidates.length > 0 ? (
+                    <NearMissSection
+                      candidates={gated.near_miss_candidates}
+                      onInspect={openEvidence}
                     />
                   ) : null}
 
@@ -1062,6 +1373,119 @@ export const QaStudioPage: React.FC = () => {
               ) : null}
             </>
           )}
+
+          <div
+            className="feedback-bar"
+            aria-label="回答质量反馈"
+            style={{
+              marginTop: 16,
+              paddingTop: 12,
+              borderTop: "1px solid var(--border-subtle)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span className="section-note">本条回答是否有帮助？</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm${fbSubmittedRating === "up" ? " btn-primary" : " btn-ghost"}`}
+                  disabled={fbSubmitting}
+                  aria-pressed={fbSelected === "up"}
+                  onClick={() => void submitAnswerFeedback("up", false)}
+                >
+                  👍 有帮助
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm${fbSelected === "down" ? " btn-primary" : " btn-ghost"}`}
+                  disabled={fbSubmitting}
+                  aria-pressed={fbSelected === "down"}
+                  onClick={() => {
+                    setFbSelected("down");
+                    setFbStatusMsg(null);
+                  }}
+                >
+                  👎 不准确
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm${fbSelected === "flag" ? " btn-primary" : " btn-ghost"}`}
+                  disabled={fbSubmitting}
+                  aria-pressed={fbSelected === "flag"}
+                  onClick={() => {
+                    setFbSelected("flag");
+                    setFbStatusMsg(null);
+                  }}
+                >
+                  🚩 标注问题
+                </button>
+              </div>
+            </div>
+
+            {(fbSelected === "down" || fbSelected === "flag") && fbSubmittedRating !== fbSelected ? (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  marginTop: 10,
+                }}
+              >
+                <select
+                  className="select select-sm"
+                  aria-label="问题分类"
+                  value={fbCategory}
+                  onChange={(e) => setFbCategory(e.target.value)}
+                >
+                  {FEEDBACK_CATEGORIES.map((cat) => (
+                    <option key={cat.value} value={cat.value}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  className="input input-sm"
+                  style={{ flex: "1 1 200px" }}
+                  aria-label="补充说明（可选）"
+                  placeholder="可选：补充错误数值、缺失条件或期望来源…"
+                  value={fbNote}
+                  onChange={(e) => setFbNote(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={fbSubmitting}
+                  onClick={() => void submitAnswerFeedback(fbSelected, true)}
+                >
+                  {fbSubmitting ? "提交中…" : "提交反馈"}
+                </button>
+              </div>
+            ) : null}
+
+            {fbStatusMsg ? (
+              <div
+                role="status"
+                style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 6 }}
+              >
+                <span className={`pill ${fbStatusMsg.tone === "ok" ? "pill-ok" : "pill-warn"}`}>
+                  <span
+                    className={`dot ${fbStatusMsg.tone === "ok" ? "dot-ok" : "dot-warn"}`}
+                    aria-hidden="true"
+                  />
+                  <span>{fbStatusMsg.text}</span>
+                </span>
+              </div>
+            ) : null}
+          </div>
         </section>
       ) : null}
     </main>

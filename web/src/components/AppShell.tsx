@@ -11,6 +11,7 @@ import {
   IconChat,
   IconCode,
   IconCompose,
+  IconFlask,
   IconKey,
   IconLogo,
   IconPlus,
@@ -24,6 +25,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/explorer": "牌号与物性筛选",
   "/catalog": "资产目录",
   "/integrations": "接入中心",
+  "/workbench": "实验与审核",
 };
 
 function historyDotClass(mode: string, abstained: boolean): string {
@@ -153,6 +155,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <NavLink to="/integrations" className="nav-link">
             <IconCode />
             <span>接入中心</span>
+          </NavLink>
+          <NavLink to="/workbench" className="nav-link">
+            <IconFlask />
+            <span>实验与审核</span>
           </NavLink>
         </nav>
 

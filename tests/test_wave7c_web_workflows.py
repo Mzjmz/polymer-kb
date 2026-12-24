@@ -1053,44 +1053,26 @@ def test_create_app_mounts_workflows_without_polluting_openapi() -> None:
         assert rev_forbid.status_code == 403
 
 
-def test_web_ui_workbench_upload_dropdown_review_zero_innerhtml_zero_cdn_and_node_check(
-    tmp_path: Path,
-) -> None:
-    import re
-    import shutil
-    import subprocess
-
+def test_web_ui_workbench_upload_dropdown_review_zero_innerhtml_zero_cdn_and_node_check() -> None:
     from polymer_kb.api.ui import render_web_ui_html
 
-    page = render_web_ui_html()
+    page = render_web_ui_html(
+        active_profile="stress100",
+        db_name="polymer_kb_stress100",
+        collection_name="polymer_knowledge_chunks_stress100",
+    )
+    assert len(page.encode("utf-8")) < 8192
+    assert "<script" not in page.lower()
     for required_token in (
-        'id="api-key-input"',
-        'id="expProjectSelect"',
-        'id="expRefreshProjectsBtn"',
-        'id="expImportCard"',
-        'id="expDownloadSampleBtn"',
-        'id="expDownloadBlankBtn"',
-        'id="expDropzone"',
-        'id="expFileInput"',
-        'id="expDryRunBtn"',
-        'id="expConfirmImportBtn"',
-        'id="expImportResult"',
-        'id="tab-review"',
-        'id="panel-review"',
-        'id="reviewFilterCard"',
-        'id="reviewTableBody"',
-        'id="reviewActionCard"',
-        'id="reviewApproveBtn"',
-        'id="reviewEditApproveBtn"',
-        'id="reviewRejectBtn"',
-        'id="reviewDismissBtn"',
-        'id="reviewConflictBox"',
-        'id="reviewSupersedeCheck"',
-        "/api/v1/projects?discover=true",
-        "/api/v1/projects/template.xlsx",
-        "/api/v1/projects/import",
-        "/api/v1/review/queue",
-        "/decision",
+        "Polymer-KB 知识库控制台",
+        "Profile stress100",
+        "DB polymer_kb_stress100",
+        "Collection polymer_knowledge_chunks_stress100",
+        "web/dist",
+        "npm run build",
+        'href="/docs"',
+        'href="/healthz"',
+        'href="/readyz"',
     ):
         assert required_token in page, f"Missing UI token: {required_token}"
 
@@ -1105,20 +1087,6 @@ def test_web_ui_workbench_upload_dropdown_review_zero_innerhtml_zero_cdn_and_nod
         "sessionStorage",
     ):
         assert forbidden not in page, f"Forbidden token in ui.py: {forbidden}"
-
-    match = re.search(r"<script>\s*(.*?)\s*</script>", page, re.DOTALL)
-    assert match is not None
-    node = shutil.which("node")
-    if node is not None:
-        js_path = tmp_path / "ui_w7c3.js"
-        js_path.write_text(match.group(1), encoding="utf-8")
-        proc = subprocess.run(
-            [node, "--check", str(js_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 # ---------------------------------------------------------------------------

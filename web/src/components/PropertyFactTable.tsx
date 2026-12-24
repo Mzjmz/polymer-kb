@@ -20,6 +20,7 @@ export type SortDir = "asc" | "desc";
 export interface PropertyFactTableProps {
   facts: GatedPropertyFact[];
   buckets?: ConditionBucketGroup[] | null;
+  paretoGradeIds?: string[] | null;
   onInspect: (target: EvidenceTarget) => void;
   showBucketMeta?: boolean;
   sortable?: boolean;
@@ -37,6 +38,7 @@ function conditionRank(state: string | null | undefined): number {
 export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
   facts,
   buckets,
+  paretoGradeIds,
   onInspect,
   sortable = false,
   defaultSortKey = null,
@@ -46,6 +48,7 @@ export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
   const [sortDir, setSortDir] = useState<SortDir>(defaultSortDir);
 
   const dedupedFacts = useMemo(() => dedupeGatedFacts(facts), [facts]);
+  const paretoSet = useMemo(() => new Set(paretoGradeIds ?? []), [paretoGradeIds]);
 
   const diffDimsByGroup = useMemo(() => {
     const diffs = analyzeMultiConditionDiffs({ buckets, facts: dedupedFacts });
@@ -156,11 +159,22 @@ export const PropertyFactTable: React.FC<PropertyFactTableProps> = ({
             );
             const condTags = formatConditionTagItems(fact.conditions, diffDims);
             const isStrict = fact.match_certainty === "strict_guaranteed";
+            const isPareto = paretoSet.has(fact.grade_id);
             const roleLabel = ownLookup(VALUE_ROLE_LABELS, fact.value_role) ?? fact.value_role;
             return (
               <tr key={fact.prop_id || `row-${rowIdx}`}>
                 <td style={{ minWidth: 165 }}>
-                  <div style={{ fontWeight: 600 }}>{fact.canonical_grade}</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span style={{ fontWeight: 600 }}>{fact.canonical_grade}</span>
+                    {isPareto ? (
+                      <span
+                        className="pill pill-ok pareto-badge"
+                        title="多物性权衡 Pareto 最优前沿候选"
+                      >
+                        Pareto 最优
+                      </span>
+                    ) : null}
+                  </div>
                   <div className="section-note">
                     {fact.polymer_family}
                     {fact.manufacturer ? ` · ${fact.manufacturer}` : ""}

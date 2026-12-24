@@ -314,20 +314,22 @@ export const CatalogPage: React.FC = () => {
           <div className="metric-sub">{overviewFailed ? "查询失败" : "硬门控可见记录"}</div>
         </div>
 
-        <div className="metric-cell">
+        <button
+          type="button"
+          className="metric-cell metric-cell-btn"
+          onClick={() => navigate("/workbench?tab=review")}
+          aria-label={`待人工复核 ${metricCellVal(counts?.open_reviews)} 条，点击前往人工审核工作台`}
+          style={{ textAlign: "left", cursor: "pointer" }}
+        >
           <div className="metric-top">
             <span>待人工复核</span>
             <span className="metric-idx mono">05</span>
           </div>
           <div className="metric-val mono">{metricCellVal(counts?.open_reviews)}</div>
-          <div className="metric-sub">
-            {overviewFailed
-              ? "查询失败"
-              : counts?.open_reviews === 0
-                ? "全部已复核"
-                : "未进入放行视图"}
+          <div className="metric-sub" style={{ color: "var(--accent-text)", fontWeight: 500 }}>
+            {overviewFailed ? "查询失败 · 前往审核工作台 →" : "前往人工审核工作台 →"}
           </div>
-        </div>
+        </button>
 
         <div className="metric-cell">
           <div className="metric-top">

@@ -1,6 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, apiClient, makeEvidenceNotFoundError } from "../api/client";
-import type { AdjacentBlockContext, EvidenceSourceResponse, StructuredError } from "../api/types";
+import type {
+  AdjacentBlockContext,
+  EvidenceSourceResponse,
+  PdfPageImageResult,
+  StructuredError,
+} from "../api/types";
 import { usePortal } from "../state/PortalContext";
 import { ownLookup } from "../utils/conditions";
 import { VALUE_ROLE_LABELS } from "../utils/constants";
@@ -316,6 +321,121 @@ function getAuditSummaryRows(
   return rows;
 }
 
+interface BboxRect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function toValidBboxRect(arr: unknown): BboxRect | null {
+  if (!Array.isArray(arr) || arr.length < 4) return null;
+  const nums = arr.slice(0, 4).map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  const [x0, y0, x1, y1] = nums;
+  if (x1 <= x0 || y1 <= y0) return null;
+  return { x0, y0, x1, y1 };
+}
+
+function scaleRectWithPageSize(rect: BboxRect, rawPageSize: unknown): BboxRect {
+  if (!Array.isArray(rawPageSize) || rawPageSize.length < 2) return rect;
+  const w = Number(rawPageSize[0]);
+  const h = Number(rawPageSize[1]);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return rect;
+  const maxCoord = Math.max(rect.x0, rect.y0, rect.x1, rect.y1);
+  if (maxCoord <= Math.max(w, h) + 1) {
+    return {
+      x0: (rect.x0 / w) * 1000,
+      y0: (rect.y0 / h) * 1000,
+      x1: (rect.x1 / w) * 1000,
+      y1: (rect.y1 / h) * 1000,
+    };
+  }
+  return rect;
+}
+
+export function extractBboxesForPage(
+  rawBbox: unknown,
+  activePage: number,
+  defaultPage: number | null | undefined,
+): BboxRect[] {
+  if (rawBbox === null || rawBbox === undefined) return [];
+  let source: unknown = rawBbox;
+  if (typeof source === "string") {
+    const trimmed = source.trim();
+    if (!trimmed) return [];
+    try {
+      source = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+
+  const out: BboxRect[] = [];
+
+  const handleEntry = (entry: unknown) => {
+    if (!entry) return;
+    if (Array.isArray(entry)) {
+      const rect = toValidBboxRect(entry);
+      if (rect && (defaultPage === null || defaultPage === undefined || activePage === defaultPage)) {
+        out.push(rect);
+      }
+      return;
+    }
+    if (typeof entry === "object") {
+      const rec = entry as Record<string, unknown>;
+      const entryPageRaw = rec.page ?? rec.page_no;
+      const entryPage =
+        typeof entryPageRaw === "number" && Number.isFinite(entryPageRaw)
+          ? entryPageRaw
+          : typeof entryPageRaw === "string" && entryPageRaw.trim()
+            ? Number.parseInt(entryPageRaw, 10)
+            : null;
+      const pageMatches =
+        entryPage !== null && Number.isFinite(entryPage)
+          ? entryPage === activePage
+          : defaultPage === null || defaultPage === undefined || activePage === defaultPage;
+      if (!pageMatches) return;
+      const coords = rec.coords ?? rec.bbox ?? rec.box;
+      const rect = toValidBboxRect(coords);
+      if (rect) out.push(scaleRectWithPageSize(rect, rec.page_size));
+    }
+  };
+
+  if (Array.isArray(source)) {
+    const directRect = toValidBboxRect(source);
+    if (directRect) {
+      if (defaultPage === null || defaultPage === undefined || activePage === defaultPage) {
+        out.push(directRect);
+      }
+    } else {
+      for (const item of source) {
+        handleEntry(item);
+      }
+    }
+  } else if (typeof source === "object") {
+    handleEntry(source);
+  }
+
+  return out;
+}
+
+function extractPageSpanNumbers(pageSpan: unknown[] | undefined, primaryPage: number | null): number[] {
+  const pages = new Set<number>();
+  if (typeof primaryPage === "number" && Number.isInteger(primaryPage) && primaryPage > 0) {
+    pages.add(primaryPage);
+  }
+  if (Array.isArray(pageSpan)) {
+    for (const item of pageSpan) {
+      const num = typeof item === "number" ? item : Number.parseInt(String(item), 10);
+      if (Number.isInteger(num) && num > 0) {
+        pages.add(num);
+      }
+    }
+  }
+  return Array.from(pages).sort((a, b) => a - b);
+}
+
 export const EvidenceDrawer: React.FC = () => {
   const { evidenceTarget, closeEvidence, scope, openCredentialModal, credentialModalOpen } = usePortal();
   const [loading, setLoading] = useState(false);
@@ -324,12 +444,31 @@ export const EvidenceDrawer: React.FC = () => {
   const [wide, setWide] = useState(false);
   const [idCopied, setIdCopied] = useState(false);
   const [idCopyFallback, setIdCopyFallback] = useState(false);
+  const [viewTab, setViewTab] = useState<"text" | "pdf">("text");
+  const [activePdfPage, setActivePdfPage] = useState<number | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState<StructuredError | null>(null);
+  const [pdfImage, setPdfImage] = useState<PdfPageImageResult | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const copySeqRef = useRef(0);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const hlCellRef = useRef<HTMLTableCellElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);
+  const pdfAbortRef = useRef<AbortController | null>(null);
+  const pdfSeqRef = useRef(0);
+  const pdfBlobUrlRef = useRef<string | null>(null);
+
+  const revokePdfBlobUrl = useCallback(() => {
+    if (pdfBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(pdfBlobUrlRef.current);
+      } catch {
+        // Ignore revoke errors
+      }
+      pdfBlobUrlRef.current = null;
+    }
+  }, []);
 
   const loadEvidence = useCallback(async () => {
     if (!evidenceTarget) return;
@@ -410,11 +549,23 @@ export const EvidenceDrawer: React.FC = () => {
     return () => {
       copySeqRef.current += 1;
       clearCopyTimer();
+      pdfAbortRef.current?.abort();
+      pdfAbortRef.current = null;
+      revokePdfBlobUrl();
     };
-  }, [clearCopyTimer]);
+  }, [clearCopyTimer, revokePdfBlobUrl]);
 
   useEffect(() => {
     setWide(false);
+    setViewTab("text");
+    setActivePdfPage(null);
+    pdfAbortRef.current?.abort();
+    pdfAbortRef.current = null;
+    pdfSeqRef.current += 1;
+    revokePdfBlobUrl();
+    setPdfImage(null);
+    setPdfError(null);
+    setPdfLoading(false);
     copySeqRef.current += 1;
     clearCopyTimer();
     setIdCopied(false);
@@ -434,8 +585,101 @@ export const EvidenceDrawer: React.FC = () => {
       copySeqRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
+      pdfAbortRef.current?.abort();
+      pdfAbortRef.current = null;
     };
-  }, [evidenceTarget, loadEvidence, clearCopyTimer]);
+  }, [evidenceTarget, loadEvidence, clearCopyTimer, revokePdfBlobUrl]);
+
+  const loadPdfPageImage = useCallback(
+    async (pageNo: number) => {
+      if (!evidenceTarget) return;
+      pdfAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      pdfAbortRef.current = ctrl;
+      const seq = ++pdfSeqRef.current;
+
+      setPdfLoading(true);
+      setPdfError(null);
+      try {
+        const res = await apiClient.getEvidencePageImageBlob(
+          evidenceTarget.blockId,
+          {
+            page_no: pageNo,
+            caller_scope_filter: scope,
+            scale: 1.5,
+          },
+          ctrl.signal,
+        );
+        if (seq !== pdfSeqRef.current || ctrl.signal.aborted) {
+          try {
+            URL.revokeObjectURL(res.blobUrl);
+          } catch {
+            // Ignore revoke error
+          }
+          return;
+        }
+        revokePdfBlobUrl();
+        pdfBlobUrlRef.current = res.blobUrl;
+        setPdfImage(res);
+      } catch (err) {
+        if (seq !== pdfSeqRef.current || ctrl.signal.aborted) return;
+        if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
+        revokePdfBlobUrl();
+        setPdfImage(null);
+        if (err instanceof ApiClientError) {
+          setPdfError(err.structured);
+        } else {
+          setPdfError({
+            kind: "network",
+            step: "原 PDF 页面加载失败",
+            reason: "无法获取该页 PDF 图像，请稍后重试或切回文本溯源",
+            impact: "文本溯源与表格网格视图仍可正常使用",
+            nextStep: "点击下方按钮可一键切回文本溯源。",
+            retryable: true,
+          });
+        }
+      } finally {
+        if (seq === pdfSeqRef.current && !ctrl.signal.aborted) {
+          setPdfLoading(false);
+        }
+      }
+    },
+    [evidenceTarget, scope, revokePdfBlobUrl],
+  );
+
+  const canViewPdf = Boolean(data?.doc_id && data?.page_no);
+  const resolvedPdfPage = activePdfPage ?? data?.page_no ?? 1;
+
+  useEffect(() => {
+    if (viewTab !== "pdf" || !canViewPdf || !evidenceTarget) return;
+    void loadPdfPageImage(resolvedPdfPage);
+    return () => {
+      pdfAbortRef.current?.abort();
+      pdfAbortRef.current = null;
+    };
+  }, [viewTab, canViewPdf, evidenceTarget, resolvedPdfPage, loadPdfPageImage]);
+
+  const pageSpanNumbers = useMemo(
+    () => extractPageSpanNumbers(data?.page_span, data?.page_no ?? null),
+    [data?.page_span, data?.page_no],
+  );
+
+  const activeBboxes = useMemo(
+    () => extractBboxesForPage(data?.bbox, resolvedPdfPage, data?.page_no),
+    [data?.bbox, resolvedPdfPage, data?.page_no],
+  );
+
+  const pdfViewBox = useMemo(() => {
+    if (
+      pdfImage &&
+      pdfImage.bboxSpace !== "normalized_1000" &&
+      pdfImage.width > 0 &&
+      pdfImage.height > 0
+    ) {
+      return `0 0 ${pdfImage.width} ${pdfImage.height}`;
+    }
+    return "0 0 1000 1000";
+  }, [pdfImage]);
 
   useEffect(() => {
     if (!evidenceTarget) return;
@@ -613,7 +857,187 @@ export const EvidenceDrawer: React.FC = () => {
                 </span>
               </div>
 
-              {gridRows ? (
+              {canViewPdf ? (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    flexWrap: "wrap",
+                    marginTop: 14,
+                    marginBottom: 4,
+                  }}
+                >
+                  <div className="tabs" role="tablist" aria-label="溯源视图切换">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={viewTab === "text"}
+                      className={`tab${viewTab === "text" ? " is-active" : ""}`}
+                      onClick={() => setViewTab("text")}
+                    >
+                      文本溯源
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={viewTab === "pdf"}
+                      className={`tab${viewTab === "pdf" ? " is-active" : ""}`}
+                      onClick={() => {
+                        setActivePdfPage((prev) => prev ?? data.page_no ?? 1);
+                        setViewTab("pdf");
+                      }}
+                    >
+                      原 PDF 页红框定位
+                    </button>
+                  </div>
+                  {viewTab === "pdf" ? (
+                    <span className="section-note mono">
+                      当前页 p.{resolvedPdfPage}
+                      {activeBboxes.length > 0 ? ` · 红框 ${activeBboxes.length} 处` : " · 无红框坐标"}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {viewTab === "pdf" && canViewPdf ? (
+                <div className="drawer-section" aria-label="原 PDF 页面红框定位">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      marginBottom: 10,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={pdfLoading || resolvedPdfPage <= 1}
+                        onClick={() => setActivePdfPage(Math.max(1, resolvedPdfPage - 1))}
+                      >
+                        上一页
+                      </button>
+                      <span className="pill pill-subtle mono">
+                        第 {resolvedPdfPage}
+                        {pdfImage && pdfImage.pageCount > 0 ? ` / ${pdfImage.pageCount}` : ""} 页
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={
+                          pdfLoading ||
+                          (pdfImage !== null &&
+                            pdfImage.pageCount > 0 &&
+                            resolvedPdfPage >= pdfImage.pageCount)
+                        }
+                        onClick={() => setActivePdfPage(resolvedPdfPage + 1)}
+                      >
+                        下一页
+                      </button>
+                    </div>
+                    {pageSpanNumbers.length > 1 ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                        <span className="section-note">证据跨页：</span>
+                        {pageSpanNumbers.map((pg) => (
+                          <button
+                            key={pg}
+                            type="button"
+                            className={`btn btn-sm mono${pg === resolvedPdfPage ? " btn-primary" : " btn-ghost"}`}
+                            onClick={() => setActivePdfPage(pg)}
+                          >
+                            p.{pg}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {pdfLoading ? (
+                    <div className="loading-box" role="status">
+                      <span className="pulse-ring" aria-hidden="true" />
+                      <span>正在渲染原始 PDF 第 {resolvedPdfPage} 页…</span>
+                    </div>
+                  ) : null}
+
+                  {!pdfLoading && pdfError ? (
+                    <div>
+                      <FourElementCallout
+                        error={pdfError}
+                        onRetry={() => void loadPdfPageImage(resolvedPdfPage)}
+                        onOpenCredentials={openCredentialModal}
+                      />
+                      <div style={{ marginTop: 10 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => setViewTab("text")}
+                        >
+                          返回文本溯源
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {!pdfLoading && !pdfError && pdfImage ? (
+                    <div
+                      className="pdf-viewer-stage"
+                      style={{
+                        position: "relative",
+                        width: "100%",
+                        border: "1px solid var(--border)",
+                        borderRadius: 8,
+                        overflow: "hidden",
+                        background: "var(--surface-subtle)",
+                      }}
+                    >
+                      <img
+                        src={pdfImage.blobUrl}
+                        alt={`${data.file_name ?? data.doc_id ?? "PDF"} 第 ${resolvedPdfPage} 页原图`}
+                        className="pdf-page-img"
+                        style={{ display: "block", width: "100%", height: "auto" }}
+                      />
+                      {activeBboxes.length > 0 ? (
+                        <svg
+                          className="pdf-bbox-svg"
+                          viewBox={pdfViewBox}
+                          preserveAspectRatio="none"
+                          aria-label={`第 ${resolvedPdfPage} 页证据红框高亮`}
+                          style={{
+                            position: "absolute",
+                            inset: 0,
+                            width: "100%",
+                            height: "100%",
+                            pointerEvents: "none",
+                          }}
+                        >
+                          {activeBboxes.map((box, idx) => (
+                            <rect
+                              key={`${box.x0}-${box.y0}-${box.x1}-${box.y1}-${idx}`}
+                              x={box.x0}
+                              y={box.y0}
+                              width={box.x1 - box.x0}
+                              height={box.y1 - box.y0}
+                              fill="color-mix(in srgb, var(--sem-err) 14%, transparent)"
+                              stroke="var(--sem-err)"
+                              strokeWidth={2.5}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          ))}
+                        </svg>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {viewTab === "text" || !canViewPdf ? (
+                <>
+                  {gridRows ? (
                 <div className="drawer-section">
                   <div className="drawer-section-title">
                     解析表格网格
@@ -847,6 +1271,8 @@ export const EvidenceDrawer: React.FC = () => {
                     </div>
                   );
                 })()
+              ) : null}
+                </>
               ) : null}
             </>
           ) : null}

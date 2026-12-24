@@ -8,6 +8,14 @@ import {
   setStoredApiKey,
   setStoredScope,
 } from "../api/client";
+import type { GatedPropertyFact } from "../api/types";
+import {
+  buildGradeComparisonMatrix,
+  sanitizeSpreadsheetCell,
+  serializeComparisonCsv,
+  serializeComparisonExcelXml,
+} from "../utils/exportCompare";
+import { extractBboxesForPage } from "../components/EvidenceDrawer";
 
 function mockJsonResponse(
   body: unknown,
@@ -192,7 +200,8 @@ describe("apiClient", () => {
     expect(makeRangeInvalidError(2).reason).toContain("第 2 条");
     const cancelled = makeCancelledWaitError();
     expect(cancelled.step).toBe("已停止前端等待");
-    expect(cancelled.reason).toContain("未知");
+    expect(cancelled.reason).toContain("网关已向服务端发送中断信号并释放并发槽位");
+    expect(cancelled.reason).not.toContain("是否已停止上游模型调用目前未知");
   });
 
   it("allows 503 readiness payload so UI renders degraded status details", async () => {
@@ -520,5 +529,778 @@ describe("apiClient", () => {
     expect(fb501Res.data.answer_text).toBe("fallback 501 ok");
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(fetchSpy.mock.calls[1][0]).toBe("/api/v1/answer");
+  });
+
+  it("handles answer_revised and answer_abstained SSE frames in postAnswerStream", async () => {
+    const encoder = new TextEncoder();
+    const makeDonePayload = (overrides: Record<string, unknown> = {}) => ({
+      query: "PA66 阻燃机理",
+      resolved_query: "PA66 无卤阻燃机理",
+      route: {
+        mode: "B",
+        triggered_mode_a: false,
+        trigger_reasons: ["mechanism_intent"],
+        has_mechanism_intent: true,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "修订后最终回答",
+      structured_answer_text: null,
+      mechanism_answer_text: "修订后机理回答",
+      citations: [],
+      warnings: [],
+      verification_status: "verified_patched",
+      verification_patch_count: 2,
+      query_response: {
+        query: "PA66 阻燃机理",
+        route: {
+          mode: "B",
+          triggered_mode_a: false,
+          trigger_reasons: [],
+          has_mechanism_intent: true,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: null,
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+      ...overrides,
+    });
+
+    const revisedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: token\ndata: {"delta":"初稿文本","stage":"synthesizing","elapsed_ms":30}\n\n',
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(
+            'event: answer_revised\ndata: {"answer_text":"修订后最终回答","mechanism_answer_text":"修订后机理回答","verification_status":"verified_patched","verification_patch_count":2}\n\n',
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(`event: done\ndata: ${JSON.stringify(makeDonePayload())}\n\n`),
+        );
+        controller.close();
+      },
+    });
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(revisedStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "X-Request-ID": "req_rev_1" },
+      }),
+    );
+
+    const revisedEvents: Array<{ answer_text: string; verification_patch_count?: number }> = [];
+    const res1 = await apiClient.postAnswerStream(
+      {
+        query: "PA66 阻燃机理",
+        conversation_history: [{ query: "PA66 牌号有哪些", answer_summary: "Zytel 70G33L" }],
+      },
+      {
+        onRevised: (evt) => revisedEvents.push(evt),
+      },
+    );
+    expect(revisedEvents).toHaveLength(1);
+    expect(revisedEvents[0].answer_text).toBe("修订后最终回答");
+    expect(revisedEvents[0].verification_patch_count).toBe(2);
+    expect(res1.data.resolved_query).toBe("PA66 无卤阻燃机理");
+
+    const abstainedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: answer_abstained\ndata: {"answer_text":"证据不足，拒答","abstention_reason":"unverified_citations","verification_status":"verified_patched"}\n\n',
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: done\ndata: ${JSON.stringify(
+              makeDonePayload({
+                abstained: true,
+                abstention_reason: "unverified_citations",
+                answer_text: "证据不足，拒答",
+              }),
+            )}\n\n`,
+          ),
+        );
+        controller.close();
+      },
+    });
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(abstainedStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    );
+
+    const abstainedEvents: Array<{ answer_text: string; abstention_reason?: string | null }> = [];
+    const res2 = await apiClient.postAnswerStream(
+      { query: "未知材料机理" },
+      { onAbstained: (evt) => abstainedEvents.push(evt) },
+    );
+    expect(abstainedEvents).toHaveLength(1);
+    expect(abstainedEvents[0].abstention_reason).toBe("unverified_citations");
+    expect(res2.data.abstained).toBe(true);
+  });
+
+  it("streams Mode D postProjectAdviseStream events including snapshot, literature, token, proposal_revised, and done", async () => {
+    setStoredApiKey("pkb_workbench_key");
+    const encoder = new TextEncoder();
+    const snapshotObj = {
+      project_id: "prj_123",
+      project_code: "epoxy_fr",
+      scope_tag: "project:epoxy_fr",
+      title: "环氧阻燃课题",
+      polymer_family: "EPOXY",
+      status: "active",
+      target_spec: [],
+      constraints: {},
+      run_count: 2,
+      runs: [],
+      target_gaps: [],
+      lineage_deltas: [],
+      redlines: [],
+      joint_feasible: false,
+      joint_best_run_code: "R02",
+      joint_must_met_count: 1,
+      joint_must_total: 2,
+      joint_summary: "1/2 must targets met",
+    };
+    const doeObj = {
+      method: "orthogonal_l4",
+      confidence: "medium",
+      n_runs_used: 2,
+      active_factors: [],
+      candidates: [],
+      notes: [],
+      surrogate_model: "linear_ridge",
+      loocv_r2: 0.85,
+      loocv_rmse: 1.2,
+      uncertainty_tier: "medium",
+      ul94_modeling: null,
+    };
+    const litRef = {
+      doc_id: "doc_lit_1",
+      block_id: "blk_lit_1",
+      page_no: 3,
+      file_name: "epoxy_fr.pdf",
+      excerpt: "磷氮协效成炭",
+    };
+    const adviseDone = {
+      project_code: "epoxy_fr",
+      query: "如何提升冲击强度同时保持 V-0？",
+      mode: "D",
+      abstained: false,
+      abstention_reason: null,
+      proposal_text: "修复后的建议：调整增韧剂至 6 wt%。",
+      snapshot: snapshotObj,
+      literature_refs: [litRef],
+      guardrail_warnings: [{ code: "WT_SUM", severity: "warning", message: "已自动修正配方守恒" }],
+      doe_recommendation: doeObj,
+      blocked_by_guardrail: false,
+      self_repair_attempted: true,
+      self_repair_succeeded: true,
+    };
+
+    const adviseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: stage\ndata: ${JSON.stringify({ stage: "snapshot", label: "正在分析课题快照...", elapsed_ms: 5 })}\n\n`,
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: snapshot\ndata: ${JSON.stringify({ snapshot: snapshotObj, doe_recommendation: doeObj, elapsed_ms: 25 })}\n\n`,
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: literature\ndata: ${JSON.stringify({ literature_refs: [litRef], elapsed_ms: 40 })}\n\n`,
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: token\ndata: ${JSON.stringify({ delta: "初稿建议", elapsed_ms: 60 })}\n\n`,
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: proposal_revised\ndata: ${JSON.stringify({
+              proposal_text: adviseDone.proposal_text,
+              blocked_by_guardrail: false,
+              self_repair_attempted: true,
+              self_repair_succeeded: true,
+              guardrail_warnings: adviseDone.guardrail_warnings,
+              elapsed_ms: 95,
+            })}\n\n`,
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(`event: done\ndata: ${JSON.stringify(adviseDone)}\n\n`),
+        );
+        controller.close();
+      },
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(adviseStream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream",
+          "X-Request-ID": "req_advise_01",
+        },
+      }),
+    );
+
+    const seenStages: string[] = [];
+    let gotSnapshot = false;
+    let gotLitCount = 0;
+    let tokens = "";
+    let revisedProposal = "";
+
+    const res = await apiClient.postProjectAdviseStream(
+      "epoxy_fr",
+      { query: "如何提升冲击强度同时保持 V-0？", caller_scope_filter: "project:epoxy_fr" },
+      {
+        onStage: (e) => seenStages.push(e.stage),
+        onSnapshot: (e) => {
+          gotSnapshot = e.snapshot.project_code === "epoxy_fr" && e.doe_recommendation.method === "orthogonal_l4";
+        },
+        onLiterature: (e) => {
+          gotLitCount = e.literature_refs.length;
+        },
+        onToken: (e) => {
+          tokens += e.delta;
+        },
+        onProposalRevised: (e) => {
+          revisedProposal = e.proposal_text;
+        },
+      },
+    );
+
+    expect(fetchSpy.mock.calls[0][0]).toBe("/api/v1/projects/epoxy_fr/advise/stream");
+    expect((fetchSpy.mock.calls[0][1]?.headers as Record<string, string>)["X-API-Key"]).toBe("pkb_workbench_key");
+    expect(seenStages).toEqual(["snapshot"]);
+    expect(gotSnapshot).toBe(true);
+    expect(gotLitCount).toBe(1);
+    expect(tokens).toBe("初稿建议");
+    expect(revisedProposal).toContain("调整增韧剂");
+    expect(res.data.self_repair_succeeded).toBe(true);
+    expect(res.requestId).toBe("req_advise_01");
+  });
+
+  it("rejects with not_found on Mode D postProjectAdviseStream HTTP 404 without duplicate POST", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      mockJsonResponse(
+        {
+          detail: "project not found or out of scope",
+          error: {
+            code: "not_found_or_out_of_scope",
+            message: "project not found or out of scope",
+            request_id: "req_advise_404",
+          },
+        },
+        404,
+        { "X-Request-ID": "req_advise_404" },
+      ),
+    );
+
+    await expect(
+      apiClient.postProjectAdviseStream("missing_proj", {
+        query: "如何提升阻燃等级？",
+        caller_scope_filter: "project:missing_proj",
+      }),
+    ).rejects.toMatchObject({
+      name: "ApiClientError",
+      structured: {
+        kind: "not_found",
+        status: 404,
+        requestId: "req_advise_404",
+      },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0]).toBe("/api/v1/projects/missing_proj/advise/stream");
+  });
+
+  it("supports getEvidencePageImageBlob, feedback endpoints, and 409 frozen v1 read-only errors", async () => {
+    setStoredApiKey("pkb_pdf_key");
+    const origCreateObjectUrl = URL.createObjectURL;
+    const createUrlMock = vi.fn().mockReturnValue("blob:mock-pdf-page");
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createUrlMock,
+      configurable: true,
+      writable: true,
+    });
+
+    const pngBytes = new Uint8Array([137, 80, 78, 71]);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(pngBytes, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/png",
+          "X-PDF-Page-No": "2",
+          "X-PDF-Page-Count": "8",
+          "X-PDF-Page-Width": "595",
+          "X-PDF-Page-Height": "842",
+          "X-PDF-BBox-Space": "normalized_1000",
+        },
+      }),
+    );
+
+    try {
+      const img = await apiClient.getEvidencePageImageBlob("blk_p2_tbl", {
+        page_no: 2,
+        caller_scope_filter: "public",
+        scale: 1.5,
+      });
+      expect(img).toEqual({
+        blobUrl: "blob:mock-pdf-page",
+        pageNo: 2,
+        pageCount: 8,
+        width: 595,
+        height: 842,
+        bboxSpace: "normalized_1000",
+      });
+      expect(createUrlMock).toHaveBeenCalledTimes(1);
+      expect(fetchSpy.mock.calls[0][0]).toContain("/api/v1/evidence/blk_p2_tbl/page-image?");
+      expect(fetchSpy.mock.calls[0][1]?.cache).toBe("no-store");
+      expect((fetchSpy.mock.calls[0][1]?.headers as Record<string, string>)["X-API-Key"]).toBe("pkb_pdf_key");
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: origCreateObjectUrl,
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    // 200 with non-image Content-Type rejects with clean ApiClientError
+    fetchSpy.mockResolvedValueOnce(
+      new Response("<html>not an image</html>", {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "X-Request-ID": "req_non_image",
+        },
+      }),
+    );
+    await expect(
+      apiClient.getEvidencePageImageBlob("blk_bad_ct", { page_no: 1 }),
+    ).rejects.toMatchObject({
+      name: "ApiClientError",
+      structured: {
+        kind: "server",
+        status: 200,
+        requestId: "req_non_image",
+      },
+    });
+
+    // Body read AbortError maps to ApiClientError(kind: "cancelled")
+    const abortRes = new Response(new Uint8Array([1, 2, 3]), {
+      status: 200,
+      headers: { "Content-Type": "image/png" },
+    });
+    vi.spyOn(abortRes, "blob").mockRejectedValueOnce(new DOMException("Aborted", "AbortError"));
+    fetchSpy.mockResolvedValueOnce(abortRes);
+    await expect(
+      apiClient.getEvidencePageImageBlob("blk_abort_blob", { page_no: 1 }),
+    ).rejects.toMatchObject({
+      name: "ApiClientError",
+      structured: {
+        kind: "cancelled",
+      },
+    });
+
+    // Body read network error maps to structured ApiClientError(kind: "network")
+    const netErrRes = new Response(new Uint8Array([1, 2, 3]), {
+      status: 200,
+      headers: { "Content-Type": "image/png", "X-Request-ID": "req_blob_net" },
+    });
+    vi.spyOn(netErrRes, "blob").mockRejectedValueOnce(new TypeError("stream disconnected"));
+    fetchSpy.mockResolvedValueOnce(netErrRes);
+    await expect(
+      apiClient.getEvidencePageImageBlob("blk_net_blob", { page_no: 1 }),
+    ).rejects.toMatchObject({
+      name: "ApiClientError",
+      structured: {
+        kind: "network",
+        requestId: "req_blob_net",
+      },
+    });
+
+    // 404 pdf_source_unavailable graceful error
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse({ detail: "pdf_source_unavailable" }, 404),
+    );
+    await expect(
+      apiClient.getEvidencePageImageBlob("blk_missing_pdf", { page_no: 1 }),
+    ).rejects.toMatchObject({
+      structured: {
+        kind: "not_found",
+        status: 404,
+        code: "pdf_source_unavailable",
+      },
+    });
+
+    // postFeedback success
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse({
+        feedback_id: 7,
+        scope_tag: "public",
+        query: "PA66 拉伸强度",
+        rating: "up",
+      }),
+    );
+    const fbRes = await apiClient.postFeedback({
+      query: "PA66 拉伸强度",
+      rating: "up",
+      caller_scope_filter: "public",
+    });
+    expect(fbRes.data.feedback_id).toBe(7);
+
+    // postFeedback 409 FROZEN_V1_WRITE_BLOCKED
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse(
+        {
+          error: {
+            code: "FROZEN_V1_WRITE_BLOCKED",
+            message: "Refusing write to frozen v1 database",
+            request_id: "req_frozen_1",
+          },
+        },
+        409,
+      ),
+    );
+    await expect(
+      apiClient.postFeedback({ query: "PA66", rating: "down" }),
+    ).rejects.toMatchObject({
+      structured: {
+        kind: "conflict",
+        status: 409,
+        code: "FROZEN_V1_WRITE_BLOCKED",
+        reason: expect.stringContaining("冻结的 v1 只读基线"),
+      },
+    });
+  });
+
+  it("supports workbench clone, multipart import, review queue, and review decision endpoints", async () => {
+    setStoredApiKey("pkb_wb_key");
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    // postCloneRun
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse({
+        project_code: "epoxy_fr",
+        parent_run_code: "R01",
+        new_run_code: "R02",
+        scope_tag: "project:epoxy_fr",
+        dry_run: true,
+        valid: true,
+        wt_sum: 100,
+        changed_variables: ["DOPO: 8 -> 10 wt%"],
+        runs_imported: 0,
+        properties_imported: 0,
+        outcomes_imported: 0,
+        outbox_enqueued: 0,
+        issues: [],
+        warnings: [],
+        sync_summary: null,
+      }),
+    );
+    const cloneRes = await apiClient.postCloneRun("epoxy_fr", {
+      parent_run_code: "R01",
+      new_run_code: "R02",
+      dry_run: true,
+    });
+    expect(cloneRes.data.valid).toBe(true);
+    expect(fetchSpy.mock.calls[0][0]).toBe("/api/v1/projects/epoxy_fr/runs/clone");
+
+    // postImportProject (FormData without manual Content-Type)
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse({
+        project_code: "epoxy_fr",
+        project_id: "prj_1",
+        scope_tag: "project:epoxy_fr",
+        dry_run: true,
+        valid: true,
+        runs_imported: 2,
+        properties_imported: 4,
+        outcomes_imported: 1,
+        outbox_enqueued: 0,
+        issues: [],
+        sync_summary: null,
+        warnings: [],
+      }),
+    );
+    const fakeFile = new File(["{}"], "exp.json", { type: "application/json" });
+    const importRes = await apiClient.postImportProject(fakeFile, {
+      dry_run: true,
+      sync: false,
+      allow_v1_write: false,
+    });
+    expect(importRes.data.runs_imported).toBe(2);
+    const importInit = fetchSpy.mock.calls[1][1];
+    expect(importInit?.body).toBeInstanceOf(FormData);
+    expect((importInit?.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
+    expect((importInit?.headers as Record<string, string>)["X-API-Key"]).toBe("pkb_wb_key");
+
+    // getReviewQueue
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse({
+        scope_tag: "public",
+        status: "open",
+        total: 1,
+        limit: 20,
+        offset: 0,
+        items: [
+          {
+            review_id: 42,
+            prop_id: "prp_42",
+            block_id: "blk_42",
+            doc_id: "doc_42",
+            file_name: "tds.pdf",
+            scope_tag: "public",
+            reason_code: "unit_ambiguous",
+            is_safe_deferral: true,
+            status: "open",
+            reviewer_note: null,
+            payload_json: null,
+            created_at: null,
+            resolved_at: null,
+            grade_id: "grd_42",
+            canonical_grade: "Zytel 70G33L",
+            property_name_std: "tensile_strength",
+            review_status: "pending_review",
+            trust_level: "model_extracted",
+            raw_value_str: "200",
+            raw_unit: "MPa",
+            value_role: "typical",
+            condition_state: "dry",
+            conflict_group_id: null,
+            si_lower: 200,
+            si_upper: 200,
+          },
+        ],
+      }),
+    );
+    const queueRes = await apiClient.getReviewQueue({
+      caller_scope_filter: "public",
+      status: "open",
+      limit: 20,
+      offset: 0,
+    });
+    expect(queueRes.data.total).toBe(1);
+    expect(queueRes.data.items[0].review_id).toBe(42);
+
+    // postReviewDecision
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse({
+        review_id: 42,
+        action: "approve",
+        prop_id: "prp_42",
+        review_status: "approved",
+        trust_level: "expert_verified",
+        conflict_group_id: null,
+        outbox_seq_ids: [101],
+        rechecked_singleton_ids: [],
+        restored_auto_approved_ids: [],
+        demoted_pending_ids: [],
+        secondary_conflict_groups: [],
+      }),
+    );
+    const decRes = await apiClient.postReviewDecision(42, {
+      action: "approve",
+      caller_scope_filter: "public",
+      reviewer_note: "verified against TDS",
+    });
+    expect(decRes.data.review_status).toBe("approved");
+    expect(fetchSpy.mock.calls[3][0]).toBe("/api/v1/review/42/decision");
+  });
+});
+
+describe("exportCompare", () => {
+  const sampleFacts: GatedPropertyFact[] = [
+    {
+      prop_id: "p1",
+      doc_id: "doc_1",
+      doc_revision: "rev1",
+      block_id: "blk_1",
+      grade_id: "grd_a",
+      canonical_grade: "=CMD|' /C calc'!A0",
+      polymer_family: "PA66",
+      manufacturer: "+DuPont",
+      property_category: "Mechanical",
+      property_name_std: "tensile_strength",
+      property_name_raw: "Tensile Strength",
+      value_role: "typical",
+      raw_value_str: "200",
+      raw_unit: "MPa",
+      value_relation: "exact",
+      si_lower: 200,
+      si_lower_inclusive: true,
+      si_upper: 200,
+      si_upper_inclusive: true,
+      is_approximate: false,
+      si_unit: "MPa",
+      enum_value_std: null,
+      trust_level: "expert_verified",
+      review_status: "approved",
+      scope_tag: "public",
+      match_certainty: "strict_guaranteed",
+      predicate_idx: 0,
+      conditions: {
+        test_standard_raw: "ISO 527",
+        test_standard_family: "ISO 527",
+        specimen_code: null,
+        condition_state: "dry",
+        condition_temp_c: 23,
+        condition_humidity_pct: null,
+        condition_load_mpa: null,
+        condition_thickness_mm: null,
+        condition_frequency_hz: null,
+        condition_extra_json: {},
+      },
+      citation: {
+        doc_id: "doc_1",
+        block_id: "blk_1",
+        evidence_quote: "200 MPa",
+        evidence_page: 2,
+        evidence_bbox: null,
+        source_row_idx: 1,
+        source_col_idx: 1,
+        bound_col_header: "Dry",
+        bound_footnote_markers: [],
+      },
+    },
+    {
+      prop_id: "p2",
+      doc_id: "doc_2",
+      doc_revision: "rev1",
+      block_id: "blk_2",
+      grade_id: "grd_b",
+      canonical_grade: "Ultramid A3EG6",
+      polymer_family: "PA66",
+      manufacturer: "BASF",
+      property_category: "Thermal",
+      property_name_std: "hdt",
+      property_name_raw: "HDT",
+      value_role: "typical",
+      raw_value_str: "250",
+      raw_unit: "degC",
+      value_relation: "exact",
+      si_lower: 250,
+      si_lower_inclusive: true,
+      si_upper: 250,
+      si_upper_inclusive: true,
+      is_approximate: false,
+      si_unit: "degC",
+      enum_value_std: null,
+      trust_level: "expert_verified",
+      review_status: "approved",
+      scope_tag: "public",
+      match_certainty: "strict_guaranteed",
+      predicate_idx: 1,
+      conditions: {
+        test_standard_raw: "ISO 75",
+        test_standard_family: "ISO 75",
+        specimen_code: null,
+        condition_state: "dry",
+        condition_temp_c: null,
+        condition_humidity_pct: null,
+        condition_load_mpa: 1.8,
+        condition_thickness_mm: null,
+        condition_frequency_hz: null,
+        condition_extra_json: {},
+      },
+      citation: {
+        doc_id: "doc_2",
+        block_id: "blk_2",
+        evidence_quote: "250 C",
+        evidence_page: 3,
+        evidence_bbox: null,
+        source_row_idx: 2,
+        source_col_idx: 1,
+        bound_col_header: "Dry",
+        bound_footnote_markers: [],
+      },
+    },
+  ];
+
+  it("neutralizes CSV formula injection prefixes and builds Pareto-sorted matrix", () => {
+    expect(sanitizeSpreadsheetCell("=SUM(A1:A2)")).toBe("'=SUM(A1:A2)");
+    expect(sanitizeSpreadsheetCell(" =1+1")).toBe("' =1+1");
+    expect(sanitizeSpreadsheetCell("\u00A0+cmd")).toBe("'\u00A0+cmd");
+    expect(sanitizeSpreadsheetCell("\n=1+1")).toBe("'\n=1+1");
+    expect(sanitizeSpreadsheetCell("\t=1+1")).toBe("'\t=1+1");
+    expect(sanitizeSpreadsheetCell("+123")).toBe("'+123");
+    expect(sanitizeSpreadsheetCell("-50")).toBe("'-50");
+    expect(sanitizeSpreadsheetCell("-cmd")).toBe("'-cmd");
+    expect(sanitizeSpreadsheetCell("@import")).toBe("'@import");
+    expect(sanitizeSpreadsheetCell("@SUM")).toBe("'@SUM");
+    expect(sanitizeSpreadsheetCell("\tcmd")).toBe("'\tcmd");
+    expect(sanitizeSpreadsheetCell("Zytel 70G33L")).toBe("Zytel 70G33L");
+
+    const matrix = buildGradeComparisonMatrix(sampleFacts, ["grd_b"]);
+    expect(matrix.properties.map((p) => p.propertyNameStd)).toEqual(["tensile_strength", "hdt"]);
+    expect(matrix.rows).toHaveLength(2);
+    // Pareto row sorts first
+    expect(matrix.rows[0].gradeId).toBe("grd_b");
+    expect(matrix.rows[0].isPareto).toBe(true);
+    expect(matrix.rows[1].isPareto).toBe(false);
+
+    const csv = serializeComparisonCsv(sampleFacts, ["grd_b"]);
+    expect(csv.startsWith("\uFEFF")).toBe(true);
+    expect(csv).toContain("'=CMD|' /C calc'!A0");
+    expect(csv).toContain("'+DuPont");
+    expect(csv).toContain("Ultramid A3EG6");
+
+    const xml = serializeComparisonExcelXml(sampleFacts, ["grd_b"]);
+    expect(xml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(xml).toContain("牌号对比矩阵");
+    expect(xml).toContain("放行物性明细");
+    expect(xml).toContain("&apos;=CMD|&apos; /C calc&apos;!A0");
+
+    // Illegal XML 1.0 control characters (\x00, \x07) are stripped from SpreadsheetML output
+    const dirtyFacts: GatedPropertyFact[] = [
+      {
+        ...sampleFacts[1],
+        canonical_grade: "Ultramid\x00A3\x07EG6",
+        manufacturer: "BA\x00SF\x07",
+      },
+    ];
+    const cleanXml = serializeComparisonExcelXml(dirtyFacts, []);
+    expect(cleanXml).not.toContain("\x00");
+    expect(cleanXml).not.toContain("\x07");
+    expect(cleanXml).toContain("UltramidA3EG6");
+    expect(cleanXml).toContain("BASF");
+  });
+
+  it("scales PDF-point bboxes with page_size into 0..1000 while preserving MinerU 0..1000 bboxes", () => {
+    const pdfPointBoxes = extractBboxesForPage(
+      [{ page: 2, coords: [59.5, 84.2, 297.5, 421], page_size: [595, 842] }],
+      2,
+      2,
+    );
+    expect(pdfPointBoxes).toHaveLength(1);
+    expect(pdfPointBoxes[0].x0).toBeCloseTo(100, 4);
+    expect(pdfPointBoxes[0].y0).toBeCloseTo(100, 4);
+    expect(pdfPointBoxes[0].x1).toBeCloseTo(500, 4);
+    expect(pdfPointBoxes[0].y1).toBeCloseTo(500, 4);
+
+    // Standard MinerU content_list.json [0..1000] bbox without page_size stays unchanged
+    const mineruBoxes = extractBboxesForPage(
+      [{ page: 2, coords: [120, 240, 880, 910] }],
+      2,
+      2,
+    );
+    expect(mineruBoxes).toEqual([{ x0: 120, y0: 240, x1: 880, y1: 910 }]);
   });
 });

@@ -6,6 +6,7 @@ import { CatalogPage } from "../pages/CatalogPage";
 import { ExplorerPage } from "../pages/ExplorerPage";
 import { IntegrationsPage } from "../pages/IntegrationsPage";
 import { QaStudioPage } from "../pages/QaStudioPage";
+import { WorkbenchPage } from "../pages/WorkbenchPage";
 import { PortalProvider } from "../state/PortalContext";
 import { setStoredApiKey } from "../api/client";
 
@@ -157,6 +158,7 @@ function renderPortal(initialEntry = "/") {
             <Route path="/explorer" element={<ExplorerPage />} />
             <Route path="/catalog" element={<CatalogPage />} />
             <Route path="/integrations" element={<IntegrationsPage />} />
+            <Route path="/workbench" element={<WorkbenchPage />} />
           </Routes>
         </AppShell>
       </PortalProvider>
@@ -532,7 +534,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     const stopBtn = await screen.findByRole("button", { name: /停止等待/ });
     fireEvent.click(stopBtn);
 
-    expect(await screen.findByText(/是否已停止上游模型调用目前未知/)).toBeInTheDocument();
+    expect(await screen.findByText(/已向服务端发送中断信号并释放并发槽位/)).toBeInTheDocument();
     expect(screen.getAllByText("已停止前端等待").length).toBeGreaterThanOrEqual(1);
     expect(textarea).toHaveValue("需要长耗时合成的问题");
   });
@@ -2583,13 +2585,13 @@ describe("Polymer-KB Portal pages & shared shell", () => {
 
     const { container } = renderPortal("/");
 
-    // 1. Primary workspace nav has strictly 4 links and NO "新建" button;
+    // 1. Primary workspace nav has strictly 5 links (including 实验与审核) and NO "新建" button;
     //    sidebar command strip sits outside nav.nav-group and before .history-header;
     //    .history-header contains ONLY title + collapse toggle.
     const nav = container.querySelector("nav.nav-group");
     expect(nav).not.toBeNull();
     const navLinks = nav!.querySelectorAll("a.nav-link");
-    expect(navLinks).toHaveLength(4);
+    expect(navLinks).toHaveLength(5);
     expect(nav!.textContent).not.toContain("新建");
 
     const sidebar = container.querySelector("aside.sidebar");
@@ -2742,5 +2744,231 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     });
     expect(textarea).toHaveValue("");
     expect(document.activeElement).toBe(textarea);
+  });
+
+  it("Wave 11.2: supports 5th nav link to /workbench and Catalog review CTA to /workbench?tab=review", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/catalog/documents")) {
+        return jsonRes({ scope_tag: "public", total: 0, limit: 20, offset: 0, items: [] });
+      }
+      if (url.includes("/api/v1/projects")) {
+        return jsonRes({ caller_scope_filter: "public", projects: [] });
+      }
+      if (url.includes("/api/v1/review/queue")) {
+        return jsonRes({ scope_tag: "public", status: "open", total: 0, limit: 20, offset: 0, items: [] });
+      }
+      return jsonRes({}, 404);
+    });
+
+    const { container } = renderPortal("/catalog");
+    const nav = container.querySelector("nav.nav-group")!;
+    const wbLink = within(nav as HTMLElement).getByRole("link", { name: "实验与审核" });
+    expect(wbLink).toHaveAttribute("href", "/workbench");
+
+    // Click Catalog "待人工复核" metric cell -> navigates to /workbench?tab=review
+    const reviewCta = await screen.findByRole("button", { name: /待人工复核/ });
+    fireEvent.click(reviewCta);
+
+    expect(await screen.findByRole("heading", { name: "实验与审核工作台" })).toBeInTheDocument();
+    const reviewTab = screen.getByRole("tab", { name: /人工审核工作台/ });
+    expect(reviewTab).toHaveAttribute("aria-selected", "true");
+    expect(within(reviewTab).getByText("14")).toBeInTheDocument();
+  });
+
+  it("Wave 11.2: Q&A renders resolved_query banner, Near-Miss table, Pareto badge, feedback bar, and PDF red-box SVG highlight", async () => {
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const createObjectUrlSpy = vi.fn(() => "blob:mock-pdf-page");
+    const revokeObjectUrlSpy = vi.fn();
+    URL.createObjectURL = createObjectUrlSpy;
+    URL.revokeObjectURL = revokeObjectUrlSpy;
+    try {
+
+    let feedbackBody: Record<string, unknown> | null = null;
+
+    const qaPayload = {
+      query: "它们的拉伸强度和缺口冲击",
+      resolved_query: "PA66 牌号的干态拉伸强度与缺口冲击强度",
+      route: {
+        mode: "A",
+        triggered_mode_a: true,
+        trigger_reasons: ["multi_property_filter"],
+        has_mechanism_intent: false,
+        routing_enabled: true,
+      },
+      abstained: false,
+      abstention_reason: null,
+      answer_text: "",
+      structured_answer_text: "命中 1 个 Pareto 最优牌号。",
+      mechanism_answer_text: null,
+      citations: [
+        {
+          doc_id: "doc_tds_1",
+          block_id: "blk_tds_1",
+          page_no: 2,
+          evidence_role: "gated_structured_fact",
+          verified: true,
+          file_name: "Zytel_70G33L_TDS.pdf",
+        },
+      ],
+      warnings: [],
+      query_response: {
+        query: "它们的拉伸强度和缺口冲击",
+        route: {
+          mode: "A",
+          triggered_mode_a: true,
+          trigger_reasons: ["multi_property_filter"],
+          has_mechanism_intent: false,
+          routing_enabled: true,
+        },
+        abstained: false,
+        abstention_reason: null,
+        experiment_id: "E4b",
+        gated_structured_facts: {
+          abstained: false,
+          abstention_reason: null,
+          allow_cross_doc_join: false,
+          cross_document_synthesis_warning: false,
+          multi_source_values: false,
+          multi_condition_bucket_warning: false,
+          allowed_block_ids: ["blk_tds_1"],
+          buckets: [],
+          pareto_grade_ids: ["g_70g33l"],
+          near_miss_candidates: [
+            {
+              grade_id: "g_near_1",
+              canonical_grade: "Ultramid A3EG5",
+              polymer_family: "PA66",
+              manufacturer: "BASF",
+              satisfied_count: 1,
+              total_predicates: 2,
+              gaps: [
+                {
+                  property_name_std: "tensile_strength",
+                  actual_display: "185 MPa",
+                  target_display: ">= 195 MPa",
+                  met: false,
+                  delta_pct: -5.1,
+                },
+              ],
+            },
+          ],
+          rows: [makeFact()],
+        },
+        supplementary_context: [],
+        mechanism_context: [],
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/answer/stream")) {
+        return sseRes([{ event: "done", data: qaPayload }], { "X-Request-ID": "req_w112_qa" });
+      }
+      if (url.includes("/api/v1/feedback") && init?.method === "POST") {
+        feedbackBody = JSON.parse(String(init.body));
+        return jsonRes({
+          feedback_id: 77,
+          created_at: "2026-06-01T10:00:00Z",
+          scope_tag: "public",
+          rating: feedbackBody?.rating ?? "up",
+          request_id: "req_w112_qa",
+        });
+      }
+      if (url.includes("/api/v1/evidence/blk_tds_1/page-image")) {
+        return new Response(new Blob(["png-bytes"], { type: "image/png" }), {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "X-PDF-Page-No": "2",
+            "X-PDF-Page-Count": "5",
+            "X-PDF-Page-Width": "1000",
+            "X-PDF-Page-Height": "1000",
+            "X-PDF-BBox-Space": "normalized_1000",
+          },
+        });
+      }
+      if (url.includes("/api/v1/evidence/blk_tds_1")) {
+        return jsonRes({
+          found: true,
+          reason: null,
+          block_id: "blk_tds_1",
+          doc_id: "doc_tds_1",
+          doc_revision: "rev1",
+          is_latest_revision: true,
+          doc_type: "TDS",
+          polymer_family: "PA66",
+          manufacturer: "DuPont",
+          scope_tag: "public",
+          file_name: "Zytel_70G33L_TDS.pdf",
+          source_url: null,
+          parser_fingerprint: "mineru_v1",
+          parse_status: "ready_for_index",
+          is_active_parse: true,
+          page_no: 2,
+          page_span: [2],
+          block_type: "table",
+          section_path: "Mechanical Properties",
+          bbox: [{ page: 2, coords: [100, 200, 820, 460] }],
+          content_text: "Tensile strength 200 MPa",
+          content_html: null,
+          content_latex: null,
+          table_grid_json: null,
+          linked_footnote_ids: [],
+          linked_footnote_text: null,
+          is_cross_page_merged: false,
+          merge_audit_json: null,
+          property_fact: null,
+          property_audit: null,
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderPortal("/");
+    fireEvent.change(screen.getByLabelText("输入材料问题"), {
+      target: { value: "它们的拉伸强度和缺口冲击" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /发送检索/ }));
+
+    expect(
+      await screen.findByText(/系统已结合上文补全为：PA66 牌号的干态拉伸强度与缺口冲击强度/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Pareto 最优")).toBeInTheDocument();
+    expect(screen.getByText(/相近候选诊断（Near-Miss/)).toBeInTheDocument();
+    expect(screen.getByText("Ultramid A3EG5")).toBeInTheDocument();
+
+    // Feedback widget submission
+    fireEvent.click(screen.getByRole("button", { name: /有帮助/ }));
+    expect(await screen.findByText(/感谢反馈，已记录至当前作用域反馈日志/)).toBeInTheDocument();
+    expect(feedbackBody).toMatchObject({ rating: "up", request_id: "req_w112_qa" });
+
+    // Open EvidenceDrawer -> switch to PDF red-box tab -> verify SVG rect highlight
+    const tables = screen.getAllByRole("table");
+    fireEvent.click(within(tables[0]).getByRole("button", { name: /溯源/ }));
+    const dialog = await screen.findByRole("dialog");
+    const pdfTab = await within(dialog).findByRole("tab", { name: "原 PDF 页红框定位" });
+    fireEvent.click(pdfTab);
+
+    await waitFor(() => {
+      const svg = dialog.querySelector("svg.pdf-bbox-svg");
+      expect(svg).not.toBeNull();
+      const rects = svg!.querySelectorAll("rect");
+      expect(rects).toHaveLength(1);
+      expect(rects[0].getAttribute("x")).toBe("100");
+      expect(rects[0].getAttribute("y")).toBe("200");
+      expect(rects[0].getAttribute("width")).toBe("720");
+      expect(rects[0].getAttribute("height")).toBe("260");
+    });
+    expect(createObjectUrlSpy).toHaveBeenCalled();
+    } finally {
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
   });
 });

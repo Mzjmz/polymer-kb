@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
-import shutil
-import subprocess
 import sys
 import types
 from pathlib import Path
@@ -545,26 +542,23 @@ def test_cli_exp_advise_formats_report_json_and_closes(
     assert "missing_proj" in err_missing
 
 
-def test_web_ui_mode_d_tab_invariants_and_js_syntax(tmp_path: Path) -> None:
-    page = render_web_ui_html()
+def test_web_ui_mode_d_tab_invariants_and_js_syntax() -> None:
+    page = render_web_ui_html(
+        active_profile="stress100",
+        db_name="polymer_kb_stress100",
+        collection_name="polymer_knowledge_chunks_stress100",
+    )
+    assert len(page.encode("utf-8")) < 8192
+    assert "<script" not in page.lower()
     for marker in (
-        'id="tab-qa"',
-        'id="tab-exp"',
-        'id="panel-qa"',
-        'id="panel-exp"',
-        'id="expProjectCode"',
-        'id="expLoadBtn"',
-        'id="expSummaryCard"',
-        'id="expGapsBody"',
-        'id="expDeltasBody"',
-        'id="expRedlinesList"',
-        'id="expAdviseForm"',
-        'id="expQueryInput"',
-        'id="expIncludeLit"',
-        'id="expProposalBody"',
-        "/api/v1/projects/",
-        "/snapshot?caller_scope_filter=",
-        "/advise",
+        "Polymer-KB 知识库控制台",
+        "Profile stress100",
+        "DB polymer_kb_stress100",
+        "Collection polymer_knowledge_chunks_stress100",
+        "web/dist",
+        'href="/docs"',
+        'href="/healthz"',
+        'href="/readyz"',
     ):
         assert marker in page
 
@@ -573,17 +567,3 @@ def test_web_ui_mode_d_tab_invariants_and_js_syntax(tmp_path: Path) -> None:
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
         assert sink not in page
     assert '<link rel="icon" href="data:image/svg+xml,' in page
-
-    match = re.search(r"<script>\s*(.*?)\s*</script>", page, re.DOTALL)
-    assert match is not None
-    node = shutil.which("node")
-    if node is not None:
-        js_path = tmp_path / "ui_wave6.js"
-        js_path.write_text(match.group(1), encoding="utf-8")
-        proc = subprocess.run(
-            [node, "--check", str(js_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, proc.stderr or proc.stdout

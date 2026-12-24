@@ -48,6 +48,7 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
         "/explorer",
         "/catalog",
         "/integrations",
+        "/workbench",
         "/v1/models",
         "/v1/chat/completions",
         "/api/v1/entities/resolve",
@@ -57,6 +58,7 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
         "/api/v1/answer",
         "/api/v1/answer/stream",
         "/api/v1/search/literature",
+        "/api/v1/feedback",
         "/api/v1/projects",
         "/api/v1/projects/import",
         "/api/v1/projects/template.xlsx",
@@ -67,6 +69,7 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
     }
 )
 
+_EVIDENCE_PAGE_IMAGE_RE = re.compile(r"^/api/v1/evidence/[^/]+/page-image$")
 _PROJECT_SUBPATH_RE = re.compile(r"^/api/v1/projects/[^/]+/(.+)$")
 _PROJECT_CONFIRM_RE = re.compile(r"^report-drafts/[^/]+/confirm$")
 _REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
@@ -86,6 +89,8 @@ def _normalize_path_group(path: str) -> str:
         return "/mcp"
     if cleaned.startswith("/assets/"):
         return "/assets/{asset}"
+    if _EVIDENCE_PAGE_IMAGE_RE.match(cleaned):
+        return "/api/v1/evidence/{id}/page-image"
     if cleaned.startswith("/api/v1/evidence/"):
         return "/api/v1/evidence/{id}"
     if _DOCUMENT_REVISIONS_RE.match(cleaned):

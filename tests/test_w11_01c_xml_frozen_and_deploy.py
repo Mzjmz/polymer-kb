@@ -1318,7 +1318,6 @@ def test_pyproject_and_requirements_lock_and_env_example_hygiene() -> None:
         "pytest",
         "ruff",
         "pandas",
-        "pillow",
         "reportlab",
         "pyperclip",
         "awr",
@@ -1339,6 +1338,8 @@ def test_pyproject_and_requirements_lock_and_env_example_hygiene() -> None:
             f"Forbidden non-Linux/dev package in requirements.lock: {line}"
         )
     assert any(line.lower().startswith("defusedxml==") for line in raw_lines)
+    assert any(line.lower().startswith("pypdfium2==") for line in raw_lines)
+    assert any(line.lower().startswith("pillow==") for line in raw_lines)
 
     env_text = (ROOT / ".env.example").read_text(encoding="utf-8")
     env_map: dict[str, str] = {}

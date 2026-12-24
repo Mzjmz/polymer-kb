@@ -38,6 +38,7 @@ _AUTH_EXEMPT_GET_PATHS: frozenset[str] = frozenset(
         "/explorer",
         "/catalog",
         "/integrations",
+        "/workbench",
     }
 )
 

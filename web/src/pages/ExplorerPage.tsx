@@ -46,6 +46,7 @@ import {
   formatPropertyLabel,
   formatPropertyOptionLabel,
 } from "../utils/format";
+import { downloadComparisonCsv, downloadComparisonExcelXml } from "../utils/exportCompare";
 
 interface PredicateDraft {
   id: string;
@@ -1266,36 +1267,156 @@ export const ExplorerPage: React.FC = () => {
             ) : null}
 
             {filterResult.abstained || dedupedRows.length === 0 ? (
-              <div className="empty-state" role="status">
-                <div className="empty-state-title">当前条件下未找到匹配记录</div>
-                <div className="empty-state-desc">
-                  {filterResult.abstained
-                    ? `硬门控未命中匹配记录${
-                        filterResult.abstention_reason
-                          ? `（原因：${ownLookup(TRIGGER_REASON_LABELS, filterResult.abstention_reason) ?? filterResult.abstention_reason}）`
-                          : ""
-                      }。`
-                    : "硬门控未返回任何匹配的放行物性记录。"}
-                  可尝试放宽数值阈值、切换为区间重叠候选或移除部分测试条件。
+              <>
+                <div className="empty-state" role="status">
+                  <div className="empty-state-title">当前条件下未找到匹配记录</div>
+                  <div className="empty-state-desc">
+                    {filterResult.abstained
+                      ? `硬门控未命中匹配记录${
+                          filterResult.abstention_reason
+                            ? `（原因：${ownLookup(TRIGGER_REASON_LABELS, filterResult.abstention_reason) ?? filterResult.abstention_reason}）`
+                            : ""
+                        }。`
+                      : "硬门控未返回任何匹配的放行物性记录。"}
+                    可尝试放宽数值阈值、切换为区间重叠候选或移除部分测试条件。
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setFilterFamily("");
+                      setFilterMfr("");
+                      setSelectedGrades([]);
+                      setMinTrustLevel("");
+                      setAllowCrossDoc(false);
+                      setFilterResult(null);
+                      setResultStateFilter("all");
+                      setPrefillQuickGrade(null);
+                      setPrefillBanner(null);
+                    }}
+                  >
+                    重置顶层筛选条件
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setFilterFamily("");
-                    setFilterMfr("");
-                    setSelectedGrades([]);
-                    setMinTrustLevel("");
-                    setAllowCrossDoc(false);
-                    setFilterResult(null);
-                    setResultStateFilter("all");
-                    setPrefillQuickGrade(null);
-                    setPrefillBanner(null);
-                  }}
-                >
-                  重置顶层筛选条件
-                </button>
-              </div>
+
+                {filterResult.near_miss_candidates && filterResult.near_miss_candidates.length > 0 ? (
+                  <div className="near-miss-card" style={{ marginTop: 14 }} aria-label="相近候选牌号诊断">
+                    <div className="section-head" style={{ marginBottom: 8 }}>
+                      <div className="section-title">
+                        <span className="dot dot-warn" aria-hidden="true" />
+                        <span>相近候选诊断（Near-Miss · 放宽参考）</span>
+                      </div>
+                      <span className="section-note">
+                        硬门控交集为空，以下列出最接近条件的候选牌号及逐项差距
+                      </span>
+                    </div>
+                    <div className="table-frame">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>候选牌号 / 家族</th>
+                            <th className="num">条件命中率</th>
+                            <th>逐项差距明细</th>
+                            <th className="num">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filterResult.near_miss_candidates.map((cand, idx) => {
+                            const gradeName = cand.canonical_grade || cand.grade_id || `候选 #${idx + 1}`;
+                            const matched = cand.satisfied_count ?? cand.matched_count ?? 0;
+                            const total =
+                              cand.total_predicates ??
+                              (cand.gaps?.length ?? cand.predicate_gaps?.length ?? 0);
+                            const structuredGaps = Array.isArray(cand.gaps) ? cand.gaps : [];
+                            const textGaps = Array.isArray(cand.predicate_gaps)
+                              ? cand.predicate_gaps
+                              : [];
+                            return (
+                              <tr key={cand.grade_id || `${gradeName}-${idx}`}>
+                                <td>
+                                  <div style={{ fontWeight: 600 }}>{gradeName}</div>
+                                  <div className="section-note">
+                                    {cand.polymer_family || "—"}
+                                    {cand.manufacturer ? ` · ${cand.manufacturer}` : ""}
+                                  </div>
+                                </td>
+                                <td className="num mono" style={{ whiteSpace: "nowrap" }}>
+                                  <span className="pill pill-warn">
+                                    {matched} / {total || "?"}
+                                  </span>
+                                </td>
+                                <td>
+                                  <div className="cond-line">
+                                    {matched > 0 && structuredGaps.length === 0 ? (
+                                      <span className="pill pill-ok">
+                                        <span className="dot dot-ok" aria-hidden="true" />
+                                        <span>已满足 {matched} 项条件</span>
+                                      </span>
+                                    ) : null}
+                                    {structuredGaps.map((g, gIdx) => (
+                                      <span
+                                        key={`${g.property_name_std}-${gIdx}`}
+                                        className={`pill ${g.met ? "pill-ok" : "pill-warn"}`}
+                                        title={g.note}
+                                      >
+                                        <span
+                                          className={`dot ${g.met ? "dot-ok" : "dot-warn"}`}
+                                          aria-hidden="true"
+                                        />
+                                        <span>
+                                          {formatPropertyLabel(g.property_name_std)}
+                                          {g.actual_display ? `: ${g.actual_display}` : ""}
+                                          {g.target_display ? ` vs ${g.target_display}` : ""}
+                                          {typeof g.delta_pct === "number"
+                                            ? ` (${g.delta_pct > 0 ? "+" : ""}${g.delta_pct.toFixed(1)}%)`
+                                            : ""}
+                                        </span>
+                                      </span>
+                                    ))}
+                                    {textGaps.map((gapText, gIdx) => (
+                                      <span key={`gap-${gIdx}`} className="pill pill-warn" title={gapText}>
+                                        <span className="dot dot-warn" aria-hidden="true" />
+                                        <span>{gapText}</span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                </td>
+                                <td className="num" style={{ whiteSpace: "nowrap" }}>
+                                  <div style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
+                                    {cand.block_id ? (
+                                      <button
+                                        type="button"
+                                        className="link-action"
+                                        onClick={() =>
+                                          openEvidence({
+                                            blockId: cand.block_id!,
+                                            titleHint: gradeName,
+                                          })
+                                        }
+                                      >
+                                        溯源 ↗
+                                      </button>
+                                    ) : null}
+                                    {cand.canonical_grade ? (
+                                      <button
+                                        type="button"
+                                        className="link-action"
+                                        onClick={() => addGradeChip(cand.canonical_grade!)}
+                                      >
+                                        加入筛选
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : null}
+              </>
             ) : (
               <>
                 <div className="results-toolbar" aria-label="筛选结果视图与状态过滤">
@@ -1327,23 +1448,47 @@ export const ExplorerPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="filter-pill-group" role="group" aria-label="结果展示模式">
-                    <button
-                      type="button"
-                      className={`filter-pill${resultViewMode === "unified" ? " is-active" : ""}`}
-                      aria-pressed={resultViewMode === "unified"}
-                      onClick={() => setResultViewMode("unified")}
-                    >
-                      统一对比表
-                    </button>
-                    <button
-                      type="button"
-                      className={`filter-pill${resultViewMode === "bucketed" ? " is-active" : ""}`}
-                      aria-pressed={resultViewMode === "bucketed"}
-                      onClick={() => setResultViewMode("bucketed")}
-                    >
-                      按条件桶分组
-                    </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    {visibleRows.length > 0 ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() =>
+                            downloadComparisonCsv(visibleRows, filterResult.pareto_grade_ids)
+                          }
+                        >
+                          导出对比矩阵 (CSV)
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() =>
+                            downloadComparisonExcelXml(visibleRows, filterResult.pareto_grade_ids)
+                          }
+                        >
+                          导出 Excel 表格
+                        </button>
+                      </>
+                    ) : null}
+                    <div className="filter-pill-group" role="group" aria-label="结果展示模式">
+                      <button
+                        type="button"
+                        className={`filter-pill${resultViewMode === "unified" ? " is-active" : ""}`}
+                        aria-pressed={resultViewMode === "unified"}
+                        onClick={() => setResultViewMode("unified")}
+                      >
+                        统一对比表
+                      </button>
+                      <button
+                        type="button"
+                        className={`filter-pill${resultViewMode === "bucketed" ? " is-active" : ""}`}
+                        aria-pressed={resultViewMode === "bucketed"}
+                        onClick={() => setResultViewMode("bucketed")}
+                      >
+                        按条件桶分组
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1370,6 +1515,7 @@ export const ExplorerPage: React.FC = () => {
                         key={isSingleProperty ? "unified-single" : "unified-multi"}
                         facts={visibleRows}
                         buckets={filterResult.buckets}
+                        paretoGradeIds={filterResult.pareto_grade_ids}
                         onInspect={openEvidence}
                         sortable
                         defaultSortKey={isSingleProperty ? "value" : "grade"}
@@ -1418,6 +1564,7 @@ export const ExplorerPage: React.FC = () => {
                         <PropertyFactTable
                           facts={bucket.facts}
                           buckets={filterResult.buckets}
+                          paretoGradeIds={filterResult.pareto_grade_ids}
                           onInspect={openEvidence}
                           sortable
                           defaultSortKey="value"

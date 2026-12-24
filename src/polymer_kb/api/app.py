@@ -31,6 +31,7 @@ from polymer_kb.api.metrics import (
     get_metrics_registry,
 )
 from polymer_kb.api.middleware import error_envelope, install_gateway_middleware
+from polymer_kb.api.portal_extras import create_portal_extras_router
 from polymer_kb.api.schemas import (
     AnswerRequest,
     AnswerResponse,
@@ -578,6 +579,15 @@ def create_app(
             enforce_scope=_enforce_scope,
         )
     )
+    app.include_router(
+        create_portal_extras_router(
+            resolved,
+            policy_provider=policy_provider,
+            require_authenticated=_require_authenticated,
+            enforce_scope=_enforce_scope,
+            ui_db_name=ui_db_name,
+        )
+    )
 
     if enable_openai_compat:
         from polymer_kb.api.openai_compat import create_openai_compat_router
@@ -619,6 +629,10 @@ def create_app(
 
     @app.api_route("/explorer", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
     def spa_explorer() -> Response:
+        return _serve_spa_entry()
+
+    @app.api_route("/workbench", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
+    def spa_workbench() -> Response:
         return _serve_spa_entry()
 
     @app.api_route("/catalog", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)

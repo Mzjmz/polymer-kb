@@ -20,6 +20,8 @@ dependencies = [
     "numpy>=1.26",
     "fastmcp>=2.10",
     "pypdf>=5.0",
+    "pypdfium2>=4.30",
+    "pillow>=10.0",
     "defusedxml>=0.7.1",
 ]
 

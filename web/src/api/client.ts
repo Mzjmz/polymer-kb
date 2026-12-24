@@ -1,19 +1,44 @@
 import type {
+  AdviseLiteratureEvent,
+  AdviseSnapshotEvent,
+  AdviseStageEvent,
+  AdviseTokenEvent,
+  AnswerAbstainedEvent,
   AnswerEvidenceEvent,
+  AnswerFeedbackCreateResponse,
+  AnswerFeedbackListResponse,
+  AnswerFeedbackRequest,
   AnswerRequest,
   AnswerResponse,
+  AnswerRevisedEvent,
   AnswerStageEvent,
   AnswerStructuredEvent,
   AnswerTokenEvent,
   CatalogDocumentsResponse,
   CatalogGradesResponse,
   CatalogOverviewResponse,
+  CloneRunRequest,
+  CloneRunResponse,
+  ConfirmDraftRequest,
   DocumentRevisionsResponse,
+  DoeRecommendation,
   EvidenceSourceResponse,
+  ExperimentAdviseRequest,
+  ExperimentAdviseResult,
+  FeedbackRating,
   GatedQueryResult,
   MultiPropertyFilterQuery,
+  PdfPageImageResult,
+  ProjectAnalysisSnapshot,
+  ProjectImportResponse,
+  ProjectListResponse,
+  ProposalRevisedEvent,
   ReadinessResponse,
+  ReportDraftExtractResponse,
   ResolveEntityResponse,
+  ReviewDecisionRequest,
+  ReviewDecisionResponse,
+  ReviewQueueResponse,
   StructuredError,
 } from "./types";
 import { STORAGE_KEYS } from "../utils/constants";
@@ -100,7 +125,7 @@ export function makeCancelledWaitError(): StructuredError {
   return {
     kind: "cancelled",
     step: "已停止前端等待",
-    reason: "你已主动取消本次页面等待，但因当前接口不支持服务端中断，服务端是否已停止上游模型调用目前未知",
+    reason: "你已主动取消本次请求，网关已向服务端发送中断信号并释放并发槽位",
     impact: "你的原始问句已保留在输入框，此前展示的结果未受影响",
     nextStep: "你可以修改问题后重新提问或直接重试。",
     retryable: true,
@@ -143,8 +168,18 @@ function extractErrorEnvelope(payload: unknown): {
   if (!payload || typeof payload !== "object") return {};
   const obj = payload as Record<string, unknown>;
   const errObj = obj.error && typeof obj.error === "object" ? (obj.error as Record<string, unknown>) : null;
-  const code = typeof errObj?.code === "string" ? errObj.code : undefined;
-  const message = typeof errObj?.message === "string" ? errObj.message : undefined;
+  const code =
+    typeof errObj?.code === "string"
+      ? errObj.code
+      : typeof obj.code === "string"
+        ? obj.code
+        : undefined;
+  const message =
+    typeof errObj?.message === "string"
+      ? errObj.message
+      : typeof obj.message === "string"
+        ? obj.message
+        : undefined;
   const requestId = typeof errObj?.request_id === "string" ? errObj.request_id : null;
 
   let detailText: string | undefined;
@@ -170,7 +205,7 @@ export function buildHttpStructuredError(params: {
   payload: unknown;
   scope: string;
   requestId: string | null;
-  context?: "evidence" | "readiness" | "default";
+  context?: "evidence" | "pdf" | "readiness" | "default";
   blockId?: string;
 }): StructuredError {
   const env = extractErrorEnvelope(params.payload);
@@ -205,6 +240,57 @@ export function buildHttpStructuredError(params: {
       nextStep: "请切换至已授权作用域或更换对应 API Key 后重试。",
       retryable: true,
       needsCredentials: true,
+      rawDetail,
+    };
+  }
+
+  if (params.status === 409) {
+    const isFrozenV1 =
+      env.code === "FROZEN_V1_WRITE_BLOCKED" ||
+      /frozen\s*v1/i.test(rawDetail ?? "") ||
+      /allow_v1_write/i.test(rawDetail ?? "");
+    if (isFrozenV1) {
+      return {
+        kind: "conflict",
+        status: 409,
+        code: env.code ?? "FROZEN_V1_WRITE_BLOCKED",
+        requestId: reqId === "未知" ? null : reqId,
+        step: "写入被冻结 v1 基线拦截",
+        reason: "当前数据库处于冻结的 v1 只读基线保护状态，不允许直接写入反馈或业务变更",
+        impact: "你的输入内容已保留在页面，冻结的 v1 基线数据保持只读未改动",
+        nextStep: "如需写入，请切换至隔离实验库或由管理员显式开启 allow_v1_write 开关。",
+        retryable: false,
+        rawDetail,
+      };
+    }
+    return {
+      kind: "conflict",
+      status: 409,
+      code: env.code,
+      requestId: reqId === "未知" ? null : reqId,
+      step: "操作存在状态冲突",
+      reason: rawDetail || "目标记录状态冲突或已被修改，无法直接执行本次写入",
+      impact: "你的页面输入已保留，本次冲突操作未写入数据库",
+      nextStep: "请刷新列表确认最新状态，或处理冲突项后重试。",
+      retryable: false,
+      rawDetail,
+    };
+  }
+
+  if (params.status === 404 && params.context === "pdf") {
+    return {
+      kind: "not_found",
+      status: 404,
+      code: env.code ?? (env.detailText === "pdf_source_unavailable" ? "pdf_source_unavailable" : undefined),
+      requestId: reqId === "未知" ? null : reqId,
+      step: "原 PDF 页面暂不可用",
+      reason:
+        rawDetail === "pdf_source_unavailable"
+          ? "当前部署环境未挂载原始 PDF 源文件，无法渲染原页图片"
+          : rawDetail || `当前作用域“${params.scope}”下未找到对应的 PDF 页面图像`,
+      impact: "文本溯源与表格网格视图仍可正常使用",
+      nextStep: "请切回「文本溯源」查看结构化解析内容与单元格高亮。",
+      retryable: false,
       rawDetail,
     };
   }
@@ -258,6 +344,21 @@ export function buildHttpStructuredError(params: {
     };
   }
 
+  if (params.status === 503 && params.context === "pdf") {
+    return {
+      kind: "degraded",
+      status: 503,
+      code: env.code ?? (env.detailText === "pdf_renderer_unavailable" ? "pdf_renderer_unavailable" : undefined),
+      requestId: reqId === "未知" ? null : reqId,
+      step: "PDF 渲染组件不可用",
+      reason: "当前服务端未安装或未启用 PDF 渲染依赖（pypdfium2 / Pillow）",
+      impact: "文本溯源与表格网格视图仍可正常使用",
+      nextStep: "请切回「文本溯源」查看解析内容，或联系管理员检查 PDF 渲染依赖。",
+      retryable: false,
+      rawDetail,
+    };
+  }
+
   if (params.status === 503 && params.context === "readiness") {
     return makeDegradedReadinessError(rawDetail);
   }
@@ -279,9 +380,10 @@ export function buildHttpStructuredError(params: {
 interface RequestOptions {
   method?: "GET" | "POST";
   body?: unknown;
+  formData?: FormData;
   signal?: AbortSignal;
   scope?: string;
-  context?: "evidence" | "readiness" | "default";
+  context?: "evidence" | "pdf" | "readiness" | "default";
   blockId?: string;
   allowStatusCodes?: number[];
 }
@@ -296,8 +398,13 @@ async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<A
   if (apiKey) {
     headers["X-API-Key"] = apiKey;
   }
-  if (opts.body !== undefined) {
+  let requestBody: BodyInit | undefined;
+  if (opts.formData !== undefined) {
+    requestBody = opts.formData;
+    // Do NOT set Content-Type manually so browser adds multipart boundary
+  } else if (opts.body !== undefined) {
     headers["Content-Type"] = "application/json";
+    requestBody = JSON.stringify(opts.body);
   }
 
   const startedAt = performance.now();
@@ -306,7 +413,7 @@ async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<A
     res = await fetch(path, {
       method,
       headers,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      body: requestBody,
       signal: opts.signal,
     });
   } catch (err) {
@@ -420,6 +527,8 @@ export const apiClient = {
       onStructured?: (evt: AnswerStructuredEvent) => void;
       onEvidence?: (evt: AnswerEvidenceEvent) => void;
       onToken?: (evt: AnswerTokenEvent) => void;
+      onRevised?: (evt: AnswerRevisedEvent) => void;
+      onAbstained?: (evt: AnswerAbstainedEvent) => void;
     },
   ): Promise<ApiResult<AnswerResponse>> {
     const scope = opts?.scope ?? body.caller_scope_filter ?? getStoredScope();
@@ -626,6 +735,32 @@ export const apiClient = {
         ) {
           try {
             opts?.onToken?.(parsed as AnswerTokenEvent);
+          } catch {
+            // Keep SSE parser resilient to callback failures
+          }
+        }
+      } else if (eventName === "answer_revised") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as { answer_text?: unknown }).answer_text === "string"
+        ) {
+          try {
+            opts?.onRevised?.(parsed as AnswerRevisedEvent);
+          } catch {
+            // Keep SSE parser resilient to callback failures
+          }
+        }
+      } else if (eventName === "answer_abstained") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as { answer_text?: unknown }).answer_text === "string"
+        ) {
+          try {
+            opts?.onAbstained?.(parsed as AnswerAbstainedEvent);
           } catch {
             // Keep SSE parser resilient to callback failures
           }
@@ -889,5 +1024,823 @@ export const apiClient = {
       signal,
       scope: params.caller_scope_filter,
     });
+  },
+
+  async getEvidencePageImageBlob(
+    blockId: string,
+    params?: {
+      page_no?: number | null;
+      caller_scope_filter?: string;
+      scale?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<PdfPageImageResult> {
+    const scope = params?.caller_scope_filter ?? getStoredScope();
+    const qs = buildQueryString({
+      page_no: params?.page_no,
+      caller_scope_filter: scope,
+      scale: params?.scale,
+    });
+    const headers: Record<string, string> = {
+      Accept: "image/png",
+    };
+    const apiKey = getStoredApiKey();
+    if (apiKey) {
+      headers["X-API-Key"] = apiKey;
+    }
+
+    let res: Response;
+    try {
+      res = await fetch(`/api/v1/evidence/${encodeURIComponent(blockId)}/page-image${qs}`, {
+        method: "GET",
+        headers,
+        cache: "no-store",
+        signal,
+      });
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError") ||
+        signal?.aborted
+      ) {
+        throw new ApiClientError(makeCancelledWaitError());
+      }
+      throw new ApiClientError({
+        kind: "network",
+        step: "原 PDF 页面加载失败",
+        reason: "与知识库网关连接中断或超时，未能获取 PDF 渲染图像",
+        impact: "文本溯源与表格网格视图仍可正常使用",
+        nextStep: "请检查网络状态后重试，或切回文本溯源视图。",
+        retryable: true,
+        rawDetail: err instanceof Error ? err.message : undefined,
+      });
+    }
+
+    const requestId = res.headers.get("X-Request-ID");
+    const contentType = res.headers.get("Content-Type") ?? "";
+    if (!res.ok) {
+      let payload: unknown = null;
+      if (contentType.includes("application/json")) {
+        try {
+          payload = await res.json();
+        } catch {
+          payload = null;
+        }
+      } else {
+        const text = await res.text().catch(() => "");
+        try {
+          payload = text ? JSON.parse(text) : null;
+        } catch {
+          payload = text ? { detail: text.slice(0, 300) } : null;
+        }
+      }
+      throw new ApiClientError(
+        buildHttpStructuredError({
+          status: res.status,
+          payload,
+          scope,
+          requestId,
+          context: "pdf",
+          blockId,
+        }),
+      );
+    }
+
+    if (!contentType.trim().toLowerCase().startsWith("image/")) {
+      void res.body?.cancel().catch(() => {});
+      throw new ApiClientError({
+        kind: "server",
+        status: res.status,
+        requestId,
+        step: "原 PDF 页面加载失败",
+        reason: `服务端返回了非图像内容类型（${contentType || "未知"}，请求编号 ${requestId ?? "未知"}）`,
+        impact: "文本溯源与表格网格视图仍可正常使用",
+        nextStep: "请切回「文本溯源」查看解析内容，或凭请求编号联系管理员排查日志。",
+        retryable: false,
+        rawDetail: contentType || "missing Content-Type",
+      });
+    }
+
+    let blob: Blob;
+    try {
+      blob = await res.blob();
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError") ||
+        signal?.aborted
+      ) {
+        throw new ApiClientError(makeCancelledWaitError());
+      }
+      throw new ApiClientError({
+        kind: "network",
+        requestId,
+        step: "原 PDF 页面加载失败",
+        reason: "读取 PDF 页面图像数据流时连接中断，未能完成图像下载",
+        impact: "文本溯源与表格网格视图仍可正常使用",
+        nextStep: "请检查网络状态后重试，或切回文本溯源视图。",
+        retryable: true,
+        rawDetail: err instanceof Error ? err.message : undefined,
+      });
+    }
+    const blobUrl = URL.createObjectURL(blob);
+    const parsedPageNo = Number.parseInt(res.headers.get("X-PDF-Page-No") ?? "", 10);
+    const pageNo = Number.isFinite(parsedPageNo) && parsedPageNo > 0
+      ? parsedPageNo
+      : (params?.page_no ?? 1);
+    const parsedPageCount = Number.parseInt(res.headers.get("X-PDF-Page-Count") ?? "", 10);
+    const pageCount = Number.isFinite(parsedPageCount) && parsedPageCount > 0
+      ? parsedPageCount
+      : pageNo;
+    const parsedWidth = Number.parseFloat(res.headers.get("X-PDF-Page-Width") ?? "");
+    const width = Number.isFinite(parsedWidth) && parsedWidth > 0 ? parsedWidth : 0;
+    const parsedHeight = Number.parseFloat(res.headers.get("X-PDF-Page-Height") ?? "");
+    const height = Number.isFinite(parsedHeight) && parsedHeight > 0 ? parsedHeight : 0;
+    const bboxSpace = res.headers.get("X-PDF-BBox-Space") ?? "normalized_1000";
+
+    return { blobUrl, pageNo, pageCount, width, height, bboxSpace };
+  },
+
+  postFeedback(
+    body: AnswerFeedbackRequest,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<AnswerFeedbackCreateResponse>> {
+    return apiRequest<AnswerFeedbackCreateResponse>("/api/v1/feedback", {
+      method: "POST",
+      body,
+      signal,
+      scope: body.caller_scope_filter ?? getStoredScope(),
+    });
+  },
+
+  getFeedbackList(
+    params?: {
+      caller_scope_filter?: string;
+      rating?: FeedbackRating;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<AnswerFeedbackListResponse>> {
+    const scope = params?.caller_scope_filter ?? getStoredScope();
+    const qs = buildQueryString({
+      caller_scope_filter: scope,
+      rating: params?.rating,
+      limit: params?.limit,
+      offset: params?.offset,
+    });
+    return apiRequest<AnswerFeedbackListResponse>(`/api/v1/feedback${qs}`, {
+      signal,
+      scope,
+    });
+  },
+
+  /* ------------------------------------------------------------------------
+   * Workbench Endpoints (Mode D, DoE, Clone Run, Import, Report Drafts, Review)
+   * ------------------------------------------------------------------------ */
+
+  listProjects(
+    params?: {
+      caller_scope_filter?: string;
+      discover?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ProjectListResponse>> {
+    const qs = buildQueryString({
+      caller_scope_filter: params?.caller_scope_filter,
+      discover: params?.discover,
+    });
+    return apiRequest<ProjectListResponse>(`/api/v1/projects${qs}`, {
+      signal,
+      scope: params?.caller_scope_filter ?? getStoredScope(),
+    });
+  },
+
+  getProjectSnapshot(
+    projectCode: string,
+    callerScopeFilter?: string,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ProjectAnalysisSnapshot>> {
+    const scope = callerScopeFilter ?? getStoredScope();
+    const qs = buildQueryString({ caller_scope_filter: scope });
+    return apiRequest<ProjectAnalysisSnapshot>(
+      `/api/v1/projects/${encodeURIComponent(projectCode)}/snapshot${qs}`,
+      {
+        signal,
+        scope,
+      },
+    );
+  },
+
+  getProjectDoe(
+    projectCode: string,
+    params?: {
+      caller_scope_filter?: string;
+      method?: string;
+      max_candidates?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<DoeRecommendation>> {
+    const scope = params?.caller_scope_filter ?? getStoredScope();
+    const qs = buildQueryString({
+      caller_scope_filter: scope,
+      method: params?.method,
+      max_candidates: params?.max_candidates,
+    });
+    return apiRequest<DoeRecommendation>(
+      `/api/v1/projects/${encodeURIComponent(projectCode)}/doe${qs}`,
+      {
+        signal,
+        scope,
+      },
+    );
+  },
+
+  postProjectAdvise(
+    projectCode: string,
+    body: ExperimentAdviseRequest,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ExperimentAdviseResult>> {
+    const scope = body.caller_scope_filter ?? getStoredScope();
+    return apiRequest<ExperimentAdviseResult>(
+      `/api/v1/projects/${encodeURIComponent(projectCode)}/advise`,
+      {
+        method: "POST",
+        body,
+        signal,
+        scope,
+      },
+    );
+  },
+
+  async postProjectAdviseStream(
+    projectCode: string,
+    body: ExperimentAdviseRequest,
+    opts?: {
+      signal?: AbortSignal;
+      onStage?: (evt: AdviseStageEvent) => void;
+      onSnapshot?: (evt: AdviseSnapshotEvent) => void;
+      onLiterature?: (evt: AdviseLiteratureEvent) => void;
+      onToken?: (evt: AdviseTokenEvent) => void;
+      onProposalRevised?: (evt: ProposalRevisedEvent) => void;
+    },
+  ): Promise<ApiResult<ExperimentAdviseResult>> {
+    const scope = body.caller_scope_filter ?? getStoredScope();
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+    };
+    const apiKey = getStoredApiKey();
+    if (apiKey) {
+      headers["X-API-Key"] = apiKey;
+    }
+
+    const url = `/api/v1/projects/${encodeURIComponent(projectCode)}/advise/stream`;
+    const startedAt = performance.now();
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: opts?.signal,
+      });
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError") ||
+        opts?.signal?.aborted
+      ) {
+        throw new ApiClientError(makeCancelledWaitError());
+      }
+      throw new ApiClientError({
+        kind: "network",
+        step: "实验建议生成结果未知",
+        reason: "与知识库网关的连接中断或超时，无法确认服务端是否已完成建议合成",
+        impact: "你的课题上下文与输入已保留，未修改课题实验数据",
+        nextStep: "请检查服务连通性后重试。",
+        retryable: true,
+        rawDetail: err instanceof Error ? err.message : undefined,
+      });
+    }
+
+    if (res.status === 405 || res.status === 501) {
+      void res.body?.cancel().catch(() => {});
+      return apiClient.postProjectAdvise(projectCode, body, opts?.signal);
+    }
+
+    const requestId = res.headers.get("X-Request-ID");
+    const contentType = res.headers.get("Content-Type") ?? "";
+
+    if (!res.ok) {
+      let payload: unknown = null;
+      if (contentType.includes("application/json")) {
+        try {
+          payload = await res.json();
+        } catch {
+          payload = null;
+        }
+      } else {
+        const text = await res.text().catch(() => "");
+        try {
+          payload = text ? JSON.parse(text) : null;
+        } catch {
+          payload = text ? { detail: text.slice(0, 300) } : null;
+        }
+      }
+      throw new ApiClientError(
+        buildHttpStructuredError({
+          status: res.status,
+          payload,
+          scope,
+          requestId,
+        }),
+      );
+    }
+
+    if (contentType.includes("application/json")) {
+      let jsonPayload: unknown = null;
+      try {
+        jsonPayload = await res.json();
+      } catch {
+        jsonPayload = null;
+      }
+      if (
+        jsonPayload &&
+        typeof jsonPayload === "object" &&
+        !Array.isArray(jsonPayload) &&
+        "proposal_text" in jsonPayload
+      ) {
+        return {
+          data: jsonPayload as ExperimentAdviseResult,
+          requestId,
+          status: res.status,
+          elapsedMs: Math.round(performance.now() - startedAt),
+        };
+      }
+      throw new ApiClientError({
+        kind: "server",
+        status: res.status,
+        requestId,
+        step: "实验建议执行失败",
+        reason: `服务端返回了结构不完整的建议载荷（请求编号 ${requestId ?? "未知"}）`,
+        impact: "课题实验数据未受影响",
+        nextStep: "请稍后重试，或凭请求编号排查服务端日志。",
+        retryable: true,
+      });
+    }
+
+    if (!contentType.includes("text/event-stream") || !res.body) {
+      void res.body?.cancel().catch(() => {});
+      return apiClient.postProjectAdvise(projectCode, body, opts?.signal);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let doneResult: ExperimentAdviseResult | null = null;
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    if (opts?.signal) {
+      if (opts.signal.aborted) {
+        onAbort();
+      } else {
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+
+    const processFrame = (rawFrame: string): void => {
+      const lines = rawFrame.split("\n");
+      let eventName = "message";
+      const dataLines: string[] = [];
+
+      for (const line of lines) {
+        if (!line || line.startsWith(":")) continue;
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join("\n");
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch (err) {
+        if (eventName === "done") {
+          throw new ApiClientError({
+            kind: "server",
+            status: res.status,
+            requestId,
+            step: "实验建议流式解析失败",
+            reason: `服务端返回的完成事件 JSON 解析失败（请求编号 ${requestId ?? "未知"}）`,
+            impact: "课题实验数据未受影响",
+            nextStep: "请稍后重试。",
+            retryable: true,
+            rawDetail: err instanceof Error ? err.message : undefined,
+          });
+        }
+        return;
+      }
+
+      if (eventName === "stage") {
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          try {
+            opts?.onStage?.(parsed as AdviseStageEvent);
+          } catch {
+            // Keep SSE parser resilient
+          }
+        }
+      } else if (eventName === "snapshot") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          "snapshot" in parsed
+        ) {
+          try {
+            opts?.onSnapshot?.(parsed as AdviseSnapshotEvent);
+          } catch {
+            // Keep SSE parser resilient
+          }
+        }
+      } else if (eventName === "literature") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          "literature_refs" in parsed
+        ) {
+          try {
+            opts?.onLiterature?.(parsed as AdviseLiteratureEvent);
+          } catch {
+            // Keep SSE parser resilient
+          }
+        }
+      } else if (eventName === "token") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as { delta?: unknown }).delta === "string"
+        ) {
+          try {
+            opts?.onToken?.(parsed as AdviseTokenEvent);
+          } catch {
+            // Keep SSE parser resilient
+          }
+        }
+      } else if (eventName === "proposal_revised") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          typeof (parsed as { proposal_text?: unknown }).proposal_text === "string"
+        ) {
+          try {
+            opts?.onProposalRevised?.(parsed as ProposalRevisedEvent);
+          } catch {
+            // Keep SSE parser resilient
+          }
+        }
+      } else if (eventName === "done") {
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          "proposal_text" in parsed
+        ) {
+          doneResult = parsed as ExperimentAdviseResult;
+        } else {
+          throw new ApiClientError({
+            kind: "server",
+            status: res.status,
+            requestId,
+            step: "实验建议执行失败",
+            reason: `服务端返回的完成载荷结构异常（请求编号 ${requestId ?? "未知"}）`,
+            impact: "课题实验数据未受影响",
+            nextStep: "请稍后重试。",
+            retryable: true,
+          });
+        }
+      } else if (eventName === "error") {
+        const env = extractErrorEnvelope(parsed);
+        const rec = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+        const msg =
+          (typeof rec?.message === "string" && rec.message) ||
+          env.message ||
+          env.detailText ||
+          "实验建议流式执行中断";
+        const errReqId =
+          (typeof rec?.request_id === "string" && rec.request_id) ||
+          env.requestId ||
+          requestId ||
+          null;
+        throw new ApiClientError({
+          kind: "server",
+          status: res.status,
+          code: (typeof rec?.code === "string" && rec.code) || env.code,
+          requestId: errReqId,
+          step: "实验建议流式执行失败",
+          reason: `${msg}（请求编号 ${errReqId ?? "未知"}）`,
+          impact: "课题实验数据未受影响",
+          nextStep: "请稍后重试。",
+          retryable: true,
+          rawDetail: msg,
+        });
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, "\n");
+
+        let boundaryIdx = buffer.indexOf("\n\n");
+        while (boundaryIdx !== -1) {
+          const frame = buffer.slice(0, boundaryIdx);
+          buffer = buffer.slice(boundaryIdx + 2);
+          processFrame(frame);
+          if (doneResult !== null) {
+            let timerId: number | undefined;
+            try {
+              await Promise.race([
+                reader.read(),
+                new Promise<void>((resolve) => {
+                  timerId = window.setTimeout(() => {
+                    void reader.cancel().catch(() => {});
+                    resolve();
+                  }, 150);
+                }),
+              ]);
+            } catch {
+              // Ignore trailing drain errors
+            } finally {
+              if (timerId !== undefined) window.clearTimeout(timerId);
+            }
+            return {
+              data: doneResult,
+              requestId,
+              status: res.status,
+              elapsedMs: Math.round(performance.now() - startedAt),
+            };
+          }
+          boundaryIdx = buffer.indexOf("\n\n");
+        }
+      }
+
+      if (buffer.trim()) {
+        processFrame(buffer.replace(/\r\n/g, "\n"));
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        throw err;
+      }
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError") ||
+        opts?.signal?.aborted
+      ) {
+        throw new ApiClientError(makeCancelledWaitError());
+      }
+      throw new ApiClientError({
+        kind: "network",
+        step: "实验建议结果未知",
+        reason: "流式事件连接意外中断，未能获得完整实验建议",
+        impact: "课题实验数据未受影响",
+        nextStep: "请检查网络连通性后重试。",
+        retryable: true,
+        rawDetail: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      opts?.signal?.removeEventListener("abort", onAbort);
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore release errors
+      }
+    }
+
+    if (doneResult !== null) {
+      return {
+        data: doneResult,
+        requestId,
+        status: res.status,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      };
+    }
+
+    if (opts?.signal?.aborted) {
+      throw new ApiClientError(makeCancelledWaitError());
+    }
+
+    throw new ApiClientError({
+      kind: "network",
+      step: "实验建议结果未知",
+      reason: "流式连接在收到完成事件前已关闭，未获得完整实验建议",
+      impact: "课题实验数据未受影响",
+      nextStep: "请重新发起实验建议。",
+      retryable: true,
+    });
+  },
+
+  postCloneRun(
+    projectCode: string,
+    body: CloneRunRequest,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<CloneRunResponse>> {
+    return apiRequest<CloneRunResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectCode)}/runs/clone`,
+      {
+        method: "POST",
+        body,
+        signal,
+        scope: `project:${projectCode}`,
+      },
+    );
+  },
+
+  async downloadTemplateXlsx(signal?: AbortSignal, sample = true): Promise<Blob> {
+    const headers: Record<string, string> = {};
+    const apiKey = getStoredApiKey();
+    if (apiKey) {
+      headers["X-API-Key"] = apiKey;
+    }
+    const qs = sample ? "" : "?sample=false";
+    let res: Response;
+    try {
+      res = await fetch(`/api/v1/projects/template.xlsx${qs}`, {
+        method: "GET",
+        headers,
+        signal,
+      });
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError") ||
+        signal?.aborted
+      ) {
+        throw new ApiClientError(makeCancelledWaitError());
+      }
+      throw new ApiClientError({
+        kind: "network",
+        step: "模板下载失败",
+        reason: "与知识库网关连接中断，未能下载实验录入模板",
+        impact: "本地数据未受影响",
+        nextStep: "请检查服务状态后重试下载。",
+        retryable: true,
+        rawDetail: err instanceof Error ? err.message : undefined,
+      });
+    }
+
+    const requestId = res.headers.get("X-Request-ID");
+    if (!res.ok) {
+      let payload: unknown = null;
+      const text = await res.text().catch(() => "");
+      try {
+        payload = text ? JSON.parse(text) : null;
+      } catch {
+        payload = text ? { detail: text.slice(0, 300) } : null;
+      }
+      throw new ApiClientError(
+        buildHttpStructuredError({
+          status: res.status,
+          payload,
+          scope: getStoredScope(),
+          requestId,
+        }),
+      );
+    }
+
+    return res.blob();
+  },
+
+  postImportProject(
+    file: File,
+    opts?: {
+      dry_run?: boolean;
+      enqueue_outbox?: boolean;
+      sync?: boolean;
+      allow_v1_write?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ProjectImportResponse>> {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("dry_run", String(opts?.dry_run ?? true));
+    if (opts?.enqueue_outbox !== undefined) {
+      formData.append("enqueue_outbox", String(opts.enqueue_outbox));
+    }
+    formData.append("sync", String(opts?.sync ?? false));
+    formData.append("allow_v1_write", String(opts?.allow_v1_write ?? false));
+    return apiRequest<ProjectImportResponse>("/api/v1/projects/import", {
+      method: "POST",
+      formData,
+      signal,
+      scope: getStoredScope(),
+    });
+  },
+
+  postExtractReportDraft(
+    projectCode: string,
+    file: File,
+    opts?: {
+      use_llm?: boolean;
+      allow_v1_write?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ReportDraftExtractResponse>> {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("use_llm", String(opts?.use_llm ?? true));
+    formData.append("allow_v1_write", String(opts?.allow_v1_write ?? false));
+    return apiRequest<ReportDraftExtractResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectCode)}/report-drafts/extract`,
+      {
+        method: "POST",
+        formData,
+        signal,
+        scope: `project:${projectCode}`,
+      },
+    );
+  },
+
+  postConfirmReportDraft(
+    projectCode: string,
+    reviewId: number,
+    body: ConfirmDraftRequest,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<CloneRunResponse>> {
+    return apiRequest<CloneRunResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectCode)}/report-drafts/${encodeURIComponent(String(reviewId))}/confirm`,
+      {
+        method: "POST",
+        body,
+        signal,
+        scope: `project:${projectCode}`,
+      },
+    );
+  },
+
+  getReviewQueue(
+    params?: {
+      caller_scope_filter?: string;
+      status?: "open" | "resolved" | "dismissed";
+      doc_id?: string;
+      reason_code?: string;
+      safe_deferral_only?: boolean;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ReviewQueueResponse>> {
+    const scope = params?.caller_scope_filter ?? getStoredScope();
+    const qs = buildQueryString({
+      caller_scope_filter: scope,
+      status: params?.status,
+      doc_id: params?.doc_id,
+      reason_code: params?.reason_code,
+      safe_deferral_only: params?.safe_deferral_only,
+      limit: params?.limit,
+      offset: params?.offset,
+    });
+    return apiRequest<ReviewQueueResponse>(`/api/v1/review/queue${qs}`, {
+      signal,
+      scope,
+    });
+  },
+
+  postReviewDecision(
+    reviewId: number,
+    body: ReviewDecisionRequest,
+    signalOrOpts?: AbortSignal | { signal?: AbortSignal; allow_v1_write?: boolean },
+  ): Promise<ApiResult<ReviewDecisionResponse>> {
+    let signal: AbortSignal | undefined;
+    let allowV1Write: boolean | undefined;
+    if (signalOrOpts && "aborted" in signalOrOpts) {
+      signal = signalOrOpts;
+    } else if (signalOrOpts) {
+      signal = signalOrOpts.signal;
+      allowV1Write = signalOrOpts.allow_v1_write;
+    }
+    const qs = allowV1Write ? buildQueryString({ allow_v1_write: true }) : "";
+    return apiRequest<ReviewDecisionResponse>(
+      `/api/v1/review/${encodeURIComponent(String(reviewId))}/decision${qs}`,
+      {
+        method: "POST",
+        body,
+        signal,
+        scope: body.caller_scope_filter ?? getStoredScope(),
+      },
+    );
   },
 };

@@ -70,6 +70,7 @@ _HEAVY_EXACT_POST_PATHS: frozenset[str] = frozenset(
         "/api/v1/query/properties",
         "/api/v1/search/literature",
         "/api/v1/projects/import",
+        "/api/v1/feedback",
         "/v1/chat/completions",
     }
 )
@@ -84,6 +85,7 @@ _HEAVY_REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
 _PROJECT_CODE_RE = re.compile(r"^/api/v1/projects/([^/]+)(?:/|$)")
 _RESERVED_PROJECT_SEGMENTS: frozenset[str] = frozenset({"import", "template.xlsx"})
 _DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
+_EVIDENCE_PAGE_IMAGE_RE = re.compile(r"^/api/v1/evidence/[^/]+/page-image$")
 _PROJECT_SNAPSHOT_RE = re.compile(r"^/api/v1/projects/[^/]+/snapshot$")
 _PROJECT_DOE_RE = re.compile(r"^/api/v1/projects/[^/]+/doe$")
 _PROJECT_ADVISE_RE = re.compile(r"^/api/v1/projects/[^/]+/advise$")
@@ -154,13 +156,19 @@ _POST_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
         "/api/v1/answer",
         "/api/v1/answer/stream",
         "/api/v1/search/literature",
+        "/api/v1/feedback",
         "/v1/chat/completions",
     }
 )
 _TRUTHY_QUERY_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _CORS_ALLOW_METHODS = "GET, POST, OPTIONS"
 _CORS_ALLOW_HEADERS = "Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id"
-_CORS_EXPOSE_HEADERS = "X-Request-ID, Mcp-Session-Id"
+_CORS_BASE_EXPOSE_HEADERS = "X-Request-ID, Mcp-Session-Id"
+_CORS_EXPOSE_HEADERS = (
+    "X-Request-ID, Mcp-Session-Id, "
+    "X-PDF-Page-No, X-PDF-Page-Count, X-PDF-Page-Width, "
+    "X-PDF-Page-Height, X-PDF-BBox-Space"
+)
 _EMPTY_SETTINGS = object()
 
 _audit_logger = logging.getLogger(AUDIT_LOGGER_NAME)
@@ -375,8 +383,12 @@ def _classify_action(method: str, path: str) -> str:
         return "search_literature"
     if path == "/api/v1/entities/resolve":
         return "resolve_entity"
+    if path.startswith("/api/v1/evidence/") and path.endswith("/page-image"):
+        return "get_evidence_page_image"
     if path.startswith("/api/v1/evidence/"):
         return "get_evidence"
+    if path == "/api/v1/feedback":
+        return "submit_feedback" if m == "POST" else "list_feedback"
     if _DOCUMENT_REVISIONS_RE.match(path):
         return "document_revisions"
     if path == "/api/v1/projects":
@@ -420,6 +432,7 @@ _GET_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
         "/api/v1/review/queue",
+        "/api/v1/feedback",
     }
 )
 
@@ -1162,6 +1175,11 @@ class GatewayGovernanceMiddleware:
         headers = _decode_headers(raw_headers)
         request_id = _resolve_request_id(headers)
         exempt_request = is_auth_exempt_path(path, method)
+        cors_expose_headers = (
+            _CORS_EXPOSE_HEADERS
+            if _EVIDENCE_PAGE_IMAGE_RE.match(path)
+            else _CORS_BASE_EXPOSE_HEADERS
+        )
 
         origin = headers.get("origin")
         allowed_origins: tuple[str, ...] = ()
@@ -1203,7 +1221,7 @@ class GatewayGovernanceMiddleware:
                 target_headers["Access-Control-Allow-Origin"] = (
                     "*" if "*" in allowed_origins else origin
                 )
-                target_headers["Access-Control-Expose-Headers"] = _CORS_EXPOSE_HEADERS
+                target_headers["Access-Control-Expose-Headers"] = cors_expose_headers
                 _append_vary_origin(target_headers)
             elif vary_on_origin:
                 _append_vary_origin(target_headers)
@@ -1226,7 +1244,7 @@ class GatewayGovernanceMiddleware:
                     )
                     preflight_headers["Access-Control-Allow-Methods"] = _CORS_ALLOW_METHODS
                     preflight_headers["Access-Control-Allow-Headers"] = _CORS_ALLOW_HEADERS
-                    preflight_headers["Access-Control-Expose-Headers"] = _CORS_EXPOSE_HEADERS
+                    preflight_headers["Access-Control-Expose-Headers"] = cors_expose_headers
                     preflight_headers["Vary"] = "Origin"
                 mutable_preflight = MutableHeaders(raw=[])
                 for key, value in preflight_headers.items():

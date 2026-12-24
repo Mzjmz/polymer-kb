@@ -3381,3 +3381,473 @@ span.math-display {
   font-size: 11.5px;
   color: var(--ink-3);
 }
+
+/* ==========================================================================
+   Wave 11.2 Enhancements: Near-Miss, Pareto, Feedback, PDF Viewer, Metric CTA
+   Strictly uses V3 Material-Tech tokens (ZERO tech-blue, ZERO external URLs)
+   ========================================================================== */
+.metric-cell-btn {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  width: 100%;
+  display: block;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, box-shadow 140ms ease;
+}
+
+.metric-cell-btn:hover {
+  background: var(--accent-soft);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.metric-cell-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.near-miss-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--sem-warn) 36%, var(--border));
+  background: color-mix(in srgb, var(--sem-warn) 5%, var(--surface));
+}
+
+.pareto-badge {
+  font-size: 11.5px;
+  padding: 1px 8px;
+  letter-spacing: 0.01em;
+}
+
+.feedback-bar {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.pdf-viewer-stage {
+  position: relative;
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+  box-shadow: var(--shadow-sm);
+}
+
+.pdf-page-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+}
+
+.pdf-bbox-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pdf-bbox-svg rect {
+  stroke: rgba(220, 38, 38, 0.92);
+  fill: rgba(220, 38, 38, 0.14);
+  stroke-width: 2.5;
+  vector-effect: non-scaling-stroke;
+}
+
+/* ==========================================================================
+   Wave 11.2 Workbench (/workbench) — Mode D, DoE, Clone Run, Import, Review
+   ========================================================================== */
+.wb-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 18px;
+}
+
+.wb-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 130ms ease, color 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
+}
+
+.wb-subtab:hover {
+  background: var(--surface-hover);
+  color: var(--ink-1);
+}
+
+.wb-subtab.is-active {
+  background: var(--surface);
+  color: var(--ink-1);
+  font-weight: 600;
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm), inset 0 1px 0 var(--specular-top);
+}
+
+.wb-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.wb-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wb-stack > .surface-panel + .surface-panel {
+  margin-top: 0;
+}
+
+.wb-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.wb-toolbar-left,
+.wb-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.wb-inline-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-1);
+  white-space: nowrap;
+}
+
+.wb-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.wb-kpi-cell {
+  padding: 14px 16px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface);
+}
+
+.wb-kpi-cell:last-child {
+  border-right: 0;
+}
+
+.wb-redlines-box {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--sem-err) 34%, var(--border));
+  background: color-mix(in srgb, var(--sem-err) 5%, var(--surface));
+}
+
+.wb-redline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-redline-item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wb-redline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-redline-body {
+  font-size: 13px;
+  color: var(--ink-1);
+}
+
+.wb-redline-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.wb-telemetry-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.wb-factor-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+}
+
+.wb-factor-chip {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.wb-factor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-lit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-editor-section {
+  margin-top: 6px;
+}
+
+.wb-wt-bar-wrap {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.wb-wt-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 160ms ease, background 160ms ease;
+}
+
+.wb-wt-bar-fill.is-ok {
+  background: var(--sem-ok);
+}
+
+.wb-wt-bar-fill.is-err {
+  background: var(--sem-err);
+}
+
+.wb-inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.wb-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.wb-dropzone {
+  padding: 20px 18px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.wb-dropzone.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wb-dropzone-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-1);
+}
+
+.wb-dropzone-actions {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.wb-draft-stage {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.wb-excerpt-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.wb-json-editor {
+  width: 100%;
+  min-height: 210px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink-1);
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.wb-json-editor:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.wb-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-review-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.wb-review-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.wb-review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-review-body {
+  margin-top: 10px;
+}
+
+.wb-review-fact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--ink-1);
+}
+
+.wb-review-decision {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.wb-review-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.wb-review-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+@media (max-width: 960px) {
+  .wb-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wb-kpi-cell {
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .wb-kpi-cell:nth-child(2n) {
+    border-right: 0;
+  }
+  .wb-review-edit-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .wb-kpi-strip,
+  .wb-review-edit-grid {
+    grid-template-columns: 1fr;
+  }
+  .wb-kpi-cell {
+    border-right: 0;
+  }
+}

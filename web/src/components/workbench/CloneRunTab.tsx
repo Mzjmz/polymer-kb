@@ -1,0 +1,1121 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { ApiClientError, apiClient } from "../../api/client";
+import type {
+  CloneRunRequest,
+  CloneRunResponse,
+  ConditionState,
+  FormulationComponentInput,
+  OutcomeNoteInput,
+  ProcessParamInput,
+  ProjectAnalysisSnapshot,
+  ProjectListEntry,
+  RunOverallStatus,
+  RunSummary,
+  StructuredError,
+  TestResultInput,
+} from "../../api/types";
+import type { ClonePrefill } from "../../pages/WorkbenchPage";
+import { usePortal } from "../../state/PortalContext";
+import { FourElementCallout } from "../FourElementCallout";
+import { IconAlert, IconCheck, IconPlus, IconX } from "../Icons";
+
+interface CloneRunTabProps {
+  projects: ProjectListEntry[];
+  selectedProjectCode: string;
+  onSelectProject: (code: string) => void;
+  snapshot: ProjectAnalysisSnapshot | null;
+  snapshotLoading: boolean;
+  clonePrefill: ClonePrefill | null;
+  onClearPrefill: () => void;
+  onProjectMutated: (projectCode?: string) => void;
+  onJumpToImport: () => void;
+}
+
+const COMPONENT_ROLES = [
+  "matrix",
+  "filler",
+  "flame_retardant",
+  "toughener",
+  "compatibilizer",
+  "antioxidant",
+  "lubricant",
+  "curing_agent",
+  "catalyst",
+  "nucleating_agent",
+  "other",
+] as const;
+
+const PROCESS_STAGES = [
+  "drying",
+  "compounding",
+  "injection",
+  "molding",
+  "annealing",
+  "curing",
+  "post_curing",
+  "other",
+] as const;
+
+const STATUS_OPTIONS: Array<{ value: RunOverallStatus; label: string }> = [
+  { value: "pending_test", label: "待测试 (pending_test)" },
+  { value: "passed", label: "通过 (passed)" },
+  { value: "partial", label: "部分达标 (partial)" },
+  { value: "failed", label: "未通过 (failed)" },
+  { value: "aborted", label: "中止 (aborted)" },
+  { value: "completed", label: "已完成 (completed)" },
+];
+
+function suggestNextRunCode(parentCode: string, existingCodes: string[]): string {
+  const existing = new Set(existingCodes);
+  const match = /^(.*?)(\d+)$/.exec(parentCode.trim());
+  if (match) {
+    const prefix = match[1];
+    const width = match[2].length;
+    let num = Number.parseInt(match[2], 10) + 1;
+    while (num < 9999) {
+      const cand = `${prefix}${String(num).padStart(width, "0")}`;
+      if (!existing.has(cand)) return cand;
+      num += 1;
+    }
+  }
+  let suffix = 2;
+  while (existing.has(`${parentCode}-v${suffix}`)) {
+    suffix += 1;
+  }
+  return `${parentCode}-v${suffix}`;
+}
+
+function mapRunToForm(run: RunSummary): {
+  formulation: FormulationComponentInput[];
+  processParams: ProcessParamInput[];
+  testResults: TestResultInput[];
+  outcomes: OutcomeNoteInput[];
+} {
+  return {
+    formulation: run.formulation.map((f) => ({
+      component_role: f.component_role || "matrix",
+      material_name: f.material_name || "",
+      amount_value: Number.isFinite(f.amount_value) ? f.amount_value : 0,
+      amount_unit: f.amount_unit || "wt%",
+      grade_ref: f.grade_ref ?? null,
+      lot_no: f.lot_no ?? null,
+      notes: f.notes ?? null,
+    })),
+    processParams: run.process_params.map((p) => ({
+      stage: p.stage || "compounding",
+      param_name_std: p.param_name_std || "",
+      raw_value_str: p.raw_value_str || "",
+      si_value: p.si_value ?? null,
+      si_unit: p.si_unit ?? null,
+    })),
+    testResults: run.properties.map((prop) => ({
+      property_name_std: prop.property_name_std,
+      raw_value_str: prop.raw_value_str ?? prop.enum_value_std ?? "",
+      raw_unit: prop.raw_unit ?? prop.si_unit ?? null,
+      condition_state: (prop.condition_state as ConditionState) || "dry",
+      test_standard_raw: prop.test_standard_raw ?? null,
+    })),
+    outcomes: run.outcomes.map((o) => ({
+      outcome_type: o.outcome_type || "observation",
+      severity: o.severity || "info",
+      failure_category: o.failure_category ?? null,
+      summary_text: o.summary_text || "",
+    })),
+  };
+}
+
+function applyDoeOverlay(
+  baseFormulation: FormulationComponentInput[],
+  baseProcess: ProcessParamInput[],
+  prefill: ClonePrefill,
+): { formulation: FormulationComponentInput[]; processParams: ProcessParamInput[] } {
+  const cand = prefill.candidate;
+  if (!cand) {
+    return { formulation: baseFormulation, processParams: baseProcess };
+  }
+
+  const nextFormulation = baseFormulation.map((item) => ({ ...item }));
+  for (const [matName, pct] of Object.entries(cand.formulation_wt_pct)) {
+    const idx = nextFormulation.findIndex(
+      (f) => f.material_name.trim().toLowerCase() === matName.trim().toLowerCase(),
+    );
+    if (idx >= 0) {
+      nextFormulation[idx] = {
+        ...nextFormulation[idx],
+        amount_value: pct,
+        amount_unit: "wt%",
+      };
+    } else {
+      nextFormulation.push({
+        component_role: "other",
+        material_name: matName,
+        amount_value: pct,
+        amount_unit: "wt%",
+      });
+    }
+  }
+
+  const nextProcess = baseProcess.map((item) => ({ ...item }));
+  for (const [paramKey, val] of Object.entries(cand.process_settings)) {
+    const idx = nextProcess.findIndex(
+      (p) => p.param_name_std.trim().toLowerCase() === paramKey.trim().toLowerCase(),
+    );
+    if (idx >= 0) {
+      nextProcess[idx] = {
+        ...nextProcess[idx],
+        raw_value_str: String(val),
+        si_value: val,
+      };
+    } else {
+      nextProcess.push({
+        stage: "other",
+        param_name_std: paramKey,
+        raw_value_str: String(val),
+        si_value: val,
+        si_unit: null,
+      });
+    }
+  }
+
+  return { formulation: nextFormulation, processParams: nextProcess };
+}
+
+export const CloneRunTab: React.FC<CloneRunTabProps> = ({
+  projects,
+  selectedProjectCode,
+  onSelectProject,
+  snapshot,
+  snapshotLoading,
+  clonePrefill,
+  onClearPrefill,
+  onProjectMutated,
+  onJumpToImport,
+}) => {
+  const { scope, credVersion, openCredentialModal } = usePortal();
+
+  const runs = useMemo(() => snapshot?.runs ?? [], [snapshot]);
+  const [parentRunCode, setParentRunCode] = useState<string>("");
+  const [newRunCode, setNewRunCode] = useState<string>("");
+  const [runDate, setRunDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [operator, setOperator] = useState<string>("");
+  const [overallStatus, setOverallStatus] = useState<RunOverallStatus>("pending_test");
+  const [hypothesisText, setHypothesisText] = useState<string>("");
+  const [syncAfterWrite, setSyncAfterWrite] = useState<boolean>(false);
+
+  const [formulation, setFormulation] = useState<FormulationComponentInput[]>([]);
+  const [processParams, setProcessParams] = useState<ProcessParamInput[]>([]);
+  const [testResults, setTestResults] = useState<TestResultInput[]>([]);
+  const [outcomes, setOutcomes] = useState<OutcomeNoteInput[]>([]);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState<CloneRunResponse | null>(null);
+  const [error, setError] = useState<StructuredError | null>(null);
+
+  // Reset form state synchronously when scope or credentials change
+  useEffect(() => {
+    setParentRunCode("");
+    setNewRunCode("");
+    setFormulation([]);
+    setProcessParams([]);
+    setTestResults([]);
+    setOutcomes([]);
+    setHypothesisText("");
+    setOperator("");
+    setResult(null);
+    setError(null);
+  }, [scope, credVersion]);
+
+  // Sync parentRunCode & populate rows when snapshot or clonePrefill updates
+  useEffect(() => {
+    if (runs.length === 0) {
+      setParentRunCode("");
+      setNewRunCode("");
+      setFormulation([]);
+      setProcessParams([]);
+      setTestResults([]);
+      setOutcomes([]);
+      setHypothesisText("");
+      setOperator("");
+      setResult(null);
+      setError(null);
+      return;
+    }
+    const desiredParent =
+      (clonePrefill?.parentRunCode &&
+        runs.some((r) => r.run_code === clonePrefill.parentRunCode) &&
+        clonePrefill.parentRunCode) ||
+      (snapshot?.joint_best_run_code &&
+        runs.some((r) => r.run_code === snapshot.joint_best_run_code) &&
+        snapshot.joint_best_run_code) ||
+      runs[0].run_code;
+
+    setParentRunCode(desiredParent);
+    const parentRun = runs.find((r) => r.run_code === desiredParent) ?? runs[0];
+    const mapped = mapRunToForm(parentRun);
+    const existingCodes = runs.map((r) => r.run_code);
+
+    if (clonePrefill?.candidate) {
+      const overlaid = applyDoeOverlay(mapped.formulation, mapped.processParams, clonePrefill);
+      setFormulation(overlaid.formulation);
+      setProcessParams(overlaid.processParams);
+      setTestResults([]);
+      setOutcomes([]);
+      setNewRunCode(suggestNextRunCode(parentRun.run_code, existingCodes));
+      setHypothesisText(
+        `[DoE ${clonePrefill.candidate.candidate_code}] ${clonePrefill.candidate.rationale}`,
+      );
+      setOverallStatus("pending_test");
+    } else {
+      setFormulation(mapped.formulation);
+      setProcessParams(mapped.processParams);
+      setTestResults(mapped.testResults);
+      setOutcomes(mapped.outcomes);
+      setNewRunCode(suggestNextRunCode(parentRun.run_code, existingCodes));
+      setHypothesisText(parentRun.hypothesis_text ?? "");
+      setOperator(parentRun.operator ?? "");
+    }
+    setResult(null);
+    setError(null);
+  }, [snapshot, clonePrefill, runs]);
+
+  const handleParentChange = (nextParentCode: string) => {
+    setParentRunCode(nextParentCode);
+    const found = runs.find((r) => r.run_code === nextParentCode);
+    if (!found) return;
+    const mapped = mapRunToForm(found);
+    setFormulation(mapped.formulation);
+    setProcessParams(mapped.processParams);
+    setTestResults(mapped.testResults);
+    setOutcomes(mapped.outcomes);
+    setNewRunCode(suggestNextRunCode(found.run_code, runs.map((r) => r.run_code)));
+    setHypothesisText(found.hypothesis_text ?? "");
+    setOperator(found.operator ?? "");
+    if (clonePrefill) onClearPrefill();
+    setResult(null);
+    setError(null);
+  };
+
+  // Real-time wt% conservation calculation
+  const wtConservation = useMemo(() => {
+    const wtRows = formulation.filter((row) => {
+      const unit = (row.amount_unit ?? "wt%").trim().toLowerCase();
+      return unit === "wt%" || unit === "%";
+    });
+    if (wtRows.length === 0) {
+      return { hasWt: false, sum: 0, conserved: true };
+    }
+    const sum = wtRows.reduce(
+      (acc, row) => acc + (Number.isFinite(row.amount_value) ? row.amount_value : 0),
+      0,
+    );
+    const conserved = Math.abs(sum - 100) <= 0.5;
+    return { hasWt: true, sum, conserved };
+  }, [formulation]);
+
+  const runCloneAction = async (dryRun: boolean) => {
+    if (!selectedProjectCode || !parentRunCode || submitting) return;
+    const cleanNewCode = newRunCode.trim();
+    if (!cleanNewCode) {
+      setError({
+        kind: "validation",
+        step: "克隆未发起",
+        reason: "新批次编号 (new_run_code) 不能为空",
+        impact: "当前表单内容已保留",
+        nextStep: "请填写新的实验批次编号后重试。",
+        retryable: false,
+      });
+      return;
+    }
+
+    const payload: CloneRunRequest = {
+      parent_run_code: parentRunCode,
+      new_run_code: cleanNewCode,
+      run_date: runDate.trim() || null,
+      operator: operator.trim() || null,
+      hypothesis_text: hypothesisText.trim() || null,
+      overall_status: overallStatus,
+      formulation: formulation
+        .filter((f) => f.material_name.trim() !== "")
+        .map((f) => ({
+          ...f,
+          component_role: f.component_role.trim() || "other",
+          material_name: f.material_name.trim(),
+          amount_unit: (f.amount_unit || "wt%").trim(),
+        })),
+      process_params: processParams
+        .filter((p) => p.param_name_std.trim() !== "")
+        .map((p) => ({
+          ...p,
+          stage: p.stage.trim() || "other",
+          param_name_std: p.param_name_std.trim(),
+          raw_value_str: p.raw_value_str.trim(),
+        })),
+      test_results: testResults.filter(
+        (t) => t.property_name_std.trim() !== "" && t.raw_value_str.trim() !== "",
+      ),
+      outcomes: outcomes.filter((o) => o.summary_text.trim() !== ""),
+      dry_run: dryRun,
+      sync: !dryRun && syncAfterWrite,
+    };
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiClient.postCloneRun(selectedProjectCode, payload);
+      setResult(res.data);
+      if (!dryRun && res.data.valid) {
+        onProjectMutated(selectedProjectCode);
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setError(err.structured);
+      } else {
+        setError({
+          kind: "network",
+          step: dryRun ? "预检 Diff 失败" : "批次写入失败",
+          reason: "无法连接网关完成批次克隆请求",
+          impact: "表单数据已保留，未确认写入状态",
+          nextStep: "请检查服务就绪状态后重试。",
+          retryable: true,
+        });
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (projects.length === 0) {
+    return (
+      <section className="surface-panel">
+        <div className="empty-state" role="status">
+          <div className="empty-state-title">暂无可克隆的实验课题</div>
+          <div className="empty-state-desc">
+            请先在「周报与表格导入」标签页导入课题实验记录后再执行批次克隆微调。
+          </div>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onJumpToImport}>
+            前往周报与表格导入 →
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <div className="wb-stack">
+      <section className="surface-panel" aria-label="批次克隆微调表单">
+        <div className="section-head">
+          <div className="section-title">
+            <span className="dot dot-ok" aria-hidden="true" />
+            <span>从已有批次克隆微调 (Clone Run)</span>
+            <span className="section-note mono">
+              POST /api/v1/projects/{selectedProjectCode || "{project}"}/runs/clone
+            </span>
+          </div>
+        </div>
+
+        {clonePrefill?.candidate ? (
+          <div className="callout callout-accent" style={{ marginTop: 0, marginBottom: 14 }} role="status">
+            <div className="callout-head">
+              <div className="callout-title">
+                <span className="dot dot-hybrid" aria-hidden="true" />
+                <span>
+                  已载入 DoE 候选方案 <strong className="mono">{clonePrefill.candidate.candidate_code}</strong>
+                  （策略：{clonePrefill.candidate.strategy}，满意度{" "}
+                  {(clonePrefill.candidate.desirability_score * 100).toFixed(1)}%）
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={onClearPrefill}
+                aria-label="清除 DoE 预填提示"
+              >
+                <IconX size={12} />
+                <span>清除标记</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Project & Parent selector */}
+        <div className="form-grid-top">
+          <div className="form-inline-field" style={{ flex: "1 1 220px" }}>
+            <label htmlFor="clone-project-select">实验课题</label>
+            <select
+              id="clone-project-select"
+              className="select"
+              value={selectedProjectCode}
+              onChange={(e) => onSelectProject(e.target.value)}
+            >
+              {projects.map((p) => (
+                <option key={p.project_code} value={p.project_code}>
+                  {p.project_code} · {p.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-inline-field" style={{ flex: "1 1 200px" }}>
+            <label htmlFor="clone-parent-select">基准父批次 (parent_run_code)</label>
+            <select
+              id="clone-parent-select"
+              className="select mono"
+              disabled={snapshotLoading || runs.length === 0}
+              value={parentRunCode}
+              onChange={(e) => handleParentChange(e.target.value)}
+            >
+              {runs.length === 0 ? (
+                <option value="">{snapshotLoading ? "加载批次中…" : "该课题暂无父批次"}</option>
+              ) : (
+                runs.map((r) => (
+                  <option key={r.run_id} value={r.run_code}>
+                    {r.run_code} ({r.overall_status})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="form-inline-field" style={{ flex: "1 1 160px" }}>
+            <label htmlFor="clone-new-code">新批次编号 (new_run_code)</label>
+            <input
+              id="clone-new-code"
+              className="input mono"
+              value={newRunCode}
+              onChange={(e) => setNewRunCode(e.target.value)}
+              placeholder="如 R05"
+            />
+          </div>
+
+          <div className="form-inline-field">
+            <label htmlFor="clone-run-date">实验日期</label>
+            <input
+              id="clone-run-date"
+              type="date"
+              className="input mono"
+              value={runDate}
+              onChange={(e) => setRunDate(e.target.value)}
+            />
+          </div>
+
+          <div className="form-inline-field">
+            <label htmlFor="clone-operator">实验员</label>
+            <input
+              id="clone-operator"
+              className="input"
+              placeholder="姓名 / 工号"
+              value={operator}
+              onChange={(e) => setOperator(e.target.value)}
+            />
+          </div>
+
+          <div className="form-inline-field">
+            <label htmlFor="clone-status">批次状态</label>
+            <select
+              id="clone-status"
+              className="select"
+              value={overallStatus}
+              onChange={(e) => setOverallStatus(e.target.value as RunOverallStatus)}
+            >
+              {STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="form-inline-field" style={{ marginBottom: 16 }}>
+          <label htmlFor="clone-hypothesis">实验假设与变更说明 (hypothesis_text)</label>
+          <input
+            id="clone-hypothesis"
+            className="input"
+            placeholder="说明本批次配方或工艺微调的科学假设…"
+            value={hypothesisText}
+            onChange={(e) => setHypothesisText(e.target.value)}
+          />
+        </div>
+
+        {/* Formulation Editor + Real-time wt% conservation bar */}
+        <div className="wb-editor-section">
+          <div className="section-head" style={{ marginBottom: 10 }}>
+            <div className="section-title">
+              <span>配方组分表 (Formulation)</span>
+              {wtConservation.hasWt ? (
+                <span
+                  className={`pill ${wtConservation.conserved ? "pill-ok" : "pill-err"}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span
+                    className={`dot ${wtConservation.conserved ? "dot-ok" : "dot-err"}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {wtConservation.conserved
+                      ? `配方质量分数守恒：${wtConservation.sum.toFixed(2)} wt% ✓`
+                      : `当前 wt% 总和：${wtConservation.sum.toFixed(2)}%（偏离 100% ± 0.5%）`}
+                  </span>
+                </span>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() =>
+                setFormulation((prev) => [
+                  ...prev,
+                  {
+                    component_role: prev.length === 0 ? "matrix" : "other",
+                    material_name: "",
+                    amount_value: 0,
+                    amount_unit: "wt%",
+                  },
+                ])
+              }
+            >
+              <IconPlus size={12} />
+              <span>添加组分</span>
+            </button>
+          </div>
+
+          {wtConservation.hasWt ? (
+            <div className="wb-wt-bar-wrap" aria-hidden="true">
+              <div
+                className={`wb-wt-bar-fill${wtConservation.conserved ? " is-ok" : " is-err"}`}
+                style={{ width: `${Math.min(100, Math.max(0, wtConservation.sum))}%` }}
+              />
+            </div>
+          ) : null}
+
+          <div className="table-frame">
+            <table>
+              <thead>
+                <tr>
+                  <th>组分角色</th>
+                  <th>原料名称</th>
+                  <th style={{ width: 130 }}>用量数值</th>
+                  <th style={{ width: 110 }}>单位</th>
+                  <th className="num" style={{ width: 64 }}>
+                    移除
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {formulation.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="section-note" style={{ textAlign: "center" }}>
+                      暂无配方组分，点击右上角「添加组分」新增。
+                    </td>
+                  </tr>
+                ) : (
+                  formulation.map((row, idx) => (
+                    <tr key={`form-${idx}`}>
+                      <td>
+                        <select
+                          className="select select-sm"
+                          aria-label={`第 ${idx + 1} 行组分角色`}
+                          value={row.component_role}
+                          onChange={(e) =>
+                            setFormulation((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, component_role: e.target.value } : item,
+                              ),
+                            )
+                          }
+                        >
+                          {COMPONENT_ROLES.map((role) => (
+                            <option key={role} value={role}>
+                              {role}
+                            </option>
+                          ))}
+                          {row.component_role &&
+                          !(COMPONENT_ROLES as readonly string[]).includes(row.component_role) ? (
+                            <option value={row.component_role}>{row.component_role}</option>
+                          ) : null}
+                        </select>
+                      </td>
+                      <td>
+                        <input
+                          className="input input-sm"
+                          style={{ width: "100%" }}
+                          aria-label={`第 ${idx + 1} 行原料名称`}
+                          value={row.material_name}
+                          onChange={(e) =>
+                            setFormulation((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, material_name: e.target.value } : item,
+                              ),
+                            )
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          step="any"
+                          className="input input-sm mono"
+                          style={{ width: "100%" }}
+                          aria-label={`第 ${idx + 1} 行用量数值`}
+                          value={Number.isFinite(row.amount_value) ? row.amount_value : ""}
+                          onChange={(e) => {
+                            const num = Number.parseFloat(e.target.value);
+                            setFormulation((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, amount_value: Number.isFinite(num) ? num : 0 }
+                                  : item,
+                              ),
+                            );
+                          }}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          className="input input-sm mono"
+                          style={{ width: "100%" }}
+                          aria-label={`第 ${idx + 1} 行用量单位`}
+                          value={row.amount_unit ?? "wt%"}
+                          onChange={(e) =>
+                            setFormulation((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, amount_unit: e.target.value } : item,
+                              ),
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="num">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          aria-label={`删除第 ${idx + 1} 行配方组分`}
+                          onClick={() =>
+                            setFormulation((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          <IconX size={12} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Process Params Editor */}
+        <div className="wb-editor-section" style={{ marginTop: 18 }}>
+          <div className="section-head" style={{ marginBottom: 10 }}>
+            <div className="section-title">
+              <span>工艺参数表 (Process Params)</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() =>
+                setProcessParams((prev) => [
+                  ...prev,
+                  {
+                    stage: "compounding",
+                    param_name_std: "",
+                    raw_value_str: "",
+                    si_value: null,
+                    si_unit: "",
+                  },
+                ])
+              }
+            >
+              <IconPlus size={12} />
+              <span>添加工艺参数</span>
+            </button>
+          </div>
+          <div className="table-frame">
+            <table>
+              <thead>
+                <tr>
+                  <th>工序阶段</th>
+                  <th>标准参数名</th>
+                  <th>原始值</th>
+                  <th style={{ width: 120 }}>SI 数值</th>
+                  <th style={{ width: 100 }}>SI 单位</th>
+                  <th className="num" style={{ width: 64 }}>
+                    移除
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {processParams.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="section-note" style={{ textAlign: "center" }}>
+                      暂无工艺参数，点击「添加工艺参数」新增。
+                    </td>
+                  </tr>
+                ) : (
+                  processParams.map((row, idx) => (
+                    <tr key={`proc-${idx}`}>
+                      <td>
+                        <select
+                          className="select select-sm"
+                          aria-label={`第 ${idx + 1} 行工序阶段`}
+                          value={row.stage}
+                          onChange={(e) =>
+                            setProcessParams((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, stage: e.target.value } : item,
+                              ),
+                            )
+                          }
+                        >
+                          {PROCESS_STAGES.map((stage) => (
+                            <option key={stage} value={stage}>
+                              {stage}
+                            </option>
+                          ))}
+                          {row.stage &&
+                          !(PROCESS_STAGES as readonly string[]).includes(row.stage) ? (
+                            <option value={row.stage}>{row.stage}</option>
+                          ) : null}
+                        </select>
+                      </td>
+                      <td>
+                        <input
+                          className="input input-sm mono"
+                          aria-label={`第 ${idx + 1} 行工艺参数名`}
+                          value={row.param_name_std}
+                          onChange={(e) =>
+                            setProcessParams((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, param_name_std: e.target.value } : item,
+                              ),
+                            )
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          className="input input-sm mono"
+                          aria-label={`第 ${idx + 1} 行工艺原始值`}
+                          value={row.raw_value_str}
+                          onChange={(e) =>
+                            setProcessParams((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, raw_value_str: e.target.value } : item,
+                              ),
+                            )
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          step="any"
+                          className="input input-sm mono"
+                          style={{ width: "100%" }}
+                          aria-label={`第 ${idx + 1} 行工艺 SI 数值`}
+                          value={row.si_value ?? ""}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            const num = raw ? Number.parseFloat(raw) : null;
+                            setProcessParams((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, si_value: num !== null && Number.isFinite(num) ? num : null }
+                                  : item,
+                              ),
+                            );
+                          }}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          className="input input-sm mono"
+                          style={{ width: "100%" }}
+                          aria-label={`第 ${idx + 1} 行工艺 SI 单位`}
+                          value={row.si_unit ?? ""}
+                          onChange={(e) =>
+                            setProcessParams((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, si_unit: e.target.value || null } : item,
+                              ),
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="num">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          aria-label={`删除第 ${idx + 1} 行工艺参数`}
+                          onClick={() =>
+                            setProcessParams((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          <IconX size={12} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Collapsible Test Results & Outcomes */}
+        <details className="raw-echo-details" style={{ marginTop: 16 }}>
+          <summary className="raw-echo-summary">
+            可选：实测性能与实验结论记录（物性 {testResults.length} 条 · 结论 {outcomes.length} 条）
+          </summary>
+          <div className="raw-echo-body wb-stack">
+            <div>
+              <div className="section-head" style={{ marginBottom: 8 }}>
+                <span className="section-micro">实测物性结果 (test_results)</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    setTestResults((prev) => [
+                      ...prev,
+                      {
+                        property_name_std: "tensile_strength",
+                        raw_value_str: "",
+                        raw_unit: "MPa",
+                        condition_state: "dry",
+                      },
+                    ])
+                  }
+                >
+                  <IconPlus size={12} />
+                  <span>添加实测项</span>
+                </button>
+              </div>
+              {testResults.map((tr, idx) => (
+                <div key={`tr-${idx}`} className="wb-inline-row">
+                  <input
+                    className="input input-sm mono"
+                    placeholder="property_name_std"
+                    value={tr.property_name_std}
+                    onChange={(e) =>
+                      setTestResults((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, property_name_std: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  />
+                  <input
+                    className="input input-sm mono"
+                    placeholder="实测值"
+                    value={tr.raw_value_str}
+                    onChange={(e) =>
+                      setTestResults((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, raw_value_str: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  />
+                  <input
+                    className="input input-sm mono"
+                    placeholder="单位"
+                    value={tr.raw_unit ?? ""}
+                    onChange={(e) =>
+                      setTestResults((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, raw_unit: e.target.value || null } : item,
+                        ),
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setTestResults((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <IconX size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <div className="section-head" style={{ marginBottom: 8 }}>
+                <span className="section-micro">实验现象与结论备注 (outcomes)</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    setOutcomes((prev) => [
+                      ...prev,
+                      { outcome_type: "observation", severity: "info", summary_text: "" },
+                    ])
+                  }
+                >
+                  <IconPlus size={12} />
+                  <span>添加结论</span>
+                </button>
+              </div>
+              {outcomes.map((o, idx) => (
+                <div key={`out-${idx}`} className="wb-inline-row">
+                  <select
+                    className="select select-sm"
+                    value={o.severity ?? "info"}
+                    onChange={(e) =>
+                      setOutcomes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx
+                            ? { ...item, severity: e.target.value as "info" | "warning" | "blocker" }
+                            : item,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="info">info</option>
+                    <option value="warning">warning</option>
+                    <option value="blocker">blocker</option>
+                  </select>
+                  <input
+                    className="input input-sm"
+                    style={{ flex: 1 }}
+                    placeholder="现象或失败原因描述…"
+                    value={o.summary_text}
+                    onChange={(e) =>
+                      setOutcomes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, summary_text: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setOutcomes((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <IconX size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </details>
+
+        {/* Action Bar */}
+        <div className="wb-action-bar">
+          <label className="switch-inline">
+            <input
+              type="checkbox"
+              checked={syncAfterWrite}
+              onChange={(e) => setSyncAfterWrite(e.target.checked)}
+            />
+            <span>提交写入后立即触发向量同步 (sync)</span>
+          </label>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={submitting || !parentRunCode}
+              onClick={() => void runCloneAction(true)}
+            >
+              {submitting ? "校验中…" : "预检 Diff (Dry-Run)"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={submitting || !parentRunCode}
+              onClick={() => void runCloneAction(false)}
+            >
+              {submitting ? "写入中…" : "确认提交写入"}
+            </button>
+          </div>
+        </div>
+
+        {error ? (
+          <FourElementCallout
+            error={error}
+            onRetry={() => void runCloneAction(true)}
+            onOpenCredentials={openCredentialModal}
+          />
+        ) : null}
+
+        {result ? (
+          <div
+            className={`callout ${result.valid ? "callout-ok" : "callout-warn"}`}
+            role="status"
+          >
+            <div className="callout-head">
+              <div className="callout-title">
+                {result.valid ? <IconCheck size={14} /> : <IconAlert size={14} />}
+                <span>
+                  {result.dry_run ? "预检 Diff 完成 (Dry-Run)" : "新批次已写入知识库"}：
+                  <strong className="mono">{result.new_run_code}</strong>
+                </span>
+                <span className={`pill ${result.valid ? "pill-ok" : "pill-err"}`}>
+                  {result.valid ? "校验通过" : "存在校验错误"}
+                </span>
+                {result.wt_sum !== null ? (
+                  <span className="pill pill-subtle mono">wt% 总和: {result.wt_sum.toFixed(2)}%</span>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="callout-body">
+              {result.changed_variables.length > 0 ? (
+                <div className="cond-line" style={{ marginBottom: 8 }}>
+                  <span className="section-note">相对父批次变更变量：</span>
+                  {result.changed_variables.map((v) => (
+                    <span key={v} className="cond-tag mono">
+                      {v}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="section-note" style={{ marginBottom: 8 }}>
+                  相对父批次未检测到变量差异。
+                </div>
+              )}
+
+              {!result.dry_run ? (
+                <div className="section-note mono">
+                  写入统计：批次 {result.runs_imported} · 物性 {result.properties_imported} · 结论{" "}
+                  {result.outcomes_imported} · Outbox 入队 {result.outbox_enqueued}
+                </div>
+              ) : null}
+
+              {result.issues.length > 0 ? (
+                <div className="warnings-strip" style={{ marginTop: 10 }}>
+                  {result.issues.map((iss, idx) => (
+                    <div key={idx} className="warning-item">
+                      <IconAlert size={14} />
+                      <span>
+                        <strong className="mono">[{iss.severity}]</strong> {iss.field}: {iss.message}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              {result.warnings.length > 0 ? (
+                <div className="section-note" style={{ marginTop: 8 }}>
+                  提示：{result.warnings.join("；")}
+                </div>
+              ) : null}
+
+              {result.sync_summary ? (
+                <details className="raw-echo-details" style={{ marginTop: 8 }}>
+                  <summary className="raw-echo-summary">查看向量同步摘要 (sync_summary)</summary>
+                  <pre className="code-pre mono" style={{ marginTop: 6 }}>
+                    {JSON.stringify(result.sync_summary, null, 2)}
+                  </pre>
+                </details>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+};

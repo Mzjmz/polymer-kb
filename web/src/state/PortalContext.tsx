@@ -15,6 +15,7 @@ import type {
   AnswerStageEvent,
   AnswerStructuredEvent,
   CatalogOverviewResponse,
+  ConversationTurnPayload,
   EvidenceHighlightItem,
   EvidenceTarget,
   ExperimentId,
@@ -70,6 +71,12 @@ export interface QaDraft {
   allowCrossDocJoin: boolean;
 }
 
+export interface QaStreamNotice {
+  kind: "revised" | "abstained";
+  message: string;
+  patchCount?: number;
+}
+
 export interface PortalContextValue {
   palette: PaletteId;
   setPalette: (palette: PaletteId) => void;
@@ -115,6 +122,8 @@ export interface PortalContextValue {
   qaStreamStructured: AnswerStructuredEvent | null;
   qaStreamHighlights: EvidenceHighlightItem[];
   qaStreamText: string;
+  qaStreamNotice: QaStreamNotice | null;
+  qaConversationTurns: ConversationTurnPayload[];
   qaHighlights: EvidenceHighlightItem[];
   qaError: StructuredError | null;
   qaResult: AnswerResponse | null;
@@ -169,6 +178,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [qaStreamStructured, setQaStreamStructured] = useState<AnswerStructuredEvent | null>(null);
   const [qaStreamHighlights, setQaStreamHighlights] = useState<EvidenceHighlightItem[]>([]);
   const [qaStreamText, setQaStreamText] = useState<string>("");
+  const [qaStreamNotice, setQaStreamNotice] = useState<QaStreamNotice | null>(null);
+  const [qaConversationTurns, setQaConversationTurns] = useState<ConversationTurnPayload[]>([]);
   const [qaHighlights, setQaHighlights] = useState<EvidenceHighlightItem[]>([]);
   const [qaError, setQaError] = useState<StructuredError | null>(null);
   const [qaResult, setQaResult] = useState<AnswerResponse | null>(null);
@@ -306,6 +317,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setQaStreamStructured(null);
       setQaStreamHighlights([]);
       setQaStreamText("");
+      setQaStreamNotice(null);
+      setQaConversationTurns([]);
       setQaHighlights([]);
       setQaResult(null);
       setQaResultVerifyAnswer(null);
@@ -443,6 +456,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setQaStreamStructured(null);
     setQaStreamHighlights([]);
     setQaStreamText("");
+    setQaStreamNotice(null);
     setQaError(makeCancelledWaitError());
     ctrl.abort();
   }, [stopStopwatch]);
@@ -475,6 +489,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setQaStreamStructured(null);
       setQaStreamHighlights([]);
       setQaStreamText("");
+      setQaStreamNotice(null);
       setQaRunningVerifyAnswer(submittedVerifyAnswer);
       setQaRunning(true);
       setQaElapsedSec(0);
@@ -494,6 +509,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             experiment_id: submittedExperimentId,
             top_k: clampedTopK,
             allow_cross_doc_join: submittedAllowCrossDocJoin,
+            conversation_history: qaConversationTurns.slice(-6),
           },
           {
             signal: controller.signal,
@@ -520,6 +536,31 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 setQaStreamText((prev) => prev + evt.delta);
               }
             },
+            onRevised: (evt) => {
+              if (qaAbortRef.current !== controller || controller.signal.aborted) return;
+              const nextText = evt.mechanism_answer_text ?? evt.answer_text;
+              if (typeof nextText === "string") {
+                setQaStreamText(nextText);
+              }
+              const patchCount = evt.verification_patch_count;
+              const msg =
+                typeof patchCount === "number" && patchCount > 0
+                  ? `二阶段核验已自动纠偏 ${patchCount} 处表述，回答内容已平滑更新。`
+                  : "二阶段事实核验已修订流式初稿，回答内容已平滑更新。";
+              setQaStreamNotice({ kind: "revised", message: msg, patchCount });
+            },
+            onAbstained: (evt) => {
+              if (qaAbortRef.current !== controller || controller.signal.aborted) return;
+              if (typeof evt.answer_text === "string") {
+                setQaStreamText(evt.answer_text);
+              }
+              setQaStreamNotice({
+                kind: "abstained",
+                message: evt.abstention_reason
+                  ? `二阶段核验后触发诚实拒答（原因：${evt.abstention_reason}）。`
+                  : "二阶段核验确认证据不足，已自动切换为诚实拒答。",
+              });
+            },
           },
         );
         if (qaAbortRef.current !== controller || controller.signal.aborted) return;
@@ -533,6 +574,39 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setQaStreamStructured(null);
         setQaStreamHighlights([]);
         setQaStreamText("");
+
+        const gatedRows = res.data.query_response?.gated_structured_facts?.rows ?? [];
+        const uniqueGrades = Array.from(
+          new Set(gatedRows.map((r) => r.canonical_grade).filter(Boolean)),
+        ).slice(0, 20);
+        const uniqueFamilies = Array.from(
+          new Set(gatedRows.map((r) => r.polymer_family).filter(Boolean)),
+        ).slice(0, 10);
+        const uniqueProps = Array.from(
+          new Set(gatedRows.map((r) => r.property_name_std).filter(Boolean)),
+        ).slice(0, 20);
+        const condStates = Array.from(
+          new Set(
+            gatedRows
+              .map((r) => r.conditions?.condition_state)
+              .filter((s): s is "dry" | "conditioned" | "unspecified" => Boolean(s) && s !== "unspecified"),
+          ),
+        );
+        const summarySource =
+          res.data.answer_text?.trim() ||
+          res.data.mechanism_answer_text?.trim() ||
+          res.data.structured_answer_text?.trim() ||
+          "";
+        const nextTurn: ConversationTurnPayload = {
+          query: queryText,
+          answer_summary: summarySource.slice(0, 360),
+          mode: res.data.route.mode,
+          grades: uniqueGrades,
+          polymer_families: uniqueFamilies,
+          properties: uniqueProps,
+          condition_state: condStates.length === 1 ? condStates[0] : null,
+        };
+        setQaConversationTurns((prev) => [...prev, nextTurn].slice(-10));
         const entry: QaHistoryEntry = {
           id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
           timestamp: new Date().toISOString(),
@@ -581,7 +655,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
     },
-    [qaDraft, qaRunning, scope, stopStopwatch],
+    [qaDraft, qaRunning, scope, stopStopwatch, qaConversationTurns],
   );
 
   const startNewQa = useCallback(() => {
@@ -590,6 +664,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setQaResult(null);
     setQaResultVerifyAnswer(null);
     setQaHighlights([]);
+    setQaStreamNotice(null);
+    setQaConversationTurns([]);
     setQaError(null);
     setQaRequestId(null);
     setQaElapsedMs(null);
@@ -616,6 +692,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setQaStreamStructured(null);
       setQaStreamHighlights([]);
       setQaStreamText("");
+      setQaStreamNotice(null);
+      setQaConversationTurns([]);
       setQaHighlights(target.highlights ?? []);
       setQaDraft({
         query: target.query,
@@ -685,6 +763,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaStreamStructured,
       qaStreamHighlights,
       qaStreamText,
+      qaStreamNotice,
+      qaConversationTurns,
       qaHighlights,
       qaError,
       qaResult,
@@ -740,6 +820,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaStreamStructured,
       qaStreamHighlights,
       qaStreamText,
+      qaStreamNotice,
+      qaConversationTurns,
       qaHighlights,
       qaError,
       qaResult,
