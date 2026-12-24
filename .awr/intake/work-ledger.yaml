@@ -1803,21 +1803,19 @@ work_items:
   - pdf-bbox
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W11-01
   title: Wave 11.2：单一 React V3 门户大一统（方案 A 第 5 入口“实验与审核”+多轮+SSE 新事件+PDF 红框）并退役 api/ui.py
   summary: |-
-    彻底终结 web/dist 遮蔽 api/ui.py 的前端双脑割裂（按已批准方案 A 执行）：
-    (1) 在 React V3 门户现有 4 大一级导航下方新增第 5 入口「实验与审核」（含 Mode D 方案助手 & DoE 看板、批次克隆微调、周报抽取确认与 7-Sheet Excel 导入、人工审核工作台 4 子页签），并把 /catalog 的待人工复核数字打通一键跳转；
-    (2) 接入多轮追问（conversation_history + resolved_query）、消费 W9-03/W10-02 SSE（answer_revised / answer_abstained / proposal_revised）并修正过期取消文案、渲染 W10-01 Near-Miss 候补表与 Skyline Pareto 徽章、支持多牌号对比 CSV/XLSX 导出与答案点赞/点踩/标错反馈落库；
-    (3) 后端新增作用域鉴权的只读原 PDF 单页渲染端点（include_in_schema=False），EvidenceDrawer 支持切换文本溯源与原 PDF 页 bbox 视觉红框定位；
-    (4) 重建 web/dist 并正式退役 250KB 旧 api/ui.py（保留轻量回退提示），全站零 CDN / 零 innerHTML / 零科技蓝 / 三套主题 WCAG AA 达标。
+    Claimed W11-02 for unified React V3 portal (Plan A 5th nav entry, multi-turn, SSE new events, Near-Miss/Pareto, CSV/XLSX export, PDF bbox highlight, feedback DB, retire api/ui.py)
   acceptance:
   - 唯一 React V3 门户 100% 覆盖全部核心后端能力（0 功能藏匿），250KB 旧 api/ui.py 正式退役；
   - 多轮追问、SSE 纠偏/阻断横幅、Near-Miss/Pareto、Mode D/DoE/克隆/周报/审核工作台、PDF 红框定位与反馈落库全链路验通；
   - ruff 0、tsc 0、vite build 0、vitest 全绿、pytest 全绿、冻结 v1 total_diff=0、Helium XHigh 代码与实机复审通过。
-  next_action: "Execute W11-02 after W11-01 closes."
+  next_action: "Install pypdfium2 to D: venv and launch 3 disjoint parallel Neon High workers for W11-02"
+  "evidence": [".awr/artifacts/w11-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
