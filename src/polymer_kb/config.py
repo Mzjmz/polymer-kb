@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, computed_field, field_validator, model_validator
+from pydantic import AliasChoices, Field, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -55,10 +55,19 @@ class Settings(BaseSettings):
         "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
     )
     rerank_api_format: Literal["dashscope", "openai_compat"] = "dashscope"
-    embedding_model: str = "text-embedding-v3"
-    rerank_model: str = "qwen3.7-text-rerank"
+    embedding_model: str = Field(
+        default="text-embedding-v3",
+        validation_alias=AliasChoices("embedding_model", "dashscope_embedding_model"),
+    )
+    rerank_model: str = Field(
+        default="qwen3.7-text-rerank",
+        validation_alias=AliasChoices("rerank_model", "dashscope_rerank_model"),
+    )
     rewrite_model: str = "deepseek-v4.1-flash"
-    answer_model: str = "qwen-plus"
+    answer_model: str = Field(
+        default="qwen-plus",
+        validation_alias=AliasChoices("answer_model", "dashscope_llm_model"),
+    )
     verifier_base_url: str = ""
     verifier_api_key: str = Field(default="", repr=False)
     verifier_model: str = ""

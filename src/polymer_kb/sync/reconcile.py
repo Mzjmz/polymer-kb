@@ -22,7 +22,11 @@ from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.ingestion.conflicts import property_card_chunk_id
 from polymer_kb.sync.milvus_store import VectorIndexBackend
-from polymer_kb.sync.property_card import ChunkDocument
+from polymer_kb.sync.property_card import (
+    ChunkDocument,
+    build_v2_parsed_chunks,
+    build_v2_property_card_chunks,
+)
 from polymer_kb.sync.worker import (
     Embedder,
     attach_dense_vectors,
@@ -76,6 +80,10 @@ class ReconcileReport:
         }
 
 
+def _is_v2_store(index_store: Any) -> bool:
+    return bool(getattr(index_store, "is_v2_schema", False))
+
+
 def check_reconcile(
     conn: Connection[Any],
     index_store: VectorIndexBackend,
@@ -83,11 +91,16 @@ def check_reconcile(
     doc_ids: Sequence[str] | None = None,
     doc_id_prefix: str | None = None,
 ) -> ReconcileReport:
-    """Compare PostgreSQL's two live tracks with the index."""
+    """Compare PostgreSQL's two live tracks with the index (V1 or V2 aware)."""
 
     ids, prefix = normalize_doc_scope(doc_ids, doc_id_prefix)
-    parsed_pairs = _expected_parsed(conn, ids, prefix)
-    card_pairs = _expected_cards(conn, ids, prefix)
+    if _is_v2_store(index_store):
+        registry = load_approved_alias_registry(conn)
+        expected_parsed = set(_expected_parsed_v2(conn, ids, prefix, registry))
+        expected_cards = set(_expected_cards_v2(conn, ids, prefix, registry))
+    else:
+        expected_parsed = set(_expected_parsed(conn, ids, prefix))
+        expected_cards = set(_expected_cards(conn, ids, prefix))
     actual_parsed = _actual_ids(
         index_store,
         chunk_kind="parsed_chunk",
@@ -100,8 +113,6 @@ def check_reconcile(
         doc_ids=ids,
         doc_id_prefix=prefix,
     )
-    expected_parsed = set(parsed_pairs)
-    expected_cards = set(card_pairs)
     return ReconcileReport(
         expected_parsed_chunks=len(expected_parsed),
         actual_parsed_chunks=len(actual_parsed),
@@ -125,16 +136,41 @@ def repair_reconcile(
 ) -> ReconcileReport:
     """Delete extras, upsert missings, and return the post-repair report."""
 
-    before = check_reconcile(
-        conn,
-        index_store,
-        doc_ids=doc_ids,
-        doc_id_prefix=doc_id_prefix,
-    )
-    extras = [*before.extra_parsed_chunks, *before.extra_property_cards]
     ids, prefix = normalize_doc_scope(doc_ids, doc_id_prefix)
     registry = load_approved_alias_registry(conn)
-    built = _build_missing(conn, before, _expected_cards(conn, ids, prefix), registry)
+    if _is_v2_store(index_store):
+        expected_parsed_map = _expected_parsed_v2(conn, ids, prefix, registry)
+        expected_cards_map = _expected_cards_v2(conn, ids, prefix, registry)
+        actual_parsed = _actual_ids(
+            index_store,
+            chunk_kind="parsed_chunk",
+            doc_ids=ids,
+            doc_id_prefix=prefix,
+        )
+        actual_cards = _actual_ids(
+            index_store,
+            chunk_kind="property_card",
+            doc_ids=ids,
+            doc_id_prefix=prefix,
+        )
+        missing_parsed = sorted(set(expected_parsed_map) - actual_parsed)
+        extra_parsed = sorted(actual_parsed - set(expected_parsed_map))
+        missing_cards = sorted(set(expected_cards_map) - actual_cards)
+        extra_cards = sorted(actual_cards - set(expected_cards_map))
+        extras = [*extra_parsed, *extra_cards]
+        built = [
+            *(expected_parsed_map[cid] for cid in missing_parsed),
+            *(expected_cards_map[cid] for cid in missing_cards),
+        ]
+    else:
+        before = check_reconcile(
+            conn,
+            index_store,
+            doc_ids=doc_ids,
+            doc_id_prefix=doc_id_prefix,
+        )
+        extras = [*before.extra_parsed_chunks, *before.extra_property_cards]
+        built = _build_missing(conn, before, _expected_cards(conn, ids, prefix), registry)
     embedded = attach_dense_vectors(embed_fn, built, batch_size=embed_batch_size)
     if extras:
         index_store.delete_chunks(extras)
@@ -190,6 +226,90 @@ def _expected_parsed(
         scope_params,
     )
     return {str(row["block_id"]): str(row["doc_id"]) for row in rows}
+
+
+def _expected_parsed_v2(
+    conn: Connection[Any],
+    doc_ids: tuple[str, ...] | None,
+    doc_id_prefix: str | None,
+    registry: dict[str, list[str]],
+) -> dict[str, ChunkDocument]:
+    scope_sql, scope_params = document_scope_clause(doc_ids, doc_id_prefix, "rd.doc_id")
+    rows = _fetchall(
+        conn,
+        f"""
+        SELECT pb.*,
+               rd.doc_type AS doc_type,
+               rd.polymer_family AS polymer_family,
+               rd.manufacturer AS manufacturer,
+               rd.scope_tag AS scope_tag,
+               rd.file_name AS file_name
+        FROM parsed_blocks pb
+        JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+        WHERE rd.parse_status = 'ready_for_index'
+          AND rd.is_latest_revision IS TRUE
+          AND pb.is_active_parse IS TRUE
+          {scope_sql}
+        ORDER BY pb.block_id
+        """,
+        scope_params,
+    )
+    expected: dict[str, ChunkDocument] = {}
+    for row in rows:
+        for chunk in build_v2_parsed_chunks(row, row, alias_registry=registry):
+            expected[chunk.chunk_id] = chunk
+    return expected
+
+
+def _expected_cards_v2(
+    conn: Connection[Any],
+    doc_ids: tuple[str, ...] | None,
+    doc_id_prefix: str | None,
+    registry: dict[str, list[str]],
+) -> dict[str, ChunkDocument]:
+    scope_sql, scope_params = document_scope_clause(doc_ids, doc_id_prefix, "rd.doc_id")
+    rows = _fetchall(
+        conn,
+        f"""
+        SELECT v.*,
+               rd.doc_type AS _rd_doc_type,
+               rd.scope_tag AS _rd_scope_tag,
+               mg.canonical_grade AS _mg_canonical_grade,
+               mg.polymer_family AS _mg_polymer_family,
+               mg.manufacturer AS _mg_manufacturer
+        FROM v_searchable_properties v
+        JOIN raw_documents rd ON rd.doc_id = v.doc_id
+        JOIN material_grades mg ON mg.grade_id = v.grade_id
+        WHERE rd.parse_status = 'ready_for_index'
+          AND rd.is_latest_revision IS TRUE
+          AND v.value_role IN ('typical', 'nominal')
+          {scope_sql}
+        ORDER BY v.grade_id, v.doc_id, v.prop_id
+        """,
+        scope_params,
+    )
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = (str(row["grade_id"]), str(row["doc_id"]))
+        grouped.setdefault(key, []).append(row)
+    expected: dict[str, ChunkDocument] = {}
+    for (grade_id, doc_id), group_rows in grouped.items():
+        first = group_rows[0]
+        manufacturer = first["_mg_manufacturer"]
+        cards = build_v2_property_card_chunks(
+            group_rows,
+            grade_id=grade_id,
+            doc_id=doc_id,
+            canonical_grade=str(first["_mg_canonical_grade"]),
+            doc_type=str(first["_rd_doc_type"]),
+            polymer_family=str(first["_mg_polymer_family"]),
+            scope_tag=str(first["_rd_scope_tag"] or "public"),
+            alias_registry=registry,
+            manufacturer=None if manufacturer is None else str(manufacturer),
+        )
+        for card in cards:
+            expected[card.chunk_id] = card
+    return expected
 
 
 def _expected_cards(
@@ -284,16 +404,23 @@ def _run_cli(args: argparse.Namespace) -> ReconcileReport:
     from polymer_kb.sync import create_index_store
 
     settings = get_settings()
+    resolved_embedding_model = args.embedding_model or settings.embedding_model
     store = create_index_store(
         settings,
         collection_name=args.collection_name,
         database_url=args.database_url,
+        expected_embedding_model=resolved_embedding_model,
     )
     try:
         with connect(args.database_url) as conn:
             if args.check:
                 return check_reconcile(conn, store, doc_ids=args.doc_id)
-            return _repair_with_dashscope(conn, store, args)
+            return _repair_with_dashscope(
+                conn,
+                store,
+                args,
+                embedding_model=resolved_embedding_model,
+            )
     finally:
         store.close()
 
@@ -302,8 +429,11 @@ def _repair_with_dashscope(
     conn: Connection[Any],
     store: VectorIndexBackend,
     args: argparse.Namespace,
+    *,
+    embedding_model: str | None = None,
 ) -> ReconcileReport:
     settings = get_settings()
+    resolved_embedding_model = embedding_model or settings.embedding_model
     client = DashScopeClient(
         settings.llm_cache_dir,
         api_key=settings.dashscope_api_key,
@@ -313,7 +443,7 @@ def _repair_with_dashscope(
         return repair_reconcile(
             conn,
             store,
-            dashscope_embedder(client),
+            dashscope_embedder(client, model_id=resolved_embedding_model),
             doc_ids=args.doc_id,
         )
     finally:
@@ -353,6 +483,7 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--repair", action="store_true", help="delete extras, upsert missings, and recheck")
     parser.add_argument("--collection-name", default=None)
     parser.add_argument("--database-url", default=None)
+    parser.add_argument("--embedding-model", default=None)
     parser.add_argument("--doc-id", action="append", default=None)
     parser.add_argument("--json", action="store_true")
     return parser

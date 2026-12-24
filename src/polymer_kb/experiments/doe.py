@@ -15,6 +15,7 @@ from typing import Literal
 import numpy as np
 
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY, canonicalize_ul94_rating
+from polymer_kb.domain.standards import normalize_test_standard
 from polymer_kb.experiments.analytics import (
     _UL94_RANK,
     _evaluate_target_gap,
@@ -114,7 +115,7 @@ _SQRT5 = math.sqrt(5.0)
 _INV_SQRT2 = 1.0 / math.sqrt(2.0)
 _INV_SQRT2PI = 1.0 / math.sqrt(2.0 * math.pi)
 _GP_LENGTH_SCALES: tuple[float, ...] = (0.5, 1.0, 2.0)
-_GP_NOISE_LEVELS: tuple[float, ...] = (1e-3, 5e-2)
+_GP_NOISE_LEVELS: tuple[float, ...] = (1e-3, 5e-2, 0.15, 0.30)
 _GP_JITTERS: tuple[float, ...] = (0.0, 1e-8, 1e-6, 1e-4, 1e-2, 1e-1)
 _GP_EXPLORATION_BETA = 0.10
 _UL94_ORDINAL_ORDER: tuple[str, ...] = ("HB", "V-2", "V-1", "V-0", "5VB", "5VA")
@@ -1226,6 +1227,138 @@ def _extract_factors_and_matrix(
     return factors, x_mat, baseline_form, baseline_proc, proc_defaults, proc_units
 
 
+def _prop_std_family(prop: object) -> str | None:
+    fam = getattr(prop, "test_standard_family", None)
+    if isinstance(fam, str) and fam.strip():
+        return fam.strip()
+    raw = getattr(prop, "test_standard_raw", None)
+    if isinstance(raw, str) and raw.strip():
+        norm = normalize_test_standard(raw)
+        if norm.family:
+            return norm.family
+        return raw.strip()
+    return None
+
+
+def _safe_finite_float(raw: object) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if math.isfinite(val) else None
+    if isinstance(raw, str):
+        try:
+            val = float(raw.strip())
+        except ValueError:
+            return None
+        return val if math.isfinite(val) else None
+    return None
+
+
+def _prop_cond_bucket(prop: object) -> tuple[str, str | None, float | None, float | None]:
+    state = str(getattr(prop, "condition_state", "unspecified") or "unspecified")
+    fam = _prop_std_family(prop)
+    thick_val = _safe_finite_float(getattr(prop, "condition_thickness_mm", None))
+    thick = round(thick_val, 2) if thick_val is not None else None
+    load_val = _safe_finite_float(getattr(prop, "condition_load_mpa", None))
+    load = round(load_val, 2) if load_val is not None else None
+    return (state, fam, thick, load)
+
+
+def _select_condition_matched_props(
+    spec: TargetSpecItem,
+    active_runs: Sequence[RunSummary],
+) -> list[object | None]:
+    """Match at most one property row per run with consistent test conditions.
+
+    Strictly honors ``condition_state`` plus optional ``condition_thickness_mm``,
+    ``condition_load_mpa``, and ``test_standard_family`` (via ``getattr`` /
+    ``test_standard_raw`` normalization) so 0.45 MPa vs 1.8 MPa HDT or 0.8 mm
+    vs 1.6 mm UL94 are NEVER mixed into a single surrogate target.
+    """
+
+    req_thick = _safe_finite_float(getattr(spec, "condition_thickness_mm", None))
+    req_load = _safe_finite_float(getattr(spec, "condition_load_mpa", None))
+    req_fam = _prop_std_family(spec)
+    has_explicit_cond = (
+        spec.condition_state != "unspecified"
+        or req_thick is not None
+        or req_load is not None
+        or req_fam is not None
+    )
+
+    per_run_filtered: list[list[object]] = []
+    for run in active_runs:
+        cands: list[object] = []
+        for p in run.properties:
+            if p.property_name_std != spec.property_name_std:
+                continue
+            if spec.condition_state != "unspecified" and p.condition_state != spec.condition_state:
+                continue
+            if req_thick is not None:
+                pt = _safe_finite_float(getattr(p, "condition_thickness_mm", None))
+                if pt is None or abs(pt - req_thick) > 0.05 + 1e-9:
+                    continue
+            if req_load is not None:
+                pl = _safe_finite_float(getattr(p, "condition_load_mpa", None))
+                if pl is None or abs(pl - req_load) > 0.05 + 1e-9:
+                    continue
+            if req_fam is not None:
+                pf = _prop_std_family(p)
+                if pf is None or pf != req_fam:
+                    continue
+            cands.append(p)
+        per_run_filtered.append(cands)
+
+    if has_explicit_cond:
+        # Still pick one consistent condition bucket if multiple sub-conditions remain.
+        bucket_counts: dict[tuple[str, str | None, float | None, float | None], int] = {}
+        for cands in per_run_filtered:
+            seen_b = {_prop_cond_bucket(p) for p in cands}
+            for b in seen_b:
+                bucket_counts[b] = bucket_counts.get(b, 0) + 1
+        if not bucket_counts:
+            return [None for _ in active_runs]
+        dominant = min(
+            bucket_counts.items(),
+            key=lambda item: (
+                -item[1],
+                item[0][0],
+                item[0][1] or "",
+                item[0][2] if item[0][2] is not None else 1e9,
+                item[0][3] if item[0][3] is not None else 1e9,
+            ),
+        )[0]
+        return [
+            next((p for p in cands if _prop_cond_bucket(p) == dominant), None)
+            for cands in per_run_filtered
+        ]
+
+    # When spec omits optional conditions, pick the single most frequent condition bucket
+    # across active runs so distinct loads/thicknesses/standards are never pooled together.
+    bucket_counts_all: dict[tuple[str, str | None, float | None, float | None], int] = {}
+    for cands in per_run_filtered:
+        seen_b = {_prop_cond_bucket(p) for p in cands}
+        for b in seen_b:
+            bucket_counts_all[b] = bucket_counts_all.get(b, 0) + 1
+    if not bucket_counts_all:
+        return [None for _ in active_runs]
+    dominant_bucket = min(
+        bucket_counts_all.items(),
+        key=lambda item: (
+            -item[1],
+            item[0][0],
+            item[0][1] or "",
+            item[0][2] if item[0][2] is not None else 1e9,
+            item[0][3] if item[0][3] is not None else 1e9,
+        ),
+    )[0]
+    return [
+        next((p for p in cands if _prop_cond_bucket(p) == dominant_bucket), None)
+        for cands in per_run_filtered
+    ]
+
+
 def _extract_targets(
     snapshot: ProjectAnalysisSnapshot,
     active_runs: Sequence[RunSummary],
@@ -1252,18 +1385,16 @@ def _extract_targets(
 
         obs_indices: list[int] = []
         obs_values: list[float] = []
+        matched_props = _select_condition_matched_props(spec, active_runs)
 
         if is_enum:
             canon = canonicalize_ul94_rating(spec.enum_value or "")
             target_val = float(_UL94_RANK.get(canon or "", 4))
             target_upper: float | None = None
-            for idx, run in enumerate(active_runs):
-                candidates = [p for p in run.properties if p.property_name_std == spec.property_name_std]
-                if spec.condition_state != "unspecified":
-                    candidates = [p for p in candidates if p.condition_state == spec.condition_state]
-                if not candidates:
+            for idx, prop in enumerate(matched_props):
+                if prop is None:
                     continue
-                rating = _prop_enum_value(candidates[0])
+                rating = _prop_enum_value(prop)  # type: ignore[arg-type]
                 if rating is None or rating not in _UL94_RANK:
                     continue
                 obs_indices.append(idx)
@@ -1276,13 +1407,10 @@ def _extract_targets(
             t_hi = _target_si_value(spec.property_name_std, spec.target_upper, spec.unit)
             target_upper = float(t_hi) if t_hi is not None else None
             prefer = "high" if spec.op in (">=", ">") else ("low" if spec.op in ("<=", "<") else "mid")
-            for idx, run in enumerate(active_runs):
-                candidates = [p for p in run.properties if p.property_name_std == spec.property_name_std]
-                if spec.condition_state != "unspecified":
-                    candidates = [p for p in candidates if p.condition_state == spec.condition_state]
-                if not candidates:
+            for idx, prop in enumerate(matched_props):
+                if prop is None:
                     continue
-                val = _prop_numeric_value(candidates[0], prefer=prefer)
+                val = _prop_numeric_value(prop, prefer=prefer)  # type: ignore[arg-type]
                 if val is None or not math.isfinite(val):
                     continue
                 obs_indices.append(idx)
@@ -2466,9 +2594,11 @@ def generate_doe_recommendation(
             ordinal_models[meta.target_key] = ord_clf
             ul94_modeling = "ordinal_cumulative_logistic"
 
+    min_loocv_r2: float | None = None
     if not is_small_sample:
         r2_weighted = 0.0
         r2_w_sum = 0.0
+        r2_values: list[float] = []
         rmse_weighted = 0.0
         rmse_w_sum = 0.0
         for meta in targets:
@@ -2476,19 +2606,27 @@ def generate_doe_recommendation(
                 continue
             obs_idx = list(meta.obs_indices)
             obs_y = np.asarray(meta.obs_values, dtype=float)
-            if len(obs_y) < 3:
+            # Per-target sample gate: never fit a GP on < 6 (or <= k) measured points
+            # just because total n_runs_used includes pending_test runs.
+            if len(obs_y) < _MIN_SURROGATE_SAMPLES or len(obs_y) <= len(factors):
+                notes.append(
+                    f"目标 `{meta.target_key}` 有效实测样本数不足（n={len(obs_y)}, k={len(factors)}），已跳过 GP 拟合。"
+                )
                 continue
             gp = Matern52GaussianProcess().fit(x_mat[obs_idx], obs_y)
             gp_models[meta.target_key] = gp
             if gp.loocv_r2_ is not None and math.isfinite(gp.loocv_r2_):
                 r2_weighted += meta.weight * gp.loocv_r2_
                 r2_w_sum += meta.weight
+                r2_values.append(gp.loocv_r2_)
             if gp.loocv_rmse_ is not None and math.isfinite(gp.loocv_rmse_):
                 rmse_weighted += meta.weight * gp.loocv_rmse_
                 rmse_w_sum += meta.weight
 
         if r2_w_sum > _EPS:
             agg_loocv_r2 = _clean_float(r2_weighted / r2_w_sum, 4)
+        if r2_values:
+            min_loocv_r2 = _clean_float(min(r2_values), 4)
         if rmse_w_sum > _EPS:
             agg_loocv_rmse = _clean_float(rmse_weighted / rmse_w_sum, 4)
 
@@ -2510,10 +2648,10 @@ def generate_doe_recommendation(
         elif gp_models or ordinal_models:
             raw_points = [*raw_points, *_generate_halton_pool(factors, level_bounds, n_samples=72)]
 
-        confidence = _confidence_level(n_runs_used, len(factors), agg_loocv_r2)
+        confidence = _confidence_level(n_runs_used, len(factors), min_loocv_r2)
         if confidence == "low":
             notes.append(
-                "LOOCV 交叉验证拟合度偏低或缺少连续目标（confidence=low），"
+                "最弱目标 LOOCV 交叉验证拟合度偏低或缺少连续目标（confidence=low），"
                 "建议优先执行探索性实验以补充数据。"
             )
     else:

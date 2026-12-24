@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import statistics
 import tempfile
 import threading
@@ -38,6 +39,7 @@ from polymer_kb.api.schemas import (
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.experiments.doe import generate_doe_recommendation
+from polymer_kb.ingestion.conflicts import property_card_chunk_id
 from polymer_kb.query.models import MultiPropertyFilterQuery
 from polymer_kb.runtime import (
     RuntimeHandle,
@@ -111,25 +113,42 @@ def build_production_service(
     direct: bool = False,
     allow_frozen_readonly: bool = False,
     llm_cache_dir_override: Path | None = None,
+    embedding_model: str | None = None,
 ) -> RuntimeHandle:
     """Build the production ``RuntimeHandle`` / ``PolymerKBService``."""
 
     db_name = validate_target_database(db_url, allow_frozen_readonly=allow_frozen_readonly)
     settings = get_settings()
+    updates: dict[str, Any] = {}
     if llm_cache_dir_override is not None:
-        settings = settings.model_copy(update={"llm_cache_dir": llm_cache_dir_override})
+        updates["llm_cache_dir"] = llm_cache_dir_override
+    is_v2_collection = collection_name == DEFAULT_COLLECTION or collection_name.endswith("_v2")
+    resolved_embedding = embedding_model or (
+        "qwen3.7-text-embedding" if is_v2_collection else None
+    )
+    if resolved_embedding is not None:
+        updates["embedding_model"] = resolved_embedding
+    if updates:
+        settings = settings.model_copy(update=updates)
+    if db_name.lower() == DEFAULT_DB_NAME:
+        profile = "stress100_v2" if is_v2_collection else "stress100"
+    else:
+        profile = "v1"
     target = resolve_profile_target(
-        profile="stress100" if db_name.lower() == DEFAULT_DB_NAME else "v1",
+        profile=profile,
         db_name=db_name,
         collection=collection_name,
         database_url=db_url,
         settings=settings,
     )
+    if resolved_embedding is not None and target.embedding_model != resolved_embedding:
+        target = replace(target, embedding_model=resolved_embedding)
     handle = build_runtime(
         target,
         direct=direct,
         enable_verification=enable_verification,
         settings=settings,
+        embedding_model=resolved_embedding,
     )
     # Match service.build_default_retriever() production flag for Mode C empty-gate preservation.
     retriever = getattr(handle.service, "_retriever", None)
@@ -471,45 +490,172 @@ def parse_strict_page_no(raw: Any) -> int:
     return 0
 
 
+_CARD_CITATION_RE = re.compile(
+    r"^(card_(?:.+_doc_[A-Za-z0-9_]+|[0-9a-f]{64}))(?:#cat_[a-z0-9_]+)?$"
+)
+
+
+def normalize_property_card_citation_id(block_id: str) -> str | None:
+    """Return the base ``card_*`` ID when ``block_id`` is a property card citation."""
+
+    match = _CARD_CITATION_RE.match((block_id or "").strip())
+    if match is None:
+        return None
+    return match.group(1)
+
+
 def verify_citations_with_index(
     citations: Sequence[Mapping[str, Any]],
     block_index: Mapping[tuple[str, str], tuple[int, str]],
     *,
+    property_card_index: Mapping[tuple[str, str], tuple[frozenset[int], str]] | None = None,
     required_scope: str | None = None,
 ) -> dict[str, Any]:
-    """Verify citations strictly: ``cited_page > 0 and cited_page == actual_page``."""
+    """Verify citations strictly: ``cited_page > 0`` matching PG backing evidence.
+
+    - Standard ``parsed_blocks`` citations must match exact ``(doc_id, block_id)``
+      and ``cited_page == actual_page``.
+    - Synthetic V2 property card citations (``card_grade_<g>_<d>[#cat_*]``,
+      ``card_grd_exp_<g>_<d>[#cat_*]``, or hashed ``card_<sha256>``) are verified
+      strictly against ``v_searchable_properties`` backing evidence pages for
+      that exact ``(grade_id, doc_id)``.
+    Both counts are reported transparently as ``parsed_block_verified`` and
+    ``property_card_verified``.
+    """
 
     total = len(citations)
     if total == 0:
-        return {"verified": 0, "total": 0, "rate": None, "unverified_reasons": []}
+        return {
+            "verified": 0,
+            "parsed_block_verified": 0,
+            "property_card_verified": 0,
+            "total": 0,
+            "rate": None,
+            "unverified_reasons": [],
+        }
     verified = 0
+    parsed_verified = 0
+    card_verified = 0
     reasons: list[str] = []
     for item in citations:
         doc_id = str(item.get("doc_id") or "")
         block_id = str(item.get("block_id") or "")
         cited_page = parse_strict_page_no(item.get("page_no"))
         entry = block_index.get((doc_id, block_id))
-        if entry is None:
-            reasons.append(f"missing_block:{doc_id}:{block_id}")
+        if entry is not None:
+            actual_page, scope_tag = entry
+            if required_scope is not None and scope_tag != required_scope:
+                reasons.append(f"scope_mismatch:{doc_id}:{scope_tag}")
+                continue
+            if cited_page <= 0:
+                reasons.append(f"invalid_page:{doc_id}:{block_id}:{item.get('page_no')!r}")
+                continue
+            if actual_page != cited_page:
+                reasons.append(
+                    f"page_mismatch:{doc_id}:{block_id}:cited={cited_page},actual={actual_page}"
+                )
+                continue
+            verified += 1
+            parsed_verified += 1
             continue
-        actual_page, scope_tag = entry
-        if required_scope is not None and scope_tag != required_scope:
-            reasons.append(f"scope_mismatch:{doc_id}:{scope_tag}")
+
+        base_card_id = normalize_property_card_citation_id(block_id)
+        if base_card_id is not None and property_card_index is not None:
+            card_entry = property_card_index.get((doc_id, base_card_id))
+            if card_entry is None:
+                reasons.append(f"missing_card:{doc_id}:{block_id}")
+                continue
+            evidence_pages, scope_tag = card_entry
+            if required_scope is not None and scope_tag != required_scope:
+                reasons.append(f"scope_mismatch:{doc_id}:{scope_tag}")
+                continue
+            if cited_page <= 0:
+                reasons.append(f"invalid_page:{doc_id}:{block_id}:{item.get('page_no')!r}")
+                continue
+            if cited_page not in evidence_pages:
+                reasons.append(
+                    f"card_page_mismatch:{doc_id}:{block_id}:cited={cited_page},actual={sorted(evidence_pages)}"
+                )
+                continue
+            verified += 1
+            card_verified += 1
             continue
-        if cited_page <= 0:
-            reasons.append(f"invalid_page:{doc_id}:{block_id}:{item.get('page_no')!r}")
-            continue
-        if actual_page != cited_page:
-            reasons.append(
-                f"page_mismatch:{doc_id}:{block_id}:cited={cited_page},actual={actual_page}"
-            )
-            continue
-        verified += 1
+
+        reasons.append(f"missing_block:{doc_id}:{block_id}")
     return {
         "verified": verified,
+        "parsed_block_verified": parsed_verified,
+        "property_card_verified": card_verified,
         "total": total,
         "rate": round(verified / total, 4),
         "unverified_reasons": reasons[:25],
+    }
+
+
+def load_active_property_card_index(
+    db_url: str,
+    citations: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[tuple[str, str], tuple[frozenset[int], str]]:
+    """Fetch ``{(doc_id, card_base_id): (evidence_pages, scope_tag)}`` read-only.
+
+    Only includes admissible property card rows (``typical``/``nominal`` on
+    ``is_latest_revision = TRUE AND parse_status = 'ready_for_index'`` docs).
+    Pass ``citations=None`` to preload all eligible cards once per profile run.
+    """
+
+    doc_ids: list[str] | None = None
+    if citations is not None:
+        doc_ids = sorted(
+            {
+                str(item.get("doc_id") or "")
+                for item in citations
+                if item.get("doc_id")
+                and normalize_property_card_citation_id(str(item.get("block_id") or "")) is not None
+            }
+        )
+        if not doc_ids:
+            return {}
+    with psycopg.connect(db_url, row_factory=dict_row) as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        if doc_ids is None:
+            rows = conn.execute(
+                """
+                SELECT v.grade_id, v.doc_id, v.evidence_page, v.scope_tag
+                FROM v_searchable_properties v
+                JOIN raw_documents rd ON rd.doc_id = v.doc_id
+                WHERE rd.is_latest_revision IS TRUE
+                  AND rd.parse_status = 'ready_for_index'
+                  AND v.value_role IN ('typical', 'nominal')
+                  AND v.evidence_page IS NOT NULL
+                  AND v.evidence_page > 0
+                """
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT v.grade_id, v.doc_id, v.evidence_page, v.scope_tag
+                FROM v_searchable_properties v
+                JOIN raw_documents rd ON rd.doc_id = v.doc_id
+                WHERE v.doc_id = ANY(%(doc_ids)s)
+                  AND rd.is_latest_revision IS TRUE
+                  AND rd.parse_status = 'ready_for_index'
+                  AND v.value_role IN ('typical', 'nominal')
+                  AND v.evidence_page IS NOT NULL
+                  AND v.evidence_page > 0
+                """,
+                {"doc_ids": doc_ids},
+            ).fetchall()
+    pages_by_key: dict[tuple[str, str], set[int]] = {}
+    scope_by_key: dict[tuple[str, str], str] = {}
+    for r in rows:
+        grade_id = str(r["grade_id"])
+        doc_id = str(r["doc_id"])
+        key = (doc_id, property_card_chunk_id(grade_id, doc_id))
+        pages_by_key.setdefault(key, set()).add(int(r["evidence_page"]))
+        scope_by_key[key] = str(r["scope_tag"])
+    return {
+        key: (frozenset(pages), scope_by_key[key])
+        for key, pages in pages_by_key.items()
     }
 
 
@@ -546,12 +692,25 @@ def verify_citations_against_db(
     *,
     required_scope: str | None = None,
 ) -> dict[str, Any]:
-    """Verify citations against active ``parsed_blocks`` in PostgreSQL (read-only)."""
+    """Verify citations against active ``parsed_blocks`` and ``v_searchable_properties``."""
 
     if not citations:
-        return {"verified": 0, "total": 0, "rate": None, "unverified_reasons": []}
+        return {
+            "verified": 0,
+            "parsed_block_verified": 0,
+            "property_card_verified": 0,
+            "total": 0,
+            "rate": None,
+            "unverified_reasons": [],
+        }
     index = load_active_block_index(db_url, [str(c.get("block_id") or "") for c in citations])
-    return verify_citations_with_index(citations, index, required_scope=required_scope)
+    card_index = load_active_property_card_index(db_url, citations)
+    return verify_citations_with_index(
+        citations,
+        index,
+        property_card_index=card_index,
+        required_scope=required_scope,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -612,6 +771,7 @@ def _eval_one_question(
     *,
     profile: str,
     block_index_cache: dict[tuple[str, str], tuple[int, str]] | None = None,
+    property_card_index_cache: dict[tuple[str, str], tuple[frozenset[int], str]] | None = None,
     db_url: str | None = None,
 ) -> dict[str, Any]:
     """Execute one dataset question via production ``PolymerKBService``."""
@@ -799,6 +959,8 @@ def _eval_one_question(
 
     citation_check: dict[str, Any] = {
         "verified": 0,
+        "parsed_block_verified": 0,
+        "property_card_verified": 0,
         "total": 0,
         "rate": None,
         "unverified_reasons": [],
@@ -806,9 +968,23 @@ def _eval_one_question(
     if citations:
         req_scope = "public" if mode_expected == "D" else None
         if block_index_cache is not None:
+            card_index_cache = (
+                property_card_index_cache
+                if property_card_index_cache is not None
+                else (load_active_property_card_index(db_url, citations) if db_url is not None else None)
+            )
             citation_check = verify_citations_with_index(
                 citations,
                 block_index_cache,
+                property_card_index=card_index_cache,
+                required_scope=req_scope,
+            )
+        elif property_card_index_cache is not None and db_url is not None:
+            index = load_active_block_index(db_url, [str(c.get("block_id") or "") for c in citations])
+            citation_check = verify_citations_with_index(
+                citations,
+                index,
+                property_card_index=property_card_index_cache,
                 required_scope=req_scope,
             )
         elif db_url is not None:
@@ -1774,6 +1950,11 @@ def _run_profile(
         try:
             if callable(getattr(handle.service, "clear_answer_cache", None)):
                 handle.service.clear_answer_cache()
+            property_card_index_cache = (
+                load_active_property_card_index(db_url, None)
+                if profile != "retrieval_only"
+                else {}
+            )
             rows_by_idx: dict[int, dict[str, Any]] = {}
             t0 = time.perf_counter()
             total_n = len(dataset)
@@ -1783,6 +1964,7 @@ def _run_profile(
                         handle.service,
                         spec,
                         profile=profile,
+                        property_card_index_cache=property_card_index_cache,
                         db_url=db_url,
                     )
                     done = len(rows_by_idx)
@@ -1799,6 +1981,7 @@ def _run_profile(
                             handle.service,
                             spec,
                             profile=profile,
+                            property_card_index_cache=property_card_index_cache,
                             db_url=db_url,
                         ): i
                         for i, spec in enumerate(dataset)

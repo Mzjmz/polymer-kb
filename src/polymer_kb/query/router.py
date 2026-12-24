@@ -112,9 +112,41 @@ _MECH_EN = re.compile(
 )
 _SCREEN_CN = re.compile(r"(?:筛选|推荐|找出|列出)[\s\S]{0,80}?(?:牌号|材料)")
 _SCREEN_EN = re.compile(
-    r"\b(?:filter|recommend|find|screen)\b[\s\S]{0,80}?\bgrades?\b",
+    r"\b(?:filter|recommend|find|screen|list|show|rank)\b[\s\S]{0,80}?\bgrades?\b",
     re.IGNORECASE,
 )
+_GRADE_SELECTION_NOUN_RE = re.compile(r"牌号|\bgrades?\b", re.IGNORECASE)
+_TOP_N_RE = re.compile(
+    r"前\s*(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*(?:个|款|种|名)|"
+    r"\b(?:top|bottom)\s*(\d{1,3})\b",
+    re.IGNORECASE,
+)
+_CN_INT_MAP: dict[str, int] = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
+_SUPERLATIVE_DESC_RE = re.compile(
+    r"最高|最大|最强|\bhighest\b|\bmax(?:imum)?\b|\bdescending\b|\bdesc\b|\btop\s*\d+\b",
+    re.IGNORECASE,
+)
+_SUPERLATIVE_ASC_RE = re.compile(
+    r"最低|最小|最轻|最弱|\blowest\b|\bmin(?:imum)?\b|\bascending\b|\basc\b|\bbottom\s*\d+\b",
+    re.IGNORECASE,
+)
+_PARETO_CUE_RE = re.compile(
+    r"帕累托|pareto|兼顾|综合最优|权衡|trade[-\s]?off",
+    re.IGNORECASE,
+)
+_SORT_BY_EN_RE = re.compile(r"\b(?:sorted\s+by|ordered\s+by|order\s+by|by)\b", re.IGNORECASE)
 _LOOKUP_RE = re.compile(r"是多少|多少|数值|物性|参数|\bwhat\s+is\b|\bvalue\s+of\b", re.IGNORECASE)
 _CLAUSE_SPLIT = re.compile(
     r"，并解释|,并解释|并解释|"
@@ -267,6 +299,16 @@ _BRAND_DENY = frozenset(
         "under",
         "over",
         "does",
+        "do",
+        "did",
+        "have",
+        "has",
+        "why",
+        "how",
+        "which",
+        "list",
+        "show",
+        "rank",
         "exceeds",
         "per",
         "via",
@@ -298,7 +340,10 @@ _NOT_GRADE_TOKENS = frozenset(
         "PA46",
         "PA12",
         "PA11",
+        "PA612",
         "PA610",
+        "PA9T",
+        "PA10T",
         "PBT",
         "PET",
         "PC",
@@ -381,9 +426,7 @@ _FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     (_family_re(rf"热塑性聚氨酯|{_bounded_family(r'TPU')}"), "TPU"),
     (_family_re(rf"聚氨酯|polyurethane|{_bounded_family(r'PU')}"), "PU"),
     (
-        _family_re(
-            rf"聚砜|polysulfone|polyethersulfone|{_bounded_family(r'PSU|PES')}"
-        ),
+        _family_re(rf"聚砜|polysulfone|{_bounded_family(r'PSU')}"),
         "PSU",
     ),
     (_family_re(_bounded_family(r"PBAT")), "PBAT"),
@@ -404,11 +447,15 @@ _FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 # Resins outside the 17-family schema. PS(?!U) must not eat PSU.
 _UNSUPPORTED_FAMILY_RE = re.compile(
-    r"聚氯乙烯|聚苯乙烯|聚甲醛|芳纶|天然橡胶|"
+    r"聚氯乙烯|聚苯乙烯|聚甲醛|芳纶|天然橡胶|聚苯砜|聚醚砜|聚邻苯二甲酰胺|"
     r"(?<![A-Za-z0-9])(?:"
     r"polystyrene|natural\s+rubber|kevlar|aramid|"
-    r"PA610|PA46|PA12|PA11|"
-    r"PHBV|PMMA|PTFE|PVC|ABS|PPS|PPO|LCP|PBT|PEI|PBS|POM|"
+    r"polyethersulfone|polyphenylsulfone|polyphthalamide|"
+    r"PA612|PA610|PA46|PA12|PA11|PA9T|PA10T|"
+    r"PEKK|PPSU|PES|PPA|PBI|PETG|"
+    r"PHBV|PMMA|PTFE|PVC|ABS|ASA|SAN|SBS|SEBS|EPDM|EVA|"
+    r"FEP|PFA|ETFE|PCL|PHA|COC|COP|"
+    r"PPS|PPO|LCP|PBT|PEI|PBS|POM|"
     r"PS(?!U)"
     r")(?![A-Za-z0-9])",
     re.IGNORECASE,
@@ -716,6 +763,8 @@ def route_query(
         reasons.append("value_with_unit_or_enum")
     if has_grade:
         reasons.append("grade_filter_or_lookup")
+    if _is_top_n_ranking_query(query_text) or _is_pareto_ranking_query(query_text):
+        reasons.append("ranking_or_pareto")
     triggered = bool(reasons)
     if not triggered:
         mode: RouteMode = "B"
@@ -1146,12 +1195,14 @@ def _has_unsupported_family(text: str) -> bool:
 
     prepared = _prepare(text)
     protected: list[_Span] = []
-    for start, end, _surface in (
+    for start, end, surface in (
         *_brand_middle_spans(prepared),
         *_brand_spans(prepared),
         *_brand_num3_spans(prepared),
         *_grade_token_spans(prepared, None),
     ):
+        if _UNSUPPORTED_FAMILY_RE.fullmatch(surface.strip()):
+            continue
         protected.append(_Span(start, end))
     for standard in _find_standards(prepared):
         protected.append(_Span(standard.start, standard.end))
@@ -1311,6 +1362,8 @@ def _brand_spans(text: str) -> list[tuple[int, int, str]]:
             continue
         if len(code) < 4 or not any(char.isdigit() for char in code):
             continue
+        if code.upper() in _NOT_GRADE_TOKENS:
+            continue
         spans.append((found.start(), found.end(), " ".join(f"{brand} {code}".split())))
     return spans
 
@@ -1375,6 +1428,8 @@ def _grade_token_spans(
         if not any(char.isalpha() for char in token) or not any(char.isdigit() for char in token):
             continue
         if token.upper() in _NOT_GRADE_TOKENS:
+            continue
+        if _UNSUPPORTED_FAMILY_RE.fullmatch(token.strip()):
             continue
         occurrences = list(re.finditer(re.escape(token), text, re.IGNORECASE))
         free = [
@@ -1634,7 +1689,14 @@ def _is_thickness_envelope_max(
         # Allow <= / ≤ / 不超过 / 至多 / at most specifically!
         return False
     if qty.op == "lte":
-        return _THICKNESS_COND_CUE_RE.search(local) is not None
+        return (
+            _THICKNESS_COND_CUE_RE.search(local) is not None
+            and (
+                has_ul94_context
+                or _UL_RE.search(clause) is not None
+                or _FLAME_RE.search(clause) is not None
+            )
+        )
     if qty.op in (None, "eq") and _THICKNESS_ENVELOPE_SUFFIX_RE.search(suffix) is not None:
         return (
             has_ul94_context
@@ -1773,7 +1835,7 @@ def _apply_leftovers(
             if prop.thickness_mm is not None and abs(prop.thickness_mm - thickness) > 1e-6:
                 raise _Incomplete
             prop.thickness_mm = thickness
-            if envelope_max_thickness:
+            if envelope_max_thickness and prop.name == "ul94_rating":
                 prop.thickness_envelope_max = True
         if frequency is not None:
             if prop.frequency_hz is not None and abs(prop.frequency_hz - frequency) > 1e-6:
@@ -1887,6 +1949,88 @@ def _dedupe_predicates(predicates: list[PropertyPredicate]) -> list[PropertyPred
         seen.add(key)
         deduped.append(pred)
     return deduped
+
+
+def _parse_cn_int(raw: str) -> int | None:
+    if raw in _CN_INT_MAP:
+        return _CN_INT_MAP[raw]
+    if "十" in raw:
+        parts = raw.split("十", 1)
+        tens_str, ones_str = parts[0], parts[1]
+        tens = 1 if tens_str == "" else _CN_INT_MAP.get(tens_str)
+        ones = 0 if ones_str == "" else _CN_INT_MAP.get(ones_str)
+        if tens is None or ones is None or not (1 <= tens <= 9) or not (0 <= ones <= 9):
+            return None
+        return tens * 10 + ones
+    return None
+
+
+def _extract_top_n(text: str) -> int | None:
+    match = _TOP_N_RE.search(text)
+    if match is None:
+        return None
+    raw = (match.group(1) or match.group(2) or "").strip()
+    if not raw:
+        return None
+    if raw.isdigit():
+        val = int(raw)
+        return val if val >= 1 else None
+    val = _parse_cn_int(raw)
+    return val if val is not None and val >= 1 else None
+
+
+def _is_top_n_ranking_query(text: str) -> bool:
+    prepared = _prepare(text)
+    if _GRADE_SELECTION_NOUN_RE.search(prepared) is None:
+        return False
+    has_top_n = _TOP_N_RE.search(prepared) is not None
+    has_superlative = (
+        _SUPERLATIVE_DESC_RE.search(prepared) is not None
+        or _SUPERLATIVE_ASC_RE.search(prepared) is not None
+    )
+    if not (has_top_n or has_superlative):
+        return False
+    if not has_top_n and not _screening(prepared) and _has_mechanism(prepared):
+        return False
+    return bool(_find_properties(prepared))
+
+
+def _is_pareto_ranking_query(text: str) -> bool:
+    prepared = _prepare(text)
+    if _GRADE_SELECTION_NOUN_RE.search(prepared) is None:
+        return False
+    if _PARETO_CUE_RE.search(prepared) is None:
+        return False
+    props = _find_properties(prepared)
+    return len({p.name for p in props}) >= 2
+
+
+def _extract_sort_spec(
+    text: str,
+    selected: list[_Prop],
+) -> tuple[str | None, Literal["asc", "desc"]]:
+    if not selected:
+        return None, "desc"
+    has_asc = _SUPERLATIVE_ASC_RE.search(text) is not None
+    has_desc = _SUPERLATIVE_DESC_RE.search(text) is not None
+    sort_direction: Literal["asc", "desc"] = "asc" if (has_asc and not has_desc) else "desc"
+    if len(selected) == 1:
+        return _resolve_name(selected[0], None), sort_direction
+    # Prefer property immediately after English "sorted by"/"by".
+    for by_match in _SORT_BY_EN_RE.finditer(text):
+        after = [p for p in selected if p.start >= by_match.end()]
+        if after:
+            nearest = min(after, key=lambda p: p.start - by_match.end())
+            return _resolve_name(nearest, None), sort_direction
+    # Prefer property immediately before Chinese superlative cue.
+    sup_re = _SUPERLATIVE_ASC_RE if sort_direction == "asc" else _SUPERLATIVE_DESC_RE
+    sup_match = sup_re.search(text)
+    if sup_match is not None:
+        before = [p for p in selected if p.end <= sup_match.start()]
+        if before:
+            nearest = max(before, key=lambda p: p.end)
+            return _resolve_name(nearest, None), sort_direction
+    return _resolve_name(selected[0], None), sort_direction
 
 
 def _screening(text: str) -> bool:
@@ -2029,9 +2173,11 @@ def _parse_deterministic(
     valued = [prop for prop in properties if prop.valued]
     _assign_condition_states(text, clauses, properties, valued)
     lookup = _LOOKUP_RE.search(text) is not None
+    is_top_n = _is_top_n_ranking_query(text)
+    is_pareto = _is_pareto_ranking_query(text)
     if valued:
         selected = valued
-    elif properties and (lookup or found_grades or _screening(text)):
+    elif properties and (lookup or found_grades or _screening(text) or is_top_n or is_pareto):
         selected = properties
     else:
         raise _Incomplete
@@ -2080,6 +2226,12 @@ def _parse_deterministic(
     predicates = _dedupe_predicates(predicates)
     if not predicates:
         raise _Incomplete
+    top_n = _extract_top_n(text) if is_top_n else None
+    sort_by: str | None = None
+    sort_direction: Literal["asc", "desc"] = "desc"
+    if is_top_n:
+        sort_by, sort_direction = _extract_sort_spec(text, selected)
+    compute_pareto = bool(is_pareto and len(predicates) >= 2)
     return MultiPropertyFilterQuery(
         grade=grade,
         grades=grades,
@@ -2088,6 +2240,10 @@ def _parse_deterministic(
         allow_cross_doc_join=allow_cross_doc_join,
         caller_scope_filter=caller_scope_filter,
         min_trust_level=min_trust_level,
+        sort_by=sort_by,
+        sort_direction=sort_direction,
+        top_n=top_n,
+        compute_pareto=compute_pareto,
     )
 
 
@@ -2200,8 +2356,8 @@ _SOFT_FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9])TPU(?![A-Za-z0-9])"), "TPU"),
     (re.compile(r"聚氨酯|polyurethane", re.IGNORECASE), "PU"),
     (re.compile(r"(?<![A-Za-z0-9])PU(?![A-Za-z0-9])"), "PU"),
-    (re.compile(r"聚苯砜|聚醚砜|聚砜|polysulfone|polyethersulfone|polyphenylsulfone", re.IGNORECASE), "PSU"),
-    (re.compile(r"(?<![A-Za-z0-9])(?:PSU|PES|PPSU)(?![A-Za-z0-9])"), "PSU"),
+    (re.compile(r"聚砜|polysulfone", re.IGNORECASE), "PSU"),
+    (re.compile(r"(?<![A-Za-z0-9])PSU(?![A-Za-z0-9])"), "PSU"),
     (re.compile(r"聚对苯二甲酸[-‐‑]?己二酸丁二醇酯|polybutylene\s+adipate\s+terephthalate", re.IGNORECASE), "PBAT"),
     (re.compile(r"(?<![A-Za-z0-9])PBAT(?![A-Za-z0-9])"), "PBAT"),
     (re.compile(r"聚对苯二甲酸乙二醇酯|polyethylene\s+terephthalate", re.IGNORECASE), "PET"),
@@ -2219,7 +2375,6 @@ _SOFT_FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 _SUBTYPE_PARENT_PAIRS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("LLDPE", "UHMWPE", "HDPE", "LDPE"), "PE"),
-    (("PES", "PPSU"), "PSU"),
     (("PLLA", "PDLA"), "PLA"),
     (("rPET",), "PET"),
 )

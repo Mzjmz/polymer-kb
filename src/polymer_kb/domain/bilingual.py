@@ -1101,7 +1101,7 @@ def _should_disable_thinking(model_id: str, explicit: bool | None) -> bool | Non
     if explicit is not None:
         return explicit
     low = model_id.strip().casefold()
-    if low.startswith(("deepseek-", "qwen3.", "qwen3-")):
+    if low.startswith(("deepseek-", "qwen3")):
         return False
     return None
 
@@ -1294,7 +1294,10 @@ def dashscope_query_planner(
                 f"{prompt_version}|{candidate_model_id}|{history_digest}|{normalized_query}".encode()
             ).hexdigest()
             thinking_flag = _should_disable_thinking(candidate_model_id, enable_thinking)
-            call_timeout = max(0.01, remaining)
+            if idx == 0 and len(candidate_models) > 1 and remaining >= 1.2:
+                call_timeout = max(0.01, remaining * 0.6)
+            else:
+                call_timeout = max(0.01, remaining)
 
             def _invoke(
                 _hash: str = content_hash,
@@ -1347,11 +1350,11 @@ def dashscope_query_planner(
                 raise
             except TimeoutError:
                 _logger.warning(
-                    "Query planner model %s timed out; falling back.",
+                    "Query planner model %s timed out; trying next candidate.",
                     candidate_model_id,
                 )
                 planned = None
-                break
+                continue
             except Exception as exc:  # noqa: BLE001 - planner must degrade cleanly to fallback
                 _logger.warning(
                     "Query planner model %s failed (%s); trying next candidate.",
@@ -1396,6 +1399,10 @@ def dashscope_bilingual_query_rewriter(
     candidate_models = tuple(
         dict.fromkeys(m for m in (primary_model, fallback_model) if m)
     )
+    extract_fn = getattr(client, "extract_structured", None)
+    accepts_thinking = callable(extract_fn) and _client_accepts_kwarg(
+        extract_fn, "enable_thinking"
+    )
     lock = threading.Lock()
     lru: OrderedDict[str, str] = OrderedDict()
 
@@ -1437,15 +1444,21 @@ def dashscope_bilingual_query_rewriter(
                 f"{prompt_version}|{candidate_model_id}|{normalized_query}|{must_use_digest}".encode()
             ).hexdigest()
             try:
+                rewrite_kwargs: dict[str, Any] = {
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                    "max_tokens": 180,
+                }
+                thinking_flag = _should_disable_thinking(candidate_model_id, None)
+                if accepts_thinking and thinking_flag is not None:
+                    rewrite_kwargs["enable_thinking"] = thinking_flag
                 response = client.extract_structured(
                     content_hash,
                     messages,
                     candidate_model_id,
                     prompt_version,
                     _REWRITE_SCHEMA_VERSION,
-                    temperature=0.0,
-                    response_format={"type": "json_object"},
-                    max_tokens=180,
+                    **rewrite_kwargs,
                 )
                 en_query = _normalize_candidate_en_query(
                     _extract_en_query_field(response),

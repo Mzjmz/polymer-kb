@@ -62,6 +62,7 @@ def create_index_store(
     collection_name: str | None = None,
     database_url: str | None = None,
     dense_dim: int = 1024,
+    expected_embedding_model: str | None = None,
 ) -> VectorIndexBackend:
     """Select ``MilvusIndexStore`` or ``PgLocalFallbackStore`` from settings."""
 
@@ -71,6 +72,7 @@ def create_index_store(
             uri=resolved.milvus_uri,
             collection_name=collection_name or resolved.milvus_collection_name,
             dense_dim=dense_dim,
+            expected_embedding_model=expected_embedding_model,
         )
     if resolved.retrieval_backend == "pg_local_fallback":
         url = database_url or resolved.database_url

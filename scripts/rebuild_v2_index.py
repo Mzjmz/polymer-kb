@@ -100,11 +100,13 @@ def _load_stress100_snapshot(dsn: str) -> tuple[
             """
             SELECT pb.block_id, pb.doc_id, pb.page_no, pb.reading_order_idx,
                    pb.block_type, pb.section_path, pb.bbox, pb.content_text,
-                   pb.content_latex, pb.table_grid_json, pb.linked_footnote_text
+                   pb.content_latex, pb.table_grid_json, pb.linked_footnote_text,
+                   pb.merge_audit_json
             FROM parsed_blocks pb
             JOIN raw_documents rd ON rd.doc_id = pb.doc_id
             WHERE pb.is_active_parse = TRUE
               AND rd.is_latest_revision = TRUE
+              AND rd.parse_status = 'ready_for_index'
             ORDER BY pb.doc_id, pb.reading_order_idx, pb.block_id
             """
         ).fetchall()
@@ -132,6 +134,7 @@ def _load_stress100_snapshot(dsn: str) -> tuple[
               AND mp.conflict_group_id IS NULL
               AND mp.is_latest_revision = TRUE
               AND rd.is_latest_revision = TRUE
+              AND rd.parse_status = 'ready_for_index'
             ORDER BY mp.doc_id, mp.grade_id, mp.property_name_std, mp.prop_id
             """
         ).fetchall()
@@ -335,6 +338,7 @@ def main() -> int:
         settings.milvus_uri,
         collection_name=args.collection,
         schema_version="v2",
+        expected_embedding_model=args.embedding_model,
         timeout=60,
     )
     try:

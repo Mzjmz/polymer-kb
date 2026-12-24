@@ -17,17 +17,38 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from pymilvus import (
-    AnnSearchRequest,
-    DataType,
-    Function,
-    FunctionType,
-    MilvusClient,
-    RRFRanker,
-)
+# ``pymilvus.settings`` calls ``dotenv.load_dotenv()`` at import time, which
+# silently leaks project ``.env`` values into ``os.environ`` and breaks callers
+# that explicitly isolate settings via ``Settings(_env_file=None)``.
+# Temporarily stub ``dotenv.load_dotenv`` to avoid racing with concurrent threads.
+try:
+    import dotenv as _dotenv_mod
+
+    _orig_load_dotenv = _dotenv_mod.load_dotenv
+    _dotenv_mod.load_dotenv = lambda *_args, **_kwargs: False
+except ImportError:  # pragma: no cover - dotenv ships with pymilvus
+    _dotenv_mod = None
+    _orig_load_dotenv = None
+
+try:
+    from pymilvus import (
+        AnnSearchRequest,
+        DataType,
+        Function,
+        FunctionType,
+        MilvusClient,
+        RRFRanker,
+    )
+finally:
+    if _dotenv_mod is not None and _orig_load_dotenv is not None:
+        _dotenv_mod.load_dotenv = _orig_load_dotenv
 
 from polymer_kb.domain.identity import extract_search_exact_tokens
-from polymer_kb.sync.filter_builder import MilvusFilterBuilder, RetrievalFilter
+from polymer_kb.sync.filter_builder import (
+    MilvusFilterBuilder,
+    RetrievalFilter,
+    escape_milvus_string,
+)
 from polymer_kb.sync.property_card import (
     ChunkDocument,
     chunk_from_mapping,
@@ -104,6 +125,7 @@ _TEXT_FIELDS_V2 = (
     "searchable_text_en",
 )
 _FROZEN_COLLECTION_NAME = "polymer_knowledge_chunks"
+_EMBEDDING_MODEL_DESC_RE = re.compile(r"embedding_model=([A-Za-z0-9._-]+)")
 _CJK_QUERY_RE = re.compile(r"[\u4e00-\u9fff]")
 _EN_WORD_QUERY_RE = re.compile(r"[A-Za-z]{2,}|\b[A-Za-z]-?\d+\b")
 
@@ -197,6 +219,7 @@ class MilvusIndexStore:
         timeout: float = 30,
         search_consistency_level: str = "Bounded",
         schema_version: Literal["v1", "v2"] = "v1",
+        expected_embedding_model: str | None = None,
     ) -> None:
         if dense_dim != DENSE_DIM:
             raise ValueError(f"dense_dim must be {DENSE_DIM}")
@@ -210,6 +233,12 @@ class MilvusIndexStore:
         self.dense_dim = dense_dim
         self.schema_version: Literal["v1", "v2"] = schema_version
         self._is_v2_schema: bool = schema_version == "v2"
+        self.expected_embedding_model: str | None = (
+            expected_embedding_model.strip() or None
+            if isinstance(expected_embedding_model, str)
+            else None
+        )
+        self.collection_embedding_model: str | None = None
         self._timeout = timeout
         self._search_consistency_level = search_consistency_level
         self._ready = False
@@ -313,15 +342,25 @@ class MilvusIndexStore:
                 return
             client = self.client
             if not client.has_collection(self.collection_name):
+                expected_model = getattr(self, "expected_embedding_model", None)
                 if getattr(self, "schema_version", "v1") == "v2":
-                    client.create_collection(
-                        collection_name=self.collection_name,
-                        schema=_collection_schema_v2(),
-                        index_params=_index_params_v2(client),
-                        consistency_level="Strong",
-                        timeout=self._timeout,
+                    description = (
+                        f"polymer_kb v2 dual-bm25; embedding_model={expected_model}"
+                        if expected_model
+                        else "polymer_kb v2 dual-bm25"
                     )
+                    create_kwargs: dict[str, Any] = {
+                        "collection_name": self.collection_name,
+                        "schema": _collection_schema_v2(description=description),
+                        "index_params": _index_params_v2(client),
+                        "consistency_level": "Strong",
+                        "timeout": self._timeout,
+                    }
+                    if expected_model:
+                        create_kwargs["properties"] = {"embedding_model": expected_model}
+                    client.create_collection(**create_kwargs)
                     self._is_v2_schema = True
+                    self.collection_embedding_model = expected_model
                 else:
                     client.create_collection(
                         collection_name=self.collection_name,
@@ -331,14 +370,27 @@ class MilvusIndexStore:
                         timeout=self._timeout,
                     )
                     self._is_v2_schema = False
+                    self.collection_embedding_model = None
                 self._scope_tag_max_length = _DEFAULT_SCOPE_TAG_MAX_LENGTH
             else:
                 default_v2 = getattr(self, "schema_version", "v1") == "v2"
-                scope_limit, is_v2 = _inspect_collection_schema(
+                scope_limit, is_v2, stored_model = _inspect_collection_metadata(
                     client, self.collection_name, default_is_v2=default_v2
                 )
                 self._scope_tag_max_length = scope_limit
                 self._is_v2_schema = is_v2
+                self.collection_embedding_model = stored_model
+                expected_model = getattr(self, "expected_embedding_model", None)
+                if (
+                    expected_model
+                    and stored_model
+                    and expected_model.strip().casefold() != stored_model.strip().casefold()
+                ):
+                    raise ValueError(
+                        f"Milvus collection {self.collection_name!r} uses "
+                        f"embedding_model={stored_model!r}, but client is configured "
+                        f"with {expected_model!r}; refusing silent vector-space mismatch."
+                    )
             client.load_collection(self.collection_name, timeout=self._timeout)
             self._ready = True
 
@@ -396,6 +448,122 @@ class MilvusIndexStore:
             self.client.delete(self.collection_name, ids=ids, timeout=self._timeout)
 
         self._run_with_ready_retry(_run)
+
+    def delete_chunks_by_parent_ids(self, parent_block_ids: Sequence[str]) -> int:
+        """Delete chunks belonging to ``parent_block_ids``, exact ``chunk_id``, or ``<id>#*``.
+
+        On Milvus V2 collections, category-split property cards
+        (``card_grade_...#cat_*``) have ``parent_block_id=""``, so prefix
+        matching via ``chunk_id like "<id>#%"`` (with exact Python post-filter
+        because Milvus 2.5.4 treats ``_`` as a single-char wildcard and rejects
+        ``\\_``) guarantees zero ghost cards remain.
+        """
+
+        ids = _id_list(parent_block_ids)
+        if not ids:
+            return 0
+
+        def _run() -> int:
+            matched: list[str] = []
+            seen: set[str] = set()
+            is_v2 = self.is_v2_schema
+            batch_size = 32 if is_v2 else 100
+            out_fields = ["chunk_id", "parent_block_id"] if is_v2 else ["chunk_id"]
+            for start in range(0, len(ids), batch_size):
+                batch = ids[start : start + batch_size]
+                batch_set = set(batch)
+                prefixes = tuple(f"{item}#" for item in batch)
+                rendered = ", ".join(f'"{escape_milvus_string(item)}"' for item in batch)
+                if is_v2:
+                    like_clauses = " or ".join(
+                        f'chunk_id like "{escape_milvus_string(item)}#%"'
+                        for item in batch
+                    )
+                    expr = (
+                        f"(parent_block_id in [{rendered}] "
+                        f"or chunk_id in [{rendered}] "
+                        f"or {like_clauses})"
+                    )
+                else:
+                    expr = f"chunk_id in [{rendered}]"
+                iterator = self.client.query_iterator(
+                    collection_name=self.collection_name,
+                    batch_size=1000,
+                    filter=expr,
+                    output_fields=out_fields,
+                    consistency_level="Strong",
+                    timeout=self._timeout,
+                )
+                try:
+                    while True:
+                        page = iterator.next()
+                        if not page:
+                            break
+                        for row in page:
+                            cid = str(row["chunk_id"])
+                            if cid in seen:
+                                continue
+                            if is_v2:
+                                parent_val = str(row.get("parent_block_id") or "")
+                                if (
+                                    parent_val not in batch_set
+                                    and cid not in batch_set
+                                    and not cid.startswith(prefixes)
+                                ):
+                                    continue
+                            seen.add(cid)
+                            matched.append(cid)
+                finally:
+                    iterator.close()
+            for start in range(0, len(matched), 100):
+                self.client.delete(
+                    self.collection_name,
+                    ids=matched[start : start + 100],
+                    timeout=self._timeout,
+                )
+            return len(matched)
+
+        return int(self._run_with_ready_retry(_run))
+
+    def delete_chunks_by_doc_id(self, doc_id: str) -> int:
+        """Delete all chunks whose ``doc_id`` equals ``doc_id``."""
+
+        if not isinstance(doc_id, str) or not doc_id.strip():
+            raise ValueError("doc_id must be a non-empty string")
+        expr = MilvusFilterBuilder().eq("doc_id", doc_id).build()
+
+        def _run() -> int:
+            matched: list[str] = []
+            seen: set[str] = set()
+            iterator = self.client.query_iterator(
+                collection_name=self.collection_name,
+                batch_size=1000,
+                filter=expr,
+                output_fields=["chunk_id"],
+                consistency_level="Strong",
+                timeout=self._timeout,
+            )
+            try:
+                while True:
+                    page = iterator.next()
+                    if not page:
+                        break
+                    for row in page:
+                        cid = str(row["chunk_id"])
+                        if cid not in seen:
+                            seen.add(cid)
+                            matched.append(cid)
+            finally:
+                iterator.close()
+            for start in range(0, len(matched), 100):
+                self.client.delete(
+                    self.collection_name,
+                    ids=matched[start : start + 100],
+                    timeout=self._timeout,
+                )
+            return len(matched)
+
+        return int(self._run_with_ready_retry(_run))
 
     def flush(self) -> None:
         """Seal segments on demand. Reads use Strong consistency without this."""
@@ -924,23 +1092,40 @@ def _is_collection_not_ready(exc: BaseException) -> bool:
     return any(marker in text for marker in _NOT_READY_MARKERS)
 
 
-def _inspect_collection_schema(
+def _extract_collection_embedding_model(desc: Mapping[str, Any]) -> str | None:
+    """Extract ``embedding_model`` from Milvus collection properties or description."""
+
+    props = desc.get("properties")
+    if isinstance(props, Mapping):
+        raw_prop = props.get("embedding_model")
+        if isinstance(raw_prop, str) and raw_prop.strip():
+            return raw_prop.strip()
+    description = desc.get("description")
+    if isinstance(description, str) and description:
+        match = _EMBEDDING_MODEL_DESC_RE.search(description)
+        if match is not None:
+            return match.group(1).strip() or None
+    return None
+
+
+def _inspect_collection_metadata(
     client: Any,
     collection_name: str,
     *,
     default_is_v2: bool = False,
-) -> tuple[int, bool]:
-    """Return ``(scope_tag_max_length, is_v2_schema)`` for an existing collection/alias."""
+) -> tuple[int, bool, str | None]:
+    """Return ``(scope_tag_max_length, is_v2_schema, embedding_model)``."""
 
     describe = getattr(client, "describe_collection", None)
     if not callable(describe):
-        return _DEFAULT_SCOPE_TAG_MAX_LENGTH, default_is_v2
+        return _DEFAULT_SCOPE_TAG_MAX_LENGTH, default_is_v2, None
     desc = describe(collection_name)
     if not isinstance(desc, Mapping):
-        return _DEFAULT_SCOPE_TAG_MAX_LENGTH, default_is_v2
+        return _DEFAULT_SCOPE_TAG_MAX_LENGTH, default_is_v2, None
+    stored_model = _extract_collection_embedding_model(desc)
     fields = desc.get("fields")
     if not isinstance(fields, Sequence) or isinstance(fields, (str, bytes)):
-        return _DEFAULT_SCOPE_TAG_MAX_LENGTH, default_is_v2
+        return _DEFAULT_SCOPE_TAG_MAX_LENGTH, default_is_v2, stored_model
     field_names: set[str] = set()
     scope_limit = _DEFAULT_SCOPE_TAG_MAX_LENGTH
     for field in fields:
@@ -963,6 +1148,20 @@ def _inspect_collection_schema(
             except (TypeError, ValueError):
                 pass
     is_v2 = {"sparse_bm25_zh", "sparse_bm25_en", "is_noise"}.issubset(field_names)
+    return scope_limit, is_v2, stored_model
+
+
+def _inspect_collection_schema(
+    client: Any,
+    collection_name: str,
+    *,
+    default_is_v2: bool = False,
+) -> tuple[int, bool]:
+    """Return ``(scope_tag_max_length, is_v2_schema)`` for an existing collection/alias."""
+
+    scope_limit, is_v2, _stored_model = _inspect_collection_metadata(
+        client, collection_name, default_is_v2=default_is_v2
+    )
     return scope_limit, is_v2
 
 
@@ -1052,10 +1251,14 @@ def _index_params(client: MilvusClient) -> Any:
     return params
 
 
-def _collection_schema_v2() -> Any:
+def _collection_schema_v2(*, description: str = "") -> Any:
     """Milvus 2.5.4 V2 schema with dual-column ZH/EN BM25 and ``is_noise`` pre-filter."""
 
-    schema = MilvusClient.create_schema(auto_id=False, enable_dynamic_field=False)
+    schema = MilvusClient.create_schema(
+        auto_id=False,
+        enable_dynamic_field=False,
+        description=description,
+    )
     schema.add_field("chunk_id", DataType.VARCHAR, is_primary=True, max_length=110)
     schema.add_field("dense_vector", DataType.FLOAT_VECTOR, dim=DENSE_DIM)
     schema.add_field("searchable_text", DataType.VARCHAR, max_length=8192)

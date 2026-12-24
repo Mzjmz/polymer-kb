@@ -31,6 +31,8 @@ from polymer_kb.sync.property_card import (
     ChunkDocument,
     build_parsed_chunk,
     build_property_card_chunk,
+    build_v2_parsed_chunks,
+    build_v2_property_card_chunks,
 )
 
 Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
@@ -253,6 +255,127 @@ def attach_dense_vectors(
     ]
 
 
+def _is_v2_store(index_store: Any) -> bool:
+    """Return True when ``index_store`` declares the V2 dual-column schema."""
+
+    return bool(getattr(index_store, "is_v2_schema", False))
+
+
+def _milvus_str(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _milvus_like_prefix(prefix: str) -> str:
+    # Milvus 2.5.4 rejects \_ and \% inside LIKE expressions (error 1100);
+    # escape only \ and " and rely on exact Python post-filtering.
+    escaped = prefix.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}%"'
+
+
+def _plan_chunks(plan: Any) -> tuple[ChunkDocument, ...]:
+    """Read ``plan.chunks`` (V2) or legacy singular ``plan.chunk`` (V1/test stubs)."""
+
+    chunks = getattr(plan, "chunks", None)
+    if chunks is not None:
+        return tuple(chunks)
+    single = getattr(plan, "chunk", None)
+    return (single,) if single is not None else ()
+
+
+def _parent_match_prefixes(parent_ids: Sequence[str]) -> tuple[set[str], tuple[str, ...]]:
+    exact = {pid for pid in parent_ids if pid}
+    prefixes = {f"{pid}#" for pid in exact}
+    return exact, tuple(sorted(prefixes))
+
+
+def _find_matching_v2_chunk_ids(
+    index_store: Any,
+    parent_ids: Sequence[str],
+) -> list[str]:
+    """Find exact and V2 child chunk IDs (``#c*``, ``#t*``, ``#cat_*``) for ``parent_ids``."""
+
+    exact, prefixes = _parent_match_prefixes(parent_ids)
+    if not exact:
+        return []
+    found: set[str] = set()
+    client = getattr(index_store, "client", None)
+    collection_name = getattr(index_store, "collection_name", None)
+    if client is not None and isinstance(collection_name, str) and collection_name:
+        if hasattr(index_store, "ensure_ready"):
+            index_store.ensure_ready()
+        sorted_exact = sorted(exact)
+        for start in range(0, len(sorted_exact), 32):
+            batch = sorted_exact[start : start + 32]
+            id_list = ", ".join(_milvus_str(pid) for pid in batch)
+            expr_parts = [
+                f"chunk_id in [{id_list}]",
+                f"parent_block_id in [{id_list}]",
+            ]
+            for pid in batch:
+                expr_parts.append(f"chunk_id like {_milvus_like_prefix(pid + '#')}")
+            expr = " or ".join(expr_parts)
+            iterator = client.query_iterator(
+                collection_name=collection_name,
+                batch_size=1000,
+                filter=expr,
+                output_fields=["chunk_id", "parent_block_id"],
+                consistency_level="Strong",
+            )
+            try:
+                while True:
+                    page = iterator.next()
+                    if not page:
+                        break
+                    for row in page:
+                        cid = str(row.get("chunk_id") or "")
+                        parent_bid = str(row.get("parent_block_id") or "")
+                        if cid and (
+                            cid in exact
+                            or parent_bid in exact
+                            or cid.startswith(prefixes)
+                        ):
+                            found.add(cid)
+            finally:
+                iterator.close()
+        return sorted(found)
+
+    # Generic fallback for fake/in-memory stores (including PostgreSQL fallback).
+    for cid in index_store.list_chunk_ids():
+        if cid in exact or cid.startswith(prefixes):
+            found.add(cid)
+    return sorted(found)
+
+
+def _delete_v2_parents_and_children(
+    index_store: Any,
+    parent_ids: Sequence[str],
+    *,
+    keep_ids: frozenset[str] = frozenset(),
+) -> list[str]:
+    """Delete V2 parent and child chunk IDs not present in ``keep_ids``.
+
+    When ``keep_ids`` is empty and ``index_store.delete_chunks_by_parent_ids``
+    is callable, delegates directly in a single call with zero redundant scans.
+    """
+
+    unique_parents = sorted({pid for pid in parent_ids if pid})
+    if not unique_parents:
+        return []
+    if not keep_ids:
+        by_parent = getattr(index_store, "delete_chunks_by_parent_ids", None)
+        if callable(by_parent):
+            deleted_count = by_parent(unique_parents)
+            if isinstance(deleted_count, int) and deleted_count <= 0:
+                return []
+            return unique_parents
+    matched = _find_matching_v2_chunk_ids(index_store, unique_parents)
+    to_delete = [cid for cid in matched if cid not in keep_ids]
+    if to_delete:
+        index_store.delete_chunks(to_delete)
+    return to_delete
+
+
 def load_admissible_parsed_chunk(
     conn: Connection[Any],
     chunk_id: str,
@@ -268,6 +391,19 @@ def load_admissible_parsed_chunk(
     if not _document_ready(doc) or block is None or block["is_active_parse"] is not True:
         return None
     return build_parsed_chunk(block, doc, alias_registry=alias_registry)
+
+
+def load_admissible_parsed_chunks_v2(
+    conn: Connection[Any],
+    chunk_id: str,
+    alias_registry: Mapping[str, Any] | None,
+) -> list[ChunkDocument]:
+    """Build all V2 child chunks for an active admissible ``parsed_blocks`` row."""
+
+    doc, block = _parsed_rows(conn, chunk_id)
+    if not _document_ready(doc) or block is None or block["is_active_parse"] is not True:
+        return []
+    return build_v2_parsed_chunks(block, doc, alias_registry=alias_registry)
 
 
 def load_admissible_property_card(
@@ -314,6 +450,59 @@ def load_admissible_property_card(
     if not rows:
         return None
     return build_property_card_chunk(
+        rows,
+        grade_id=grade_id,
+        doc_id=doc_id,
+        canonical_grade=str(grade["canonical_grade"]),
+        doc_type=str(doc["doc_type"]),
+        polymer_family=str(grade["polymer_family"]),
+        scope_tag=str(doc["scope_tag"] or "public"),
+        alias_registry=alias_registry,
+        manufacturer=None if grade["manufacturer"] is None else str(grade["manufacturer"]),
+    )
+
+
+def load_admissible_property_cards_v2(
+    conn: Connection[Any],
+    *,
+    grade_id: str | None,
+    doc_id: str,
+    alias_registry: Mapping[str, Any] | None,
+) -> list[ChunkDocument]:
+    """Rebuild all category-split V2 property cards for ``(grade_id, doc_id)``."""
+
+    doc = _fetchone(
+        conn,
+        "SELECT * FROM raw_documents WHERE doc_id = %(doc_id)s",
+        {"doc_id": doc_id},
+    )
+    if not _document_ready(doc) or not isinstance(grade_id, str) or grade_id.strip() == "":
+        return []
+    grade = _fetchone(
+        conn,
+        """
+        SELECT grade_id, canonical_grade, polymer_family, manufacturer
+        FROM material_grades
+        WHERE grade_id = %(grade_id)s
+        """,
+        {"grade_id": grade_id},
+    )
+    if grade is None:
+        return []
+    rows = _fetchall(
+        conn,
+        """
+        SELECT v.*
+        FROM v_searchable_properties v
+        WHERE v.grade_id = %(grade_id)s
+          AND v.doc_id = %(doc_id)s
+          AND v.value_role IN ('typical', 'nominal')
+        """,
+        {"grade_id": grade_id, "doc_id": doc_id},
+    )
+    if not rows:
+        return []
+    return build_v2_property_card_chunks(
         rows,
         grade_id=grade_id,
         doc_id=doc_id,
@@ -490,7 +679,8 @@ class MilvusSyncWorker:
             if rows is None:
                 continue
             plans.append(self._plan_from_rows(conn, rows, registry))
-        upserts = [plan.chunk for plan in plans if plan.chunk is not None]
+        is_v2 = _is_v2_store(self.index_store)
+        upserts = [chunk for plan in plans for chunk in _plan_chunks(plan)]
         delete_ids = [plan.chunk_id for plan in plans if plan.action.startswith("delete")]
         if upserts:
             embedded = attach_dense_vectors(
@@ -501,7 +691,21 @@ class MilvusSyncWorker:
             self.index_store.upsert_chunks(embedded)
             if applied_ids is not None:
                 applied_ids.extend(chunk.chunk_id for chunk in embedded)
-        if delete_ids:
+        if is_v2:
+            if delete_ids:
+                deleted = _delete_v2_parents_and_children(self.index_store, delete_ids)
+                if applied_ids is not None:
+                    applied_ids.extend(deleted)
+            for plan in plans:
+                plan_chunks = _plan_chunks(plan)
+                if plan_chunks:
+                    keep = frozenset(ch.chunk_id for ch in plan_chunks)
+                    stale = _delete_v2_parents_and_children(
+                        self.index_store, [plan.chunk_id], keep_ids=keep
+                    )
+                    if applied_ids is not None and stale:
+                        applied_ids.extend(stale)
+        elif delete_ids:
             self.index_store.delete_chunks(delete_ids)
             if applied_ids is not None:
                 applied_ids.extend(delete_ids)
@@ -630,12 +834,43 @@ class MilvusSyncWorker:
         }
         if doc is not None and str(doc["parse_status"]) in _NOT_READY:
             return _ChunkPlan(action="defer", chunk=None, **base)
+        is_v2 = _is_v2_store(self.index_store)
         if kind == "parsed_chunk":
+            if is_v2:
+                v2_chunks = load_admissible_parsed_chunks_v2(conn, chunk_id, registry)
+                if not v2_chunks:
+                    return _ChunkPlan(action="delete_parsed", chunk=None, **base)
+                return _ChunkPlan(
+                    action="upsert_parsed",
+                    chunk=v2_chunks[0],
+                    chunks=tuple(v2_chunks),
+                    **base,
+                )
             chunk = load_admissible_parsed_chunk(conn, chunk_id, registry)
             if chunk is None:
                 return _ChunkPlan(action="delete_parsed", chunk=None, **base)
-            return _ChunkPlan(action="upsert_parsed", chunk=chunk, **base)
+            return _ChunkPlan(
+                action="upsert_parsed",
+                chunk=chunk,
+                chunks=(chunk,),
+                **base,
+            )
         if kind == "property_card":
+            if is_v2:
+                v2_cards = load_admissible_property_cards_v2(
+                    conn,
+                    grade_id=grade_text,
+                    doc_id=doc_id,
+                    alias_registry=registry,
+                )
+                if not v2_cards:
+                    return _ChunkPlan(action="delete_card", chunk=None, **base)
+                return _ChunkPlan(
+                    action="upsert_card",
+                    chunk=v2_cards[0],
+                    chunks=tuple(v2_cards),
+                    **base,
+                )
             card = load_admissible_property_card(
                 conn,
                 grade_id=grade_text,
@@ -644,7 +879,12 @@ class MilvusSyncWorker:
             )
             if card is None:
                 return _ChunkPlan(action="delete_card", chunk=None, **base)
-            return _ChunkPlan(action="upsert_card", chunk=card, **base)
+            return _ChunkPlan(
+                action="upsert_card",
+                chunk=card,
+                chunks=(card,),
+                **base,
+            )
         raise ValueError(f"unsupported chunk_kind: {kind!r}")
 
     def _commit_plan(
@@ -656,14 +896,33 @@ class MilvusSyncWorker:
     ) -> None:
         if plan.action == "defer":
             return
-        if plan.chunk is None:
-            self.index_store.delete_chunks([plan.chunk_id])
-            if applied_ids is not None:
-                applied_ids.append(plan.chunk_id)
+        is_v2 = _is_v2_store(self.index_store)
+        plan_chunks = _plan_chunks(plan)
+        if not plan_chunks:
+            if is_v2:
+                deleted = _delete_v2_parents_and_children(self.index_store, [plan.chunk_id])
+                if applied_ids is not None:
+                    applied_ids.extend(deleted)
+            else:
+                self.index_store.delete_chunks([plan.chunk_id])
+                if applied_ids is not None:
+                    applied_ids.append(plan.chunk_id)
         else:
-            self._upsert(plan.chunk)
+            prepared = attach_dense_vectors(
+                self.embed_fn,
+                plan_chunks,
+                batch_size=self.embed_batch_size,
+            )
+            self.index_store.upsert_chunks(prepared)
             if applied_ids is not None:
-                applied_ids.append(plan.chunk.chunk_id)
+                applied_ids.extend(ch.chunk_id for ch in prepared)
+            if is_v2:
+                keep = frozenset(ch.chunk_id for ch in plan_chunks)
+                stale = _delete_v2_parents_and_children(
+                    self.index_store, [plan.chunk_id], keep_ids=keep
+                )
+                if applied_ids is not None and stale:
+                    applied_ids.extend(stale)
         _finish_plan(conn, plan)
 
     def _upsert(self, chunk: ChunkDocument) -> None:
@@ -684,6 +943,7 @@ class _ChunkPlan:
     max_seq: int
     seq_ids: tuple[int, ...]
     chunk: ChunkDocument | None
+    chunks: tuple[ChunkDocument, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -707,6 +967,7 @@ def retire_document_for_deletion(
     doc_id: str,
     *,
     force_supersede_expert: bool = True,
+    index_store: VectorIndexBackend | None = None,
 ) -> dict[str, Any]:
     """Soft-retire ``doc_id`` without triggering ``ON DELETE CASCADE`` on the outbox.
 
@@ -718,11 +979,18 @@ def retire_document_for_deletion(
     deactivates every ``parsed_blocks`` row, supersedes ``material_properties``
     rows, dismisses open review items, reconciles peer conflict groups, and
     enqueues ``DELETE`` outbox events for all parsed chunks and property cards
-    of ``doc_id`` so Milvus never retains ghost vectors. Does not commit.
+    of ``doc_id`` so Milvus never retains ghost vectors.
+
+    When draining those ``DELETE`` events against a V2 ``index_store``, the
+    worker automatically cascades deletion to every child chunk (``#c*``,
+    ``#t*``, ``#cat_*``). If callers also pass ``index_store`` explicitly,
+    immediate V2 cascade cleanup runs via ``delete_chunks_by_doc_id`` (if
+    callable) or parent/child ID matching. Does not commit.
     """
 
     from polymer_kb.ingestion.conflicts import (
         enqueue_property_card_outbox,
+        property_card_chunk_id,
         reconcile_conflict_groups_and_partition,
     )
 
@@ -861,6 +1129,19 @@ def retire_document_for_deletion(
         ]
         for grade_id, card_doc_id in peer_cards:
             enqueue_property_card_outbox(conn, grade_id, card_doc_id, "UPSERT")
+    immediate_deleted_v2_chunks = 0
+    if index_store is not None and _is_v2_store(index_store):
+        by_doc = getattr(index_store, "delete_chunks_by_doc_id", None)
+        if callable(by_doc):
+            deleted_count = by_doc(doc_id)
+            immediate_deleted_v2_chunks = int(deleted_count) if isinstance(deleted_count, int) else 0
+        else:
+            parent_ids = [
+                *block_ids,
+                *(property_card_chunk_id(grade_id, doc_id) for grade_id in doc_grades),
+            ]
+            deleted_ids = _delete_v2_parents_and_children(index_store, parent_ids)
+            immediate_deleted_v2_chunks = len(deleted_ids)
     return {
         "doc_id": doc_id,
         "retired_blocks": len(block_ids),
@@ -868,6 +1149,7 @@ def retire_document_for_deletion(
         "deleted_parsed_chunk_events": len(block_ids),
         "deleted_property_card_events": len(doc_grades),
         "touched_peer_cards": peer_cards,
+        "immediate_deleted_v2_chunks": immediate_deleted_v2_chunks,
     }
 
 

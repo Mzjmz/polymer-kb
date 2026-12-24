@@ -822,6 +822,93 @@ def _is_en_author_byline_noise(body: str) -> bool:
 _FIGURE_SUMMARY_PREFIX = "[Figure Summary]"
 _FIGURE_CONTEXT_TAG = "[Context Only — Not Hard-Gated Structured Fact]"
 
+_PUA_SUP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"<sup>\s*\ue103\s*</sup>", re.IGNORECASE), "fi"),
+    (re.compile(r"<sup>\s*\ue104\s*</sup>", re.IGNORECASE), "fl"),
+    (re.compile(r"<sup>\s*\ue09d\s*</sup>", re.IGNORECASE), "ft"),
+)
+_PUA_LIGATURE_TRANS = str.maketrans(
+    {
+        "\ue103": "fi",
+        "\ue104": "fl",
+        "\ue09d": "ft",
+        "\uf02a": "*",
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\ufb05": "st",
+        "\ufb06": "st",
+    }
+)
+_FIGURE_FIELD_PRIORITY: tuple[str, ...] = (
+    "Summary:",
+    "Key Trends:",
+    "Peaks/Notable Values:",
+    "Type:",
+    "X-axis:",
+    "Y-axis:",
+    "Curves/Series:",
+    "Caption:",
+)
+
+
+def _clean_v2_storage_text(text: str, *, is_formula: bool = False) -> str:
+    """Clean MinerU PUA ligatures/tags for stored V2 text without breaking math.
+
+    For non-formula blocks, delegates to ``clean_mineru_text(..., mode='storage')``
+    which preserves ``$...$`` / ``$$...$$`` LaTeX spans while normalizing PUA
+    ligatures like ``<sup>\\ue104</sup>ammable`` -> ``flammable``. For raw
+    formula blocks, normalizes PUA ligatures only so un-delimited LaTeX escapes
+    like ``\\*`` are left untouched.
+    """
+
+    if not text:
+        return text
+    if is_formula:
+        cleaned = text
+        if "\ue103" in cleaned or "\ue104" in cleaned or "\ue09d" in cleaned:
+            for pattern, replacement in _PUA_SUP_PATTERNS:
+                cleaned = pattern.sub(replacement, cleaned)
+        return cleaned.translate(_PUA_LIGATURE_TRANS)
+    return clean_mineru_text(text, mode="storage")
+
+
+def _prioritize_figure_summary_body(body_text: str, *, extra_caption: str = "") -> str:
+    """Ensure VLM Summary/Key Trends/Peaks always appear FIRST before Caption."""
+
+    cleaned = _clean_v2_storage_text(body_text, is_formula=False)
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    header_lines: list[str] = []
+    buckets: dict[str, list[str]] = {prefix: [] for prefix in _FIGURE_FIELD_PRIORITY}
+    other_lines: list[str] = []
+    for ln in lines:
+        if ln.startswith((_FIGURE_SUMMARY_PREFIX, _FIGURE_CONTEXT_TAG)):
+            if ln not in header_lines:
+                header_lines.append(ln)
+            continue
+        matched_prefix: str | None = None
+        for prefix in _FIGURE_FIELD_PRIORITY:
+            if ln.startswith(prefix):
+                matched_prefix = prefix
+                break
+        if matched_prefix is not None:
+            buckets[matched_prefix].append(ln)
+        else:
+            other_lines.append(ln)
+    cleaned_cap = " ".join(_clean_v2_storage_text(extra_caption, is_formula=False).split())
+    if cleaned_cap and not buckets["Caption:"] and cleaned_cap not in cleaned:
+        buckets["Caption:"].append(f"Caption: {cleaned_cap}")
+    ordered: list[str] = list(header_lines)
+    for prefix in _FIGURE_FIELD_PRIORITY:
+        ordered.extend(buckets[prefix])
+    ordered.extend(other_lines)
+    result = "\n".join(ordered).strip()
+    if result and not result.startswith("[Figure"):
+        result = f"[Figure] {result}".strip()
+    return result
+
 
 def is_figure_summary_block(block_row: Any) -> bool:
     """Return True only when structured ``merge_audit_json`` marks a figure summary.
@@ -885,21 +972,23 @@ def format_figure_summary_text(
     if not isinstance(summary, Mapping):
         raise TypeError("summary must be a mapping")
     parts: list[str] = [_FIGURE_SUMMARY_PREFIX, _FIGURE_CONTEXT_TAG]
-    cleaned_caption = " ".join((caption or "").split())
-    if cleaned_caption:
-        parts.append(f"Caption: {cleaned_caption}")
+    # VLM Summary, Key Trends, and Peaks MUST appear FIRST so #c0 always carries
+    # core quantitative findings even when a multi-panel caption is long.
     for key, label in (
+        ("summary", "Summary"),
+        ("key_trends", "Key Trends"),
+        ("peak_values", "Peaks/Notable Values"),
         ("figure_type", "Type"),
         ("x_axis", "X-axis"),
         ("y_axis", "Y-axis"),
         ("curves", "Curves/Series"),
-        ("key_trends", "Key Trends"),
-        ("peak_values", "Peaks/Notable Values"),
-        ("summary", "Summary"),
     ):
         formatted = _format_summary_field(summary.get(key))
         if formatted:
-            parts.append(f"{label}: {formatted}")
+            parts.append(f"{label}: {_clean_v2_storage_text(formatted, is_formula=False)}")
+    cleaned_caption = " ".join(_clean_v2_storage_text(caption or "", is_formula=False).split())
+    if cleaned_caption:
+        parts.append(f"Caption: {cleaned_caption}")
     return "\n".join(parts)
 
 
@@ -1477,8 +1566,12 @@ def build_v2_parsed_chunks(
         preamble_text = "\n".join(preamble_lines)
 
         # Single-chunk fast path when grid is absent or compact.
+        clean_full_header = _clean_v2_storage_text(full_header, is_formula=False)
+        search_full_header = clean_mineru_text(full_header, mode="search")
+        clean_fn_full = clean_mineru_text(footnote_full, mode="footnote")
         if not data_rows:
-            fallback_body = raw_body or preamble_text
+            fallback_body = _clean_v2_storage_text(raw_body or preamble_text, is_formula=False)
+            clean_preamble = _clean_v2_storage_text(preamble_text, is_formula=False)
             pieces = _split_text_with_overlap(
                 fallback_body,
                 max_chars=max_text_chars,
@@ -1488,6 +1581,7 @@ def build_v2_parsed_chunks(
             if not pieces:
                 pieces = [fallback_body]
             if len(pieces) == 1:
+                s_body = clean_mineru_text(pieces[0], mode="search")
                 return [
                     _build_v2_chunk_doc(
                         chunk_id=block_id,
@@ -1500,11 +1594,11 @@ def build_v2_parsed_chunks(
                         page_no=page_no,
                         bbox_json=bbox_json,
                         scope_tag=scope_tag,
-                        header_context=full_header,
+                        header_context=clean_full_header,
                         body_text=pieces[0],
-                        footnote_text=footnote_full,
-                        search_header=full_header,
-                        search_body=pieces[0],
+                        footnote_text=clean_fn_full,
+                        search_header=search_full_header,
+                        search_body=s_body,
                         is_noise=False,
                         alias_registry=alias_registry,
                     )
@@ -1521,18 +1615,19 @@ def build_v2_parsed_chunks(
                     page_no=page_no,
                     bbox_json=bbox_json,
                     scope_tag=scope_tag,
-                    header_context=full_header,
+                    header_context=clean_full_header,
                     body_text=(
-                        f"{preamble_text}\n{piece}"
-                        if preamble_text and preamble_text not in piece
+                        f"{clean_preamble}\n{piece}"
+                        if clean_preamble and clean_preamble not in piece
                         else piece
                     ),
-                    footnote_text=footnote_full,
-                    search_header=full_header,
-                    search_body=(
-                        f"{preamble_text}\n{piece}"
-                        if preamble_text and preamble_text not in piece
-                        else piece
+                    footnote_text=clean_fn_full,
+                    search_header=search_full_header,
+                    search_body=clean_mineru_text(
+                        f"{clean_preamble}\n{piece}"
+                        if clean_preamble and clean_preamble not in piece
+                        else piece,
+                        mode="search",
                     ),
                     is_noise=False,
                     alias_registry=alias_registry,
@@ -1541,7 +1636,10 @@ def build_v2_parsed_chunks(
             ]
 
         all_rows_text = "\n".join(rt for rt, _ in data_rows)
-        single_body = f"{preamble_text}\n{all_rows_text}" if preamble_text else all_rows_text
+        single_body = _clean_v2_storage_text(
+            f"{preamble_text}\n{all_rows_text}" if preamble_text else all_rows_text,
+            is_formula=False,
+        )
         if len(data_rows) <= max_table_rows and len(single_body.encode("utf-8")) <= 5000:
             return [
                 _build_v2_chunk_doc(
@@ -1555,23 +1653,28 @@ def build_v2_parsed_chunks(
                     page_no=page_no,
                     bbox_json=bbox_json,
                     scope_tag=scope_tag,
-                    header_context=full_header,
+                    header_context=clean_full_header,
                     body_text=single_body,
-                    footnote_text=footnote_full,
-                    search_header=full_header,
-                    search_body=single_body,
+                    footnote_text=clean_fn_full,
+                    search_header=search_full_header,
+                    search_body=clean_mineru_text(single_body, mode="search"),
                     is_noise=False,
                     alias_registry=alias_registry,
                 )
             ]
 
         # Tall or wide table: cap body preamble so caption + headers + rows never overflow 6144 B.
-        body_preamble = truncate_utf8_bytes(preamble_text, 1200) if preamble_text else ""
+        body_preamble = (
+            truncate_utf8_bytes(_clean_v2_storage_text(preamble_text, is_formula=False), 1200)
+            if preamble_text
+            else ""
+        )
         preamble_bytes = len(body_preamble.encode("utf-8")) + (1 if body_preamble else 0)
         row_budget = max(800, 4800 - preamble_bytes)
         expanded_rows: list[tuple[str, set[str]]] = []
         for row_text, markers in data_rows:
-            for sub_row in _expand_wide_row(row_text, row_budget):
+            cleaned_row = _clean_v2_storage_text(row_text, is_formula=False)
+            for sub_row in _expand_wide_row(cleaned_row, row_budget):
                 expanded_rows.append((sub_row, markers))
         slices: list[tuple[list[str], set[str]]] = []
         cur_rows: list[str] = []
@@ -1594,7 +1697,10 @@ def build_v2_parsed_chunks(
         for idx, (s_rows, s_markers) in enumerate(slices):
             rows_block = "\n".join(s_rows)
             slice_body = f"{body_preamble}\n{rows_block}" if body_preamble else rows_block
-            slice_fn = _filter_footnotes_for_markers(footnote_full, s_markers)
+            slice_fn = clean_mineru_text(
+                _filter_footnotes_for_markers(footnote_full, s_markers),
+                mode="footnote",
+            )
             cid = block_id if len(slices) == 1 else _child_chunk_id(block_id, "t", idx)
             docs.append(
                 _build_v2_chunk_doc(
@@ -1608,11 +1714,11 @@ def build_v2_parsed_chunks(
                     page_no=page_no,
                     bbox_json=bbox_json,
                     scope_tag=scope_tag,
-                    header_context=full_header,
+                    header_context=clean_full_header,
                     body_text=slice_body,
                     footnote_text=slice_fn,
-                    search_header=full_header,
-                    search_body=slice_body,
+                    search_header=search_full_header,
+                    search_body=clean_mineru_text(slice_body, mode="search"),
                     is_noise=False,
                     alias_registry=alias_registry,
                 )
@@ -1623,14 +1729,11 @@ def build_v2_parsed_chunks(
     fig_summary = is_figure_summary_block(block_row)
     if fig_summary:
         is_noise = False
-        effective_ctx = f"[Figure] {ctx_header}".strip() if ctx_header else "[Figure]"
-        clean_ctx = effective_ctx
+        cleaned_ctx_header = _clean_v2_storage_text(ctx_header, is_formula=False)
+        effective_ctx = f"[Figure] {cleaned_ctx_header}".strip() if cleaned_ctx_header else "[Figure]"
+        clean_ctx = clean_mineru_text(effective_ctx, mode="search")
         fig_caption = _text(block_row, "caption")
-        body_for_fig = raw_body
-        if fig_caption and fig_caption not in body_for_fig:
-            body_for_fig = f"{body_for_fig}\nCaption: {fig_caption}".strip()
-        if not body_for_fig.startswith("[Figure"):
-            body_for_fig = f"[Figure] {body_for_fig}".strip()
+        body_for_fig = _prioritize_figure_summary_body(raw_body, extra_caption=fig_caption)
         pieces = _split_text_with_overlap(
             body_for_fig,
             max_chars=max_text_chars,
@@ -1639,6 +1742,8 @@ def build_v2_parsed_chunks(
         ) or [body_for_fig]
         docs = []
         for idx, piece in enumerate(pieces):
+            clean_piece = _clean_v2_storage_text(piece, is_formula=False)
+            search_piece = clean_mineru_text(clean_piece, mode="search")
             cid = block_id if len(pieces) == 1 else _child_chunk_id(block_id, "c", idx)
             docs.append(
                 _build_v2_chunk_doc(
@@ -1653,16 +1758,17 @@ def build_v2_parsed_chunks(
                     bbox_json=bbox_json,
                     scope_tag=scope_tag,
                     header_context=effective_ctx,
-                    body_text=piece,
+                    body_text=clean_piece,
                     footnote_text="",
                     search_header=clean_ctx,
-                    search_body=piece,
+                    search_body=search_piece,
                     is_noise=False,
                     alias_registry=alias_registry,
                 )
             )
         return docs
 
+    is_formula = block_type == "formula"
     is_noise = is_ingest_noise_block(
         raw_body,
         section_path,
@@ -1670,19 +1776,21 @@ def build_v2_parsed_chunks(
         doc_type=doc_type,
         block_id=block_id,
     )
-    clean_ctx = clean_mineru_text(ctx_header, mode="search") if block_type != "formula" else ctx_header
-    splitter = _split_formula_with_overlap if block_type == "formula" else _split_text_with_overlap
+    stored_ctx = _clean_v2_storage_text(ctx_header, is_formula=is_formula)
+    clean_ctx = clean_mineru_text(ctx_header, mode="search") if not is_formula else stored_ctx
+    stored_body = _clean_v2_storage_text(raw_body, is_formula=is_formula)
+    splitter = _split_formula_with_overlap if is_formula else _split_text_with_overlap
     pieces = splitter(
-        raw_body,
+        stored_body,
         max_chars=max_text_chars,
         overlap_chars=overlap_chars,
         max_bytes=4800,
     )
     if not pieces:
-        pieces = [raw_body]
+        pieces = [stored_body]
     if len(pieces) == 1:
-        piece = pieces[0]
-        s_body = clean_mineru_text(piece, mode="search") if block_type != "formula" else piece
+        piece = _clean_v2_storage_text(pieces[0], is_formula=is_formula)
+        s_body = clean_mineru_text(piece, mode="search") if not is_formula else piece
         return [
             _build_v2_chunk_doc(
                 chunk_id=block_id,
@@ -1695,7 +1803,7 @@ def build_v2_parsed_chunks(
                 page_no=page_no,
                 bbox_json=bbox_json,
                 scope_tag=scope_tag,
-                header_context=ctx_header,
+                header_context=stored_ctx,
                 body_text=piece,
                 footnote_text="",
                 search_header=clean_ctx,
@@ -1707,7 +1815,8 @@ def build_v2_parsed_chunks(
 
     docs = []
     for idx, piece in enumerate(pieces):
-        s_body = clean_mineru_text(piece, mode="search") if block_type != "formula" else piece
+        clean_piece = _clean_v2_storage_text(piece, is_formula=is_formula)
+        s_body = clean_mineru_text(clean_piece, mode="search") if not is_formula else clean_piece
         docs.append(
             _build_v2_chunk_doc(
                 chunk_id=_child_chunk_id(block_id, "c", idx),
@@ -1720,8 +1829,8 @@ def build_v2_parsed_chunks(
                 page_no=page_no,
                 bbox_json=bbox_json,
                 scope_tag=scope_tag,
-                header_context=ctx_header,
-                body_text=piece,
+                header_context=stored_ctx,
+                body_text=clean_piece,
                 footnote_text="",
                 search_header=clean_ctx,
                 search_body=s_body,

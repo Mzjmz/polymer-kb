@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import re
 import threading
 import unicodedata
 from collections import OrderedDict
@@ -59,6 +60,7 @@ from polymer_kb.api.schemas import (
 from polymer_kb.clients.dashscope import DEFAULT_RERANK_URL, DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
+from polymer_kb.db.trgm_search import fuzzy_search_grades_trgm
 from polymer_kb.domain.bilingual import (
     dashscope_bilingual_query_rewriter,
     dashscope_query_planner,
@@ -159,7 +161,16 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
 
     settings = get_settings()
     url = database_url or settings.database_url
-    store = create_index_store(settings, database_url=url)
+    embedding_model = getattr(settings, "embedding_model", "text-embedding-v3")
+    store = (
+        create_index_store(
+            settings,
+            database_url=url,
+            expected_embedding_model=embedding_model,
+        )
+        if _accepts_kwarg(create_index_store, "expected_embedding_model")
+        else create_index_store(settings, database_url=url)
+    )
     client_kwargs: dict[str, Any] = {
         "api_key": settings.dashscope_api_key,
         "base_url": settings.dashscope_base_url,
@@ -434,6 +445,41 @@ class PolymerKBService:
                 )
             )
             chosen = found[:limit]
+            if not chosen and callable(getattr(conn, "execute", None)):
+                trgm_rows = _safe_trgm_fallback(
+                    conn,
+                    text,
+                    scope_tag=scope if scope is not None else "public",
+                    polymer_family=family,
+                    manufacturer=maker,
+                    limit=limit,
+                )
+                grade_by_id = {str(row["grade_id"]): row for row in grades}
+                seen_ids = {item.grade_id for item in chosen}
+                for row in trgm_rows:
+                    gid = str(row.get("grade_id") or "")
+                    if not gid or gid in seen_ids:
+                        continue
+                    canonical = str(row.get("canonical_grade") or "")
+                    matched_text = str(row.get("matched_text") or canonical)
+                    if not _trgm_candidate_is_safe(text, canonical, matched_text):
+                        continue
+                    meta = grade_by_id.get(gid, {})
+                    chosen.append(
+                        MaterialEntityMatch(
+                            grade_id=gid,
+                            canonical_grade=canonical,
+                            polymer_family=str(row.get("polymer_family") or ""),
+                            manufacturer=_text_or_none(row.get("manufacturer")),
+                            base_grade_code=_text_or_none(meta.get("base_grade_code")),
+                            color_variant_code=_text_or_none(meta.get("color_variant_code")),
+                            match_kind="exact_token",
+                            matched_text=matched_text,
+                        )
+                    )
+                    seen_ids.add(gid)
+                    if len(chosen) >= limit:
+                        break
             if not chosen:
                 return response
             relations = _relations_for(
@@ -535,6 +581,10 @@ class PolymerKBService:
                 with suppress(Exception):
                     active_settings = get_settings()
                 active_cfg = getattr(self._retriever, "config", None)
+                active_store = getattr(self._retriever, "index_store", None)
+                active_collection = getattr(active_store, "collection_name", None)
+                if not isinstance(active_collection, str) or not active_collection.strip():
+                    active_collection = getattr(active_settings, "milvus_collection_name", None)
                 cache_key = _answer_cache_key(
                     request,
                     effective_query=effective_query,
@@ -543,6 +593,10 @@ class PolymerKBService:
                     retrieval_config=active_cfg if isinstance(active_cfg, RetrievalConfig) else None,
                     rerank_model=getattr(active_settings, "rerank_model", None),
                     rewrite_model=getattr(active_settings, "rewrite_model", None),
+                    answer_model=getattr(active_settings, "answer_model", None),
+                    verifier_model=getattr(active_settings, "verifier_model", None),
+                    embedding_model=getattr(active_settings, "embedding_model", None),
+                    collection_name=active_collection,
                 )
                 cached = self._get_cached_answer(
                     cache_key,
@@ -1689,7 +1743,12 @@ class PolymerKBService:
         if self._synthesize_fn is not None:
             return self._synthesize_fn
 
-        def lazy(query: str, passages: Sequence[Mapping[str, Any]]) -> str:
+        def lazy(
+            query: str,
+            passages: Sequence[Mapping[str, Any]],
+            *,
+            gated_bridge: str = "",
+        ) -> str:
             if self._closed:
                 raise RuntimeError("PolymerKBService is closed")
             built = self._built_synthesize_fn
@@ -1701,6 +1760,8 @@ class PolymerKBService:
                     if built is None:
                         built = self._build_answer_synthesizer()
                         self._built_synthesize_fn = built
+            if gated_bridge and _accepts_kwarg(built, "gated_bridge"):
+                return built(query, passages, gated_bridge=gated_bridge)  # type: ignore[call-arg]
             return built(query, passages)
 
         return lazy
@@ -1723,6 +1784,7 @@ class PolymerKBService:
             *,
             on_token: Callable[[str], None] | None = None,
             cancel_event: threading.Event | None = None,
+            gated_bridge: str = "",
         ) -> str:
             if self._closed:
                 raise RuntimeError("PolymerKBService is closed")
@@ -1746,12 +1808,13 @@ class PolymerKBService:
                         else:
                             built = dashscope_answer_stream_synthesizer(client)
                         self._built_stream_synthesize_fn = built
-            return built(
-                query,
-                passages,
-                on_token=on_token,
-                cancel_event=cancel_event,
-            )
+            call_kwargs: dict[str, Any] = {
+                "on_token": on_token,
+                "cancel_event": cancel_event,
+            }
+            if gated_bridge and _accepts_kwarg(built, "gated_bridge"):
+                call_kwargs["gated_bridge"] = gated_bridge
+            return built(query, passages, **call_kwargs)
 
         return lazy
 
@@ -1784,7 +1847,13 @@ class PolymerKBService:
         if self._synthesize_fn is not None:
             return None
 
-        def lazy(query: str, passages: Sequence[Mapping[str, Any]], draft: str) -> str:
+        def lazy(
+            query: str,
+            passages: Sequence[Mapping[str, Any]],
+            draft: str,
+            *,
+            gated_bridge: str = "",
+        ) -> str:
             if self._closed:
                 raise RuntimeError("PolymerKBService is closed")
             built = self._built_answer_verifier
@@ -1805,6 +1874,8 @@ class PolymerKBService:
                         else:
                             built = dashscope_answer_verifier(verifier_client)
                         self._built_answer_verifier = built
+            if gated_bridge and _accepts_kwarg(built, "gated_bridge"):
+                return built(query, passages, draft, gated_bridge=gated_bridge)  # type: ignore[call-arg]
             return built(query, passages, draft)
 
         return lazy
@@ -2121,6 +2192,10 @@ def _answer_cache_key(
     retrieval_config: RetrievalConfig | None = None,
     rerank_model: str | None = None,
     rewrite_model: str | None = None,
+    answer_model: str | None = None,
+    verifier_model: str | None = None,
+    embedding_model: str | None = None,
+    collection_name: str | None = None,
 ) -> str:
     norm_query = " ".join(unicodedata.normalize("NFKC", effective_query).split())
     cfg = retrieval_config
@@ -2145,6 +2220,10 @@ def _answer_cache_key(
         "retrieval_version": _ANSWER_CACHE_RETRIEVAL_VERSION,
         "rerank_model": rerank_model,
         "rewrite_model": rewrite_model,
+        "answer_model": answer_model,
+        "verifier_model": verifier_model,
+        "embedding_model": embedding_model,
+        "collection_name": collection_name,
         "retrieval_cfg": (
             {
                 "min_relevance_score": cfg.min_relevance_score,
@@ -2458,6 +2537,88 @@ def _grade_scope_clause(
         )
     orphan_public = "(" + " AND ".join(not_foreign_parts) + ")"
     return f"({in_scope_sql} OR {orphan_public})"
+
+
+def _compact_grade_text(value: str) -> str:
+    return "".join(value.casefold().split())
+
+
+_NUMERIC_GRADE_TOKEN_RE = re.compile(r"\b[A-Za-z0-9]*\d+[A-Za-z0-9]*\b")
+
+
+def _grade_code_tokens(value: str) -> frozenset[str]:
+    codes = set()
+    for token in extract_exact_tokens(value):
+        if len(token) >= 2 and any(ch.isdigit() for ch in token):
+            codes.add(token.casefold())
+    for match in _NUMERIC_GRADE_TOKEN_RE.findall(value):
+        if len(match) >= 2 and any(ch.isdigit() for ch in match):
+            codes.add(match.casefold())
+    return frozenset(codes)
+
+
+def _trgm_candidate_is_safe(
+    query_text: str,
+    canonical_grade: str,
+    matched_text: str,
+) -> bool:
+    """Allow fuzzy typo matches without conflating distinct polymer grade codes."""
+
+    q_compact = _compact_grade_text(query_text)
+    if q_compact and q_compact in {
+        _compact_grade_text(canonical_grade),
+        _compact_grade_text(matched_text),
+    }:
+        return True
+    q_codes = _grade_code_tokens(query_text)
+    m_codes = _grade_code_tokens(matched_text)
+    c_codes = _grade_code_tokens(canonical_grade)
+    if q_codes:
+        return q_codes == m_codes or q_codes == c_codes
+    return not m_codes
+
+
+def _safe_trgm_fallback(
+    conn: Any,
+    query_text: str,
+    *,
+    scope_tag: str,
+    polymer_family: str | None,
+    manufacturer: str | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Run ``fuzzy_search_grades_trgm`` inside a SAVEPOINT when supported."""
+
+    savepoint = "_polymer_kb_trgm_sp"
+    use_savepoint = False
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        use_savepoint = True
+    except (psycopg.OperationalError, psycopg.ProgrammingError, AttributeError):
+        use_savepoint = False
+    try:
+        rows = fuzzy_search_grades_trgm(
+            conn,
+            query_text,
+            scope_tag=scope_tag,
+            polymer_family=polymer_family,
+            manufacturer=manufacturer,
+            limit=limit,
+        )
+    except (
+        psycopg.errors.UndefinedFunction,
+        psycopg.OperationalError,
+        psycopg.ProgrammingError,
+    ):
+        if use_savepoint:
+            with suppress(Exception):
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        return []
+    if use_savepoint:
+        with suppress(Exception):
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+    return rows
 
 
 def _relations_for(

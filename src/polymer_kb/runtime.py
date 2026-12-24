@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 from collections.abc import Sequence
 from contextlib import suppress
@@ -22,6 +23,8 @@ PROFILES: tuple[str, ...] = ("v1", "stress100")
 V1_COLLECTION: str = "polymer_knowledge_chunks"
 STRESS_DB: str = "polymer_kb_stress100"
 STRESS_COLLECTION: str = "polymer_knowledge_chunks_stress100"
+STRESS_V2_ALIAS: str = "polymer_stress100_active"
+STRESS_V2_DEFAULT_EMBEDDING_MODEL: str = "qwen3.7-text-embedding"
 
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _URL_USERINFO_RE = re.compile(r"://[^:\s/@]+:[^@\s/]+@")
@@ -36,6 +39,8 @@ __all__ = [
     "PROFILES",
     "STRESS_COLLECTION",
     "STRESS_DB",
+    "STRESS_V2_ALIAS",
+    "STRESS_V2_DEFAULT_EMBEDDING_MODEL",
     "V1_COLLECTION",
     "ProfileTarget",
     "RuntimeHandle",
@@ -54,6 +59,7 @@ class ProfileTarget:
     db_name: str
     collection_name: str
     database_url: str
+    embedding_model: str | None = None
 
 
 @dataclass(slots=True)
@@ -110,10 +116,15 @@ def resolve_profile_target(
 ) -> ProfileTarget:
     """Resolve database URL and collection name for ``v1`` or ``stress100``."""
 
-    if profile not in PROFILES:
+    if profile not in (*PROFILES, "stress100_v2"):
         raise ValueError(f"unknown profile: {profile!r}")
     resolved_settings = settings if settings is not None else get_settings()
-    if profile == "stress100":
+    default_embedding_model: str | None = None
+    if profile == "stress100_v2":
+        default_db = STRESS_DB
+        default_collection = STRESS_V2_ALIAS
+        default_embedding_model = STRESS_V2_DEFAULT_EMBEDDING_MODEL
+    elif profile == "stress100":
         default_db = STRESS_DB
         default_collection = STRESS_COLLECTION
     else:
@@ -143,6 +154,7 @@ def resolve_profile_target(
         db_name=resolved_db,
         collection_name=resolved_collection,
         database_url=resolved_url,
+        embedding_model=default_embedding_model,
     )
 
 
@@ -265,6 +277,7 @@ def build_runtime(
     direct: bool = False,
     enable_verification: bool = True,
     settings: Any | None = None,
+    embedding_model: str | None = None,
     dashscope_client_cls: type[Any] | None = None,
     index_store_cls: type[Any] | None = None,
     service_cls: type[Any] | None = None,
@@ -317,7 +330,39 @@ def build_runtime(
         if has_var_kw or key in client_params:
             client_kwargs[key] = value
 
-    embedding_model = getattr(resolved_settings, "embedding_model", "text-embedding-v3")
+    explicit_kw_embedding = _strip_or_none(embedding_model)
+    explicit_env_embedding = _strip_or_none(os.environ.get("EMBEDDING_MODEL"))
+    settings_embedding = _strip_or_none(
+        getattr(resolved_settings, "embedding_model", None)
+    )
+    is_v2_target = (
+        target.profile == "stress100_v2"
+        or target.collection_name == STRESS_V2_ALIAS
+        or target.collection_name.endswith("_v2")
+    )
+    v2_default_model = target.embedding_model or (
+        STRESS_V2_DEFAULT_EMBEDDING_MODEL if is_v2_target else None
+    )
+    if explicit_kw_embedding is not None:
+        resolved_embedding_model = explicit_kw_embedding
+        embedding_locked = True
+    elif explicit_env_embedding is not None:
+        resolved_embedding_model = explicit_env_embedding
+        embedding_locked = True
+    elif v2_default_model is not None and (
+        settings_embedding is None or settings_embedding == "text-embedding-v3"
+    ):
+        # Legacy `.env` often sets DASHSCOPE_EMBEDDING_MODEL=text-embedding-v3;
+        # keep V2 profiles on their V2 default unless overridden explicitly.
+        resolved_embedding_model = v2_default_model
+        embedding_locked = False
+    elif settings_embedding is not None:
+        resolved_embedding_model = settings_embedding
+        embedding_locked = settings_embedding != "text-embedding-v3"
+    else:
+        resolved_embedding_model = "text-embedding-v3"
+        embedding_locked = False
+    embedding_model = resolved_embedding_model
     rerank_model = getattr(resolved_settings, "rerank_model", "qwen3.7-text-rerank")
     rewrite_model = getattr(resolved_settings, "rewrite_model", "deepseek-v4.1-flash")
     tau_low, tau_high, tau_floor = recommended_rerank_thresholds(rerank_model)
@@ -328,6 +373,7 @@ def build_runtime(
         enforce_per_item_floor=True,
         enable_crag_retry=True,
         enable_adjacent_context=True,
+        mode_c_preserve_literature_on_empty_gate=True,
     )
 
     client = client_cls(
@@ -337,18 +383,52 @@ def build_runtime(
     store: Any = None
     try:
         if index_store_cls is not None:
+            store_kwargs: dict[str, Any] = {
+                "collection_name": target.collection_name,
+            }
+            try:
+                store_params = inspect.signature(index_store_cls).parameters
+            except (TypeError, ValueError):
+                store_params = {}
+            store_has_var_kw = any(
+                param.kind == inspect.Parameter.VAR_KEYWORD for param in store_params.values()
+            )
+            if store_has_var_kw or "expected_embedding_model" in store_params:
+                store_kwargs["expected_embedding_model"] = embedding_model
             store = index_store_cls(
                 resolved_settings.milvus_uri,
-                collection_name=target.collection_name,
+                **store_kwargs,
             )
         else:
             from polymer_kb.sync import create_index_store
 
+            factory_kwargs: dict[str, Any] = {
+                "collection_name": target.collection_name,
+                "database_url": target.database_url,
+            }
+            try:
+                factory_params = inspect.signature(create_index_store).parameters
+            except (TypeError, ValueError):
+                factory_params = {}
+            if (
+                any(
+                    param.kind == inspect.Parameter.VAR_KEYWORD
+                    for param in factory_params.values()
+                )
+                or "expected_embedding_model" in factory_params
+            ):
+                factory_kwargs["expected_embedding_model"] = embedding_model
             store = create_index_store(
                 resolved_settings,
-                collection_name=target.collection_name,
-                database_url=target.database_url,
+                **factory_kwargs,
             )
+
+        # If target resolves to a V2 collection with stored embedding_model metadata
+        # and the caller did not explicitly override embedding_model, align to it.
+        if not embedding_locked and is_v2_target:
+            stored_model = getattr(store, "collection_embedding_model", None)
+            if isinstance(stored_model, str) and stored_model.strip():
+                embedding_model = stored_model.strip()
 
         query_planner = None
         if callable(getattr(client, "extract_structured", None)):

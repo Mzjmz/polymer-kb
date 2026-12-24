@@ -34,6 +34,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from polymer_kb.config import get_settings
+from polymer_kb.domain.text_clean import clean_mineru_text
 from polymer_kb.sync.property_card import (
     ChunkDocument,
     build_v2_parsed_chunks,
@@ -541,16 +542,73 @@ def build_figure_chunk_id(doc_id: str, page_no: int, img_sha256: str) -> str:
     return f"{doc_id}_p{page_no}_fig_{img_sha256[:12]}"
 
 
-def build_figure_chunk_document(
+_FIG_SPLIT_RE = re.compile(r"(?=(?:\b(?:Figure|Fig\.?)\s*\d+\b))")
+_FIG_REF_RE = re.compile(r"\b(?:Figure|Fig\.?)\s*(\d+)(?:\s*\(\s*([A-Za-z0-9IVX]+)\s*\))?", re.IGNORECASE)
+_PANEL_REF_RE = re.compile(r"\(\s*([a-mA-M])\s*\)")
+
+
+def trim_figure_caption(
+    caption: str,
+    parsed_summary: Mapping[str, Any] | None = None,
+    *,
+    max_chars: int = 320,
+) -> str:
+    """Clean PUA artifacts and trim multi-subfigure captions to prevent crosstalk.
+
+    When a caption bundles multiple ``Figure N.`` entries or long ``(a)...(m)``
+    panel lists, prefers the figure/panel referenced by ``parsed_summary`` and
+    caps the caption at ``max_chars`` so ``#c0`` stays focused on the VLM summary.
+    """
+
+    cleaned = " ".join(clean_mineru_text(caption or "", mode="storage").split())
+    if not cleaned:
+        return ""
+    summary_text = ""
+    if isinstance(parsed_summary, Mapping):
+        summary_text = " ".join(str(parsed_summary.get("summary") or "").split())
+
+    segments = [seg.strip() for seg in _FIG_SPLIT_RE.split(cleaned) if seg.strip()]
+    selected = cleaned
+    if len(segments) > 1 and summary_text:
+        ref = _FIG_REF_RE.search(summary_text)
+        if ref is not None:
+            fig_num = ref.group(1)
+            for seg in segments:
+                if re.match(rf"^(?:Figure|Fig\.?)\s*{re.escape(fig_num)}\b", seg, re.IGNORECASE):
+                    selected = seg
+                    break
+
+    if len(selected) <= max_chars:
+        return selected
+    cut = max(
+        selected.rfind(". ", 0, max_chars - 3),
+        selected.rfind("; ", 0, max_chars - 3),
+        selected.rfind(" ", 0, max_chars - 3),
+    )
+    if cut < max_chars // 2:
+        cut = max_chars - 3
+    return selected[:cut].rstrip(" ,;:") + "..."
+
+
+def build_figure_chunk_documents(
     candidate: FigureCandidate,
     parsed_summary: Mapping[str, Any],
     *,
     model_id: str = DEFAULT_VLM_MODEL,
-) -> ChunkDocument:
-    """Build a single V2 ``parsed_chunk`` for an enriched figure summary."""
+    max_caption_chars: int = 320,
+) -> list[ChunkDocument]:
+    """Build all V2 ``parsed_chunk`` rows (1 or ``#c0/#c1``) for an enriched figure."""
 
     assert_public_scope(candidate.scope_tag)
-    formatted_text = format_figure_summary_text(parsed_summary, caption=candidate.caption)
+    trimmed_caption = trim_figure_caption(
+        candidate.caption,
+        parsed_summary,
+        max_chars=max_caption_chars,
+    )
+    formatted_text = clean_mineru_text(
+        format_figure_summary_text(parsed_summary, caption=trimmed_caption),
+        mode="storage",
+    )
     chunk_id = build_figure_chunk_id(candidate.doc_id, candidate.page_no, candidate.img_sha256)
     block_row = {
         "block_id": chunk_id,
@@ -559,7 +617,7 @@ def build_figure_chunk_document(
         "page_no": candidate.page_no,
         "bbox": candidate.bbox,
         "section_path": f"Figure p.{candidate.page_no}",
-        "caption": candidate.caption,
+        "caption": trimmed_caption,
         "content_text": formatted_text,
         "merge_audit_json": {
             "kind": "figure_summary",
@@ -569,6 +627,8 @@ def build_figure_chunk_document(
             "vlm_enriched": True,
             "vlm_model": model_id,
             "matched_tags": list(candidate.matched_tags),
+            "trimmed_caption": trimmed_caption,
+            "raw_caption_len": len(candidate.caption or ""),
         },
     }
     doc_row = {
@@ -580,8 +640,24 @@ def build_figure_chunk_document(
         "title": candidate.file_name,
         "file_name": candidate.file_name,
     }
-    docs = build_v2_parsed_chunks(block_row, doc_row)
-    return docs[0]
+    return build_v2_parsed_chunks(block_row, doc_row)
+
+
+def build_figure_chunk_document(
+    candidate: FigureCandidate,
+    parsed_summary: Mapping[str, Any],
+    *,
+    model_id: str = DEFAULT_VLM_MODEL,
+    max_caption_chars: int = 320,
+) -> ChunkDocument:
+    """Build the primary V2 ``parsed_chunk`` (``#c0`` if split) for an enriched figure."""
+
+    return build_figure_chunk_documents(
+        candidate,
+        parsed_summary,
+        model_id=model_id,
+        max_caption_chars=max_caption_chars,
+    )[0]
 
 
 def discover_public_candidates(
@@ -759,6 +835,134 @@ def _embed_chunks(
     return [replace(c, dense_vector=vec) for c, vec in zip(chunks, vectors, strict=True)]
 
 
+def _persist_figure_blocks_pg(
+    *,
+    dsn: str,
+    collection_name: str,
+    entries: Sequence[tuple[FigureCandidate, ChunkDocument, Mapping[str, Any], str]],
+) -> dict[str, Any]:
+    """Idempotently upsert public figure_summary blocks into ``parsed_blocks``.
+
+    NEVER touches ``material_properties`` or frozen ``polymer_kb``.
+    """
+
+    pg_db = urlparse(dsn).path.lstrip("/")
+    assert_safe_targets(pg_database=pg_db, collection_name=collection_name)
+    upserted = 0
+    with psycopg.connect(dsn, row_factory=dict_row) as conn, conn.transaction():
+        before_mp = int(conn.execute("SELECT COUNT(*) AS n FROM material_properties").fetchone()["n"])
+        before_vp = int(conn.execute("SELECT COUNT(*) AS n FROM v_searchable_properties").fetchone()["n"])
+        next_ord_by_doc: dict[str, int] = {}
+        run_id_by_doc: dict[str, str] = {}
+        for cand, chunk_doc, parsed_summary, model_id in entries:
+            assert_public_scope(cand.scope_tag)
+            doc_row = conn.execute(
+                """
+                SELECT scope_tag, is_latest_revision, parse_status
+                FROM raw_documents
+                WHERE doc_id = %s
+                """,
+                (cand.doc_id,),
+            ).fetchone()
+            if doc_row is None:
+                raise ValueError(f"doc_id={cand.doc_id!r} not found in {pg_db}")
+            assert_public_scope(str(doc_row["scope_tag"] or ""))
+            if doc_row["is_latest_revision"] is not True or str(doc_row["parse_status"]) != "ready_for_index":
+                raise ValueError(
+                    f"REFUSING non-ready doc_id={cand.doc_id!r} "
+                    f"(is_latest_revision={doc_row['is_latest_revision']!r}, "
+                    f"parse_status={doc_row['parse_status']!r})"
+                )
+            if cand.doc_id not in run_id_by_doc:
+                meta = conn.execute(
+                    """
+                    SELECT parser_run_id, COALESCE(MAX(reading_order_idx), 0) AS max_ord
+                    FROM parsed_blocks
+                    WHERE doc_id = %s AND is_active_parse IS TRUE
+                    GROUP BY parser_run_id
+                    ORDER BY max_ord DESC
+                    LIMIT 1
+                    """,
+                    (cand.doc_id,),
+                ).fetchone()
+                if meta is not None:
+                    run_id_by_doc[cand.doc_id] = str(meta["parser_run_id"])
+                    next_ord_by_doc[cand.doc_id] = int(meta["max_ord"]) + 1
+                else:
+                    run_id_by_doc[cand.doc_id] = f"fig_vlm_{cand.doc_id}"
+                    next_ord_by_doc[cand.doc_id] = 1
+            ord_idx = next_ord_by_doc[cand.doc_id]
+            next_ord_by_doc[cand.doc_id] = ord_idx + 1
+            trimmed_caption = trim_figure_caption(cand.caption, parsed_summary)
+            content_text = clean_mineru_text(
+                format_figure_summary_text(parsed_summary, caption=trimmed_caption),
+                mode="storage",
+            )
+            content_hash = hashlib.sha256(content_text.encode("utf-8")).hexdigest()
+            audit = {
+                "kind": "figure_summary",
+                "evidence_role": "raw_figure_context",
+                "img_path": cand.img_path_rel,
+                "img_sha256": cand.img_sha256,
+                "vlm_enriched": True,
+                "vlm_model": model_id,
+                "matched_tags": list(cand.matched_tags),
+                "trimmed_caption": trimmed_caption,
+                "raw_caption_len": len(cand.caption or ""),
+            }
+            conn.execute(
+                """
+                INSERT INTO parsed_blocks (
+                    block_id, doc_id, parser_run_id, is_active_parse,
+                    page_no, page_span, reading_order_idx, block_type,
+                    section_path, bbox, content_text, merge_audit_json,
+                    content_hash
+                ) VALUES (
+                    %(block_id)s, %(doc_id)s, %(parser_run_id)s, TRUE,
+                    %(page_no)s, %(page_span)s::jsonb, %(reading_order_idx)s, 'text',
+                    %(section_path)s, %(bbox)s::jsonb, %(content_text)s, %(merge_audit_json)s::jsonb,
+                    %(content_hash)s
+                )
+                ON CONFLICT (block_id) DO UPDATE SET
+                    is_active_parse = TRUE,
+                    page_no = EXCLUDED.page_no,
+                    page_span = EXCLUDED.page_span,
+                    block_type = 'text',
+                    section_path = EXCLUDED.section_path,
+                    bbox = EXCLUDED.bbox,
+                    content_text = EXCLUDED.content_text,
+                    merge_audit_json = EXCLUDED.merge_audit_json,
+                    content_hash = EXCLUDED.content_hash
+                """,
+                {
+                    "block_id": chunk_doc.block_id,
+                    "doc_id": cand.doc_id,
+                    "parser_run_id": run_id_by_doc[cand.doc_id],
+                    "page_no": cand.page_no,
+                    "page_span": json.dumps([cand.page_no]),
+                    "reading_order_idx": ord_idx,
+                    "section_path": f"Figure p.{cand.page_no}",
+                    "bbox": json.dumps(cand.bbox),
+                    "content_text": content_text,
+                    "merge_audit_json": json.dumps(audit, ensure_ascii=False),
+                    "content_hash": content_hash,
+                },
+            )
+            upserted += 1
+        after_mp = int(conn.execute("SELECT COUNT(*) AS n FROM material_properties").fetchone()["n"])
+        after_vp = int(conn.execute("SELECT COUNT(*) AS n FROM v_searchable_properties").fetchone()["n"])
+        if after_mp != before_mp or after_vp != before_vp:
+            raise RuntimeError("Invariant violated: material_properties changed during figure upsert")
+    return {
+        "pg_database": pg_db,
+        "upserted_figure_blocks": upserted,
+        "material_properties_before": before_mp,
+        "material_properties_after": after_mp,
+        "v_searchable_properties_before": before_vp,
+        "v_searchable_properties_after": after_vp,
+    }
+
+
 def _upsert_v2_chunks(
     *,
     milvus_uri: str,
@@ -871,6 +1075,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--min-bytes", type=int, default=DEFAULT_MIN_IMAGE_BYTES)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--offline-only", action="store_true")
+    parser.add_argument("--persist-pg", action="store_true")
     parser.add_argument("--upsert-v2", action="store_true")
     parser.add_argument("--smoke-recall-collection", default="")
     parser.add_argument(
@@ -889,8 +1094,8 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     assert_safe_targets(pg_database=args.pg_db, collection_name=args.collection)
-    if args.upsert_v2 and args.dry_run:
-        raise SystemExit("Cannot combine --upsert-v2 with --dry-run")
+    if (args.upsert_v2 or args.persist_pg) and args.dry_run:
+        raise SystemExit("Cannot combine --persist-pg / --upsert-v2 with --dry-run")
 
     settings = get_settings()
     dsn = (
@@ -911,6 +1116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     records: list[dict[str, Any]] = []
     chunks: list[ChunkDocument] = []
+    pg_entries: list[tuple[FigureCandidate, ChunkDocument, Mapping[str, Any], str]] = []
     cache_hits = 0
     live_calls = 0
 
@@ -952,15 +1158,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             cache_hits += 1
         else:
             live_calls += 1
-        chunk_doc = build_figure_chunk_document(
+        chunk_docs = build_figure_chunk_documents(
             cand,
             rec["parsed_summary"],
             model_id=args.vlm_model,
         )
+        chunk_doc = chunk_docs[0]
         parse_status = rec.get("parse_status")
         skipped_reason: str | None = None
         if parse_status == "ok":
-            chunks.append(chunk_doc)
+            chunks.extend(chunk_docs)
+            pg_entries.append((cand, chunk_doc, rec["parsed_summary"], args.vlm_model))
         else:
             skipped_reason = f"parse_status={parse_status!r}"
         records.append(
@@ -992,6 +1200,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"  [{idx}/{len(candidates)}] {cand.doc_id} p.{cand.page_no} "
             f"tags={list(cand.matched_tags)} hit={hit} type={rec['parsed_summary']['figure_type']} "
             f"status={rec.get('parse_status')}"
+        )
+
+    pg_result: dict[str, Any] | None = None
+    if args.persist_pg and pg_entries:
+        pg_result = _persist_figure_blocks_pg(
+            dsn=dsn,
+            collection_name=args.collection,
+            entries=pg_entries,
+        )
+        print(
+            f"Persisted {pg_result['upserted_figure_blocks']} figure_summary blocks into "
+            f"{pg_result['pg_database']}.parsed_blocks "
+            f"(material_properties {pg_result['material_properties_before']}->{pg_result['material_properties_after']})"
         )
 
     upsert_result: dict[str, Any] | None = None
@@ -1047,7 +1268,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "cache_hits": cache_hits,
         "live_calls": live_calls,
         "tag_counts": dict(tag_counts),
-        "pg_mutated": False,
+        "pg_mutated": bool(pg_result is not None and pg_result["upserted_figure_blocks"] > 0),
+        "pg_figure_upsert_result": pg_result,
         "frozen_v1_mutated": False,
         "upsert_v2_result": upsert_result,
         "temp_v2_recall_smoke": smoke_result,

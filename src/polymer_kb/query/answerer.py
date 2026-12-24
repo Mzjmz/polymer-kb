@@ -2215,6 +2215,7 @@ def _mode_c(
                 reason=mechanism.reason or _abstain_reason(response),
                 citations=mechanism.citations,
                 warnings=[*warnings, *mechanism.warnings],
+                structured_answer_text=structured,
                 verification_status=verification_status,
                 verification_patch_count=verification_patch_count,
             )
@@ -2818,6 +2819,7 @@ def _abstained(
     reason: str | None,
     citations: list[AnswerCitation] | None = None,
     warnings: Sequence[str] = (),
+    structured_answer_text: str | None = None,
     verification_status: str | None = None,
     verification_patch_count: int = 0,
 ) -> GroundedAnswer:
@@ -2830,7 +2832,7 @@ def _abstained(
         query_response=response,
         citations=list(citations or []),
         warnings=list(warnings),
-        structured_answer_text=None,
+        structured_answer_text=structured_answer_text,
         mechanism_answer_text=None,
         verification_status=verification_status,
         verification_patch_count=verification_patch_count,

@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-24T08:58:25.728311+00:00",
+  "generated_at": "2026-12-24T10:45:26.841376+00:00",
   "pg_database_read_only": "polymer_kb_stress100",
   "scope_filter": "public",
   "vlm_model": "qwen3-vl-plus",
   "embedding_model": "qwen3.7-text-embedding",
   "dry_run": false,
-  "offline_only": false,
+  "offline_only": true,
   "docs_selected": 10,
   "docs": [
     {
@@ -70,8 +70,8 @@
     }
   ],
   "figures_selected": 15,
-  "cache_hits": 13,
-  "live_calls": 2,
+  "cache_hits": 15,
+  "live_calls": 0,
   "tag_counts": {
     "ftir": 2,
     "sem_tem": 6,
@@ -84,233 +84,21 @@
     "stress_strain": 1,
     "xrd": 2
   },
-  "pg_mutated": false,
-  "frozen_v1_mutated": false,
-  "upsert_v2_result": null,
-  "temp_v2_recall_smoke": {
-    "temp_collection": "w1003_fig_smoke",
-    "indexed_chunks": 15,
-    "dropped_after_check": true,
-    "queries": [
-      {
-        "query": "TGA thermal degradation curve epoxy",
-        "hits": [
-          {
-            "chunk_id": "doc_31647cd52db4_p13_fig_9cad244849bc",
-            "doc_id": "doc_31647cd52db4",
-            "polymer_family": "EPOXY",
-            "page_no": 13,
-            "score": 0.04918,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 9. (a) Schematic representation of the reaction between functionalized DWCNTs and precursor resin; "
-          },
-          {
-            "chunk_id": "doc_058f10e58f81_p29_fig_283c414d2d5d#c0",
-            "doc_id": "doc_058f10e58f81",
-            "polymer_family": "MULTI",
-            "page_no": 29,
-            "score": 0.031746,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (d) Figure 14. Structure–property–sealing relationships and proposed thermal self-reinforcement model of L"
-          },
-          {
-            "chunk_id": "doc_1a9cf7659779_p24_fig_989f4377d034",
-            "doc_id": "doc_1a9cf7659779",
-            "polymer_family": "PBAT",
-            "page_no": 24,
-            "score": 0.016129,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (b) Figure 11. (a) Weight loss curves and (b) photos of films from T2308 and F2332 under composting condit"
-          }
-        ]
-      },
-      {
-        "query": "FTIR transmittance spectrum",
-        "hits": [
-          {
-            "chunk_id": "doc_eb006027a1b7_p12_fig_65094f5b74b1#c0",
-            "doc_id": "doc_eb006027a1b7",
-            "polymer_family": "MULTI",
-            "page_no": 12,
-            "score": 0.048916,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (II) (III) Figure 4. Physical crosslinking of cellulose-based hydrogels: (I) Schematic diagram of the poly"
-          },
-          {
-            "chunk_id": "doc_450ee8bdda1b_p8_fig_0220fe217228",
-            "doc_id": "doc_450ee8bdda1b",
-            "polymer_family": "PLA",
-            "page_no": 8,
-            "score": 0.032522,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Fig. 11 FTIR spectrum of PLA cutlery at $190^{\\circ}$ C for 10\\~30 min under 10 % LA solution condition 图 "
-          },
-          {
-            "chunk_id": "doc_1a9cf7659779_p24_fig_989f4377d034",
-            "doc_id": "doc_1a9cf7659779",
-            "polymer_family": "PBAT",
-            "page_no": 24,
-            "score": 0.016129,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (b) Figure 11. (a) Weight loss curves and (b) photos of films from T2308 and F2332 under composting condit"
-          }
-        ]
-      },
-      {
-        "query": "stress-strain",
-        "hits": [
-          {
-            "chunk_id": "doc_058f10e58f81_p29_fig_283c414d2d5d#c0",
-            "doc_id": "doc_058f10e58f81",
-            "polymer_family": "MULTI",
-            "page_no": 29,
-            "score": 0.032787,
-            "channels": [
-              "dense",
-              "bm25"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (d) Figure 14. Structure–property–sealing relationships and proposed thermal self-reinforcement model of L"
-          },
-          {
-            "chunk_id": "doc_3d541b4acc02_p14_fig_21c844d6ffe2#c0",
-            "doc_id": "doc_3d541b4acc02",
-            "polymer_family": "MULTI",
-            "page_no": 14,
-            "score": 0.032002,
-            "channels": [
-              "dense",
-              "bm25"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 3. Oscillatory rheological behavior of PAN/COL/DEX precursor solutions. The left column (A,C) shows"
-          },
-          {
-            "chunk_id": "doc_2a451e0566b4_p13_fig_719a0c5a2e6a",
-            "doc_id": "doc_2a451e0566b4",
-            "polymer_family": "MULTI",
-            "page_no": 13,
-            "score": 0.016129,
-            "channels": [
-              "dense",
-              "bm25"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 6. Performance of the PEO-based DPE1 composite electrolyte. (a) Electrochemical floating tests at 2"
-          }
-        ]
-      },
-      {
-        "query": "storage modulus 3D contour",
-        "hits": [
-          {
-            "chunk_id": "doc_eea91b783d5d_p12_fig_467b2cf1e905",
-            "doc_id": "doc_eea91b783d5d",
-            "polymer_family": "MULTI",
-            "page_no": 12,
-            "score": 0.04866,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 6. Three-dimensional and contour plots for the swelling ratio and storage modulus. The RSM plots we"
-          },
-          {
-            "chunk_id": "doc_eea91b783d5d_p11_fig_fe4299935566",
-            "doc_id": "doc_eea91b783d5d",
-            "polymer_family": "MULTI",
-            "page_no": 11,
-            "score": 0.048387,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 5. Three-dimensional and contour plots for the swelling ratio and storage modulus. The RSM plots we"
-          },
-          {
-            "chunk_id": "doc_eb006027a1b7_p25_fig_5dc7b548eb80#c0",
-            "doc_id": "doc_eb006027a1b7",
-            "polymer_family": "MULTI",
-            "page_no": 25,
-            "score": 0.016393,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (III) Figure 9. Chemical crosslinking of hemicellulose-based hydrogels: (I) Preparation of xylan-based hyd"
-          }
-        ]
-      },
-      {
-        "query": "SEM micrograph electrospun fiber",
-        "hits": [
-          {
-            "chunk_id": "doc_1a9cf7659779_p11_fig_184ba2ade4b9",
-            "doc_id": "doc_1a9cf7659779",
-            "polymer_family": "PBAT",
-            "page_no": 11,
-            "score": 0.047619,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 3. Cross-sectional and surface SEM micrographs of F2332 and T2308 films, acquired at 1.00 k× magnif"
-          },
-          {
-            "chunk_id": "doc_3d541b4acc02_p21_fig_061fca31e661",
-            "doc_id": "doc_3d541b4acc02",
-            "polymer_family": "MULTI",
-            "page_no": 21,
-            "score": 0.032787,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 8 Figure 8. SEM images of PAN/COL/DEX-EFMs with diferent compositions, i.e., (A) PC, (B) PCD1, (C) "
-          },
-          {
-            "chunk_id": "doc_3d541b4acc02_p14_fig_21c844d6ffe2#c0",
-            "doc_id": "doc_3d541b4acc02",
-            "polymer_family": "MULTI",
-            "page_no": 14,
-            "score": 0.032258,
-            "channels": [
-              "dense",
-              "bm25",
-              "exact"
-            ],
-            "preview": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 3. Oscillatory rheological behavior of PAN/COL/DEX precursor solutions. The left column (A,C) shows"
-          }
-        ]
-      }
-    ]
+  "pg_mutated": true,
+  "pg_figure_upsert_result": {
+    "pg_database": "polymer_kb_stress100",
+    "upserted_figure_blocks": 15,
+    "material_properties_before": 1976,
+    "material_properties_after": 1976,
+    "v_searchable_properties_before": 580,
+    "v_searchable_properties_after": 580
   },
+  "frozen_v1_mutated": false,
+  "upsert_v2_result": {
+    "collection": "polymer_knowledge_chunks_stress100_v2",
+    "upserted": 16
+  },
+  "temp_v2_recall_smoke": null,
   "figures": [
     {
       "chunk_id": "doc_eb006027a1b7_p12_fig_65094f5b74b1#c0",
@@ -329,33 +117,31 @@
       ],
       "score": 13,
       "caption": "(II) (III) Figure 4. Physical crosslinking of cellulose-based hydrogels: (I) Schematic diagram of the polymerization process and the H-bonding of the polymer chains with CNCs. Reproduced with permission from [68]. (II) (a) Schematic illustration of the synthesis of the CCA composite, (b) digital image of the CCA-50 composite and (c) SEM and (d) TEM image of the pore wall of the CCA-50 composite. Reproduced with permission from [71]. (III) (a) FTIR spectra of samples, (b) solid-state <sup>1</sup>H MAS NMR spectra of xerogels, $( \\mathbf { c } ) \\mathbf { \\psi } ^ { 2 7 } \\mathbf { A l }$ NMR spectra of $\\mathrm { C M C - C A { - } A l } _ { \\cdot }$ , (d) schematic of $\\mathrm { A l } ^ { 3 + }$ complexes in close proximity to CMC and CA moieties and (e) solid-state $2 \\mathrm { D } ^ { 2 7 } \\mathrm { A l }$ –<sup>1</sup>H correlation NMR spectrum plotted along with $^ { 2 7 } \\mathrm { A l }$ and <sup>1</sup>H skyline projections (inset) and the corresponding 1D spectra on the top and left-hand axes. Reproduced with permission from [74].",
-      "cache_hit": false,
+      "cache_hit": true,
       "parse_status": "ok",
       "skipped_index_reason": null,
       "latency_ms": 17953,
       "usage": {
-        "prompt_tokens": 952,
         "completion_tokens": 550,
-        "total_tokens": 1502,
         "completion_tokens_details": {
           "text_tokens": 550
         },
+        "prompt_tokens": 952,
         "prompt_tokens_details": {
+          "cached_tokens": 0,
           "image_tokens": 317,
-          "text_tokens": 635,
-          "cached_tokens": 0
-        }
+          "text_tokens": 635
+        },
+        "total_tokens": 1502
       },
       "parsed_summary": {
-        "figure_type": "FTIR spectrum | NMR spectrum | schematic",
-        "x_axis": "wave number (cm⁻¹) for (a); ¹H chemical shift (ppm) for (b); ²⁷Al shift (ppm) for (c) and (e)",
-        "y_axis": "absorbance / intensity (arbitrary units) for all panels",
         "curves": [
           "CMC",
           "CA",
           "CMC-CA (1:2)",
           "CMC-CA-Al (1:2)"
         ],
+        "figure_type": "FTIR spectrum | NMR spectrum | schematic",
         "key_trends": [
           "FTIR (a): CMC-CA-Al shows new/shifted peaks vs. CMC and CA, indicating interaction; loss of -COOH peak in CMC-CA suggests esterification.",
           "¹H NMR (b): Broadening and shifting of -COOH and -OH peaks in CMC-CA and CMC-CA-Al suggest H-bonding or coordination with Al³⁺.",
@@ -367,15 +153,17 @@
           "¹H NMR: ~11–12 ppm (-COOH), ~4–5 ppm (-OH), ~3.5–4.0 ppm (CH₂/CH in CMC)",
           "²⁷Al NMR: 7.2 ppm and 2.0 ppm (CMC-CA-Al, 1:2)"
         ],
-        "summary": "Figure 4(III) presents spectroscopic evidence for physical crosslinking in cellulose-based hydrogels via Al³⁺ coordination. FTIR and ¹H NMR show changes in functional group signatures upon CMC–CA coupling and Al³⁺ addition, while ²⁷Al NMR and 2D correlation NMR confirm distinct Al coordination environments and their proximity to polymer protons, supporting ionically crosslinked networks."
+        "summary": "Figure 4(III) presents spectroscopic evidence for physical crosslinking in cellulose-based hydrogels via Al³⁺ coordination. FTIR and ¹H NMR show changes in functional group signatures upon CMC–CA coupling and Al³⁺ addition, while ²⁷Al NMR and 2D correlation NMR confirm distinct Al coordination environments and their proximity to polymer protons, supporting ionically crosslinked networks.",
+        "x_axis": "wave number (cm⁻¹) for (a); ¹H chemical shift (ppm) for (b); ²⁷Al shift (ppm) for (c) and (e)",
+        "y_axis": "absorbance / intensity (arbitrary units) for all panels"
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (II) (III) Figure 4. Physical crosslinking of cellulose-based hydrogels: (I) Schematic diagram of the polymerization process and the H-bonding of the polymer chains with CNCs. Reproduced with permission from [68]. (II) (a) Schematic illustration of the synthesis of the CCA composite, (b) digital image of the CCA-50 composite and (c) SEM and (d) TEM image of the pore wall of the CCA-50 composite. Reproduced with permission from [71]. (III) (a) FTIR spectra of samples, (b) solid-state <sup>1</sup>H MAS NMR spectra of xerogels, $( \\mathbf { c } ) \\mathbf { \\psi } ^ { 2 7 } \\mathbf { A l }$ NMR spectra of $\\mathrm { C M C - C A { - } A l } _ { \\cdot }$ , (d) schematic of $\\mathrm { A l } ^ { 3 + }$ complexes in close proximity to CMC and CA moieties and (e) solid-state $2 \\mathrm { D } ^ { 2 7 } \\mathrm { A l }$ –<sup>1</sup>H correlation NMR spectrum plotted along with $^ { 2 7 } \\mathrm { A l }$ and <sup>1</sup>H skyline projections (inset) and the corresponding 1D spectra on the top and left-hand axes. Reproduced with permission from [74].\nType: FTIR spectrum | NMR spectrum | schematic\nX-axis: wave number (cm⁻¹) for (a); ¹H chemical shift (ppm) for (b); ²⁷Al shift (ppm) for (c) and (e)\nY-axis: absorbance / intensity (arbitrary units) for all panels\nCurves/Series: CMC; CA; CMC-CA (1:2); CMC-CA-Al (1:2)",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: Figure 4(III) presents spectroscopic evidence for physical crosslinking in cellulose-based hydrogels via Al³⁺ coordination. FTIR and ¹H NMR show changes in functional group signatures upon CMC–CA coupling and Al³⁺ addition, while ²⁷Al NMR and 2D correlation NMR confirm distinct Al coordination environments and their proximity to polymer protons, supporting ionically crosslinked networks.\nKey Trends: FTIR (a): CMC-CA-Al shows new/shifted peaks vs. CMC and CA, indicating interaction; loss of -COOH peak in CMC-CA suggests esterification.; ¹H NMR (b): Broadening and shifting of -COOH and -OH peaks in CMC-CA and CMC-CA-Al suggest H-bonding or coordination with Al³⁺.; ²⁷Al NMR (c): Distinct peaks at ~7.2 ppm and ~2.0 ppm in CMC-CA-Al indicate two Al environments (e.g., octahedral Al³⁺ coordinated to carboxylate vs. hydrated Al).; 2D ²⁷Al–¹H NMR (e): Cross-peaks confirm spatial proximity between Al sites and protons from CMC/CA, supporting Al³⁺-mediated crosslinking.\nPeaks/Notable Values: FTIR: ~1730 cm⁻¹ (C=O ester), ~1600 cm⁻¹ (COO⁻ asym), ~3400 cm⁻¹ (broad O-H/N-H); ¹H NMR: ~11–12 ppm (-COOH), ~4–5 ppm (-OH), ~3.5–4.0 ppm (CH₂/CH in CMC); ²⁷Al NMR: 7.2 ppm and 2.0 ppm (CMC-CA-Al, 1:2)\nType: FTIR spectrum | NMR spectrum | schematic\nX-axis: wave number (cm⁻¹) for (a); ¹H chemical shift (ppm) for (b); ²⁷Al shift (ppm) for (c) and (e)\nY-axis: absorbance / intensity (arbitrary units) for all panels\nCurves/Series: CMC; CA; CMC-CA (1:2); CMC-CA-Al (1:2)",
       "header_context": "[Figure] [Doc: 031_Polymers_2025_Hydrogels from Renewable Resources Advances in 3D Networks Based on Cellulose an | Type: PAPER | Sec: Figure p.12]",
       "trust_level": "raw_fact",
       "is_noise": false
     },
     {
-      "chunk_id": "doc_3d541b4acc02_p14_fig_21c844d6ffe2#c0",
+      "chunk_id": "doc_3d541b4acc02_p14_fig_21c844d6ffe2",
       "doc_id": "doc_3d541b4acc02",
       "polymer_family": "MULTI",
       "file_name": "073_Polymers_2026_Structure-Property Relationships, Environmental and Sustainability Consideration.pdf",
@@ -425,7 +213,7 @@
         "x_axis": "",
         "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 3. Oscillatory rheological behavior of PAN/COL/DEX precursor solutions. The left column (A,C) shows strain-amplitude sweep measurements, in which the storage modulus G<sup>′</sup> and loss modulus $\\mathbf { G } ^ { \\prime \\prime }$ were recorded as functions of strain amplitude at selected frequencies. The right column (B,D) shows frequency-sweep measurements as a function of the angular frequency. PAN (red), PAN/COL/DEX1 (green), PAN/COL/DEX2 (purple) and PAN/COL/DEX5 (yellow). Figure 4. Representative SEM micrographs of PAN/COL/DEX electrospun fiber mats (EFMs). The upper row shows low-magnification images of PC, PAN 8%/COL 20% (A); PCD1, PAN 8%/COL 20%/DEX 1% (B); PCD2, PAN 8%/COL 20%/DEX 2% (C); and PCD5, PAN 8%/COL 20%/DEX 5% (D). The lower row shows the corresponding high-magnification images of PC (E), PCD1 (F), PCD2 (G), and PCD5 (H). The inset in panel (H) highlights localized interfiber coalescence in the PCD5 formulation. Scale bars: 200 μm (A–D) and 20 μm (E–H). PAN, polyacrylonitrile; COL, collagen; DEX, dexamethasone.\nType: SEM micrograph\nCurves/Series: PC (PAN 8%/COL 20%); PCD1 (PAN 8%/COL 20%/DEX 1%); PCD2 (PAN 8%/COL 20%/DEX 2%); PCD5 (PAN 8%/COL 20%/DEX 5%)",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: This figure presents SEM micrographs of electrospun fiber mats (EFMs) based on PAN/COL with varying DEX concentrations (0%, 1%, 2%, 5%). Low- and high-magnification images reveal that increasing DEX content enhances fiber network density and promotes interfiber coalescence, especially at 5% DEX. The morphology remains predominantly fibrous across all formulations, with no major structural collapse observed.\nKey Trends: Fiber mat density and interconnectivity increase with DEX content from PC to PCD5; Fiber diameter appears relatively uniform across formulations, though slight thickening may occur at higher DEX loading; Localized interfiber coalescence is observed only in PCD5 (panel H inset), indicating increased polymer chain mobility or phase interaction at 5% DEX\nType: SEM micrograph\nCurves/Series: PC (PAN 8%/COL 20%); PCD1 (PAN 8%/COL 20%/DEX 1%); PCD2 (PAN 8%/COL 20%/DEX 2%); PCD5 (PAN 8%/COL 20%/DEX 5%)\nCaption: Figure 3. Oscillatory rheological behavior of PAN/COL/DEX precursor solutions. The left column (A,C) shows strain-amplitude sweep measurements, in which the storage modulus G′ and loss modulus $\\mathbf { G } ^ { \\prime \\prime }$ were recorded as functions of strain amplitude at selected frequencies. The right...",
       "header_context": "[Figure] [Doc: 073_Polymers_2026_Structure-Property Relationships, Environmental and Sustainability Consideration | Type: PAPER | Sec: Figure p.14]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -480,13 +268,13 @@
         "x_axis": "A: Chitin concentration (wt.%)",
         "y_axis": "B: VESL:VIm (molar ratio)"
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 5. Three-dimensional and contour plots for the swelling ratio and storage modulus. The RSM plots were generated using the data shown in Table 4: (a) swelling ratio (%) as a function of VESL/VIm and chitin concentration, and (b) storage modulus (%) as a function of VESL/VIm and chitin concentration.\nType: 3D surface plot with contour\nX-axis: A: Chitin concentration (wt.%)\nY-axis: B: VESL:VIm (molar ratio)\nCurves/Series: Storage Modulus, G' (Pa)\nKey Trends: Storage modulus increases with higher chitin concentration (up to ~46 wt.%); Storage modulus increases with higher VESL:VIm molar ratio (up to ~55); Maximum storage modulus (~2000 Pa) occurs near the upper-right corner of the parameter space (high chitin, high VESL:VIm)\nPeaks/Notable Values: ~2000 Pa at ~46 wt.% chitin and ~55 molar ratio VESL:VIm\nSummary: The figure shows a 3D response surface and contour plot for storage modulus (G') as a function of chitin concentration (wt.%) and VESL:VIm molar ratio. G' increases monotonically across both variables, reaching a maximum near 2000 Pa at high chitin content and high VESL:VIm ratio. The contour lines indicate a smooth, convex response surface without local minima.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: The figure shows a 3D response surface and contour plot for storage modulus (G') as a function of chitin concentration (wt.%) and VESL:VIm molar ratio. G' increases monotonically across both variables, reaching a maximum near 2000 Pa at high chitin content and high VESL:VIm ratio. The contour lines indicate a smooth, convex response surface without local minima.\nKey Trends: Storage modulus increases with higher chitin concentration (up to ~46 wt.%); Storage modulus increases with higher VESL:VIm molar ratio (up to ~55); Maximum storage modulus (~2000 Pa) occurs near the upper-right corner of the parameter space (high chitin, high VESL:VIm)\nPeaks/Notable Values: ~2000 Pa at ~46 wt.% chitin and ~55 molar ratio VESL:VIm\nType: 3D surface plot with contour\nX-axis: A: Chitin concentration (wt.%)\nY-axis: B: VESL:VIm (molar ratio)\nCurves/Series: Storage Modulus, G' (Pa)\nCaption: Figure 5. Three-dimensional and contour plots for the swelling ratio and storage modulus. The RSM plots were generated using the data shown in Table 4: (a) swelling ratio (%) as a function of VESL/VIm and chitin concentration, and (b) storage modulus (%) as a function of VESL/VIm and chitin concentration.",
       "header_context": "[Figure] [Doc: 090_ACSOmega_2026_Sustainable Self-Healing Thermoresponsive Nanocomposite Derived from Shrimp Shel | Type: PAPER | Sec: Figure p.11]",
       "trust_level": "raw_fact",
       "is_noise": false
     },
     {
-      "chunk_id": "doc_058f10e58f81_p29_fig_283c414d2d5d#c0",
+      "chunk_id": "doc_058f10e58f81_p29_fig_283c414d2d5d",
       "doc_id": "doc_058f10e58f81",
       "polymer_family": "MULTI",
       "file_name": "057_Gels_2026_Thermally Triggered Self-Reinforcing Double-Network Nanocomposite Hydrogels for.pdf",
@@ -530,13 +318,13 @@
         "x_axis": "",
         "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (d) Figure 14. Structure–property–sealing relationships and proposed thermal self-reinforcement model of Lap-DN. (a) Relationship between mean equivalent pore diameter and storage modulus (G<sup>′</sup>) for the initial, isothermal-180, and cyclically treated Lap-DN states. The cyclic states are connected to indicate their progressive structural evolution, while the isothermal-180 sample is shown as a parallel thermal dose control. (b) Relationship between compressive stress at 50% strain $( \\sigma _ { 5 0 } )$ and breakthrough pressure $( P _ { \\mathrm { { b } } } )$ in a 1.20 mm fracture over cycles 1–5. (c) Normalized evolution of rheological rein forcement, compressive reinforcement, breakthrough-pressure retention, and fracture-conductivity reduction during repeated thermal/resealing cycles. (d) Conceptual structure–property model linking cyclic thermal perturbation, the proposed reorganization of Laponite-mediated physical constraints, mechanical self-reinforcement, and repeated fracture resealing. Error bars in (a,b) represent standard deviations from three independent replicate measurements. The dashed orange lines in $^ { ( \\mathbf { a } , \\mathbf { b } ) }$ represent descriptive linear regression fits to the corresponding cyclic-state data, with the R² values shown only as descriptive goodness-of-fit indicators and not for inferential statistical analysis. In (a), the isothermal-180 control was not included in the regression fit.\nType: other",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: Figure 14(d) is a schematic illustrating the thermal self-reinforcement mechanism in Lap-DN hydrogels. It shows four sequential stages: (1) initial hydrated state with covalent scaffold and reversible junctions; (2) thermal exposure causing dehydration and junction rearrangement; (3) cooling-induced reassembly into a denser network; and (4) improved fracture sealing under pressure challenge due to microchannel bypass reduction. The model links cyclic thermal treatment to structural reorganization and enhanced mechanical/functional performance.\nKey Trends: Thermal heating at 180°C induces partial dehydration and increased mobility, enabling exchange/rearrangement of reversible polymer–Laponite junctions.; Upon cooling, reassociation and redistribution lead to a finer, more uniform load-bearing network with enhanced mechanical integrity.; Repeated thermal cycles enable progressive structural refinement, resulting in higher breakthrough pressure and reduced fracture conductivity after resealing.\nType: other\nCaption: Figure 14. Structure–property–sealing relationships and proposed thermal self-reinforcement model of Lap-DN. (a) Relationship between mean equivalent pore diameter and storage modulus (G′) for the initial, isothermal-180, and cyclically treated Lap-DN states. The cyclic states are connected to indicate their...",
       "header_context": "[Figure] [Doc: 057_Gels_2026_Thermally Triggered Self-Reinforcing Double-Network Nanocomposite Hydrogels for | Type: PAPER | Sec: Figure p.29]",
       "trust_level": "raw_fact",
       "is_noise": false
     },
     {
-      "chunk_id": "doc_fabca8d5c12e_p11_fig_ee73eecf3a5c#c0",
+      "chunk_id": "doc_fabca8d5c12e_p11_fig_ee73eecf3a5c",
       "doc_id": "doc_fabca8d5c12e",
       "polymer_family": "MULTI",
       "file_name": "092_Polymers_2025_Engineering Glutathione Peroxidase-Loaded Polymeric Nanogels Through a Grafting-.pdf",
@@ -586,7 +374,7 @@
         "x_axis": "",
         "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 5. (A) Loading efficiency of various GPx-loaded nanogels; (B) rheological behavior of the nanogels, where $\\mathbf { G } ^ { \\prime }$ represents the storage modulus, and $\\mathrm { \\Sigma } _ { \\mathrm { ~ G ~ } } ^ { \\prime \\prime }$ represents the loss modulus as a function of angular frequency (rad/s); (C,D) storage stability of different nanogels compared with pristine GPx enzyme in Milli-Q water and PBS buffer media, respectively. Figure 6. Shear-dependent rheological behavior and injectability of various GPx enzyme-loaded nanogels.\nType: other\nCurves/Series: GPxNG1; GPxNG2; GPxNG3; GPxNG4; GPxNG5\nKey Trends: All five nanogel formulations (GPxNG1–GPxNG5) are being extruded from a syringe into a vial, demonstrating injectability.; Visual differences in dispersion behavior are observed: GPxNG2 and GPxNG3 show more pronounced yellow dispersion (likely GPx release or aggregation), while GPxNG1, GPxNG4, and GPxNG5 appear more homogeneous or less dispersed upon injection.; The sequence suggests comparative assessment of physical stability and injectability across formulations.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: This figure visually demonstrates the injectability of five different glutathione peroxidase (GPx)-loaded polymeric nanogels (GPxNG1–GPxNG5) as they are extruded from a syringe into a vial. Differences in dispersion behavior suggest varying colloidal stability or enzyme release kinetics among formulations. The images support qualitative evaluation of shear-induced behavior and formulation robustness during injection.\nKey Trends: All five nanogel formulations (GPxNG1–GPxNG5) are being extruded from a syringe into a vial, demonstrating injectability.; Visual differences in dispersion behavior are observed: GPxNG2 and GPxNG3 show more pronounced yellow dispersion (likely GPx release or aggregation), while GPxNG1, GPxNG4, and GPxNG5 appear more homogeneous or less dispersed upon injection.; The sequence suggests comparative assessment of physical stability and injectability across formulations.\nType: other\nCurves/Series: GPxNG1; GPxNG2; GPxNG3; GPxNG4; GPxNG5\nCaption: Figure 5. (A) Loading efficiency of various GPx-loaded nanogels; (B) rheological behavior of the nanogels, where $\\mathbf { G } ^ { \\prime }$ represents the storage modulus, and $\\mathrm { \\Sigma } _ { \\mathrm { ~ G ~ } } ^ { \\prime \\prime }$ represents the loss modulus as a function of angular frequency (rad/s)...",
       "header_context": "[Figure] [Doc: 092_Polymers_2025_Engineering Glutathione Peroxidase-Loaded Polymeric Nanogels Through a Grafting | Type: PAPER | Sec: Figure p.11]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -641,7 +429,7 @@
         "x_axis": "Composting time (days)",
         "y_axis": "Sample appearance (photographic)"
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (b) Figure 11. (a) Weight loss curves and (b) photos of films from T2308 and F2332 under composting conditions.\nType: other\nX-axis: Composting time (days)\nY-axis: Sample appearance (photographic)\nCurves/Series: F2332; T2308; PET; HDPE\nKey Trends: F2332 and T2308 films show progressive degradation (discoloration, fragmentation) over 49 days under composting; PET and HDPE films remain largely intact with minimal visible change after 49 days; F2332 appears more degraded than T2308 at later time points (e.g., 49 days)\nSummary: This figure presents photographic evidence of film degradation under composting conditions over 49 days. Biodegradable samples F2332 and T2308 (PBAT-based) exhibit increasing disintegration and discoloration, whereas conventional polymers PET and HDPE show negligible degradation. The visual comparison highlights the enhanced compostability of the PBAT-based films.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: This figure presents photographic evidence of film degradation under composting conditions over 49 days. Biodegradable samples F2332 and T2308 (PBAT-based) exhibit increasing disintegration and discoloration, whereas conventional polymers PET and HDPE show negligible degradation. The visual comparison highlights the enhanced compostability of the PBAT-based films.\nKey Trends: F2332 and T2308 films show progressive degradation (discoloration, fragmentation) over 49 days under composting; PET and HDPE films remain largely intact with minimal visible change after 49 days; F2332 appears more degraded than T2308 at later time points (e.g., 49 days)\nType: other\nX-axis: Composting time (days)\nY-axis: Sample appearance (photographic)\nCurves/Series: F2332; T2308; PET; HDPE\nCaption: (b) Figure 11. (a) Weight loss curves and (b) photos of films from T2308 and F2332 under composting conditions.",
       "header_context": "[Figure] [Doc: 037_Polymers_2026_Natural and Nanomaterial Additives in Biodegradable PLAPBAT Films Towards Advanc | Family: PBAT | Type: PAPER | Sec: Figure p.24]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -694,7 +482,7 @@
         "x_axis": "",
         "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 6. Performance of the PEO-based DPE1 composite electrolyte. (a) Electrochemical floating tests at 25 °C. (b,c) Li||NCM90 cycling and rate performance at a 4.3 V cutof. (d) Cycling at 4.5 V. (e,f) Rateand cycle-dependent voltage profiles. (g) Literature comparison. (h–k) Pouch-cell LED operation under flat, bent, cut, and punctured conditions. (l) Stress–strain curves. (m) Flame-exposure tests. Charge–discharge measurements in (b–f) were conducted at $6 0 ~ ^ { \\circ } \\mathrm { C } .$ . Reproduced with permission from reference [55].\nType: flame-exposure tests\nCurves/Series: DPE1; PEO\nKey Trends: DPE1 shows significantly reduced flammability compared to PEO under direct flame exposure; DPE1 self-extinguishes within ~5 s, while PEO continues burning beyond 3 s; The composite DPE1 electrolyte exhibits enhanced fire safety over pure PEO\nSummary: Figure (m) visually compares the flame resistance of DPE1 (a PEO-based composite electrolyte) and pure PEO under direct flame exposure. DPE1 extinguishes quickly (~5 s), whereas PEO sustains combustion. This demonstrates improved flame retardancy of the composite electrolyte, a critical safety advantage for lithium battery applications.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: Figure (m) visually compares the flame resistance of DPE1 (a PEO-based composite electrolyte) and pure PEO under direct flame exposure. DPE1 extinguishes quickly (~5 s), whereas PEO sustains combustion. This demonstrates improved flame retardancy of the composite electrolyte, a critical safety advantage for lithium battery applications.\nKey Trends: DPE1 shows significantly reduced flammability compared to PEO under direct flame exposure; DPE1 self-extinguishes within ~5 s, while PEO continues burning beyond 3 s; The composite DPE1 electrolyte exhibits enhanced fire safety over pure PEO\nType: flame-exposure tests\nCurves/Series: DPE1; PEO\nCaption: Figure 6. Performance of the PEO-based DPE1 composite electrolyte. (a) Electrochemical floating tests at 25 °C. (b,c) Li||NCM90 cycling and rate performance at a 4.3 V cutof. (d) Cycling at 4.5 V. (e,f) Rateand cycle-dependent voltage profiles. (g) Literature comparison. (h–k) Pouch-cell LED operation under flat...",
       "header_context": "[Figure] [Doc: 078_Polymers_2026_Recent Progress in Gel Polymer Electrolytes for Lithium-Based Batteries Design S | Type: PAPER | Sec: Figure p.13]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -755,7 +543,7 @@
         "x_axis": "Temperature (°C)",
         "y_axis": "Weight loss (%)"
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 9. (a) Schematic representation of the reaction between functionalized DWCNTs and precursor resin; (b) reaction enthalpy (∆H) of epoxy resin and composites; (c) thermogravimetric curve of epoxy resin and composites.\nType: TGA curve\nX-axis: Temperature (°C)\nY-axis: Weight loss (%)\nCurves/Series: Epoxy 0.1% DWCNT_NH2; Epoxy 0.3% DWCNT_NH2; Epoxy 0.5% DWCNT_NH2; Epoxy 0.1% DWCNT\nKey Trends: All composites exhibit a two-step degradation profile, similar to neat epoxy.; Increasing DWCNT_NH2 loading shifts the main degradation step to lower temperatures.; The 0.1% DWCNT (non-functionalized) sample shows slightly higher thermal stability than the 0.1% DWCNT_NH2 counterpart.\nPeaks/Notable Values: T_95% for 0.0%: 385.8°C; T_95% for 0.1% DWCNT_NH2: 386.6°C; T_95% for 0.3% DWCNT_NH2: 380.5°C; T_95% for 0.5% DWCNT_NH2: 375.7°C; T_95% for 1.0% DWCNT_NH2: 372.0°C\nSummary: The TGA curves compare thermal stability of epoxy resin with varying loadings of amino-functionalized (DWCNT_NH2) and non-functionalized DWCNTs. Weight loss onset and T_95% values decrease with increasing DWCNT_NH2 content, indicating reduced thermal stability. The table provides precise T_95% temperatures for each formulation.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: The TGA curves compare thermal stability of epoxy resin with varying loadings of amino-functionalized (DWCNT_NH2) and non-functionalized DWCNTs. Weight loss onset and T_95% values decrease with increasing DWCNT_NH2 content, indicating reduced thermal stability. The table provides precise T_95% temperatures for each formulation.\nKey Trends: All composites exhibit a two-step degradation profile, similar to neat epoxy.; Increasing DWCNT_NH2 loading shifts the main degradation step to lower temperatures.; The 0.1% DWCNT (non-functionalized) sample shows slightly higher thermal stability than the 0.1% DWCNT_NH2 counterpart.\nPeaks/Notable Values: T_95% for 0.0%: 385.8°C; T_95% for 0.1% DWCNT_NH2: 386.6°C; T_95% for 0.3% DWCNT_NH2: 380.5°C; T_95% for 0.5% DWCNT_NH2: 375.7°C; T_95% for 1.0% DWCNT_NH2: 372.0°C\nType: TGA curve\nX-axis: Temperature (°C)\nY-axis: Weight loss (%)\nCurves/Series: Epoxy 0.1% DWCNT_NH2; Epoxy 0.3% DWCNT_NH2; Epoxy 0.5% DWCNT_NH2; Epoxy 0.1% DWCNT\nCaption: Figure 9. (a) Schematic representation of the reaction between functionalized DWCNTs and precursor resin; (b) reaction enthalpy (∆H) of epoxy resin and composites; (c) thermogravimetric curve of epoxy resin and composites.",
       "header_context": "[Figure] [Doc: 044_Polymers_2026_Amino-Functionalized DWCNTs Tailor Curing Kinetics and Multifunctional Performan | Family: EPOXY | Type: PAPER | Sec: Figure p.13]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -805,7 +593,7 @@
         "x_axis": "",
         "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Fig. 11 FTIR spectrum of PLA cutlery at $190^{\\circ}$ C for 10\\~30 min under 10 % LA solution condition 图 12 PLA 的降解机理 Fig. 12 Degradation mechanism of PLA\nType: other\nKey Trends: The figure illustrates a two-step hydrolytic degradation mechanism of PLA under acidic aqueous conditions (10% lactic acid solution) at 190°C.; Initial hydrolysis cleaves the ester bond to yield a carboxylic acid-terminated and a hydroxyl-terminated chain segment.; Further hydrolysis converts both segments into lactic acid monomers.\nSummary: This schematic depicts the stepwise hydrolytic degradation pathway of polylactic acid (PLA) cutlery under hydrothermal conditions with 10% lactic acid at 190°C. The process begins with ester bond scission via water addition, forming chain-end carboxylic acid and hydroxyl groups, followed by complete depolymerization to lactic acid monomers. The figure serves as a mechanistic explanation complementing the FTIR data referenced in Fig. 11.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: This schematic depicts the stepwise hydrolytic degradation pathway of polylactic acid (PLA) cutlery under hydrothermal conditions with 10% lactic acid at 190°C. The process begins with ester bond scission via water addition, forming chain-end carboxylic acid and hydroxyl groups, followed by complete depolymerization to lactic acid monomers. The figure serves as a mechanistic explanation complementing the FTIR data referenced in Fig. 11.\nKey Trends: The figure illustrates a two-step hydrolytic degradation mechanism of PLA under acidic aqueous conditions (10% lactic acid solution) at 190°C.; Initial hydrolysis cleaves the ester bond to yield a carboxylic acid-terminated and a hydroxyl-terminated chain segment.; Further hydrolysis converts both segments into lactic acid monomers.\nType: other\nCaption: Fig. 11 FTIR spectrum of PLA cutlery at $190^{\\circ}$ C for 10\\~30 min under 10 % LA solution condition 图 12 PLA 的降解机理",
       "header_context": "[Figure] [Doc: 006_中国塑料_2026_聚乳酸水热全量解聚特性研究 | Family: PLA | Type: PAPER | Sec: Figure p.8]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -859,13 +647,13 @@
         "x_axis": "",
         "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (c) Figure 1. (a) XRD patterns, (b) particle size distribution, and (c) SEM images of as-sintered HA, β-TCP, and BCP.\nType: SEM micrograph\nCurves/Series: HA; β-TCP; BCP\nKey Trends: All three materials exhibit granular, agglomerated morphologies at the micrometer scale.; HA shows relatively larger, irregularly shaped particles with fused clusters.; β-TCP displays finer, more uniform granules with less fusion compared to HA; BCP appears intermediate in particle size and aggregation.\nSummary: This figure presents SEM images of as-sintered hydroxyapatite (HA), beta-tricalcium phosphate (β-TCP), and biphasic calcium phosphate (BCP) at 1 μm scale. The micrographs reveal distinct particle morphologies: HA consists of larger, fused aggregates; β-TCP has smaller, more discrete granules; and BCP shows a mixed morphology between the two. These structural differences may influence their performance in composite hydrogels.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: This figure presents SEM images of as-sintered hydroxyapatite (HA), beta-tricalcium phosphate (β-TCP), and biphasic calcium phosphate (BCP) at 1 μm scale. The micrographs reveal distinct particle morphologies: HA consists of larger, fused aggregates; β-TCP has smaller, more discrete granules; and BCP shows a mixed morphology between the two. These structural differences may influence their performance in composite hydrogels.\nKey Trends: All three materials exhibit granular, agglomerated morphologies at the micrometer scale.; HA shows relatively larger, irregularly shaped particles with fused clusters.; β-TCP displays finer, more uniform granules with less fusion compared to HA; BCP appears intermediate in particle size and aggregation.\nType: SEM micrograph\nCurves/Series: HA; β-TCP; BCP\nCaption: (c) Figure 1. (a) XRD patterns, (b) particle size distribution, and (c) SEM images of as-sintered HA, β-TCP, and BCP.",
       "header_context": "[Figure] [Doc: 054_ACSOmega_2026_Injectable Curcumin-Loaded Gellan GumPea Protein Isolate Hydrogels Reinforced wi | Type: PAPER | Sec: Figure p.4]",
       "trust_level": "raw_fact",
       "is_noise": false
     },
     {
-      "chunk_id": "doc_eb006027a1b7_p25_fig_5dc7b548eb80#c0",
+      "chunk_id": "doc_eb006027a1b7_p25_fig_5dc7b548eb80",
       "doc_id": "doc_eb006027a1b7",
       "polymer_family": "MULTI",
       "file_name": "031_Polymers_2025_Hydrogels from Renewable Resources Advances in 3D Networks Based on Cellulose an.pdf",
@@ -879,37 +667,37 @@
       ],
       "score": 5,
       "caption": "(III) Figure 9. Chemical crosslinking of hemicellulose-based hydrogels: (I) Preparation of xylan-based hydrogels: (a) synthesis of CMX, (b) formation of stable amide bonds by crosslinking CMX with gelatin via EDC/NHS-system, (c) schematic illustration of the synthesis of CMX hydrogels, (d) <sup>1</sup>H NMR spectra and $^ { 1 3 } \\mathrm { C }$ NMR spectra of xylan and CMX. Reproduced with permission from [115]. (II) Schematic diagram of the conductive, self-adhesive hydrogel. Reproduced with permission from [121]. (III) Insights into XH-Gel hydrogel formation. Reproduced with permission from [123].",
-      "cache_hit": false,
+      "cache_hit": true,
       "parse_status": "ok",
       "skipped_index_reason": null,
       "latency_ms": 12081,
       "usage": {
-        "prompt_tokens": 782,
         "completion_tokens": 295,
-        "total_tokens": 1077,
         "completion_tokens_details": {
           "text_tokens": 295
         },
+        "prompt_tokens": 782,
         "prompt_tokens_details": {
+          "cached_tokens": 0,
           "image_tokens": 301,
-          "text_tokens": 481,
-          "cached_tokens": 0
-        }
+          "text_tokens": 481
+        },
+        "total_tokens": 1077
       },
       "parsed_summary": {
-        "figure_type": "schematic diagram",
-        "x_axis": "",
-        "y_axis": "",
         "curves": [],
+        "figure_type": "schematic diagram",
         "key_trends": [
           "Xylan chains are chemically modified with APS-TMEDA at 70°C to generate hydroxyl radicals, enabling formation of hemicellulose-based hydrogels.",
           "Radical polymerization of acrylic acid (AA) with PEGDA in the presence of xylan yields a crosslinked network (PAA-Xylan-PAA or Xylan-PEGDA-PAA).",
           "Three distinct crosslinking architectures are illustrated: (a) PAA-Xylan-PAA via graft copolymerization, (b) Xylan-PEGDA-Xylan via ester linkages, and (c) Xylan-PEGDA-PAA via mixed covalent linkages."
         ],
         "peak_values": [],
-        "summary": "The figure illustrates chemical strategies for fabricating hemicellulose-based hydrogels, particularly from xylan. It shows radical-mediated functionalization of xylan followed by crosslinking with poly(acrylic acid) (PAA) and/or poly(ethylene glycol) diacrylate (PEGDA), yielding three distinct network topologies. The schematics emphasize covalent bond formation (e.g., ester/amide linkages) and structural motifs critical for hydrogel integrity."
+        "summary": "The figure illustrates chemical strategies for fabricating hemicellulose-based hydrogels, particularly from xylan. It shows radical-mediated functionalization of xylan followed by crosslinking with poly(acrylic acid) (PAA) and/or poly(ethylene glycol) diacrylate (PEGDA), yielding three distinct network topologies. The schematics emphasize covalent bond formation (e.g., ester/amide linkages) and structural motifs critical for hydrogel integrity.",
+        "x_axis": "",
+        "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (III) Figure 9. Chemical crosslinking of hemicellulose-based hydrogels: (I) Preparation of xylan-based hydrogels: (a) synthesis of CMX, (b) formation of stable amide bonds by crosslinking CMX with gelatin via EDC/NHS-system, (c) schematic illustration of the synthesis of CMX hydrogels, (d) <sup>1</sup>H NMR spectra and $^ { 1 3 } \\mathrm { C }$ NMR spectra of xylan and CMX. Reproduced with permission from [115]. (II) Schematic diagram of the conductive, self-adhesive hydrogel. Reproduced with permission from [121]. (III) Insights into XH-Gel hydrogel formation. Reproduced with permission from [123].\nType: schematic diagram\nKey Trends: Xylan chains are chemically modified with APS-TMEDA at 70°C to generate hydroxyl radicals, enabling formation of hemicellulose-based hydrogels.; Radical polymerization of acrylic acid (AA) with PEGDA in the presence of xylan yields a crosslinked network (PAA-Xylan-PAA or Xylan-PEGDA-PAA).; Three distinct crosslinking architectures are illustrated: (a) PAA-Xylan-PAA via graft copolymerization, (b) Xylan-PEGDA-Xylan via ester linkages, and (c) Xylan-PEGDA-PAA via mixed covalent linkages.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: The figure illustrates chemical strategies for fabricating hemicellulose-based hydrogels, particularly from xylan. It shows radical-mediated functionalization of xylan followed by crosslinking with poly(acrylic acid) (PAA) and/or poly(ethylene glycol) diacrylate (PEGDA), yielding three distinct network topologies. The schematics emphasize covalent bond formation (e.g., ester/amide linkages) and structural motifs critical for hydrogel integrity.\nKey Trends: Xylan chains are chemically modified with APS-TMEDA at 70°C to generate hydroxyl radicals, enabling formation of hemicellulose-based hydrogels.; Radical polymerization of acrylic acid (AA) with PEGDA in the presence of xylan yields a crosslinked network (PAA-Xylan-PAA or Xylan-PEGDA-PAA).; Three distinct crosslinking architectures are illustrated: (a) PAA-Xylan-PAA via graft copolymerization, (b) Xylan-PEGDA-Xylan via ester linkages, and (c) Xylan-PEGDA-PAA via mixed covalent linkages.\nType: schematic diagram\nCaption: (III) Figure 9. Chemical crosslinking of hemicellulose-based hydrogels: (I) Preparation of xylan-based hydrogels: (a) synthesis of CMX, (b) formation of stable amide bonds by crosslinking CMX with gelatin via EDC/NHS-system, (c) schematic illustration of the synthesis of CMX hydrogels, (d) ¹H NMR spectra and $^ { 1...",
       "header_context": "[Figure] [Doc: 031_Polymers_2025_Hydrogels from Renewable Resources Advances in 3D Networks Based on Cellulose an | Type: PAPER | Sec: Figure p.25]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -969,7 +757,7 @@
         "x_axis": "Diameter (μm)",
         "y_axis": "Count (%)"
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 8 Figure 8. SEM images of PAN/COL/DEX-EFMs with diferent compositions, i.e., (A) PC, (B) PCD1, (C) PCD2, and (D) PCD5, transformed into 8 bits with active thresholding to measure the digital porosity of the first layers. Processing done with ImageJ1.54p [81]. Insets show the corresponding histograms to analyze the diameter distribution in μm.\nType: SEM micrograph\nX-axis: Diameter (μm)\nY-axis: Count (%)\nCurves/Series: (A) PC; (B) PCD1; (C) PCD2; (D) PCD5\nKey Trends: Fiber diameter distribution shifts toward larger diameters as DEX content increases from PC to PCD5; PC (A) shows the narrowest diameter distribution centered near ~1.0 μm; PCD5 (D) exhibits the broadest distribution with a peak around ~1.8–2.0 μm and a long tail up to ~4 μm\nPeaks/Notable Values: PC (A): peak at ~1.0 μm; PCD1 (B): peak at ~1.2 μm; PCD2 (C): peak at ~1.3 μm; PCD5 (D): peak at ~1.8–2.0 μm\nSummary: Figure 8 presents SEM images and corresponding fiber diameter histograms for PAN/COL/DEX electrospun fiber mats (EFMs) with varying DEX content (PC, PCD1, PCD2, PCD5). The histograms, generated via ImageJ thresholding, reveal that increasing DEX concentration leads to thicker fibers and broader diameter distributions. All samples show predominantly sub-3 μm fibers, with PCD5 exhibiting the largest average fiber diameter and greatest heterogeneity.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: Figure 8 presents SEM images and corresponding fiber diameter histograms for PAN/COL/DEX electrospun fiber mats (EFMs) with varying DEX content (PC, PCD1, PCD2, PCD5). The histograms, generated via ImageJ thresholding, reveal that increasing DEX concentration leads to thicker fibers and broader diameter distributions. All samples show predominantly sub-3 μm fibers, with PCD5 exhibiting the largest average fiber diameter and greatest heterogeneity.\nKey Trends: Fiber diameter distribution shifts toward larger diameters as DEX content increases from PC to PCD5; PC (A) shows the narrowest diameter distribution centered near ~1.0 μm; PCD5 (D) exhibits the broadest distribution with a peak around ~1.8–2.0 μm and a long tail up to ~4 μm\nPeaks/Notable Values: PC (A): peak at ~1.0 μm; PCD1 (B): peak at ~1.2 μm; PCD2 (C): peak at ~1.3 μm; PCD5 (D): peak at ~1.8–2.0 μm\nType: SEM micrograph\nX-axis: Diameter (μm)\nY-axis: Count (%)\nCurves/Series: (A) PC; (B) PCD1; (C) PCD2; (D) PCD5\nCaption: Figure 8",
       "header_context": "[Figure] [Doc: 073_Polymers_2026_Structure-Property Relationships, Environmental and Sustainability Consideration | Type: PAPER | Sec: Figure p.21]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -1024,13 +812,13 @@
         "x_axis": "A: Chitin concentration (wt.%)",
         "y_axis": "D: Glycerol concentration (wt.%)"
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 6. Three-dimensional and contour plots for the swelling ratio and storage modulus. The RSM plots were generated using the data shown in Table 4: (a) swelling ratio (%) as a function of glycerol and chitin concentrations, and (b) storage modulus (%) as a function of glycerol and chitin concentrations.\nType: 3D surface plot with contour lines\nX-axis: A: Chitin concentration (wt.%)\nY-axis: D: Glycerol concentration (wt.%)\nCurves/Series: Storage Modulus, G' (Pa)\nKey Trends: Storage modulus increases with higher chitin concentration and lower glycerol concentration; Maximum storage modulus (~1800 Pa) occurs at high chitin (~55 wt.%) and low glycerol (~8 wt.%); Contour lines indicate a steep decline in modulus as glycerol content rises, especially at lower chitin levels\nPeaks/Notable Values: ~1800 Pa at ~55 wt.% chitin and ~8 wt.% glycerol\nSummary: The figure shows a 3D response surface and contour plot of storage modulus (G') as a function of chitin and glycerol concentrations. Storage modulus is maximized at high chitin and low glycerol content, indicating chitin reinforces the network while glycerol acts as a plasticizer. The contour lines confirm an inverse relationship between glycerol content and mechanical stiffness.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: The figure shows a 3D response surface and contour plot of storage modulus (G') as a function of chitin and glycerol concentrations. Storage modulus is maximized at high chitin and low glycerol content, indicating chitin reinforces the network while glycerol acts as a plasticizer. The contour lines confirm an inverse relationship between glycerol content and mechanical stiffness.\nKey Trends: Storage modulus increases with higher chitin concentration and lower glycerol concentration; Maximum storage modulus (~1800 Pa) occurs at high chitin (~55 wt.%) and low glycerol (~8 wt.%); Contour lines indicate a steep decline in modulus as glycerol content rises, especially at lower chitin levels\nPeaks/Notable Values: ~1800 Pa at ~55 wt.% chitin and ~8 wt.% glycerol\nType: 3D surface plot with contour lines\nX-axis: A: Chitin concentration (wt.%)\nY-axis: D: Glycerol concentration (wt.%)\nCurves/Series: Storage Modulus, G' (Pa)\nCaption: Figure 6. Three-dimensional and contour plots for the swelling ratio and storage modulus. The RSM plots were generated using the data shown in Table 4: (a) swelling ratio (%) as a function of glycerol and chitin concentrations, and (b) storage modulus (%) as a function of glycerol and chitin concentrations.",
       "header_context": "[Figure] [Doc: 090_ACSOmega_2026_Sustainable Self-Healing Thermoresponsive Nanocomposite Derived from Shrimp Shel | Type: PAPER | Sec: Figure p.12]",
       "trust_level": "raw_fact",
       "is_noise": false
     },
     {
-      "chunk_id": "doc_058f10e58f81_p21_fig_f4b30636977c#c0",
+      "chunk_id": "doc_058f10e58f81_p21_fig_f4b30636977c",
       "doc_id": "doc_058f10e58f81",
       "polymer_family": "MULTI",
       "file_name": "057_Gels_2026_Thermally Triggered Self-Reinforcing Double-Network Nanocomposite Hydrogels for.pdf",
@@ -1074,7 +862,7 @@
         "x_axis": "",
         "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: (e) Figure 10. Multiscale structural evolution of Lap-DN during cyclic thermal exposure. (a) Evolution of the apparent residual Laponite basal spacing (d ) measured in identically freeze-dried specimens after continuous and cyclic thermal treatments. (b) Normalized area and FWHM of the residual low angle basal reflection relative to the initial Lap-DN state. The XRD parameters represent comparative ex situ descriptors of residual ordered domains and are not interpreted as direct measurements of the native hydrated platelet structure. (c) Mean equivalent pore diameter and corresponding pore-size coefficient of variation after different thermal histories. (d) Representative cryo-SEM image of Lap DN after continuous exposure at $1 8 0 ^ { \\circ } \\mathrm { C }$ with the same cumulative high-temperature duration as the cyclic treatment. (e) Representative cryo-SEM image of Lap-DN after five thermal cycles. The initial Lap-DN morphology is shown in Figure 5e. All samples used for pore-structure comparison were re-equilibrated to the same hydration condition before cryogenic fixation. As with the rheological measurements, re-equilibration may permit partial structural relaxation; therefore, the cryo-SEM images represent hydration-normalized post-treatment morphologies rather than the instantaneous pore structure existing at the end of the $1 8 0 ~ ^ { \\circ } \\mathrm { C }$ exposure. Error bars in (a–c) represent standard deviations from independently prepared samples.\nType: SEM micrograph",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: This cryo-SEM micrograph (panel e) displays the morphology of Lap-DN hydrogel after five thermal cycles, revealing a uniform, nanoporous network. The scale bar indicates 20 μm, and the structure consists of densely packed, rounded pores typical of a double-network nanocomposite hydrogel. The image reflects the hydration-normalized post-treatment morphology, not the instantaneous state at high temperature.\nKey Trends: The image shows a highly porous, interconnected network structure with uniform, roughly spherical pores.; Pore size appears relatively homogeneous across the field of view, suggesting a well-defined nanostructure after thermal treatment.; No large aggregates or phase-separated domains are visible, indicating structural integrity is maintained post-cycling.\nType: SEM micrograph\nCaption: (e) Figure 10. Multiscale structural evolution of Lap-DN during cyclic thermal exposure. (a) Evolution of the apparent residual Laponite basal spacing (d ) measured in identically freeze-dried specimens after continuous and cyclic thermal treatments. (b) Normalized area and FWHM of the residual low angle basal...",
       "header_context": "[Figure] [Doc: 057_Gels_2026_Thermally Triggered Self-Reinforcing Double-Network Nanocomposite Hydrogels for | Type: PAPER | Sec: Figure p.21]",
       "trust_level": "raw_fact",
       "is_noise": false
@@ -1128,7 +916,7 @@
         "x_axis": "",
         "y_axis": ""
       },
-      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nCaption: Figure 3. Cross-sectional and surface SEM micrographs of F2332 and T2308 films, acquired at 1.00 k× magnification, both without and with the maximum concentration of various additives.\nType: SEM micrograph\nCurves/Series: T2308 cross-section; T2308 surface; F2332 cross-section; F2332 surface\nKey Trends: Neat T2308 and F2332 films show relatively smooth surfaces and homogeneous cross-sections.; Addition of nisin (30 wt.%) induces phase separation and large voids/pores in both films, especially visible in the surface micrograph of T2308.; LG oil (5 wt.%) creates a highly porous, honeycomb-like structure on the T2308 surface, while other oils (EL, TT, CL) cause less pronounced morphological changes.\nSummary: This figure presents SEM micrographs comparing cross-sectional and surface morphologies of two PBAT-based biodegradable films (T2308 and F2332) with and without various natural/nanomaterial additives at maximum concentrations. The images reveal that additive type significantly influences film morphology: nisin causes large-scale phase separation, LG oil yields a distinctive porous surface, while curcumin, ZnO, and other oils induce subtler changes. Both base films exhibit similar baseline morphology but respond differently to the same additives.",
+      "formatted_chunk_body": "[Figure Summary]\n[Context Only — Not Hard-Gated Structured Fact]\nSummary: This figure presents SEM micrographs comparing cross-sectional and surface morphologies of two PBAT-based biodegradable films (T2308 and F2332) with and without various natural/nanomaterial additives at maximum concentrations. The images reveal that additive type significantly influences film morphology: nisin causes large-scale phase separation, LG oil yields a distinctive porous surface, while curcumin, ZnO, and other oils induce subtler changes. Both base films exhibit similar baseline morphology but respond differently to the same additives.\nKey Trends: Neat T2308 and F2332 films show relatively smooth surfaces and homogeneous cross-sections.; Addition of nisin (30 wt.%) induces phase separation and large voids/pores in both films, especially visible in the surface micrograph of T2308.; LG oil (5 wt.%) creates a highly porous, honeycomb-like structure on the T2308 surface, while other oils (EL, TT, CL) cause less pronounced morphological changes.\nType: SEM micrograph\nCurves/Series: T2308 cross-section; T2308 surface; F2332 cross-section; F2332 surface\nCaption: Figure 3. Cross-sectional and surface SEM micrographs of F2332 and T2308 films, acquired at 1.00 k× magnification, both without and with the maximum concentration of various additives.",
       "header_context": "[Figure] [Doc: 037_Polymers_2026_Natural and Nanomaterial Additives in Biodegradable PLAPBAT Films Towards Advanc | Family: PBAT | Type: PAPER | Sec: Figure p.11]",
       "trust_level": "raw_fact",
       "is_noise": false

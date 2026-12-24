@@ -52,14 +52,39 @@ _SCHEME_LINE_RE = re.compile(
 _WT_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)", re.IGNORECASE)
 _PHR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*phr\b", re.IGNORECASE)
 _TEMP_C_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,3}(?:\.\d+)?)(\s*(?:°C|℃|C(?![A-Za-z0-9])))")
+_TEMP_F_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,4}(?:\.\d+)?)\s*(?:°F|℉)")
+_TEMP_ZONE_PROFILE_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d{2,3}(?:\.\d+)?(?:\s*/\s*\d{2,3}(?:\.\d+)?){1,})\s*(°[CF]|℃|℉|[CF](?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
 _TEMP_K_RE = re.compile(r"(?<![A-Za-z0-9])(\d{3,4}(?:\.\d+)?)\s*K(?![A-Za-z0-9])")
 _DELTA_PREFIX_RE = re.compile(
-    r"(?:(?:[±~～–—]|\bto\b|至|从|增加|减少|提高|降低|上调|下调)\s*"
+    r"(?:(?:[±~～–—]|从|增加|减少|提高|降低|上调|下调|增量|增幅|变化量|差值|减量)\s*"
+    r"|从\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%|%)?\s*(?:至|到)\s*"
+    r"|\bfrom\s+\d+(?:\.\d+)?\s*(?:wt\.?\s*%|%)?\s*to\s+"
     r"|(?:↓|↑)\s*[A-Za-z0-9_\u4e00-\u9fff-]{0,20}\s*"
     r"|(?<![0-9A-Za-z%])[+\-−])$",
     re.IGNORECASE,
 )
-_INLINE_ARROW_RE = re.compile(r"\d\s*(?:->|→)\s*\d")
+_TOTAL_CHECK_WT_RE = re.compile(
+    r"(?:[（(]\s*(?:合计|总计|总和|总质量分数|总量|质量分数(?:合计|总计|之和)?|配方总计|sum|total)\s*(?:=|:|：|为|约|≈)?\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%|%)\s*[）)]"
+    r"|(?:合计|总计|总和|总质量分数|总量|质量分数(?:合计|总计|之和)?|配方总计|sum|total)\s*(?:=|:|：|为|约|≈)?\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%)"
+    r"|(?:∑|Σ)\s*(?:=|:|：)?\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%))",
+    re.IGNORECASE,
+)
+_TOTAL_LABEL_CELL_RE = re.compile(
+    r"^\*{0,2}(?:合计|总计|总和|总量|sum|total)\*{0,2}$",
+    re.IGNORECASE,
+)
+_CONSERVATION_WT_PREFIX_RE = re.compile(
+    r"(?:等于|满足|保持|总计|合计|总和|之和|sum|total|equals?|=)\s*$",
+    re.IGNORECASE,
+)
+_CONSERVATION_WT_SUFFIX_RE = re.compile(
+    r"^\s*(?:守恒|总和|总计|合计|conservation|mass\s+balance)",
+    re.IGNORECASE,
+)
+_INLINE_ARROW_RE = re.compile(r"\d\s*(?:->|→)\s*\d|Run[-\s]?\d+\s*(?:->|→)\s*Run[-\s]?\d+", re.IGNORECASE)
 _DIM_TOKEN_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:mm|cm|um|μm|nm|m|g|kg|ml|l)$", re.IGNORECASE)
 _RANGE_SUFFIX_RE = re.compile(
     r"^\s*(?:~|～|–|—|->|→|-|\bto\b|至)\s*\d+",
@@ -90,6 +115,13 @@ _HISTORICAL_LEADIN_COLON_RE = re.compile(
     r"^(?:[-*+]\s*|\d+[.)]\s*)?[^:：]{0,40}?(?:较|相比|对比|对照|基于|参考|沿用)\s*Run[-\s]?\d+[^:：]{0,30}[:：]\s*",
     re.IGNORECASE,
 )
+_RECIPE_ADJUST_LEADIN_RE = re.compile(
+    r"^(?:[-*+]\s*|\d+[.)]\s*)?(?:\*{0,2}[^:：。；;\n]{0,36}\*{0,2}[:：]\s*)?"
+    r"(?:基于|在|参考|沿用)\s*\[?Run[-\s]?\d+\]?\s*"
+    r"(?:的?\s*配方\s*)?(?:基础上)?\s*"
+    r"(?:调整为|改为|修改为|变更为|微调为|优化为|替换为|更新为|设为|设定为)\s*",
+    re.IGNORECASE,
+)
 _TRAILING_COMPARISON_RE = re.compile(
     r"(?:"
     r"[,，]\s*(?:较|相比|对比|对照|基于|为避免|避免|以防|严禁|禁止|(?:vs\.?|compared\s+(?:to|with)|to\s+avoid)\b)"
@@ -103,13 +135,18 @@ _INLINE_CONTRAST_WT_RE = re.compile(
 )
 _RECIPE_JOIN_RE = re.compile(r"[+＋、]")
 _PROPOSED_SCHEME_LABEL_RE = re.compile(
-    r"(?:方案|候选方案|候选|实验组|配方|Scheme|Candidate|Option|Run[-\s]?\d+|组\s*\d+|DoE[-\s]?\d+)",
+    r"(?:方案|候选方案|候选|实验组|配方|Scheme|Candidate|Option|Exp[-\s]?[A-Z0-9]+|组\s*\d+|DoE[-\s]?[A-Za-z0-9]+)",
+    re.IGNORECASE,
+)
+_SUBHEADING_RECIPE_UNLOCK_RE = re.compile(
+    r"^(?:\*{0,2})?(?:方案|候选方案|实验方案|Scheme|Candidate|Option|Exp[-\s]?[A-Z0-9]+|DoE[-\s]?[A-Za-z0-9]+|Run[-\s]?\d+\s*[:：])",
     re.IGNORECASE,
 )
 _NON_RECIPE_SECTION_RE = re.compile(
     r"^(?:"
     r"(?:\d+\.\s*)?(?:当前课题进度|课题历史变量规律|外部公开文献(?:参考)?|优先验证测试项|约束条件)"
-    r"|联合达标状态|单项指标差距|父子实验变化|失败与避坑红线|避坑红线|历史规律|历史实验|风险提示|验证测试"
+    r"|关键历史规律|历史规律|历史变量规律|谱系变化|归因分析|变量规律"
+    r"|联合达标状态|单项指标差距|父子实验变化|失败与避坑红线|避坑红线|历史实验|风险提示|验证测试"
     r"|lineage\s+deltas?|joint\s+feasibility|target\s+gaps?|redlines?|verification|constraints?"
     r")(?:$|[\s（(:：])",
     re.IGNORECASE,
@@ -180,15 +217,33 @@ _AFFIRMATIVE_PROPOSAL_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 _FABRICATED_PRED_ZH_RE = re.compile(
-    r"(?:(?:预计|预测|预期|将会?|可精确|将精确|必然|保证|有望|可望)[^。；\n]{0,18}?(?:达到|升至|提升至|提高到|降到|降至|保持在|可达)|可达)\s*(?:约|大约|约为)?\s*(?![<>]=?|[≤≥])(\d+(?:\.\d+)?)\s*(MPa|GPa|kJ/m²|kJ/m2|J/m|%|°C|℃|g/cm³|g/cm3|ppm/K)",
+    r"(?:(?:预计|预测|预期|将会?|可精确|将精确|必然|保证|有望|可望|估计)[^。；\n]{0,18}?(?:达到|升至|提升至|提高到|降到|降至|保持在|稳定在|可达|在)|可达|稳定在)\s*(?:约|大约|约为)?\s*(?![<>]=?|[≤≥])(\d+(?:\.\d+)?)\s*(MPa|GPa|兆帕|吉帕|kJ/m²|kJ/m2|J/m|%|°C|℃|g/cm³|g/cm3|ppm/K)(?:\s*(?:左右|上下|附近))?",
     re.IGNORECASE,
 )
 _FABRICATED_PRED_EN_RE = re.compile(
     r"(?:"
     r"will\s+(?:precisely\s+|exactly\s+)?(?:achieve|reach|hit|attain)"
-    r"|predicted\s+(?:[A-Za-z0-9_-]+\s+){0,3}[A-Za-z0-9_-]*\s*(?:of|at|is|=|:|to\s+be)"
-    r"|expected\s+(?:to\s+(?:precisely\s+|exactly\s+)?(?:achieve|reach|hit)|(?:[A-Za-z0-9_-]+\s+){0,3}[A-Za-z0-9_-]*\s*(?:of|at|is|=|:))"
+    r"|(?:predicted|projected|estimated)\s+(?:[A-Za-z0-9_-]+\s+){0,3}[A-Za-z0-9_-]*\s*(?:of|at|is|=|:|to\s+be|≈)"
+    r"|\b(?:TS|FS|TM|FM|HDT|Tg|Tm)\s*≈"
+    r"|expected\s+(?:to\s+(?:precisely\s+|exactly\s+)?(?:achieve|reach|hit)|(?:[A-Za-z0-9_-]+\s+){0,3}[A-Za-z0-9_-]*\s*(?:of|at|is|=|:|≈))"
     r")\s*(?:about\s+|approx\.?\s+|~\s*)?(?![<>]=?|[≤≥])(\d+(?:\.\d+)?)\s*(MPa|GPa|kJ/m²|kJ/m2|J/m|%|°C|℃|g/cm³|g/cm3|ppm/K)",
+    re.IGNORECASE,
+)
+_PRED_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*[-–—~～至到]\s*(\d+(?:\.\d+)?)\s*(MPa|GPa|兆帕|吉帕|kJ/m²|kJ/m2|J/m|%|°C|℃|g/cm³|g/cm3|ppm/K)",
+    re.IGNORECASE,
+)
+_PRED_CONTEXT_RE = re.compile(
+    r"(?:预计|预测|预期|有望|可望|估计|稳定在|可达|将来|下一轮|"
+    r"\b(?:predicted|projected|expected|estimated|will\s+(?:achieve|reach|hit)|next\s+run)\b)",
+    re.IGNORECASE,
+)
+_TARGET_RANGE_GUARD_RE = re.compile(
+    r"(?:目标|目标值|指标|规格|要求|\btarget\b|\bspec(?:ification)?\b|\bgoal\b)",
+    re.IGNORECASE,
+)
+_GENERIC_MATRIX_RE = re.compile(
+    r"(?:树脂基体|基体树脂|基体|树脂|\b(?:resin|matrix)\b)",
     re.IGNORECASE,
 )
 _LOCAL_NEGATION_RE = re.compile(
@@ -646,16 +701,23 @@ def _split_proposal_blocks(proposal_text: str) -> list[tuple[str, list[str]]]:
 
 
 def _extract_wt_amounts(text: str) -> list[float]:
+    stripped = _TOTAL_CHECK_WT_RE.sub(" ", text)
     values: list[float] = []
-    for match in _WT_PCT_RE.finditer(text):
+    for match in _WT_PCT_RE.finditer(stripped):
         start, end = match.span()
-        prefix = text[max(0, start - 12) : start]
-        suffix = text[end : min(len(text), end + 16)]
+        val = float(match.group(1))
+        prefix = stripped[max(0, start - 16) : start]
+        suffix = stripped[end : min(len(stripped), end + 20)]
         if _DELTA_PREFIX_RE.search(prefix):
             continue
         if _RANGE_SUFFIX_RE.search(suffix):
             continue
-        values.append(float(match.group(1)))
+        if abs(val - 100.0) <= 1e-6 and (
+            _CONSERVATION_WT_PREFIX_RE.search(prefix)
+            or _CONSERVATION_WT_SUFFIX_RE.search(suffix)
+        ):
+            continue
+        values.append(val)
     return values
 
 
@@ -757,8 +819,11 @@ def _extract_auditable_recipe_text(text: str) -> str:
     cleaned = _strip_historical_parentheticals(text).strip()
     if not cleaned:
         return ""
-    # Do not strip leading clauses if they are explicit redline/warning sentences.
-    if _HISTORICAL_LEADIN_COLON_RE.match(cleaned):
+    # Strip "基于 Run-01 配方调整为" / "在 Run-01 基础上改为" lead-in ONLY so the
+    # proposed additive recipe after it is STILL audited for 100 wt% conservation!
+    if _RECIPE_ADJUST_LEADIN_RE.match(cleaned):
+        cleaned = _RECIPE_ADJUST_LEADIN_RE.sub("", cleaned, count=1).strip()
+    elif _HISTORICAL_LEADIN_COLON_RE.match(cleaned):
         cleaned = _HISTORICAL_LEADIN_COLON_RE.sub("", cleaned, count=1).strip()
     cleaned = _TRAILING_COMPARISON_RE.sub("", cleaned).strip()
     return cleaned
@@ -769,13 +834,6 @@ def _is_non_recipe_section_heading(label: str) -> bool:
 
     cleaned = label.lstrip("#").strip("* ").strip()
     if not cleaned:
-        return False
-    # Never skip a heading that explicitly introduces a proposed scheme/candidate/recipe/DoE run,
-    # except explicit numbered top-level non-recipe sections (e.g. "2. 课题历史变量规律与避坑红线").
-    if _PROPOSED_SCHEME_LABEL_RE.search(cleaned) and not re.match(
-        r"^(?:1|2|3|4)\.\s*(?:当前课题进度|课题历史变量规律|外部公开文献|优先验证测试项|约束条件)",
-        cleaned,
-    ):
         return False
     return bool(_NON_RECIPE_SECTION_RE.match(cleaned))
 
@@ -812,8 +870,10 @@ def _iter_auditable_proposal_blocks(proposal_text: str) -> list[tuple[str, list[
             if _is_non_recipe_section_heading(heading_text):
                 non_recipe_level = level
                 current_auditable = False
-            elif _PROPOSED_SCHEME_LABEL_RE.search(heading_text):
-                # Explicit scheme headings (e.g. "### 方案 1（严守温度红线与约束条件）") are ALWAYS audited.
+            elif non_recipe_level is None and _PROPOSED_SCHEME_LABEL_RE.search(heading_text):
+                current_auditable = True
+            elif _SUBHEADING_RECIPE_UNLOCK_RE.match(heading_text.strip("* ").strip()):
+                # Explicit scheme subheadings (e.g. "### 方案 1（严守温度红线）") are ALWAYS audited.
                 current_auditable = True
             else:
                 current_auditable = non_recipe_level is None
@@ -849,7 +909,9 @@ def _is_historical_comparison(text: str) -> bool:
                 return True
         else:
             return True
-    return bool(_HISTORICAL_REF_RE.search(text))
+    if _HISTORICAL_REF_RE.search(text):
+        return True
+    return bool(re.search(r"Run[-\s]?\d+\s*(?:->|→)\s*Run[-\s]?\d+", text, re.IGNORECASE))
 
 
 def _cell_has_standalone_matrix(text: str, matrix_tokens: set[str]) -> bool:
@@ -959,13 +1021,18 @@ def _audit_wt_sum(
             nonlocal single_phr_matrix_amounts, single_phr_count
             if len(single_component_amounts) >= 2:
                 combined_text = " ".join(single_component_text)
-                _check_amounts(
-                    block_label,
-                    combined_text,
-                    single_component_amounts,
-                    from_table=single_from_table,
-                    from_multiline=True,
-                )
+                if (
+                    single_from_table
+                    or _has_matrix_mention(combined_text, matrix_tokens)
+                    or _GENERIC_MATRIX_RE.search(combined_text)
+                ):
+                    _check_amounts(
+                        block_label,
+                        combined_text,
+                        single_component_amounts,
+                        from_table=single_from_table,
+                        from_multiline=True,
+                    )
             if single_phr_matrix_amounts and single_phr_count >= 1:
                 _check_phr_amounts(block_label, single_phr_matrix_amounts)
             single_component_amounts = []
@@ -989,7 +1056,10 @@ def _audit_wt_sum(
                     _flush_accumulators()
                 in_table = True
                 cells = _split_markdown_table_cells(line)
-                if cells and _REDLINE_LABEL_CELL_RE.match(cells[0]):
+                if cells and (
+                    _REDLINE_LABEL_CELL_RE.match(cells[0])
+                    or _TOTAL_LABEL_CELL_RE.match(cells[0])
+                ):
                     continue
                 line_label = label if label != "proposal" else line[:40].strip()
                 row_is_scheme = bool(cells and _SCHEME_LABEL_CELL_RE.match(cells[0]))
@@ -1092,6 +1162,7 @@ def _audit_wt_sum(
                     continue
                 amounts = _extract_wt_amounts(cleaned_frag)
                 if len(amounts) >= 2:
+                    _flush_accumulators()
                     _check_amounts(line_label, cleaned_frag, amounts)
                 elif (
                     len(amounts) == 1
@@ -1175,6 +1246,55 @@ def _audit_temp_constraints(
             _GRADE_HYPHEN_PREFIX_RE.search(prefix) or _GRADE_BRAND_PREFIX_RE.search(prefix)
         )
 
+    for match in _TEMP_ZONE_PROFILE_RE.finditer(auditable_text):
+        unit_tok = match.group(2).strip().upper()
+        if unit_tok in {"C", "F"}:
+            pre_ctx = _clause_prefix(match.start(), 24)
+            suf_ctx = _clause_suffix(match.end(), 20)
+            if not _TEMP_KEYWORD_RE.search(pre_ctx) and not _TEMP_KEYWORD_RE.search(suf_ctx):
+                continue
+        is_fahrenheit = unit_tok in {"°F", "℉", "F"}
+        for raw_num in re.split(r"\s*/\s*", match.group(1)):
+            if not raw_num:
+                continue
+            val = float(raw_num)
+            temp_c = round((val - 32.0) * 5.0 / 9.0, 2) if is_fahrenheit else val
+            for key, limit in limits:
+                if _has_skip_prefix(match.start(), match.end(), temp_c, limit):
+                    continue
+                if temp_c > limit and (key, round(temp_c, 2)) not in seen:
+                    seen.add((key, round(temp_c, 2)))
+                    zone_label = f"{temp_c:g} °C ({val:g} {match.group(2)})" if is_fahrenheit else f"{temp_c:g} °C"
+                    warnings.append(
+                        ProposalGuardrailWarning(
+                            code="constraint_temp_exceeded",
+                            severity="blocker",
+                            message=(
+                                f"Proposed temperature zone {zone_label} in profile "
+                                f"'{match.group(0)}' exceeds constraint {key}={limit:g} °C"
+                            ),
+                        )
+                    )
+
+    for match in _TEMP_F_RE.finditer(auditable_text):
+        temp_f = float(match.group(1))
+        temp_c = round((temp_f - 32.0) * 5.0 / 9.0, 2)
+        for key, limit in limits:
+            if _has_skip_prefix(match.start(), match.end(), temp_c, limit):
+                continue
+            if temp_c > limit and (key, temp_c) not in seen:
+                seen.add((key, temp_c))
+                warnings.append(
+                    ProposalGuardrailWarning(
+                        code="constraint_temp_exceeded",
+                        severity="blocker",
+                        message=(
+                            f"Proposed temperature {temp_c:g} °C ({temp_f:g} °F) exceeds "
+                            f"constraint {key}={limit:g} °C"
+                        ),
+                    )
+                )
+
     for match in _TEMP_C_RE.finditer(auditable_text):
         temp = float(match.group(1))
         if _is_bare_grade_code(match):
@@ -1243,6 +1363,31 @@ def _audit_fabricated_predictions(
                     ),
                 )
             )
+    for match in _PRED_RANGE_RE.finditer(proposal_text):
+        lo = float(match.group(1))
+        hi = float(match.group(2))
+        denom = max(abs(lo), abs(hi))
+        if denom <= 1e-9 or abs(hi - lo) / denom >= 0.01:
+            continue
+        prefix = proposal_text[max(0, match.start() - 32) : match.start()]
+        if not _PRED_CONTEXT_RE.search(prefix):
+            continue
+        if _TARGET_RANGE_GUARD_RE.search(prefix):
+            continue
+        snippet = match.group(0).strip()
+        if snippet in seen:
+            continue
+        seen.add(snippet)
+        warnings.append(
+            ProposalGuardrailWarning(
+                code="fabricated_exact_prediction_warning",
+                severity="warning",
+                message=(
+                    f"Detected ultra-narrow potentially fabricated future prediction range: {snippet!r}. "
+                    "Use directional trends and historical/literature ranges instead."
+                ),
+            )
+        )
     return warnings
 
 

@@ -292,6 +292,39 @@ def _test_condition_echo(echo: ConditionEcho) -> TestCondition:
     )
 
 
+_MIN_IS_BETTER_PROPS: frozenset[str] = frozenset(
+    {
+        "density",
+        "water_absorption_24h",
+        "mold_shrinkage",
+        "cte",
+        "dielectric_constant",
+    }
+)
+
+
+def _pareto_condition_key(fact: GatedPropertyFact) -> tuple[Any, ...]:
+    cond = fact.conditions
+    extra_dir = _extract_direction(cond)
+    thick = (
+        round(float(cond.condition_thickness_mm), 2)
+        if cond.condition_thickness_mm is not None
+        else None
+    )
+    load = (
+        round(float(cond.condition_load_mpa), 2)
+        if cond.condition_load_mpa is not None
+        else None
+    )
+    return (
+        cond.condition_state,
+        cond.test_standard_family,
+        thick,
+        load,
+        extra_dir,
+    )
+
+
 def _apply_sort_and_top_n(
     facts: list[GatedPropertyFact],
     query: MultiPropertyFilterQuery,
@@ -318,17 +351,16 @@ def _apply_sort_and_top_n(
         for f in group_facts:
             if f.property_name_std != sort_prop:
                 continue
-            # Conservative endpoints consistent with Pareto dominance.
-            val = (
-                (f.si_lower if f.si_lower is not None else f.si_upper)
-                if descending
-                else (f.si_upper if f.si_upper is not None else f.si_lower)
-            )
+            # Conservative endpoints consistent with Pareto dominance:
+            # NEVER fall back to si_upper for desc (max) or si_lower for asc (min)
+            # so half-bounded "< 80" never outranks "= 75".
+            val = f.si_lower if descending else f.si_upper
             if val is not None:
                 vals.append(float(val))
         if not vals:
             return None
-        return max(vals) if descending else min(vals)
+        # Conservative worst-case across multiple condition buckets within the same group.
+        return min(vals) if descending else max(vals)
 
     keys_with_metric = [(gk, _metric(gfacts)) for gk, gfacts in grouped.items()]
     if sort_prop is not None:
@@ -365,7 +397,10 @@ def _compute_pareto_grade_ids(
     """Compute deterministic Skyline Pareto frontier across numeric predicates.
 
     Respects each predicate's direction: ``gt``/``gte`` maximize; ``lt``/``lte``
-    minimize. Never hides non-Pareto rows from ``result.rows``.
+    minimize. When ``allow_cross_doc_join`` is False, compares ``(grade_id, doc_id)``
+    entities without pooling facts across documents, and compares objective values
+    only within compatible ``(condition_state, test_standard_family, thickness, load, direction)``
+    buckets. Never hides non-Pareto rows from ``result.rows``.
     """
 
     objectives: list[tuple[str, str]] = []
@@ -381,55 +416,84 @@ def _compute_pareto_grade_ids(
             seen_obj.add(obj)
             objectives.append(obj)
 
-    grade_ids = sorted({f.grade_id for f in facts})
-    if len(grade_ids) < 2:
-        return grade_ids if (query.compute_pareto and grade_ids) else []
+    if query.compute_pareto:
+        seen_props = {prop_name for prop_name, _dir in objectives}
+        for pred in query.predicates:
+            if pred.property_name_std == "ul94_rating":
+                continue
+            if pred.property_name_std in seen_props:
+                continue
+            if pred.comparator is not None:
+                continue
+            direction = "min" if pred.property_name_std in _MIN_IS_BETTER_PROPS else "max"
+            obj = (pred.property_name_std, direction)
+            if obj not in seen_obj:
+                seen_obj.add(obj)
+                seen_props.add(pred.property_name_std)
+                objectives.append(obj)
+
+    def _entity_key(fact: GatedPropertyFact) -> tuple[str, str]:
+        return (fact.grade_id, "" if query.allow_cross_doc_join else fact.doc_id)
+
+    entities = sorted({_entity_key(f) for f in facts})
+    if len(entities) < 2:
+        return sorted({ek[0] for ek in entities}) if (query.compute_pareto and entities) else []
     if len(objectives) == 0:
         return []
     if len(objectives) == 1 and not query.compute_pareto:
         return []
 
-    # Build utility vector per grade (higher is always better).
-    vectors: dict[str, dict[tuple[str, str], float]] = {}
-    for gid in grade_ids:
-        vec: dict[tuple[str, str], float] = {}
-        for prop_name, direction in objectives:
-            vals: list[float] = []
-            for f in facts:
-                if f.grade_id != gid or f.property_name_std != prop_name:
-                    continue
-                if direction == "max":
-                    raw = f.si_lower if f.si_lower is not None else f.si_upper
-                    if raw is not None:
-                        vals.append(float(raw))
-                else:
-                    raw = f.si_upper if f.si_upper is not None else f.si_lower
-                    if raw is not None:
-                        vals.append(-float(raw))
-            if vals:
-                vec[(prop_name, direction)] = max(vals)
-        vectors[gid] = vec
+    dir_by_prop = dict(objectives)
+    # Group facts per entity, then per (prop_name, direction, condition_key) bucket.
+    # Higher utility value is always better; conservative worst-case within a bucket.
+    vectors: dict[tuple[str, str], dict[tuple[Any, ...], float]] = {ek: {} for ek in entities}
+    bucket_vals: dict[tuple[tuple[str, str], tuple[Any, ...]], list[float]] = {}
+    for f in facts:
+        direction = dir_by_prop.get(f.property_name_std)
+        if direction is None:
+            continue
+        ek = _entity_key(f)
+        cond_key = _pareto_condition_key(f)
+        obj_key = (f.property_name_std, direction, cond_key)
+        if direction == "max":
+            raw = f.si_lower
+            if raw is not None:
+                bucket_vals.setdefault((ek, obj_key), []).append(float(raw))
+        else:
+            raw = f.si_upper
+            if raw is not None:
+                bucket_vals.setdefault((ek, obj_key), []).append(-float(raw))
+    for (ek, obj_key), vals in bucket_vals.items():
+        if vals:
+            vectors[ek][obj_key] = min(vals)
 
     if len(objectives) == 1 and query.compute_pareto:
-        obj = objectives[0]
-        scored = [(gid, vectors[gid].get(obj)) for gid in grade_ids if obj in vectors[gid]]
-        if not scored:
+        prop_name, direction = objectives[0]
+        scored_by_bucket: dict[tuple[Any, ...], list[tuple[tuple[str, str], float]]] = {}
+        for ek in entities:
+            for obj_key, val in vectors[ek].items():
+                if obj_key[0] == prop_name and obj_key[1] == direction:
+                    scored_by_bucket.setdefault(obj_key[2], []).append((ek, val))
+        if not scored_by_bucket:
             return []
-        best = max(val for _gid, val in scored if val is not None)
-        return sorted(gid for gid, val in scored if val is not None and abs(val - best) <= 1e-9)
+        winners: set[str] = set()
+        for bucket_scores in scored_by_bucket.values():
+            best = max(val for _ek, val in bucket_scores)
+            winners.update(ek[0] for ek, val in bucket_scores if abs(val - best) <= 1e-9)
+        return sorted(winners)
 
-    pareto: list[str] = []
+    pareto_grades: set[str] = set()
     eps = 1e-9
-    for gid in grade_ids:
-        vb = vectors[gid]
+    for ek in entities:
+        vb = vectors[ek]
         if not vb:
             continue
         dominated = False
-        for other_id in grade_ids:
-            if other_id == gid:
+        for other_ek in entities:
+            if other_ek == ek:
                 continue
-            va = vectors[other_id]
-            # Dominance requires other_id to cover all objectives present on gid.
+            va = vectors[other_ek]
+            # Dominance requires other_ek to cover all (property, direction, condition) keys present on ek.
             if not set(vb.keys()).issubset(va.keys()):
                 continue
             all_ge = all(va[k] >= vb[k] - eps for k in vb)
@@ -438,8 +502,8 @@ def _compute_pareto_grade_ids(
                 dominated = True
                 break
         if not dominated:
-            pareto.append(gid)
-    return sorted(pareto)
+            pareto_grades.add(ek[0])
+    return sorted(pareto_grades)
 
 
 def _diagnose_near_miss(
@@ -727,9 +791,18 @@ def _eval_predicate_near_miss(
         unit = str(r.get("si_unit") or "")
         mismatches = _condition_mismatch_reasons(pred, r)
         if comp in {"gte", "gt"} and pred.value_si is not None:
-            actual = float(lo) if lo is not None else (float(hi) if hi is not None else None)
-            if actual is None:
+            if lo is None:
+                # Upper-bounded only (e.g. "< 80"): CANNOT satisfy >= / >.
+                if best_outcome is None:
+                    req = _format_predicate_requirement(pred)
+                    bound_txt = f"< {_fmt_num(float(hi))} {unit}" if hi is not None else "missing lower bound"
+                    best_outcome = {
+                        "status": "unbounded_lower",
+                        "rel_gap": None,
+                        "gap_text": f"{pred.property_name_std}: {bound_txt} vs required {req}",
+                    }
                 continue
+            actual = float(lo)
             target = float(pred.value_si)
             passed = actual >= target if comp == "gte" else actual > target
             if passed:
@@ -755,9 +828,18 @@ def _eval_predicate_near_miss(
                 best_rel = rel
                 best_outcome = {"status": status, "rel_gap": rel, "gap_text": text}
         elif comp in {"lte", "lt"} and pred.value_si is not None:
-            actual = float(hi) if hi is not None else (float(lo) if lo is not None else None)
-            if actual is None:
+            if hi is None:
+                # Lower-bounded only (e.g. "> 100"): CANNOT satisfy <= / <.
+                if best_outcome is None:
+                    req = _format_predicate_requirement(pred)
+                    bound_txt = f"> {_fmt_num(float(lo))} {unit}" if lo is not None else "missing upper bound"
+                    best_outcome = {
+                        "status": "unbounded_upper",
+                        "rel_gap": None,
+                        "gap_text": f"{pred.property_name_std}: {bound_txt} vs required {req}",
+                    }
                 continue
+            actual = float(hi)
             target = float(pred.value_si)
             passed = actual <= target if comp == "lte" else actual < target
             if passed:
@@ -784,10 +866,24 @@ def _eval_predicate_near_miss(
                 best_outcome = {"status": status, "rel_gap": rel, "gap_text": text}
         elif comp == "between" and pred.value_si_min is not None and pred.value_si_max is not None:
             lo_t, hi_t = float(pred.value_si_min), float(pred.value_si_max)
-            actual = float(lo) if lo is not None else (float(hi) if hi is not None else None)
-            actual_hi = float(hi) if hi is not None else actual
-            if actual is None or actual_hi is None:
+            if lo is None or hi is None:
+                # Half-bounded interval (e.g. "> 100" or "< 110") cannot satisfy between.
+                if best_outcome is None:
+                    req = _format_predicate_requirement(pred)
+                    if lo is not None:
+                        bound_txt = f"> {_fmt_num(float(lo))} {unit}"
+                    elif hi is not None:
+                        bound_txt = f"< {_fmt_num(float(hi))} {unit}"
+                    else:
+                        bound_txt = "missing numeric bounds"
+                    best_outcome = {
+                        "status": "miss",
+                        "rel_gap": None,
+                        "gap_text": f"{pred.property_name_std}: {bound_txt} vs required {req}",
+                    }
                 continue
+            actual = float(lo)
+            actual_hi = float(hi)
             if actual >= lo_t and actual_hi <= hi_t:
                 if not mismatches:
                     return {"status": "satisfied", "rel_gap": 0.0, "gap_text": ""}
@@ -820,12 +916,26 @@ def _eval_predicate_near_miss(
                 best_rel = rel
                 best_outcome = {"status": status, "rel_gap": rel, "gap_text": text}
         elif comp == "eq" and pred.value_si is not None:
-            actual = float(lo) if lo is not None else (float(hi) if hi is not None else None)
-            if actual is None:
+            if lo is None and hi is None:
                 continue
             target = float(pred.value_si)
+            is_exact_rel = r.get("value_relation") == "exact"
+            lo_matches = lo is not None and (
+                (abs(float(lo) - target) <= 1e-6)
+                if abs(target) < 1e-6
+                else (_rel_gap(float(lo), target) <= 1e-6)
+            )
+            hi_matches = hi is not None and (
+                (abs(float(hi) - target) <= 1e-6)
+                if abs(target) < 1e-6
+                else (_rel_gap(float(hi), target) <= 1e-6)
+            )
+            if lo is not None and hi is not None:
+                passed = lo_matches and hi_matches
+            else:
+                passed = bool(is_exact_rel and (lo_matches if lo is not None else hi_matches))
+            actual = float(lo) if lo is not None else float(hi)  # type: ignore[arg-type]
             rel = _rel_gap(actual, target)
-            passed = (abs(actual - target) <= 1e-6) if abs(target) < 1e-6 else (rel <= 1e-6)
             if passed:
                 if not mismatches:
                     return {"status": "satisfied", "rel_gap": 0.0, "gap_text": ""}
@@ -839,11 +949,28 @@ def _eval_predicate_near_miss(
                         ),
                     }
                 continue
+            if lo is not None and hi is not None:
+                lo_rel = _rel_gap(float(lo), target)
+                hi_rel = _rel_gap(float(hi), target)
+                rel = max(lo_rel, hi_rel)
+                worst_val = float(hi) if hi_rel >= lo_rel else float(lo)
+                range_txt = f"[{_fmt_num(float(lo))}, {_fmt_num(float(hi))}] {unit}"
+                if abs(float(hi) - float(lo)) > 1e-9:
+                    text = (
+                        f"{pred.property_name_std}: {range_txt} vs required "
+                        f"= {_fmt_num(target)} {unit} {_format_gap_delta(worst_val, target, unit)}"
+                    )
+                else:
+                    text = (
+                        f"{pred.property_name_std}: {_fmt_num(actual)} {unit} vs required "
+                        f"= {_fmt_num(target)} {unit} {_format_gap_delta(actual, target, unit)}"
+                    )
+            else:
+                text = (
+                    f"{pred.property_name_std}: {_fmt_num(actual)} {unit} vs required "
+                    f"= {_fmt_num(target)} {unit} {_format_gap_delta(actual, target, unit)}"
+                )
             status = "near_miss" if (abs(target) >= 1e-6 and rel <= _NEAR_MISS_REL_TOL) else "miss"
-            text = (
-                f"{pred.property_name_std}: {_fmt_num(actual)} {unit} vs required "
-                f"= {_fmt_num(target)} {unit} {_format_gap_delta(actual, target, unit)}"
-            )
             if rel < best_rel:
                 best_rel = rel
                 best_outcome = {"status": status, "rel_gap": rel, "gap_text": text}
