@@ -856,6 +856,36 @@ def _is_non_grade_header(cleaned: str) -> bool:
     return _looks_like_unit_segment(cleaned)
 
 
+_MD_DIRECTION_RE = re.compile(
+    r"(?<![A-Za-z0-9])MD(?![A-Za-z0-9])|"
+    r"\bmachine\s+direction\b|"
+    r"纵向|流动方向",
+    re.IGNORECASE,
+)
+_TD_DIRECTION_RE = re.compile(
+    r"(?<![A-Za-z0-9])TD(?![A-Za-z0-9])|"
+    r"\btransverse\s+direction\b|"
+    r"横向|垂直方向",
+    re.IGNORECASE,
+)
+
+
+def extract_anisotropy_direction(text: str | None) -> Literal["MD", "TD"] | None:
+    """Extract unambiguous molding/film anisotropy direction (``MD`` or ``TD``).
+
+    Returns ``None`` when neither direction is mentioned or when both ``MD``
+    and ``TD`` appear together (e.g., ``"MD/TD"``).
+    """
+
+    if not text:
+        return None
+    has_md = _MD_DIRECTION_RE.search(text) is not None
+    has_td = _TD_DIRECTION_RE.search(text) is not None
+    if has_md == has_td:
+        return None
+    return "MD" if has_md else "TD"
+
+
 def _is_direction_or_placeholder(cleaned: str) -> bool:
     key = cleaned.casefold().rstrip(".")
     return key in _NON_GRADE_DIRECTION_OR_PLACEHOLDER or cleaned in _NON_GRADE_DIRECTION_OR_PLACEHOLDER

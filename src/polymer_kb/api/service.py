@@ -511,7 +511,21 @@ class PolymerKBService:
         effective_verify = self._effective_verify_answer(request.verify_answer)
         cache_key: str | None = None
         if self._should_use_answer_cache():
-            corpus_gen_id = self._corpus_generation_token(request.caller_scope_filter)
+            scope_list = [request.caller_scope_filter]
+            if request.structured_query is not None:
+                if request.structured_query.caller_scope_filter not in scope_list:
+                    scope_list.append(request.structured_query.caller_scope_filter)
+                for extra_s in request.structured_query.extra_scope_filters or ():
+                    if extra_s not in scope_list:
+                        scope_list.append(extra_s)
+            gen_parts: list[str] = []
+            for sc in scope_list:
+                tok = self._corpus_generation_token(sc)
+                if tok is None:
+                    gen_parts = []
+                    break
+                gen_parts.append(f"{sc}={tok}")
+            corpus_gen_id = "|".join(gen_parts) if gen_parts else None
             if corpus_gen_id is not None:
                 active_settings = None
                 with suppress(Exception):

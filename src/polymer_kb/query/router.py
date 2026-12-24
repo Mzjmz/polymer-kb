@@ -10,6 +10,7 @@ question is not refused as ``structured_parse_failed``.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 from collections.abc import Callable, Mapping
@@ -26,6 +27,7 @@ from polymer_kb.domain.properties import (
     UnsupportedUnitError,
     canonicalize_ul94_rating,
     normalize_property_value,
+    ul94_min_rating_set,
 )
 from polymer_kb.domain.standards import normalize_test_standard
 from polymer_kb.query.models import MultiPropertyFilterQuery, PropertyPredicate
@@ -46,13 +48,16 @@ _TRIGGER_COMPARATOR = re.compile(
 )
 _UNIT_SRC = (
     r"GPa|MPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|J/m|ppm/K|"
-    r"g/cm³|g/cm3|Ω·cm|Ohm\*cm|°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
+    r"kg/m³|kg/m3|g/cm³|g/cm3|g/cc|Ω·cm|Ω·m|Ohm·m|Ohm\*cm|Ohm\*m|°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
 )
 _QTY_RE = re.compile(
     rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*({_UNIT_SRC})(?![A-Za-z0-9%²^])",
     re.IGNORECASE,
 )
-_KELVIN_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*K(?![A-Za-z])")
+_KELVIN_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*K"
+    r"(?![A-Za-z]|\s*/\s*(?:min|s|sec|h|hr)\b|\s*[·⋅*]?\s*(?:min|s|sec|h|hr)\s*(?:⁻[¹1]|\^-1|-1))"
+)
 _BETWEEN_RE = re.compile(
     rf"\bbetween\s+(\d+(?:\.\d+)?)\s+and\s+(\d+(?:\.\d+)?)\s*({_UNIT_SRC})",
     re.IGNORECASE,
@@ -358,14 +363,14 @@ def _bounded_family(inner: str) -> str:
 _FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         _family_re(
-            rf"尼龙\s*66|聚酰胺\s*66|nylon\s*66|polyamide\s*66|{_bounded_family(r'PA\s*66')}"
+            rf"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6|{_bounded_family(r'PA\s*6[.,]?6')}"
         ),
         "PA66",
     ),
     (
         _family_re(
-            rf"尼龙\s*6(?!6)|聚酰胺\s*6(?!6)|nylon\s*6(?!6)|polyamide\s*6(?!6)|"
-            rf"{_bounded_family(r'PA\s*6(?!6)')}"
+            rf"尼龙\s*6(?![.,]?6)|聚酰胺\s*6(?![.,]?6)|nylon\s*6(?![.,]?6)|polyamide\s*6(?![.,]?6)|"
+            rf"{_bounded_family(r'PA\s*6(?![.,]?6)')}"
         ),
         "PA6",
     ),
@@ -412,6 +417,7 @@ _STANDARD_RES = (
     re.compile(
         r"ISO[\s-]*\d+(?:-\d+)*(?:/(?=\d+(?![A-Za-z]))\d+)*"
         r"(?:/[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)?"
+        r"(?:/\d+(?:\.\d+)?)?"
         r"(?:\s*\(\s*[A-Za-z0-9]+\s*\))?",
         re.IGNORECASE,
     ),
@@ -541,7 +547,7 @@ _KIND_QTYS = {
     "resistivity": frozenset({"resistivity"}),
     "cte": frozenset({"cte"}),
     "enum": frozenset(),
-    "dielectric": frozenset(),
+    "dielectric": frozenset({"dimensionless"}),
 }
 # Benign apposition connectors between adjacent bilingual synonyms of the same
 # property (never newlines, digits, comparators, clause splitters, or condition states).
@@ -632,11 +638,14 @@ class _Prop:
     value_si_min: float | None = None
     value_si_max: float | None = None
     enum_value: str | None = None
+    enum_values: list[str] | None = None
+    ul94_at_least: bool = False
     valued: bool = False
     condition_state: str | None = None
     load_mpa: float | None = None
     temp_c: float | None = None
     thickness_mm: float | None = None
+    thickness_envelope_max: bool = False
     frequency_hz: float | None = None
 
 
@@ -988,14 +997,16 @@ def _kind_of_unit(unit: str) -> str:
         return "impact_j"
     if key == "ppm/k":
         return "cte"
-    if key in {"g/cm^3", "g/cm3"}:
+    if key in {"g/cm^3", "g/cm3", "g/cc", "kg/m^3", "kg/m3"}:
         return "density"
-    if key in {"ohm*cm", "ohmcm"}:
+    if key in {"ohm*cm", "ohmcm", "ohm*m", "ohmm"}:
         return "resistivity"
     if key in _FREQ_SCALE:
         return "freq"
     if key == "mm":
         return "length"
+    if key == "dimensionless":
+        return "dimensionless"
     return "other"
 
 
@@ -1153,16 +1164,109 @@ def _has_unsupported_family(text: str) -> bool:
     return False
 
 
-def _find_ratings(text: str) -> list[str]:
-    ratings: list[str] = []
+_THICKNESS_ENVELOPE_SUFFIX_RE = re.compile(
+    r"^\s*(?:(?:及以下|或以下|以内)|(?:or\s+less|and\s+below)\b)",
+    re.IGNORECASE,
+)
+_UL94_OR_SEP_RE = re.compile(r"^\s*(?:或|或者|/|、|\bor\b)\s*$", re.IGNORECASE)
+_UL94_AT_LEAST_PREFIX_RE = re.compile(
+    r"(?:>=|≥|不低于|至少|达到|\bat\s+least\b)\s*$",
+    re.IGNORECASE,
+)
+_UL94_AT_LEAST_SUFFIX_RE = re.compile(
+    r"^\s*(?:(?:及以上|以上|或更高)|(?:or\s+better|or\s+higher|and\s+above)\b)",
+    re.IGNORECASE,
+)
+
+
+def _find_rating_mentions(text: str) -> list[tuple[int, int, str]]:
+    mentions: list[tuple[int, int, str]] = []
     for found in _FLAME_RE.finditer(text):
         token = found.group(1) or found.group(2)
         if token is None:
             continue
         canonical = canonicalize_ul94_rating(token)
-        if canonical is not None and canonical not in ratings:
+        if canonical is not None:
+            mentions.append((found.start(), found.end(), canonical))
+    return mentions
+
+
+def _find_ratings(text: str) -> list[str]:
+    ratings: list[str] = []
+    for _start, _end, canonical in _find_rating_mentions(text):
+        if canonical not in ratings:
             ratings.append(canonical)
     return ratings
+
+
+def _ratings_joined_by_or(text: str, mentions: list[tuple[int, int, str]]) -> bool:
+    if len(mentions) < 2:
+        return False
+    for prev, curr in itertools.pairwise(mentions):
+        between = text[prev[1] : curr[0]]
+        if _UL94_OR_SEP_RE.fullmatch(between) is None:
+            return False
+    return True
+
+
+def _is_ul94_at_least(text: str, mention: tuple[int, int, str]) -> bool:
+    start, end, _canonical = mention
+    prefix = text[max(0, start - 16) : start]
+    suffix = text[end : min(len(text), end + 16)]
+    return (
+        _UL94_AT_LEAST_PREFIX_RE.search(prefix) is not None
+        or _UL94_AT_LEAST_SUFFIX_RE.search(suffix) is not None
+    )
+
+
+def _find_dimensionless_quantities(
+    text: str,
+    consumed: list[_Span],
+    properties: list[_Prop],
+) -> list[_Qty]:
+    """Capture unitless comparator+number pairs strictly for dielectric_constant."""
+
+    if not any(p.kind == "dielectric" for p in properties):
+        return []
+    found_qty: list[_Qty] = []
+    occupied = list(consumed)
+    for pattern, op in _COMP_PATTERNS:
+        for found in pattern.finditer(text):
+            tail = text[found.end() : found.end() + 14]
+            num_match = re.match(r"(\s*)(\d+(?:\.\d+)?)(?![A-Za-z0-9%°℃℉Ωω.])", tail)
+            if num_match is None:
+                continue
+            start = found.end() + num_match.start(2)
+            end = found.end() + num_match.end(2)
+            if start - found.end() > 4:
+                continue
+            if _covered(start, end, occupied):
+                continue
+            # Only bind when a dielectric property appears nearby (same clause context).
+            near_dielectric = any(
+                p.kind == "dielectric"
+                and (
+                    (p.end <= start and start - p.end <= 40)
+                    or (p.start >= end and p.start - end <= 24)
+                )
+                for p in properties
+            )
+            if not near_dielectric:
+                continue
+            found_qty.append(
+                _Qty(
+                    start=start,
+                    end=end,
+                    number_start=start,
+                    number_text=num_match.group(2),
+                    unit="dimensionless",
+                    kind="dimensionless",
+                    op=op,
+                )
+            )
+            occupied.append(_Span(start, end))
+    found_qty.sort(key=lambda item: item.start)
+    return found_qty
 
 
 def _safe_tokens(text: str, alias_registry: Mapping[str, Any] | None) -> list[str]:
@@ -1508,12 +1612,51 @@ def _one_number(values: list[float]) -> float | None:
     return first
 
 
+def _is_thickness_envelope_max(
+    text: str,
+    clause_start: int,
+    clause_end: int,
+    qty: _Qty,
+    *,
+    has_ul94_context: bool = False,
+) -> bool:
+    """True for one-sided UL94/flame thickness envelopes like ``<= 1.6 mm`` or ``1.6 mm 及以下``."""
+
+    if qty.kind != "length":
+        return False
+    clause = text[clause_start:clause_end]
+    if _LENGTH_CONFLICT_CUE_RE.search(clause) is not None:
+        return False
+    local = text[max(clause_start, qty.start - 18) : min(clause_end, qty.end + 18)]
+    prefix = text[max(clause_start, qty.number_start - 16) : qty.number_start]
+    suffix = text[qty.end : min(clause_end, qty.end + 14)]
+    if _ORPHAN_COND_NEG_PREFIX_RE.search(prefix) is not None and qty.op != "lte":
+        # Allow <= / ≤ / 不超过 / 至多 / at most specifically!
+        return False
+    if qty.op == "lte":
+        return _THICKNESS_COND_CUE_RE.search(local) is not None
+    if qty.op in (None, "eq") and _THICKNESS_ENVELOPE_SUFFIX_RE.search(suffix) is not None:
+        return (
+            has_ul94_context
+            or _THICKNESS_COND_CUE_RE.search(local) is not None
+            or _UL_RE.search(clause) is not None
+            or _FLAME_RE.search(clause) is not None
+        )
+    return False
+
+
 def _is_valid_orphan_condition(
     text: str,
     clause_start: int,
     clause_end: int,
     qty: _Qty,
+    *,
+    has_ul94_context: bool = False,
 ) -> bool:
+    if qty.kind == "length" and _is_thickness_envelope_max(
+        text, clause_start, clause_end, qty, has_ul94_context=has_ul94_context
+    ):
+        return True
     if qty.op not in (None, "eq"):
         return False
     prefix = text[max(clause_start, qty.number_start - 12) : qty.number_start]
@@ -1580,7 +1723,12 @@ def _select_orphan_targets(
     return None
 
 
-def _apply_leftovers(props: list[_Prop], leftovers: list[_Qty]) -> None:
+def _apply_leftovers(
+    props: list[_Prop],
+    leftovers: list[_Qty],
+    *,
+    envelope_max_thickness: bool = False,
+) -> None:
     loads: list[float] = []
     temps: list[float] = []
     thick: list[float] = []
@@ -1625,6 +1773,8 @@ def _apply_leftovers(props: list[_Prop], leftovers: list[_Qty]) -> None:
             if prop.thickness_mm is not None and abs(prop.thickness_mm - thickness) > 1e-6:
                 raise _Incomplete
             prop.thickness_mm = thickness
+            if envelope_max_thickness:
+                prop.thickness_envelope_max = True
         if frequency is not None:
             if prop.frequency_hz is not None and abs(prop.frequency_hz - frequency) > 1e-6:
                 raise _Incomplete
@@ -1754,11 +1904,15 @@ def _parse_deterministic(
     text = _prepare(query_text)
     betweens = _find_betweens(text)
     blocked = [_Span(item.start, item.end) for item in betweens]
+    properties = _find_properties(text)
     quantities = _find_quantities(text, blocked)
     consumed = blocked + [_Span(item.start, item.end) for item in quantities]
+    dimless_quantities = _find_dimensionless_quantities(text, consumed, properties)
+    if dimless_quantities:
+        quantities = sorted(quantities + dimless_quantities, key=lambda item: item.start)
+        consumed = blocked + [_Span(item.start, item.end) for item in quantities]
     if _bare_number(text, consumed):
         raise _Incomplete
-    properties = _find_properties(text)
     families = _find_families(text)
     if len(set(families)) > 1:
         raise _Incomplete
@@ -1773,24 +1927,52 @@ def _parse_deterministic(
     else:
         grade = None
         grades = None
+    rating_mentions = _find_rating_mentions(text)
     ratings = _find_ratings(text)
+    rating_or_mode = False
+    rating_at_least = False
+    rating_values: list[str] | None = None
     if len(ratings) > 1:
-        raise _Incomplete
-    rating = ratings[0] if ratings else None
+        if _ratings_joined_by_or(text, rating_mentions):
+            rating_or_mode = True
+            rating_at_least = any(_is_ul94_at_least(text, m) for m in rating_mentions)
+            if rating_at_least:
+                expanded_or: list[str] = []
+                for r_tok in ratings:
+                    for exp_tok in ul94_min_rating_set(r_tok):
+                        if exp_tok not in expanded_or:
+                            expanded_or.append(exp_tok)
+                rating_values = expanded_or
+            else:
+                rating_values = ratings
+            rating: str | None = None
+        else:
+            raise _Incomplete
+    elif len(ratings) == 1:
+        rating = ratings[0]
+        rating_at_least = any(_is_ul94_at_least(text, m) for m in rating_mentions)
+    else:
+        rating = None
     standards = _find_standards(text)
+    has_ul94_ctx = any(p.name == "ul94_rating" for p in properties) or bool(rating_mentions)
     protected = blocked
     clauses = _split_clauses(text, protected)
     clause_props: list[list[_Prop]] = []
-    orphan_conditions: list[tuple[int, list[_Qty]]] = []
+    orphan_conditions: list[tuple[int, int, int, list[_Qty]]] = []
     for idx, (start, end) in enumerate(clauses):
         local_props = [prop for prop in properties if start <= prop.start < end]
         local_qtys = [qty for qty in quantities if start <= qty.start < end]
         local_between = [span for span in betweens if start <= span.start < end]
         clause_props.append(local_props)
         if not local_props and not local_between and local_qtys:
-            if not all(_is_valid_orphan_condition(text, start, end, qty) for qty in local_qtys):
+            if not all(
+                _is_valid_orphan_condition(
+                    text, start, end, qty, has_ul94_context=has_ul94_ctx
+                )
+                for qty in local_qtys
+            ):
                 raise _Incomplete
-            orphan_conditions.append((idx, local_qtys))
+            orphan_conditions.append((idx, start, end, local_qtys))
             continue
         taken: set[int] = set()
         for span in local_between:
@@ -1810,22 +1992,39 @@ def _parse_deterministic(
             prop.valued = True
         open_props = [prop for prop in local_props if id(prop) not in taken]
         leftovers = _assign_numeric(open_props, local_qtys)
-        if rating is not None:
+        if rating is not None or rating_or_mode:
             for prop in local_props:
                 if prop.name == "ul94_rating":
-                    prop.enum_value = rating
+                    if rating_or_mode and rating_values is not None:
+                        prop.enum_values = list(rating_values)
+                    else:
+                        prop.enum_value = rating
+                        prop.ul94_at_least = rating_at_least
                     prop.valued = True
-        _apply_leftovers(local_props, leftovers)
-    for orphan_idx, leftovers in orphan_conditions:
+        local_env = any(
+            _is_thickness_envelope_max(
+                text, start, end, q, has_ul94_context=has_ul94_ctx
+            )
+            for q in leftovers
+        )
+        _apply_leftovers(local_props, leftovers, envelope_max_thickness=local_env)
+    for orphan_idx, c_start, c_end, leftovers in orphan_conditions:
         for qty in leftovers:
+            is_env = _is_thickness_envelope_max(
+                text, c_start, c_end, qty, has_ul94_context=has_ul94_ctx
+            )
             target_props = _select_orphan_targets(orphan_idx, qty.kind, clause_props)
             if not target_props:
                 raise _Incomplete
-            _apply_leftovers(target_props, [qty])
-    if rating is not None:
+            _apply_leftovers(target_props, [qty], envelope_max_thickness=is_env)
+    if rating is not None or rating_or_mode:
         for prop in properties:
             if prop.name == "ul94_rating":
-                prop.enum_value = rating
+                if rating_or_mode and rating_values is not None:
+                    prop.enum_values = list(rating_values)
+                else:
+                    prop.enum_value = rating
+                    prop.ul94_at_least = rating_at_least
                 prop.valued = True
     valued = [prop for prop in properties if prop.valued]
     _assign_condition_states(text, clauses, properties, valued)
@@ -1852,8 +2051,13 @@ def _parse_deterministic(
         elif prop.value_si is not None:
             kwargs["comparator"] = prop.comparator or "eq"
             kwargs["value_si"] = prop.value_si
-        if prop.enum_value is not None:
+        if prop.enum_values is not None:
+            kwargs["enum_values_std"] = list(prop.enum_values)
+        elif prop.enum_value is not None:
             kwargs["enum_value_std"] = prop.enum_value
+            if prop.ul94_at_least:
+                kwargs["ul94_at_least"] = True
+                kwargs["enum_values_std"] = list(ul94_min_rating_set(prop.enum_value))
         if prop.condition_state is not None:
             kwargs["condition_state"] = prop.condition_state
         if prop.load_mpa is not None:
@@ -1862,6 +2066,8 @@ def _parse_deterministic(
             kwargs["condition_temp_c"] = prop.temp_c
         if prop.thickness_mm is not None:
             kwargs["condition_thickness_mm"] = prop.thickness_mm
+            if prop.thickness_envelope_max:
+                kwargs["thickness_envelope_max"] = True
         if prop.frequency_hz is not None:
             kwargs["condition_frequency_hz"] = prop.frequency_hz
         if standard is not None and standard.family is not None:
@@ -1972,10 +2178,10 @@ _SOFT_FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Specific / compound forms before shorter prefixes.
     # Full ZH/EN names match case-insensitively; short ASCII acronyms are STRICTLY
     # case-sensitive so "pp.", "PP. 12-18", "pS", "pe.", "pi." never false-trigger polymer families.
-    (re.compile(r"尼龙\s*66|聚酰胺\s*66|nylon\s*66|polyamide\s*66", re.IGNORECASE), "PA66"),
-    (re.compile(r"(?<![A-Za-z0-9])PA\s*66(?![A-Za-z0-9])"), "PA66"),
-    (re.compile(r"尼龙\s*6(?!6)|聚酰胺\s*6(?!6)|nylon\s*6(?!6)|polyamide\s*6(?!6)", re.IGNORECASE), "PA6"),
-    (re.compile(r"(?<![A-Za-z0-9])PA\s*6(?!6)(?![A-Za-z0-9])"), "PA6"),
+    (re.compile(r"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6", re.IGNORECASE), "PA66"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*6[.,]?6(?![A-Za-z0-9])"), "PA66"),
+    (re.compile(r"尼龙\s*6(?![.,]?6)|聚酰胺\s*6(?![.,]?6)|nylon\s*6(?![.,]?6)|polyamide\s*6(?![.,]?6)", re.IGNORECASE), "PA6"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*6(?![.,]?6)(?![A-Za-z0-9])"), "PA6"),
     (re.compile(r"聚碳酸酯|polycarbonate", re.IGNORECASE), "PC"),
     (re.compile(r"(?<![A-Za-z0-9])PC(?![A-Za-z0-9])"), "PC"),
     (

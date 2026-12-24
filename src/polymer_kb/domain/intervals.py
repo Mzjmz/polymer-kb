@@ -55,9 +55,14 @@ _APPROX_RE = re.compile(
     r"^\s*(?:~|≈|～|approx\.?|ca\.?|circa)\s*(.+?)\s*$",
     re.IGNORECASE,
 )
-_RANGE_WORD_RE = re.compile(r"\s+to\s+", re.IGNORECASE)
+_RANGE_WORD_RE = re.compile(r"\s*(?:~|～|至|到|\bto\b)\s*", re.IGNORECASE)
 _SCI_MUL_RE = re.compile(
     r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+))x10\^([+-]?\d+)$",
+    re.IGNORECASE,
+)
+_SCI_POW10_RE = re.compile(r"^([+-]?)10\^([+-]?\d+)$")
+_ENDPOINT_UNIT_RE = re.compile(
+    r"^\s*(?P<num>.+?)\s*(?P<unit>(?:GPa|MPa|kPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|J/m|ppm/K|ppm/°C|g/cm³|g/cm3|g/cc|kg/m³|kg/m3|Ω·cm|Ω·m|Ohm·cm|Ohm·m|Ohm\*cm|Ohm\*m|°C|℃|°F|℉|K|%))\s*$",
     re.IGNORECASE,
 )
 _PLAIN_NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
@@ -279,8 +284,7 @@ def parse_value_expression(
 
     split = _split_range(raw)
     if split is not None:
-        lower = _parse_number(split[0])
-        upper = _parse_number(split[1])
+        lower, upper = _parse_range_endpoints(split[0], split[1])
         if lower > upper:
             raise InvalidIntervalError(
                 f"reversed range {raw!r}; refusing to swap endpoints"
@@ -514,12 +518,15 @@ def _parse_comparator(symbol: str, number_text: str) -> ParsedValueExpression:
 def _split_range(raw: str) -> tuple[str, str] | None:
     word = _RANGE_WORD_RE.search(raw)
     if word is not None and word.start() > 0:
-        return raw[: word.start()], raw[word.end() :]
+        left = raw[: word.start()].strip()
+        right = raw[word.end() :].strip()
+        if left and right:
+            return left, right
     for index, char in enumerate(raw):
         if char not in "-–—−" or index == 0:
             continue
         previous = raw[index - 1]
-        if previous in "eE^xX×*(/":
+        if previous in "eE^xX×*(/{":
             continue
         left = raw[:index]
         right = raw[index + 1 :]
@@ -528,16 +535,80 @@ def _split_range(raw: str) -> tuple[str, str] | None:
     return None
 
 
+def _normalize_endpoint_unit(unit: str) -> str:
+    return (
+        unit.strip()
+        .replace("℃", "degc")
+        .replace("°C", "degc")
+        .replace("°c", "degc")
+        .replace("℉", "degf")
+        .replace("°F", "degf")
+        .replace("°f", "degf")
+        .replace("³", "3")
+        .replace("²", "2")
+        .replace("^", "")
+        .replace("Ω", "ohm")
+        .replace("·", "*")
+        .lower()
+    )
+
+
+def _parse_range_endpoints(left_raw: str, right_raw: str) -> tuple[float, float]:
+    try:
+        return _parse_number(left_raw), _parse_number(right_raw)
+    except InvalidIntervalError:
+        left_match = _ENDPOINT_UNIT_RE.fullmatch(left_raw.strip())
+        right_match = _ENDPOINT_UNIT_RE.fullmatch(right_raw.strip())
+        left_num = left_match.group("num") if left_match else left_raw
+        right_num = right_match.group("num") if right_match else right_raw
+        left_unit = _normalize_endpoint_unit(left_match.group("unit")) if left_match else None
+        right_unit = _normalize_endpoint_unit(right_match.group("unit")) if right_match else None
+        if left_unit is not None and right_unit is not None and left_unit != right_unit:
+            raise InvalidIntervalError(
+                f"mismatched range units: {left_raw!r} vs {right_raw!r}"
+            )
+        if left_unit is None and right_unit is None:
+            raise
+        return _parse_number(left_num), _parse_number(right_num)
+
+
 def _parse_number(raw: str) -> float:
-    text = raw.strip().replace(" ", "")
+    text = raw.strip()
+    wrapped = _OUTER_MATH_RE.fullmatch(text)
+    if wrapped is not None:
+        text = wrapped.group(1).strip()
+    text = (
+        text.replace("\\times", "x")
+        .replace("\\cdot", "x")
+        .replace("\\,", "")
+        .replace("\\ ", "")
+    )
+    text = text.replace(" ", "")
     text = text.replace("×", "x").replace("·", "x").replace("*", "x")
+    text = re.sub(r"\^\{([+-]?\d+)\}", r"^\1", text)
     text = _apply_superscripts(text)
     text = text.replace("−", "-").replace("–", "-").replace("—", "-")
     scientific = _SCI_MUL_RE.fullmatch(text)
     if scientific is not None:
         mantissa = float(scientific.group(1))
         exponent = int(scientific.group(2))
-        return mantissa * (10.0 ** exponent)
+        try:
+            value = mantissa * (10.0 ** exponent)
+        except OverflowError as exc:
+            raise InvalidIntervalError(f"numeric overflow: {raw!r}") from exc
+        if not math.isfinite(value):
+            raise InvalidIntervalError(f"numeric overflow: {raw!r}")
+        return value
+    pow10 = _SCI_POW10_RE.fullmatch(text)
+    if pow10 is not None:
+        sign = -1.0 if pow10.group(1) == "-" else 1.0
+        try:
+            value = sign * (10.0 ** int(pow10.group(2)))
+        except OverflowError as exc:
+            raise InvalidIntervalError(f"numeric overflow: {raw!r}") from exc
+        if not math.isfinite(value):
+            raise InvalidIntervalError(f"numeric overflow: {raw!r}")
+        return value
     if _PLAIN_NUMBER_RE.fullmatch(text):
         return float(text)
     raise InvalidIntervalError(f"not a number: {raw!r}")

@@ -621,12 +621,36 @@ class GatewayGovernanceMiddleware:
                         policy.enforce_scope(principal, val if isinstance(val, str) else "")
                     elif _is_post_scope_bearing_path(path):
                         policy.enforce_scope(principal, "public")
+                    if "extra_scope_filters" in parsed and parsed["extra_scope_filters"] is not None:
+                        extra_scopes = parsed["extra_scope_filters"]
+                        if not isinstance(extra_scopes, list):
+                            policy.enforce_scope(principal, "")
+                        else:
+                            for extra_val in extra_scopes:
+                                policy.enforce_scope(
+                                    principal,
+                                    extra_val if isinstance(extra_val, str) else "",
+                                )
                     nested = parsed.get("structured_query")
-                    if isinstance(nested, dict) and "caller_scope_filter" in nested:
-                        nested_val = nested["caller_scope_filter"]
-                        policy.enforce_scope(
-                            principal, nested_val if isinstance(nested_val, str) else ""
-                        )
+                    if isinstance(nested, dict):
+                        if "caller_scope_filter" in nested:
+                            nested_val = nested["caller_scope_filter"]
+                            policy.enforce_scope(
+                                principal, nested_val if isinstance(nested_val, str) else ""
+                            )
+                        if (
+                            "extra_scope_filters" in nested
+                            and nested["extra_scope_filters"] is not None
+                        ):
+                            nested_extras = nested["extra_scope_filters"]
+                            if not isinstance(nested_extras, list):
+                                policy.enforce_scope(principal, "")
+                            else:
+                                for extra_val in nested_extras:
+                                    policy.enforce_scope(
+                                        principal,
+                                        extra_val if isinstance(extra_val, str) else "",
+                                    )
                 elif _is_post_scope_bearing_path(path):
                     policy.enforce_scope(principal, "public")
             elif _is_post_scope_bearing_path(path):

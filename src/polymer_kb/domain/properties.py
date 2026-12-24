@@ -12,6 +12,16 @@ from polymer_kb.domain.intervals import parse_value_expression
 Converter = Callable[[float], float]
 
 UL94_RATINGS = frozenset({"V-0", "V-1", "V-2", "HB", "5VA", "5VB"})
+UL94_ORDER: Mapping[str, int] = MappingProxyType(
+    {
+        "5VA": 5,
+        "5VB": 4,
+        "V-0": 3,
+        "V-1": 2,
+        "V-2": 1,
+        "HB": 0,
+    }
+)
 
 _SUPERSCRIPT_DIGITS = {
     "⁰": "0",
@@ -89,6 +99,8 @@ class PropertySpec:
     abs_eps: float | None
     enum_values: frozenset[str] | None = None
     rejected_units: tuple[str, ...] = ()
+    extended_min: float | None = None
+    extended_max: float | None = None
 
     @property
     def is_enum(self) -> bool:
@@ -224,6 +236,8 @@ def _spec(
     abs_eps: float | None,
     enum_values: frozenset[str] | None = None,
     rejected_units: tuple[str, ...] = (),
+    extended_min: float | None = None,
+    extended_max: float | None = None,
 ) -> PropertySpec:
     return PropertySpec(
         category=category,
@@ -235,6 +249,8 @@ def _spec(
         abs_eps=abs_eps,
         enum_values=enum_values,
         rejected_units=rejected_units,
+        extended_min=extended_min,
+        extended_max=extended_max,
     )
 
 
@@ -246,7 +262,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 "Physical",
                 "density",
                 "g/cm3",
-                ("g/cm³", "g/cm3", "kg/m³ (÷1000)", "g/cc"),
+                ("g/cm³", "g/cm3", "kg/m³ (÷1000)", "kg/m3 (÷1000)", "g/cc"),
                 0.8,
                 3.5,
                 1e-4,
@@ -277,6 +293,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 5.0,
                 500.0,
                 1e-4,
+                extended_max=3500.0,
             ),
             _spec(
                 "Mechanical",
@@ -286,6 +303,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 50.0,
                 60000.0,
                 1e-3,
+                extended_max=300000.0,
             ),
             _spec(
                 "Mechanical",
@@ -313,6 +331,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 50.0,
                 60000.0,
                 1e-3,
+                extended_max=250000.0,
             ),
             _spec(
                 "Mechanical",
@@ -360,6 +379,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 -120.0,
                 350.0,
                 1e-4,
+                extended_max=450.0,
             ),
             _spec(
                 "Thermal",
@@ -396,10 +416,11 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 "Electrical",
                 "volume_resistivity",
                 "Ohm*cm",
-                ("Ω·cm", "Ω·m (×100)"),
+                ("Ω·cm", "Ω·m (×100)", "Ohm·m (×100)", "Ohm*m (×100)"),
                 1e6,
                 1e19,
                 0.0,
+                extended_min=1e-2,
             ),
             _spec(
                 "Electrical",
@@ -441,12 +462,23 @@ def abs_eps_for(property_name_std: str) -> float:
     return spec.abs_eps
 
 
+_SPECIALTY_BOUND_FAMILIES: dict[str, frozenset[str]] = {
+    "glass_transition_temp": frozenset({"PI", "PBI", "PEEK"}),
+    "tensile_strength": frozenset({"CFRP"}),
+    "tensile_modulus": frozenset({"CFRP"}),
+    "flexural_modulus": frozenset({"CFRP"}),
+    "volume_resistivity": frozenset({"CNT", "GRAPHENE"}),
+}
+
+
 def normalize_property_value(
     property_name_std: str,
     raw_value_str: str,
     raw_unit: str | None = None,
     *,
     allow_plus_minus: bool = False,
+    allow_specialty_bounds: bool = False,
+    polymer_family: str | None = None,
 ) -> PropertyNormalizationResult:
     """Convert one raw value into SI bounds, an enum, or a marked rejection.
 
@@ -482,7 +514,17 @@ def normalize_property_value(
         # scale sd without applying an additive offset.
         si_mean = (si_lower + si_upper) / 2.0
         si_sd = (si_upper - si_lower) / 2.0
-    bounds_error = _bounds_error(spec, si_lower, si_upper)
+    use_specialty = allow_specialty_bounds or (
+        polymer_family is not None
+        and polymer_family.strip().upper()
+        in _SPECIALTY_BOUND_FAMILIES.get(spec.property_name_std, frozenset())
+    )
+    bounds_error = _bounds_error(
+        spec,
+        si_lower,
+        si_upper,
+        allow_specialty_bounds=use_specialty,
+    )
     if bounds_error is not None:
         return PropertyNormalizationResult(
             property_name_std=spec.property_name_std,
@@ -599,26 +641,55 @@ def canonicalize_ul94_rating(raw: str) -> str | None:
     return None
 
 
+def ul94_min_rating_set(rating: str) -> tuple[str, ...]:
+    """Return all UL94 ratings at least as flame-retardant as ``rating``.
+
+    For example, ``ul94_min_rating_set("V-0")`` -> ``("5VA", "5VB", "V-0")``.
+    """
+
+    canonical = canonicalize_ul94_rating(rating)
+    if canonical is None or canonical not in UL94_ORDER:
+        raise ValueError(f"unsupported ul94 rating: {rating!r}")
+    min_rank = UL94_ORDER[canonical]
+    return tuple(
+        name
+        for name, rank in sorted(UL94_ORDER.items(), key=lambda item: -item[1])
+        if rank >= min_rank
+    )
+
+
 def _bounds_error(
     spec: PropertySpec,
     si_lower: float | None,
     si_upper: float | None,
+    *,
+    allow_specialty_bounds: bool = False,
 ) -> OutOfPhysicalBoundsError | None:
+    effective_min = (
+        spec.extended_min
+        if (allow_specialty_bounds and spec.extended_min is not None)
+        else spec.physical_min
+    )
+    effective_max = (
+        spec.extended_max
+        if (allow_specialty_bounds and spec.extended_max is not None)
+        else spec.physical_max
+    )
     problems: list[str] = []
-    if si_lower is not None and spec.physical_min is not None and si_lower < spec.physical_min:
-        problems.append(f"si_lower {si_lower} < {spec.physical_min}")
-    if si_lower is not None and spec.physical_max is not None and si_lower > spec.physical_max:
-        problems.append(f"si_lower {si_lower} > {spec.physical_max}")
-    if si_upper is not None and spec.physical_min is not None and si_upper < spec.physical_min:
-        problems.append(f"si_upper {si_upper} < {spec.physical_min}")
-    if si_upper is not None and spec.physical_max is not None and si_upper > spec.physical_max:
-        problems.append(f"si_upper {si_upper} > {spec.physical_max}")
+    if si_lower is not None and effective_min is not None and si_lower < effective_min:
+        problems.append(f"si_lower {si_lower} < {effective_min}")
+    if si_lower is not None and effective_max is not None and si_lower > effective_max:
+        problems.append(f"si_lower {si_lower} > {effective_max}")
+    if si_upper is not None and effective_min is not None and si_upper < effective_min:
+        problems.append(f"si_upper {si_upper} < {effective_min}")
+    if si_upper is not None and effective_max is not None and si_upper > effective_max:
+        problems.append(f"si_upper {si_upper} > {effective_max}")
     if not problems:
         return None
     detail = "; ".join(problems)
     message = (
         f"{spec.property_name_std} outside physical bounds "
-        f"[{spec.physical_min}, {spec.physical_max}]: {detail}"
+        f"[{effective_min}, {effective_max}]: {detail}"
     )
     return OutOfPhysicalBoundsError(spec.property_name_std, si_lower, si_upper, message)
 

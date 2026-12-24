@@ -10,7 +10,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from polymer_kb.domain.properties import PROPERTY_VOCABULARY, canonicalize_ul94_rating
+from polymer_kb.domain.properties import (
+    PROPERTY_VOCABULARY,
+    canonicalize_ul94_rating,
+    ul94_min_rating_set,
+)
 
 _NUMERIC_COMPARATORS = frozenset({"eq", "gt", "gte", "lt", "lte"})
 _TOLERANCE_FIELDS = (
@@ -32,6 +36,9 @@ class PropertyPredicate(BaseModel):
     value_si_min: float | None = None
     value_si_max: float | None = None
     enum_value_std: str | None = None
+    enum_values_std: list[str] | None = None
+    ul94_at_least: bool = False
+    thickness_envelope_max: bool = False
     range_match_policy: Literal["strict_guaranteed", "overlap_candidate"] = (
         "strict_guaranteed"
     )
@@ -68,13 +75,43 @@ class PropertyPredicate(BaseModel):
                 raise ValueError("value_si_min must be <= value_si_max")
         elif self.comparator in _NUMERIC_COMPARATORS and self.value_si is None:
             raise ValueError(f"{self.comparator} requires value_si")
-        if self.property_name_std == "ul94_rating" and self.enum_value_std is not None:
-            canonical = canonicalize_ul94_rating(self.enum_value_std)
-            if canonical is None or canonical not in UL94_RATINGS:
-                raise ValueError(
-                    f"enum_value_std {self.enum_value_std!r} is not a UL94 rating"
-                )
-            self.enum_value_std = canonical
+        if self.ul94_at_least and self.property_name_std != "ul94_rating":
+            raise ValueError("ul94_at_least is only valid for ul94_rating")
+        if self.property_name_std == "ul94_rating":
+            if self.enum_value_std is not None:
+                canonical = canonicalize_ul94_rating(self.enum_value_std)
+                if canonical is None or canonical not in UL94_RATINGS:
+                    raise ValueError(
+                        f"enum_value_std {self.enum_value_std!r} is not a UL94 rating"
+                    )
+                self.enum_value_std = canonical
+            if self.enum_values_std is not None:
+                cleaned_enums: list[str] = []
+                seen_enums: set[str] = set()
+                for item in self.enum_values_std:
+                    canonical_item = canonicalize_ul94_rating(item)
+                    if canonical_item is None or canonical_item not in UL94_RATINGS:
+                        raise ValueError(
+                            f"enum_values_std item {item!r} is not a UL94 rating"
+                        )
+                    if canonical_item not in seen_enums:
+                        seen_enums.add(canonical_item)
+                        cleaned_enums.append(canonical_item)
+                if not cleaned_enums:
+                    raise ValueError("enum_values_std must not be empty")
+                self.enum_values_std = cleaned_enums
+            if self.ul94_at_least:
+                if self.enum_value_std is None:
+                    raise ValueError("ul94_at_least requires enum_value_std")
+                expanded = list(ul94_min_rating_set(self.enum_value_std))
+                if self.enum_values_std is None:
+                    self.enum_values_std = expanded
+                else:
+                    merged = list(expanded)
+                    for item in self.enum_values_std:
+                        if item not in merged:
+                            merged.append(item)
+                    self.enum_values_std = merged
         for name in _TOLERANCE_FIELDS:
             if getattr(self, name) < 0:
                 raise ValueError(f"{name} must be >= 0")
@@ -87,25 +124,63 @@ class MultiPropertyFilterQuery(BaseModel):
     grade: str | None = None
     grades: list[str] | None = None
     polymer_family: str | None = None
+    polymer_families: list[str] | None = None
     manufacturer: str | None = None
     predicates: list[PropertyPredicate] = Field(..., min_length=1)
     allow_cross_doc_join: bool = False  # 默认同文档 (grade_id, doc_id) 交集
     caller_scope_filter: str = "public"  # 调用方传入过滤条件（非鉴权）
+    extra_scope_filters: list[str] | None = None
     min_trust_level: Literal["model_extracted", "expert_verified"] | None = None
+    allow_partial_grade_comparison: bool = False
+    sort_by: str | None = None
+    sort_direction: Literal["asc", "desc"] = "desc"
+    top_n: int | None = None
+    compute_pareto: bool = False
+    enable_near_miss: bool = True
 
     @model_validator(mode="after")
     def _normalize_grades(self) -> MultiPropertyFilterQuery:
-        if self.grades is None:
-            return self
-        cleaned: list[str] = []
-        seen: set[str] = set()
-        for item in self.grades:
-            text = item.strip()
-            if not text or text in seen:
-                continue
-            seen.add(text)
-            cleaned.append(text)
-        self.grades = cleaned or None
+        if self.grades is not None:
+            cleaned: list[str] = []
+            seen: set[str] = set()
+            for item in self.grades:
+                text = item.strip()
+                if not text or text in seen:
+                    continue
+                seen.add(text)
+                cleaned.append(text)
+            self.grades = cleaned or None
+        if self.polymer_families is not None:
+            fams: list[str] = []
+            seen_fams: set[str] = set()
+            for item in self.polymer_families:
+                text = item.strip().upper()
+                if not text or text in seen_fams:
+                    continue
+                seen_fams.add(text)
+                fams.append(text)
+            self.polymer_families = fams or None
+        if self.extra_scope_filters is not None:
+            scopes: list[str] = []
+            seen_scopes: set[str] = set()
+            for item in self.extra_scope_filters:
+                if not isinstance(item, str) or not item:
+                    raise ValueError("extra_scope_filters items must be non-empty strings")
+                if item != item.strip() or any(ord(ch) < 32 or ch.isspace() for ch in item):
+                    raise ValueError(
+                        f"extra_scope_filters item {item!r} must not contain whitespace or control characters"
+                    )
+                if "*" in item:
+                    raise ValueError(
+                        f"extra_scope_filters item {item!r} must not contain wildcards"
+                    )
+                if item in seen_scopes:
+                    continue
+                seen_scopes.add(item)
+                scopes.append(item)
+            self.extra_scope_filters = scopes or None
+        if self.top_n is not None and self.top_n < 1:
+            raise ValueError("top_n must be >= 1")
         return self
 
 
@@ -163,6 +238,9 @@ class GatedPropertyFact(BaseModel):
     is_approximate: bool
     si_unit: str | None = None
     enum_value_std: str | None = None
+    enum_values_std: list[str] | None = None
+    ul94_at_least: bool = False
+    thickness_envelope_max: bool = False
     trust_level: str
     review_status: str
     scope_tag: str
@@ -196,3 +274,5 @@ class GatedQueryResult(BaseModel):
     rows: list[GatedPropertyFact]
     allowed_block_ids: list[str]
     buckets: list[ConditionBucketGroup]
+    near_miss_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    pareto_grade_ids: list[str] = Field(default_factory=list)

@@ -52,11 +52,35 @@ def _bounded(inner: str) -> str:
     return rf"(?<![A-Za-z0-9])(?:{inner})(?![A-Za-z0-9])"
 
 
+_SUBFAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            rf"聚醚砜|polyethersulfone|{_bounded(r'PES')}",
+            re.IGNORECASE,
+        ),
+        "PES",
+    ),
+    (
+        re.compile(
+            rf"聚苯砜|polyphenylsulfone|{_bounded(r'PPSU')}",
+            re.IGNORECASE,
+        ),
+        "PPSU",
+    ),
+    (
+        re.compile(
+            rf"聚砜|polysulfone|{_bounded(r'PSU')}",
+            re.IGNORECASE,
+        ),
+        "PSU",
+    ),
+)
+
 # Specific tokens precede the broad resin they would otherwise swallow.
 _FAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            rf"尼龙\s*66|聚酰胺\s*66|nylon\s*66|polyamide\s*66|{_bounded(r'PA\s*66')}",
+            rf"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6|{_bounded(r'PA\s*6[.,]?6')}",
             re.IGNORECASE,
         ),
         "PA66",
@@ -92,7 +116,7 @@ _FAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            rf"聚砜|polysulfone|polyethersulfone|{_bounded(r'PSU|PES')}",
+            rf"聚砜|polysulfone|{_bounded(r'PSU')}",
             re.IGNORECASE,
         ),
         "PSU",
@@ -141,8 +165,8 @@ _FAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            rf"尼龙\s*6(?!6)|聚酰胺\s*6(?!6)|nylon\s*6(?!6)|polyamide\s*6(?!6)|"
-            rf"{_bounded(r'PA\s*6(?!6)')}",
+            rf"尼龙\s*6(?![.,]?6)|聚酰胺\s*6(?![.,]?6)|nylon\s*6(?![.,]?6)|polyamide\s*6(?![.,]?6)|"
+            rf"{_bounded(r'PA\s*6(?![.,]?6)')}",
             re.IGNORECASE,
         ),
         "PA6",
@@ -164,16 +188,42 @@ _FAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def infer_polymer_family(title: str, file_name: str = "") -> str:
+def detect_polymer_subfamily(title: str, file_name: str = "") -> str | None:
+    """Detect distinct sulfone sub-families without collapsing them into ``PSU``.
+
+    Returns ``"PES"`` for polyethersulfone, ``"PPSU"`` for polyphenylsulfone,
+    ``"PSU"`` for polysulfone, or ``None`` when no sulfone sub-family matches.
+    """
+
+    text = f"{title}\n{file_name}"
+    for pattern, subfamily in _SUBFAMILY_RULES:
+        if pattern.search(text):
+            return subfamily
+    return None
+
+
+def infer_polymer_family(
+    title: str,
+    file_name: str = "",
+    *,
+    allow_superfamily_fallback: bool = False,
+) -> str:
     """Classify a Chinese or English title into one code in ``POLYMER_FAMILIES``.
 
     The first matching rule wins, so ``PA66`` beats ``PA6``, ``TPU`` beats
     ``PU``, and ``PC`` beats ``EPOXY`` when a blend title names both. A token
-    such as ``PCSPEC`` is not ``PC``. Unknown resin text is ``MULTI``.
+    such as ``PCSPEC`` is not ``PC``. ``PA6.6`` / ``PA 6,6`` / ``nylon 6.6``
+    classify as ``PA66`` rather than ``PA6``. ``PES`` / ``polyethersulfone``
+    are NOT silently collapsed into ``PSU`` unless
+    ``allow_superfamily_fallback=True``. Unknown resin text is ``MULTI``.
     """
 
     text = f"{title}\n{file_name}"
     for pattern, family in _FAMILY_RULES:
         if pattern.search(text):
             return family
+    if allow_superfamily_fallback:
+        subfamily = detect_polymer_subfamily(title, file_name)
+        if subfamily in {"PES", "PPSU", "PSU"}:
+            return "PSU"
     return "MULTI"

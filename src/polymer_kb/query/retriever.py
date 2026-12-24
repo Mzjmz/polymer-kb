@@ -1145,19 +1145,35 @@ def _mmr_deduplicate_ranked(
     *,
     jaccard_threshold: float = 0.78,
     top_k: int = 5,
+    protected_chunk_ids: frozenset[str] = frozenset(),
 ) -> list[tuple[SearchHit, float]]:
-    """Suppress near-duplicate chunks while keeping Top-1 and differing numeric sets."""
+    """Suppress near-duplicate chunks while keeping Top-1, differing numeric sets, and protected slots."""
 
     if not ranked or top_k <= 0:
         return []
-    kept: list[tuple[SearchHit, float]] = []
-    kept_meta: list[tuple[frozenset[str], frozenset[str]]] = []
+    # Reserve space for protected hits even when they appear after index top_k-1.
+    protected_kept: list[tuple[int, SearchHit, float]] = []
+    protected_meta: list[tuple[frozenset[str], frozenset[str]]] = []
+    if protected_chunk_ids:
+        for idx, (hit, score) in enumerate(ranked):
+            if hit.chunk_id in protected_chunk_ids and len(protected_kept) < top_k:
+                body = hit.body_text or hit.searchable_text
+                protected_kept.append((idx, hit, score))
+                protected_meta.append((_mmr_tokens(body), _numeric_signature(body)))
+
+    kept: list[tuple[int, SearchHit, float]] = list(protected_kept)
+    kept_indices: set[int] = {idx for idx, _h, _s in protected_kept}
+    kept_meta: list[tuple[frozenset[str], frozenset[str]]] = list(protected_meta)
     for idx, (hit, score) in enumerate(ranked):
+        if len(kept) >= top_k:
+            break
+        if idx in kept_indices:
+            continue
         body = hit.body_text or hit.searchable_text
         toks = _mmr_tokens(body)
         nums = _numeric_signature(body)
         if idx == 0:
-            kept.append((hit, score))
+            kept.append((idx, hit, score))
             kept_meta.append((toks, nums))
         else:
             is_dup = False
@@ -1172,11 +1188,10 @@ def _mmr_deduplicate_ranked(
                     break
             if is_dup:
                 continue
-            kept.append((hit, score))
+            kept.append((idx, hit, score))
             kept_meta.append((toks, nums))
-        if len(kept) >= top_k:
-            break
-    return kept
+    kept.sort(key=lambda item: (-item[2], item[0]))
+    return [(hit, score) for _idx, hit, score in kept]
 
 
 def _neighbor_is_noise(
@@ -1334,6 +1349,168 @@ def _expand_adjacent_context(
     return out
 
 
+def _reserve_comparison_slots(
+    ranked: Sequence[tuple[SearchHit, float]],
+    matchers: Sequence[Callable[[SearchHit], bool]],
+    *,
+    top_k: int,
+    cmp_floor: float,
+) -> list[tuple[int, SearchHit, float]]:
+    """Reserve up to 1 slot per comparison target above ``cmp_floor``.
+
+    Prefers distinct documents across targets so one multi-topic paper cannot
+    occupy every comparison slot when another relevant target document exists.
+    ALWAYS preserves ``ranked[0]`` (Top-1) by capping reservations at
+    ``top_k - 1`` when ``ranked[0]`` is not already among the reserved hits.
+    """
+
+    reserved: list[tuple[int, SearchHit, float]] = []
+    reserved_chunks: set[str] = set()
+    reserved_docs: set[str] = set()
+    top1_reserved = False
+    for matcher in matchers:
+        if len(reserved) >= top_k:
+            break
+        # If top_k - 1 slots are already reserved without ranked[0], keep 1 slot for Top-1.
+        if len(reserved) == top_k - 1 and not top1_reserved and ranked:
+            top1_hit, top1_score = ranked[0]
+            if (
+                top1_score >= cmp_floor
+                and top1_hit.chunk_id not in reserved_chunks
+                and matcher(top1_hit)
+            ):
+                chosen = (0, top1_hit, top1_score)
+                reserved.append(chosen)
+                reserved_chunks.add(top1_hit.chunk_id)
+                reserved_docs.add(top1_hit.doc_id)
+                top1_reserved = True
+            break
+        best_distinct: tuple[int, SearchHit, float] | None = None
+        best_any: tuple[int, SearchHit, float] | None = None
+        for idx, (hit, score) in enumerate(ranked):
+            if score < cmp_floor:
+                continue
+            if hit.chunk_id in reserved_chunks:
+                continue
+            if not matcher(hit):
+                continue
+            if best_any is None:
+                best_any = (idx, hit, score)
+            if hit.doc_id not in reserved_docs:
+                best_distinct = (idx, hit, score)
+                break
+        chosen = best_distinct if best_distinct is not None else best_any
+        if chosen is not None:
+            reserved.append(chosen)
+            reserved_chunks.add(chosen[1].chunk_id)
+            reserved_docs.add(chosen[1].doc_id)
+            if chosen[0] == 0:
+                top1_reserved = True
+    return reserved
+
+
+def _build_comparison_matchers(
+    query_text: str,
+    plan: QueryPlan,
+    sub_query_hits: Sequence[tuple[str, Sequence[SearchHit]]],
+) -> list[Callable[[SearchHit], bool]]:
+    """Construct target matchers for ``plan.intent == 'comparison'`` queries."""
+
+    if plan.intent != "comparison":
+        return []
+
+    def _hit_blob(hit: SearchHit) -> str:
+        return (
+            f"{hit.polymer_family} {hit.canonical_grade} "
+            f"{hit.header_context} {hit.exact_tokens} {hit.searchable_text}"
+        ).casefold()
+
+    def _token_matcher(token: str) -> Callable[[SearchHit], bool]:
+        tok_low = token.strip().casefold()
+        tok_up = token.strip().upper()
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9]){re.escape(tok_low)}(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        ) if re.fullmatch(r"[A-Za-z0-9\-]+", tok_low) else None
+
+        def _match(hit: SearchHit) -> bool:
+            if (hit.polymer_family or "").strip().upper() == tok_up and tok_up != "MULTI":
+                return True
+            blob = _hit_blob(hit)
+            if pattern is not None:
+                return pattern.search(blob) is not None
+            return tok_low in blob
+
+        return _match
+
+    matchers: list[Callable[[SearchHit], bool]] = []
+    if len(sub_query_hits) >= 2:
+        branch_id_sets = [
+            frozenset(h.chunk_id for h in hits) for _sq, hits in sub_query_hits
+        ]
+        # Tokenize sub-queries to pull out target-specific distinctive tokens.
+        sq_tokens = [_mmr_tokens(sq) for sq, _hits in sub_query_hits]
+        common_tokens = set.intersection(*(set(t) for t in sq_tokens)) if sq_tokens else set()
+
+        for i, (sq_text, _hits) in enumerate(sub_query_hits):
+            own_ids = branch_id_sets[i]
+            other_ids = set().union(*(branch_id_sets[j] for j in range(len(branch_id_sets)) if j != i))
+            exclusive_ids = own_ids - other_ids
+            distinct_toks = tuple(sorted(sq_tokens[i] - common_tokens, key=len, reverse=True))
+            sq_clean = sq_text.strip().casefold()
+
+            def _make_sq_matcher(
+                exc: frozenset[str],
+                own: frozenset[str],
+                dtoks: tuple[str, ...],
+                raw_sq: str,
+            ) -> Callable[[SearchHit], bool]:
+                # Keep longer / specific distinctive tokens. ASCII tokens use
+                # strict word-boundary regexes so "PE" never matches "performance"
+                # and "PP" never matches "application".
+                ascii_patterns: list[re.Pattern[str]] = []
+                cjk_toks: list[str] = []
+                for tok in dtoks:
+                    if len(tok) < 2:
+                        continue
+                    if re.fullmatch(r"[A-Za-z0-9\-]+", tok):
+                        ascii_patterns.append(
+                            re.compile(
+                                rf"(?<![A-Za-z0-9]){re.escape(tok)}(?![A-Za-z0-9])",
+                                re.IGNORECASE,
+                            )
+                        )
+                    else:
+                        cjk_toks.append(tok)
+
+                def _match(hit: SearchHit) -> bool:
+                    if hit.chunk_id in exc:
+                        return True
+                    blob = _hit_blob(hit)
+                    if ascii_patterns and any(pat.search(blob) is not None for pat in ascii_patterns):
+                        return True
+                    if cjk_toks and any(t in blob for t in cjk_toks):
+                        return True
+                    if raw_sq and len(raw_sq) >= 2 and raw_sq in blob:
+                        return True
+                    return hit.chunk_id in own and not exc
+
+                return _match
+
+            matchers.append(_make_sq_matcher(exclusive_ids, own_ids, distinct_toks, sq_clean))
+        return matchers
+
+    signals = detect_query_intent_signals(query_text)
+    targets = list(signals.comparison_targets)
+    if len(targets) < 2 and len(plan.soft_families) >= 2:
+        targets = list(plan.soft_families)
+    if len(targets) >= 2:
+        for tok in targets[:4]:
+            if tok.strip():
+                matchers.append(_token_matcher(tok))
+    return matchers
+
+
 def select_diverse_ranked_hits(
     ranked: Sequence[tuple[SearchHit, float]],
     *,
@@ -1344,8 +1521,16 @@ def select_diverse_ranked_hits(
     per_item_min_score_floor: float | None = None,
     per_item_min_ratio: float = 0.45,
     enforce_per_item_floor: bool = False,
+    comparison_target_matchers: Sequence[Callable[[SearchHit], bool]] = (),
+    comparison_floor_ratio: float = 0.35,
+    comparison_min_score_floor: float | None = None,
 ) -> list[tuple[SearchHit, float]]:
     """Select up to ``top_k`` reranked hits with a per-document diversity cap.
+
+    When ``comparison_target_matchers`` has >= 2 targets and ``top_k >= 2``,
+    Pass 0 reserves at least 1 slot per target (highest-scoring candidate
+    clearing ``max(comparison_min_score_floor or min_relevance_score, comparison_floor_ratio * top1)``),
+    preferring distinct documents.
 
     Pass 1 prefers up to ``max_chunks_per_doc`` chunks per document whose score
     meets ``diversity_floor = max(min_relevance_score, best_score * min_score_ratio)``
@@ -1371,7 +1556,31 @@ def select_diverse_ranked_hits(
         )
         item_floor = max(base_floor, per_item_min_ratio * best_score) if best_score > 0 else base_floor
 
-    if max_chunks_per_doc is None or max_chunks_per_doc <= 0 or top_k <= max_chunks_per_doc:
+    cmp_active = len(comparison_target_matchers) >= 2 and top_k >= 2
+    reserved: list[tuple[int, SearchHit, float]] = []
+    reserved_indices: set[int] = set()
+    if cmp_active:
+        cmp_base = (
+            float(comparison_min_score_floor)
+            if comparison_min_score_floor is not None
+            else (
+                float(per_item_min_score_floor)
+                if per_item_min_score_floor is not None
+                else float(min_relevance_score)
+            )
+        )
+        cmp_floor = max(cmp_base, comparison_floor_ratio * best_score) if best_score > 0 else cmp_base
+        reserved = _reserve_comparison_slots(
+            ranked,
+            comparison_target_matchers,
+            top_k=top_k,
+            cmp_floor=cmp_floor,
+        )
+        reserved_indices = {idx for idx, _hit, _score in reserved}
+
+    if not cmp_active and (
+        max_chunks_per_doc is None or max_chunks_per_doc <= 0 or top_k <= max_chunks_per_doc
+    ):
         if not apply_item_floor:
             return list(ranked[:top_k])
         filtered: list[tuple[SearchHit, float]] = [ranked[0]]
@@ -1389,12 +1598,24 @@ def select_diverse_ranked_hits(
     )
 
     doc_counts: dict[str, int] = {}
-    selected: list[tuple[int, SearchHit, float]] = []
+    selected: list[tuple[int, SearchHit, float]] = list(reserved)
+    selected_indices = set(reserved_indices)
+    for _idx, r_hit, _score in reserved:
+        doc_counts[r_hit.doc_id] = doc_counts.get(r_hit.doc_id, 0) + 1
+    # ALWAYS guarantee Top-1 (ranked[0]) is retained!
+    if 0 not in selected_indices and len(selected) < top_k:
+        top1_hit, top1_score = ranked[0]
+        selected.insert(0, (0, top1_hit, top1_score))
+        selected_indices.add(0)
+        doc_counts[top1_hit.doc_id] = doc_counts.get(top1_hit.doc_id, 0) + 1
     deferred: list[tuple[int, SearchHit, float]] = []
+    cap_active = max_chunks_per_doc is not None and max_chunks_per_doc > 0
 
     for idx, (hit, score) in enumerate(ranked):
         if len(selected) >= top_k:
             break
+        if idx in selected_indices:
+            continue
         if idx == 0:
             selected.append((idx, hit, score))
             doc_counts[hit.doc_id] = doc_counts.get(hit.doc_id, 0) + 1
@@ -1402,7 +1623,7 @@ def select_diverse_ranked_hits(
         if apply_item_floor and score < item_floor:
             continue
         count = doc_counts.get(hit.doc_id, 0)
-        if count < max_chunks_per_doc and score >= diversity_floor:
+        if (not cap_active or count < max_chunks_per_doc) and (not cap_active or score >= diversity_floor):
             selected.append((idx, hit, score))
             doc_counts[hit.doc_id] = count + 1
         else:
@@ -1969,6 +2190,7 @@ class HybridRetriever:
         canonical_grade: str | None,
         en_query: str | None,
         caller_scope_filter: str,
+        comparison_target_matchers: Sequence[Callable[[SearchHit], bool]] = (),
     ) -> LiteratureSearchResult:
         if not ranked:
             return LiteratureSearchResult(
@@ -1991,6 +2213,7 @@ class HybridRetriever:
             and cfg.top_k > cfg.max_chunks_per_doc
             and canonical_grade is None
         )
+        cmp_active = len(comparison_target_matchers) >= 2 and cfg.top_k >= 2
         best = ranked[0][1]
         if best < tau_low:
             return LiteratureSearchResult(
@@ -2005,7 +2228,17 @@ class HybridRetriever:
             or cfg.enforce_per_item_floor
             or cfg.per_item_min_score_floor is not None
         )
-        if diversity_active or use_item_floor:
+        protected_chunk_ids: frozenset[str] = frozenset()
+        if cmp_active:
+            cmp_floor = max(tau_floor, 0.35 * best) if best > 0 else tau_floor
+            reserved = _reserve_comparison_slots(
+                ranked,
+                comparison_target_matchers,
+                top_k=cfg.top_k,
+                cmp_floor=cmp_floor,
+            )
+            protected_chunk_ids = frozenset(hit.chunk_id for _i, hit, _s in reserved)
+        if diversity_active or use_item_floor or cmp_active:
             # Oversample slightly before MMR so near-duplicate suppression can fill top_k.
             select_k = cfg.top_k + (4 if use_mmr else 0)
             selected = select_diverse_ranked_hits(
@@ -2017,6 +2250,9 @@ class HybridRetriever:
                 per_item_min_score_floor=tau_floor if use_item_floor else None,
                 per_item_min_ratio=cfg.per_item_min_ratio,
                 enforce_per_item_floor=use_item_floor,
+                comparison_target_matchers=comparison_target_matchers if cmp_active else (),
+                comparison_floor_ratio=0.35,
+                comparison_min_score_floor=tau_floor if cmp_active else None,
             )
         else:
             selected = list(ranked[: cfg.top_k + (4 if use_mmr else 0)])
@@ -2025,6 +2261,7 @@ class HybridRetriever:
                 selected,
                 jaccard_threshold=cfg.mmr_jaccard_threshold,
                 top_k=cfg.top_k,
+                protected_chunk_ids=protected_chunk_ids,
             )
         else:
             selected = selected[: cfg.top_k]
@@ -2210,6 +2447,13 @@ class HybridRetriever:
 
         has_any_clean = any(branch_clean)
         effective_branches = branch_clean if has_any_clean else branch_raw
+        sub_query_set = set(plan.sub_queries[:3])
+        sub_query_hits: list[tuple[str, Sequence[SearchHit]]] = []
+        if plan.intent == "comparison":
+            for bq, b_hits in zip(branch_queries, effective_branches, strict=False):
+                if bq in sub_query_set:
+                    sub_query_hits.append((bq, b_hits))
+        comparison_matchers = _build_comparison_matchers(query_text, plan, sub_query_hits)
         merged = merge_cross_lingual_hits(
             effective_branches,
             secondary_weight=cfg.cross_lingual_secondary_weight,
@@ -2299,6 +2543,7 @@ class HybridRetriever:
             canonical_grade=canonical_grade,
             en_query=en_query_out,
             caller_scope_filter=retrieval_filter.caller_scope_filter,
+            comparison_target_matchers=comparison_matchers,
         )
 
     def _search_bilingual_literature(
@@ -2967,13 +3212,14 @@ class HybridRetriever:
                     llm_parser=self.llm_parser,
                 )
             else:
-                parsed = structured_query.model_copy(
-                    update={
-                        "caller_scope_filter": caller_scope_filter,
-                        "allow_cross_doc_join": allow_cross_doc_join,
-                        "min_trust_level": min_trust_level,
-                    }
-                )
+                updates: dict[str, Any] = {
+                    "caller_scope_filter": caller_scope_filter,
+                    "allow_cross_doc_join": allow_cross_doc_join,
+                    "min_trust_level": min_trust_level,
+                }
+                if structured_query.caller_scope_filter != caller_scope_filter:
+                    updates["extra_scope_filters"] = None
+                parsed = structured_query.model_copy(update=updates)
         except StructuredParseError as exc:
             reason = (
                 "unsupported_polymer_family"

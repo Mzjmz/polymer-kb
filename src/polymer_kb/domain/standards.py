@@ -11,6 +11,7 @@ _ISO_RE = re.compile(
     (?P<num>\d+)
     (?P<parts>(?:-\d+|/-?\d+)*)
     (?:/(?P<slash>[A-Za-z0-9]+))?
+    (?:/(?P<speed>\d+(?:\.\d+)?))?
     (?:\s*\(\s*(?P<paren>[A-Za-z0-9]+)\s*\))?
     \s*$
     """,

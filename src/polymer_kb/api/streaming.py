@@ -75,11 +75,17 @@ def _apply_scope(
     if effective_scope != body.caller_scope_filter:
         updates["caller_scope_filter"] = effective_scope
     if body.structured_query is not None:
-        nested_scope = enforce_scope(body.structured_query.caller_scope_filter)
-        if nested_scope != body.structured_query.caller_scope_filter:
-            updates["structured_query"] = body.structured_query.model_copy(
-                update={"caller_scope_filter": nested_scope}
-            )
+        sq = body.structured_query
+        sq_updates: dict[str, Any] = {}
+        nested_scope = enforce_scope(sq.caller_scope_filter)
+        if nested_scope != sq.caller_scope_filter:
+            sq_updates["caller_scope_filter"] = nested_scope
+        if sq.extra_scope_filters:
+            eff_extras = [enforce_scope(item) for item in sq.extra_scope_filters]
+            if eff_extras != sq.extra_scope_filters:
+                sq_updates["extra_scope_filters"] = eff_extras
+        if sq_updates:
+            updates["structured_query"] = sq.model_copy(update=sq_updates)
     if updates:
         return body.model_copy(update=updates)
     return body

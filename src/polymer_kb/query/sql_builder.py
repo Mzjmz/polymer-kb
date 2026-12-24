@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from polymer_kb.domain.intervals import compute_tol
+from polymer_kb.domain.properties import ul94_min_rating_set
 from polymer_kb.query.models import MultiPropertyFilterQuery, PropertyPredicate
 
 _GRADE_MARKS = ("®", "™", "©")
@@ -92,8 +93,9 @@ def build_multi_property_query(query: MultiPropertyFilterQuery) -> BuiltQuery:
     ]
     count = len(query.predicates)
     cross = query.allow_cross_doc_join
+    partial_compare = bool(query.allow_partial_grade_comparison and _grade_targets(query))
     parts = ctes + [
-        "matched_keys AS (\n" + _matched_keys_sql(count, cross) + "\n)",
+        "matched_keys AS (\n" + _matched_keys_sql(count, cross, partial_compare=partial_compare) + "\n)",
         "gated AS (\n" + _union_sql(count, cross) + "\n)",
     ]
     sql = (
@@ -161,29 +163,97 @@ def _is_explicit_project_scope(scope_tag: str) -> bool:
     )
 
 
+def _scope_targets(query: MultiPropertyFilterQuery) -> list[str]:
+    """Primary scope (raw, unstripped!) plus optional ``extra_scope_filters``."""
+
+    raw = [query.caller_scope_filter]
+    if query.extra_scope_filters:
+        raw.extend(query.extra_scope_filters)
+    out: list[str] = []
+    seen: set[str] = set()
+    for scope in raw:
+        if not scope or scope in seen:
+            continue
+        seen.add(scope)
+        out.append(scope)
+    return out or [query.caller_scope_filter]
+
+
+def _family_targets(query: MultiPropertyFilterQuery) -> list[str]:
+    """``polymer_family`` plus ``polymer_families``, deduped case-insensitively."""
+
+    raw: list[str] = []
+    if query.polymer_family is not None:
+        raw.append(query.polymer_family)
+    if query.polymer_families:
+        raw.extend(query.polymer_families)
+    out: list[str] = []
+    seen: set[str] = set()
+    for family in raw:
+        text = family.strip()
+        if not text:
+            continue
+        key = text.upper()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(text)
+    return out
+
+
 def _shared_clauses(
     query: MultiPropertyFilterQuery,
     params: dict[str, Any],
 ) -> list[str]:
-    params["caller_scope_filter"] = query.caller_scope_filter
-    clauses = ["v.scope_tag = %(caller_scope_filter)s"]
-    if query.min_trust_level == "expert_verified":
-        clauses.append("v.trust_level = 'expert_verified'")
-    elif query.min_trust_level == "model_extracted":
-        clauses.append("v.trust_level IN ('model_extracted', 'expert_verified')")
-    elif _is_explicit_project_scope(query.caller_scope_filter):
-        # PRD §3.2 keeps raw_fact out of public/internal and invalid/wildcard
-        # routes; only an exact project:<code> scope admits auto-approved
-        # LAB_EXPERIMENT raw_fact rows.
-        clauses.append(
-            "v.trust_level IN ('raw_fact', 'model_extracted', 'expert_verified')"
-        )
+    scopes = _scope_targets(query)
+    if len(scopes) == 1:
+        params["caller_scope_filter"] = scopes[0]
+        clauses = ["v.scope_tag = %(caller_scope_filter)s"]
+        if query.min_trust_level == "expert_verified":
+            clauses.append("v.trust_level = 'expert_verified'")
+        elif query.min_trust_level == "model_extracted":
+            clauses.append("v.trust_level IN ('model_extracted', 'expert_verified')")
+        elif _is_explicit_project_scope(scopes[0]):
+            # PRD §3.2 keeps raw_fact out of public/internal and invalid/wildcard
+            # routes; only an exact project:<code> scope admits auto-approved
+            # LAB_EXPERIMENT raw_fact rows.
+            clauses.append(
+                "v.trust_level IN ('raw_fact', 'model_extracted', 'expert_verified')"
+            )
+        else:
+            # raw_fact stays out of public, internal, and invalid/wildcard routes (PRD §3.2).
+            clauses.append("v.trust_level IN ('model_extracted', 'expert_verified')")
     else:
-        # raw_fact stays out of public, internal, and invalid/wildcard routes (PRD §3.2).
-        clauses.append("v.trust_level IN ('model_extracted', 'expert_verified')")
-    if query.polymer_family is not None:
-        params["polymer_family"] = query.polymer_family
+        # Multi-scope comparison: enforce raw_fact isolation PER scope tag so
+        # raw_fact rows on public/internal scopes can NEVER leak even when
+        # compared alongside an authorized project:<code> scope.
+        scope_parts: list[str] = []
+        for idx, scope in enumerate(scopes):
+            param_name = "caller_scope_filter" if idx == 0 else f"extra_scope_{idx - 1}"
+            params[param_name] = scope
+            if query.min_trust_level == "expert_verified":
+                trust_clause = "v.trust_level = 'expert_verified'"
+            elif query.min_trust_level == "model_extracted":
+                trust_clause = "v.trust_level IN ('model_extracted', 'expert_verified')"
+            elif _is_explicit_project_scope(scope):
+                trust_clause = (
+                    "v.trust_level IN ('raw_fact', 'model_extracted', 'expert_verified')"
+                )
+            else:
+                trust_clause = "v.trust_level IN ('model_extracted', 'expert_verified')"
+            scope_parts.append(f"(v.scope_tag = %({param_name})s AND {trust_clause})")
+        clauses = ["(" + " OR ".join(scope_parts) + ")"]
+    families = _family_targets(query)
+    if len(families) == 1:
+        params["polymer_family"] = families[0]
         clauses.append("UPPER(v.polymer_family) = UPPER(%(polymer_family)s)")
+    elif len(families) >= 2:
+        fam_placeholders: list[str] = []
+        for idx, family in enumerate(families):
+            name = f"polymer_family_{idx}"
+            params[name] = family
+            fam_placeholders.append(f"UPPER(%({name})s)")
+        clauses.append(f"UPPER(v.polymer_family) IN ({', '.join(fam_placeholders)})")
     if query.manufacturer is not None:
         params["manufacturer"] = query.manufacturer
         clauses.append("LOWER(v.manufacturer) = LOWER(%(manufacturer)s)")
@@ -246,12 +316,35 @@ def _predicate_clauses(
         clauses.append(f"v.value_role = %({prefix}_role)s")
     if not predicate.allow_approximate:
         clauses.append("v.is_approximate = FALSE")
-    if predicate.enum_value_std is not None:
-        params[f"{prefix}_enum"] = predicate.enum_value_std
+    effective_enums: list[str] = []
+    if predicate.enum_values_std:
+        effective_enums = list(predicate.enum_values_std)
+    elif (
+        predicate.ul94_at_least
+        and predicate.enum_value_std is not None
+        and predicate.property_name_std == "ul94_rating"
+    ):
+        effective_enums = list(ul94_min_rating_set(predicate.enum_value_std))
+    elif predicate.enum_value_std is not None:
+        effective_enums = [predicate.enum_value_std]
+    if len(effective_enums) == 1:
+        params[f"{prefix}_enum"] = effective_enums[0]
         clauses.append(
             "("
             "v.value_relation = 'enum'"
             f" AND v.enum_value_std = %({prefix}_enum)s"
+            ")"
+        )
+    elif len(effective_enums) >= 2:
+        enum_placeholders: list[str] = []
+        for enum_idx, val in enumerate(effective_enums):
+            name = f"{prefix}_enum_{enum_idx}"
+            params[name] = val
+            enum_placeholders.append(f"%({name})s")
+        clauses.append(
+            "("
+            "v.value_relation = 'enum'"
+            f" AND v.enum_value_std IN ({', '.join(enum_placeholders)})"
             ")"
         )
     numeric = _numeric_clause(index, predicate, params)
@@ -472,12 +565,6 @@ def _condition_clauses(
             predicate.condition_load_tol_mpa,
             "load",
         ),
-        (
-            "condition_thickness_mm",
-            predicate.condition_thickness_mm,
-            predicate.condition_thickness_tol_mm,
-            "thk",
-        ),
     )
     for column, value, tolerance, suffix in absolute_filters:
         if value is None:
@@ -492,6 +579,27 @@ def _condition_clauses(
             f" AND ABS(v.{column} - %({target})s) <= %({tol})s"
             ")"
         )
+    if predicate.condition_thickness_mm is not None:
+        target = f"{prefix}_thk"
+        tol = f"{prefix}_thk_tol"
+        params[target] = predicate.condition_thickness_mm
+        params[tol] = predicate.condition_thickness_tol_mm
+        if predicate.thickness_envelope_max:
+            # One-sided UL94/flame thickness envelope: passing at <= T is strictly
+            # harder than passing at T (e.g., 0.8 mm satisfies <= 1.6 mm).
+            clauses.append(
+                "("
+                "v.condition_thickness_mm IS NOT NULL"
+                f" AND v.condition_thickness_mm <= %({target})s + %({tol})s"
+                ")"
+            )
+        else:
+            clauses.append(
+                "("
+                "v.condition_thickness_mm IS NOT NULL"
+                f" AND ABS(v.condition_thickness_mm - %({target})s) <= %({tol})s"
+                ")"
+            )
     if predicate.condition_frequency_hz is not None:
         target = f"{prefix}_freq"
         tol = f"{prefix}_freq_tol"
@@ -510,13 +618,19 @@ def _condition_clauses(
     return clauses
 
 
-def _matched_keys_sql(count: int, cross_doc: bool) -> str:
+def _matched_keys_sql(
+    count: int,
+    cross_doc: bool,
+    *,
+    partial_compare: bool = False,
+) -> str:
     columns = "grade_id" if cross_doc else "grade_id, doc_id"
     # DISTINCT keeps the join from repeating every fact once per sibling row.
+    set_op = "\n    UNION\n" if partial_compare else "\n    INTERSECT\n"
     parts = [
         f"    SELECT DISTINCT {columns} FROM pred_{index}" for index in range(count)
     ]
-    return "\n    INTERSECT\n".join(parts)
+    return set_op.join(parts)
 
 
 def _union_sql(count: int, cross_doc: bool) -> str:

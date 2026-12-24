@@ -819,6 +819,90 @@ def _is_en_author_byline_noise(body: str) -> bool:
     return has_footnote_mark or has_affil_digits or has_connector or has_initial
 
 
+_FIGURE_SUMMARY_PREFIX = "[Figure Summary]"
+_FIGURE_CONTEXT_TAG = "[Context Only — Not Hard-Gated Structured Fact]"
+
+
+def is_figure_summary_block(block_row: Any) -> bool:
+    """Return True only when structured ``merge_audit_json`` marks a figure summary.
+
+    Untrusted free-text prefixes (such as ``"[Figure Summary]"`` in raw PDF text)
+    are intentionally ignored so noisy/malicious content cannot bypass noise
+    filtering.
+    """
+
+    audit = _get(block_row, "merge_audit_json")
+    if isinstance(audit, str) and audit.strip():
+        try:
+            audit = json.loads(audit)
+        except json.JSONDecodeError:
+            return False
+    return isinstance(audit, Mapping) and str(audit.get("kind") or "").strip() == "figure_summary"
+
+
+def _format_summary_field(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return " ".join(value.split())
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, Mapping):
+                kv = ", ".join(
+                    f"{k}: {' '.join(str(v).split())}"
+                    for k, v in item.items()
+                    if v is not None and str(v).strip()
+                )
+                if kv:
+                    parts.append(kv)
+            else:
+                text = " ".join(str(item).split()) if item is not None else ""
+                if text:
+                    parts.append(text)
+        return "; ".join(parts)
+    if isinstance(value, Mapping):
+        return ", ".join(
+            f"{k}: {' '.join(str(v).split())}"
+            for k, v in value.items()
+            if v is not None and str(v).strip()
+        )
+    return " ".join(str(value).split())
+
+
+def format_figure_summary_text(
+    summary: Mapping[str, Any],
+    *,
+    caption: str = "",
+) -> str:
+    """Format a structured VLM figure summary into searchable prose.
+
+    Always prefixes with ``[Figure Summary]`` and explicitly labels the block
+    ``[Context Only — Not Hard-Gated Structured Fact]`` so it is never confused
+    with Mode A hard-gated ``material_properties`` rows.
+    """
+
+    if not isinstance(summary, Mapping):
+        raise TypeError("summary must be a mapping")
+    parts: list[str] = [_FIGURE_SUMMARY_PREFIX, _FIGURE_CONTEXT_TAG]
+    cleaned_caption = " ".join((caption or "").split())
+    if cleaned_caption:
+        parts.append(f"Caption: {cleaned_caption}")
+    for key, label in (
+        ("figure_type", "Type"),
+        ("x_axis", "X-axis"),
+        ("y_axis", "Y-axis"),
+        ("curves", "Curves/Series"),
+        ("key_trends", "Key Trends"),
+        ("peak_values", "Peaks/Notable Values"),
+        ("summary", "Summary"),
+    ):
+        formatted = _format_summary_field(summary.get(key))
+        if formatted:
+            parts.append(f"{label}: {formatted}")
+    return "\n".join(parts)
+
+
 def is_ingest_noise_block(
     body_text: str,
     header_context: str,
@@ -826,12 +910,16 @@ def is_ingest_noise_block(
     block_type: str,
     doc_type: str,
     block_id: str = "",
+    is_figure_summary: bool = False,
 ) -> bool:
     """Deterministic ingest-time noise classifier aligned with retriever rules.
 
-    Never flags TDS documents, tables, formulas, or property cards.
+    Never flags TDS documents, tables, formulas, property cards, or figure
+    summary context blocks.
     """
 
+    if is_figure_summary:
+        return False
     if doc_type == "TDS" or block_type in {"table", "formula", "card"}:
         return False
     header = header_context or ""
@@ -1532,6 +1620,49 @@ def build_v2_parsed_chunks(
         return docs
 
     # Text / Formula / Heading / Footnote blocks
+    fig_summary = is_figure_summary_block(block_row)
+    if fig_summary:
+        is_noise = False
+        effective_ctx = f"[Figure] {ctx_header}".strip() if ctx_header else "[Figure]"
+        clean_ctx = effective_ctx
+        fig_caption = _text(block_row, "caption")
+        body_for_fig = raw_body
+        if fig_caption and fig_caption not in body_for_fig:
+            body_for_fig = f"{body_for_fig}\nCaption: {fig_caption}".strip()
+        if not body_for_fig.startswith("[Figure"):
+            body_for_fig = f"[Figure] {body_for_fig}".strip()
+        pieces = _split_text_with_overlap(
+            body_for_fig,
+            max_chars=max_text_chars,
+            overlap_chars=overlap_chars,
+            max_bytes=4800,
+        ) or [body_for_fig]
+        docs = []
+        for idx, piece in enumerate(pieces):
+            cid = block_id if len(pieces) == 1 else _child_chunk_id(block_id, "c", idx)
+            docs.append(
+                _build_v2_chunk_doc(
+                    chunk_id=cid,
+                    block_type=block_type,
+                    doc_id=doc_id,
+                    block_id=block_id,
+                    parent_block_id=block_id,
+                    doc_type=doc_type,
+                    polymer_family=polymer_family,
+                    page_no=page_no,
+                    bbox_json=bbox_json,
+                    scope_tag=scope_tag,
+                    header_context=effective_ctx,
+                    body_text=piece,
+                    footnote_text="",
+                    search_header=clean_ctx,
+                    search_body=piece,
+                    is_noise=False,
+                    alias_registry=alias_registry,
+                )
+            )
+        return docs
+
     is_noise = is_ingest_noise_block(
         raw_body,
         section_path,

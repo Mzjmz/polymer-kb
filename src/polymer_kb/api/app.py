@@ -263,11 +263,24 @@ def create_app(
             limit=limit,
         )
 
+    def _enforce_structured_scopes(
+        sq: MultiPropertyFilterQuery,
+    ) -> MultiPropertyFilterQuery:
+        sq_updates: dict[str, Any] = {}
+        eff_scope = _enforce_scope(sq.caller_scope_filter)
+        if eff_scope != sq.caller_scope_filter:
+            sq_updates["caller_scope_filter"] = eff_scope
+        if sq.extra_scope_filters:
+            eff_extras = [_enforce_scope(item) for item in sq.extra_scope_filters]
+            if eff_extras != sq.extra_scope_filters:
+                sq_updates["extra_scope_filters"] = eff_extras
+        if sq_updates:
+            return sq.model_copy(update=sq_updates)
+        return sq
+
     @app.post("/api/v1/query/properties", response_model=GatedQueryResult)
     def query_properties(body: MultiPropertyFilterQuery) -> GatedQueryResult:
-        effective_scope = _enforce_scope(body.caller_scope_filter)
-        if effective_scope != body.caller_scope_filter:
-            body = body.model_copy(update={"caller_scope_filter": effective_scope})
+        body = _enforce_structured_scopes(body)
         return resolved.query_structured_properties(body)
 
     @app.post("/api/v1/query", response_model=RoutedQueryResponse)
@@ -277,11 +290,9 @@ def create_app(
         if effective_scope != body.caller_scope_filter:
             updates["caller_scope_filter"] = effective_scope
         if body.structured_query is not None:
-            nested_scope = _enforce_scope(body.structured_query.caller_scope_filter)
-            if nested_scope != body.structured_query.caller_scope_filter:
-                updates["structured_query"] = body.structured_query.model_copy(
-                    update={"caller_scope_filter": nested_scope}
-                )
+            scoped_sq = _enforce_structured_scopes(body.structured_query)
+            if scoped_sq is not body.structured_query:
+                updates["structured_query"] = scoped_sq
         if updates:
             body = body.model_copy(update=updates)
         return resolved.routed_query(body)
@@ -293,11 +304,9 @@ def create_app(
         if effective_scope != body.caller_scope_filter:
             updates["caller_scope_filter"] = effective_scope
         if body.structured_query is not None:
-            nested_scope = _enforce_scope(body.structured_query.caller_scope_filter)
-            if nested_scope != body.structured_query.caller_scope_filter:
-                updates["structured_query"] = body.structured_query.model_copy(
-                    update={"caller_scope_filter": nested_scope}
-                )
+            scoped_sq = _enforce_structured_scopes(body.structured_query)
+            if scoped_sq is not body.structured_query:
+                updates["structured_query"] = scoped_sq
         if updates:
             body = body.model_copy(update=updates)
         return resolved.answer_query(body)
