@@ -1750,7 +1750,7 @@ work_items:
   - benchmark
   priority: P0
   required: true
-  status: in_progress
+  status: completed
   depends_on:
   - W105-01
   - W105-02
@@ -1763,6 +1763,8 @@ work_items:
   - 报告明确展示 Wave 10 vs Wave 10.5 前后实测对比且冻结 v1 total_diff=0；
   - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
   next_action: "Run eval_v2_suite.py live, generate Wave 10 vs Wave 10.5 comparison report, pass Helium XHigh audit, close W105-04"
+  "evidence": [".awr/artifacts/w105-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== Wave 11：企业级生产治理与单一 React 门户大一统 ====================
 - id: W11-01
@@ -1776,22 +1778,18 @@ work_items:
   - observability
   priority: P0
   required: true
-  status: ready
+  status: in_progress
   depends_on:
   - W105-04
   title: Wave 11.1：高并发队列/熔断/真取消、2 级分片 LRU 缓存、Prometheus 指标与安全部署加固
   summary: |-
-    正面清零 43 分生产并发、缓存与部署安全短板：
-    (1) LLM 并发升级为可配置槽位 + 有界排队等待（告别 50ms 瞬杀 429）+ 上游熔断器 + httpx 级客户端断连真取消（覆盖 _post_json 与 stream_chat）+ /mcp & 导入/写端点纳入限流 + 白名单 X-Forwarded-For + cli.py 接线 mcp_stateless_http=True + 可选 Redis 后端降级；
-    (2) data/llm_cache 升级 2 级哈希前缀分片（兼容旧平铺只读回退）+ 无全局读锁/去热路径 fsync + 默认 500MB/30天 LRU 清理与 polymer-kb cache-gc CLI；
-    (3) 新增 Prometheus /metrics、修复 openai_compat.py usage=0 真实计费、完善 audit.jsonl 字段并把 data/logs/ 加入 .gitignore；
-    (4) 加固 docker-compose*.yml（绑定 127.0.0.1、去硬编码弱口令与 seccomp:unconfined、挂日志/缓存卷、补齐全部 VERIFIER_*/模型/连接池 env）、Caddyfile/nginx.conf 补 /advise/stream、全写口统一 SELECT current_database() 冻结 v1 护栏、引入 defusedxml 统一 Zip/UTF-32 防护、加 CSP 与 api_key 门控 /docs & /openapi.json。
+    Claimed W11-01 for enterprise production concurrency, sharded cache, observability & security deployment hardening
   acceptance:
   - 20+ 并发压测零 50ms 瞬时 429 雪崩，客户端断连 1s 内释放上游请求与槽位，/mcp 与 /projects/import 均受限流；
   - 2 级分片缓存 + cache-gc 验通且旧缓存 100% 兼容读取，/metrics 输出完整指标，openai_compat 返回真实 token usage；
   - Compose/Caddy/Nginx/defusedxml/CSP/current_database() 冻结护栏全项单测通过且 docker compose config 退出码 0；
   - 严守 /healthz 零 IO、15 路径 OpenAPI、4 工具 FastMCP 与冻结 v1 total_diff=0，通过 Helium XHigh 复审。
-  next_action: "Execute W11-01 after Wave 10.5 closes."
+  next_action: "Execute W11-01 via 3 disjoint parallel Helium High workers and verify with Helium XHigh adversarial audit"
 
 - id: W11-02
   goal: evolution-goal
