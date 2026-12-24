@@ -25,6 +25,7 @@ STRESS_DB: str = "polymer_kb_stress100"
 STRESS_COLLECTION: str = "polymer_knowledge_chunks_stress100"
 STRESS_V2_ALIAS: str = "polymer_stress100_active"
 STRESS_V2_DEFAULT_EMBEDDING_MODEL: str = "qwen3.7-text-embedding"
+STRESS_V2_DEFAULT_RERANK_MODEL: str = "qwen3.7-text-rerank"
 
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _URL_USERINFO_RE = re.compile(r"://[^:\s/@]+:[^@\s/]+@")
@@ -41,6 +42,7 @@ __all__ = [
     "STRESS_DB",
     "STRESS_V2_ALIAS",
     "STRESS_V2_DEFAULT_EMBEDDING_MODEL",
+    "STRESS_V2_DEFAULT_RERANK_MODEL",
     "V1_COLLECTION",
     "ProfileTarget",
     "RuntimeHandle",
@@ -60,6 +62,7 @@ class ProfileTarget:
     collection_name: str
     database_url: str
     embedding_model: str | None = None
+    rerank_model: str | None = None
 
 
 @dataclass(slots=True)
@@ -120,10 +123,12 @@ def resolve_profile_target(
         raise ValueError(f"unknown profile: {profile!r}")
     resolved_settings = settings if settings is not None else get_settings()
     default_embedding_model: str | None = None
+    default_rerank_model: str | None = None
     if profile == "stress100_v2":
         default_db = STRESS_DB
         default_collection = STRESS_V2_ALIAS
         default_embedding_model = STRESS_V2_DEFAULT_EMBEDDING_MODEL
+        default_rerank_model = STRESS_V2_DEFAULT_RERANK_MODEL
     elif profile == "stress100":
         default_db = STRESS_DB
         default_collection = STRESS_COLLECTION
@@ -155,6 +160,7 @@ def resolve_profile_target(
         collection_name=resolved_collection,
         database_url=resolved_url,
         embedding_model=default_embedding_model,
+        rerank_model=default_rerank_model,
     )
 
 
@@ -278,6 +284,7 @@ def build_runtime(
     enable_verification: bool = True,
     settings: Any | None = None,
     embedding_model: str | None = None,
+    rerank_model: str | None = None,
     dashscope_client_cls: type[Any] | None = None,
     index_store_cls: type[Any] | None = None,
     service_cls: type[Any] | None = None,
@@ -363,7 +370,27 @@ def build_runtime(
         resolved_embedding_model = "text-embedding-v3"
         embedding_locked = False
     embedding_model = resolved_embedding_model
-    rerank_model = getattr(resolved_settings, "rerank_model", "qwen3.7-text-rerank")
+    explicit_kw_rerank = _strip_or_none(rerank_model)
+    explicit_env_rerank = _strip_or_none(os.environ.get("RERANK_MODEL"))
+    settings_rerank = _strip_or_none(getattr(resolved_settings, "rerank_model", None))
+    v2_default_rerank = target.rerank_model or (
+        STRESS_V2_DEFAULT_RERANK_MODEL if is_v2_target else None
+    )
+    if explicit_kw_rerank is not None:
+        resolved_rerank_model = explicit_kw_rerank
+    elif explicit_env_rerank is not None:
+        resolved_rerank_model = explicit_env_rerank
+    elif v2_default_rerank is not None and (
+        settings_rerank is None or settings_rerank == "gte-rerank-v2"
+    ):
+        # Legacy `.env` often sets DASHSCOPE_RERANK_MODEL=gte-rerank-v2;
+        # keep V2 profiles on their V2 default unless overridden explicitly.
+        resolved_rerank_model = v2_default_rerank
+    elif settings_rerank is not None:
+        resolved_rerank_model = settings_rerank
+    else:
+        resolved_rerank_model = "qwen3.7-text-rerank"
+    rerank_model = resolved_rerank_model
     rewrite_model = getattr(resolved_settings, "rewrite_model", "deepseek-v4.1-flash")
     tau_low, tau_high, tau_floor = recommended_rerank_thresholds(rerank_model)
     default_cfg = RetrievalConfig(

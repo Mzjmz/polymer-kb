@@ -103,6 +103,16 @@ _MECH_CN = (
     "趋势",
     "解释",
     "阐明",
+    "如何区分",
+    "单位是什么",
+    "以什么单位表征",
+    "有何影响",
+)
+_MECH_CN_RE = re.compile(r"如何随.{0,12}变化")
+_TRADEOFF_EN_RE = re.compile(r"\btrade[\s-]?off\b", re.IGNORECASE)
+_MECH_BETWEEN_RE = re.compile(
+    r"\b(?:trade[\s-]?off|relationship|difference|differences|balance|correlation|interaction|synergy)\s+between\b",
+    re.IGNORECASE,
 )
 _MECH_EN = re.compile(
     r"\bwhy\b|\bmechanism\b|\bexplain\w*\b|"
@@ -485,6 +495,7 @@ _PROPERTY_SPECS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
         (r"悬臂梁缺口冲击强度", "impact", "impact"),
         (r"简支梁缺口冲击强度", "impact", "impact"),
         (r"缺口冲击强度", "impact", "impact"),
+        (r"缺口冲击", "impact", "impact"),
         (r"冲击强度", "impact", "impact"),
         (_boundary(r"notched\s+izod\s+impact(?:\s+strength)?"), "impact", "impact"),
         (_boundary(r"notched\s+charpy\s+impact(?:\s+strength)?"), "impact", "impact"),
@@ -751,8 +762,20 @@ def route_query(
         )
     reasons: list[str] = []
     has_comparator = _TRIGGER_COMPARATOR.search(query_text) is not None
+    if (
+        has_comparator
+        and _BETWEEN_RE.search(query_text) is None
+        and _MECH_BETWEEN_RE.search(query_text) is not None
+    ):
+        # Ignore non-numeric prose "between A and B" (e.g. "trade-off between TS and elongation").
+        stripped_between = _MECH_BETWEEN_RE.sub(" ", query_text)
+        has_comparator = _TRIGGER_COMPARATOR.search(stripped_between) is not None
     has_grade = _has_grade_filter(query_text, alias_registry)
-    has_ul_enum = _UL_RE.search(query_text) is not None or _FLAME_RE.search(query_text) is not None
+    has_rating = _FLAME_RE.search(query_text) is not None
+    has_ul_enum = has_rating or (
+        _UL_RE.search(query_text) is not None
+        and (not mechanism or has_comparator or has_grade)
+    )
     has_qty = _QTY_RE.search(query_text) is not None or _KELVIN_RE.search(query_text) is not None
     if has_comparator:
         reasons.append("comparator_or_range")
@@ -940,7 +963,18 @@ def _prepare(text: str) -> str:
 def _has_mechanism(text: str) -> bool:
     if any(term in text for term in _MECH_CN):
         return True
-    return _MECH_EN.search(text) is not None
+    if _MECH_CN_RE.search(text) is not None:
+        return True
+    if _MECH_EN.search(text) is not None:
+        return True
+    is_pareto_or_screen = _is_pareto_ranking_query(text) or (
+        _screening(text)
+        and re.search(r"最优|最佳|前\s*\d+|牌号|\bgrades?\b", text, re.IGNORECASE) is not None
+    )
+    return bool(
+        not is_pareto_or_screen
+        and ("权衡" in text or _TRADEOFF_EN_RE.search(text) is not None)
+    )
 
 
 def _has_value_or_enum(text: str) -> bool:

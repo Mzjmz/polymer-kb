@@ -114,6 +114,7 @@ def build_production_service(
     allow_frozen_readonly: bool = False,
     llm_cache_dir_override: Path | None = None,
     embedding_model: str | None = None,
+    rerank_model: str | None = None,
 ) -> RuntimeHandle:
     """Build the production ``RuntimeHandle`` / ``PolymerKBService``."""
 
@@ -126,8 +127,13 @@ def build_production_service(
     resolved_embedding = embedding_model or (
         "qwen3.7-text-embedding" if is_v2_collection else None
     )
+    resolved_rerank = rerank_model or (
+        "qwen3.7-text-rerank" if is_v2_collection else None
+    )
     if resolved_embedding is not None:
         updates["embedding_model"] = resolved_embedding
+    if resolved_rerank is not None:
+        updates["rerank_model"] = resolved_rerank
     if updates:
         settings = settings.model_copy(update=updates)
     if db_name.lower() == DEFAULT_DB_NAME:
@@ -141,14 +147,20 @@ def build_production_service(
         database_url=db_url,
         settings=settings,
     )
+    target_updates: dict[str, Any] = {}
     if resolved_embedding is not None and target.embedding_model != resolved_embedding:
-        target = replace(target, embedding_model=resolved_embedding)
+        target_updates["embedding_model"] = resolved_embedding
+    if resolved_rerank is not None and target.rerank_model != resolved_rerank:
+        target_updates["rerank_model"] = resolved_rerank
+    if target_updates:
+        target = replace(target, **target_updates)
     handle = build_runtime(
         target,
         direct=direct,
         enable_verification=enable_verification,
         settings=settings,
         embedding_model=resolved_embedding,
+        rerank_model=resolved_rerank,
     )
     # Match service.build_default_retriever() production flag for Mode C empty-gate preservation.
     retriever = getattr(handle.service, "_retriever", None)
@@ -1719,7 +1731,116 @@ def score_blind_ratings(path: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _render_report_md(payload: Mapping[str, Any]) -> str:
+def _extract_model_name(summary: Mapping[str, Any], key: str, hints: tuple[str, ...]) -> str:
+    explicit = summary.get(key)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    by_model = summary.get("by_model_live_vs_cache")
+    if isinstance(by_model, Mapping):
+        for model_name in by_model:
+            if isinstance(model_name, str) and any(h in model_name.casefold() for h in hints):
+                return model_name
+    return "N/A"
+
+
+def _extract_metric_val(summary: Mapping[str, Any], metric_key: str) -> float | None:
+    if metric_key == "mode_a_pareto_and_topn":
+        direct = summary.get("mode_a_pareto_and_topn")
+        if isinstance(direct, (int, float)):
+            return float(direct)
+        by_cat = summary.get("by_category")
+        if isinstance(by_cat, Mapping):
+            entry = by_cat.get("mode_a_pareto_and_topn")
+            if isinstance(entry, Mapping):
+                rate = entry.get("accuracy")
+                if rate is None:
+                    rate = entry.get("pass_rate")
+                if isinstance(rate, (int, float)):
+                    return float(rate)
+        return None
+    val = summary.get(metric_key)
+    return float(val) if isinstance(val, (int, float)) else None
+
+
+def _render_baseline_diff_section(
+    payload: Mapping[str, Any],
+    baseline: Mapping[str, Any],
+) -> list[str]:
+    base_profiles = {
+        str(p.get("profile")): p
+        for p in baseline.get("profiles", [])
+        if isinstance(p, Mapping)
+    }
+    curr_profiles = {
+        str(p.get("profile")): p
+        for p in payload.get("profiles", [])
+        if isinstance(p, Mapping)
+    }
+    target_profiles = [
+        p
+        for p in ("full_verified", "fast_no_verify", "retrieval_only")
+        if p in base_profiles or p in curr_profiles
+    ]
+    if not target_profiles:
+        return []
+
+    def _fmt_pct(val: float | None) -> str:
+        return "N/A" if val is None else f"{val * 100:.1f}%"
+
+    def _fmt_delta(base_v: float | None, curr_v: float | None) -> str:
+        if base_v is None or curr_v is None:
+            return "—"
+        diff = (curr_v - base_v) * 100.0
+        sign = "+" if diff > 0 else ""
+        return f"{sign}{diff:.1f} pp"
+
+    metrics = (
+        ("overall_accuracy", "总体通过率 (`overall_accuracy`)"),
+        ("comparable_abc_retrieval_accuracy", "A+B+C 可比检索路由率 (`comparable_abc_retrieval_accuracy`)"),
+        ("route_accuracy", "路由准确率 (`route_accuracy`)"),
+        ("citation_verification_rate", "引用核验率 (`citation_verification_rate`)"),
+        ("mode_a_pareto_and_topn", "Mode A Pareto & Top-N (`mode_a_pareto_and_topn`)"),
+        ("mode_d_pass_rate", "Mode D 通过率 (`mode_d_pass_rate`)"),
+        ("doc_hit_at_5", "Doc Hit@5 (`doc_hit_at_5`)"),
+        ("comparison_dual_target_rate", "对比题双目标命中率 (`comparison_dual_target_rate`)"),
+    )
+    out = [
+        "",
+        "## 前后对比：Wave 10 基线 vs Wave 10.5 实测对比",
+        "",
+        f"- **基线生成时间**：`{baseline.get('generated_at', 'N/A')}`（`collection={baseline.get('collection', 'N/A')}`）",
+        f"- **当前生成时间**：`{payload.get('generated_at', 'N/A')}`（`collection={payload.get('collection', 'N/A')}`）",
+    ]
+    for prof_name in target_profiles:
+        bp = base_profiles.get(prof_name, {})
+        cp = curr_profiles.get(prof_name, {})
+        out.extend(
+            [
+                "",
+                f"### Profile: `{prof_name}`",
+                "",
+                "| 指标 | Wave 10 基线 | Wave 10.5 实测 | Δ 变化 |",
+                "| --- | ---: | ---: | ---: |",
+            ]
+        )
+        for m_key, m_label in metrics:
+            bv = _extract_metric_val(bp, m_key)
+            cv = _extract_metric_val(cp, m_key)
+            out.append(f"| {m_label} | {_fmt_pct(bv)} | {_fmt_pct(cv)} | {_fmt_delta(bv, cv)} |")
+        b_emb = _extract_model_name(bp, "embedding_model", ("embedding",))
+        c_emb = _extract_model_name(cp, "embedding_model", ("embedding",))
+        b_rer = _extract_model_name(bp, "rerank_model", ("rerank",))
+        c_rer = _extract_model_name(cp, "rerank_model", ("rerank",))
+        out.append(f"| Embedding 模型 (`embedding_model`) | `{b_emb}` | `{c_emb}` | — |")
+        out.append(f"| Rerank 模型 (`rerank_model`) | `{b_rer}` | `{c_rer}` | — |")
+    return out
+
+
+def _render_report_md(
+    payload: Mapping[str, Any],
+    *,
+    baseline: Mapping[str, Any] | None = None,
+) -> str:
     profiles = payload["profiles"]
     primary_name = payload["primary_profile"]
     primary = next(p for p in profiles if p["profile"] == primary_name)
@@ -1779,6 +1900,12 @@ def _render_report_md(payload: Mapping[str, Any]) -> str:
         [
             "> - **严禁** 将预热后的 `full_verified` P95 延迟直接解读为“比冷启动 `fast_no_verify` 更快”——真实冷启动 `full_verified` 延迟 ≈ 冷启动 Stage-1 + 实时 Stage-2 核验额外耗时（使用 `--isolate-profile-cache` 可测量严格冷启动值）。",
             "> - *`Ref*` 说明*：`retrieval_only` 仅执行 `routed_query(..., fetch_mode_a_supplementary_context=False)` 与确定性 DoE，跳过 Mode B/C/D LLM 生成、Mode D 护栏及 `expected_keywords`，不与端到端生成档位混比 Pareto；跨三档同口径请参考 **A+B+C 可比检索路由率** 列。",
+        ]
+    )
+    if baseline is not None:
+        lines.extend(_render_baseline_diff_section(payload, baseline))
+    lines.extend(
+        [
             "",
             "## 二、Token、API/缓存与子线程遥测统计",
             "",
@@ -1838,7 +1965,9 @@ def _render_report_md(payload: Mapping[str, Any]) -> str:
             f"| `{cat}` | {stat['n']} | {stat['passed']} | {fmt_pct(stat['accuracy'])} | {stat['p50_ms']:.1f} |"
         )
 
-    # Enriched failure forensics counts
+    # Enriched failure forensics counts (computed dynamically over primary profile rows)
+    results_by_profile = payload.get("results_by_profile") or {}
+    all_primary_rows = list(results_by_profile.get(primary_name) or primary_rows)
     all_unver = [
         reason
         for r in primary_rows
@@ -1846,27 +1975,87 @@ def _render_report_md(payload: Mapping[str, Any]) -> str:
     ]
     card_grade_unver = sum(1 for x in all_unver if "card_grade_" in x)
     invalid_page_unver = sum(1 for x in all_unver if "invalid_page:" in x)
-    mode_d_wt_blocked = sum(
-        1
-        for r in primary_rows
-        if r["mode_expected"] == "D"
-        and "formulation_wt_sum_violation" in ((r.get("mode_d_info") or {}).get("guardrail_warnings") or [])
+    mode_d_all = [r for r in all_primary_rows if r.get("mode_expected") == "D"]
+    mode_d_total = len(mode_d_all)
+    wt_list_re = re.compile(
+        r"wt%\s*values\s*sum\s*to\s*[0-9.]+\s*wt%[^:\n]*:\s*\[([^\]]+)\]",
+        re.IGNORECASE,
     )
+    mode_d_wt_blocked = 0
+    real_recipe_catches = 0
+    prose_blocks = 0
+    for r in mode_d_all:
+        warnings_d = (r.get("mode_d_info") or {}).get("guardrail_warnings") or []
+        if "formulation_wt_sum_violation" not in warnings_d:
+            continue
+        mode_d_wt_blocked += 1
+        excerpt = str(r.get("answer_excerpt") or "")
+        lists = wt_list_re.findall(excerpt)
+        has_multi_component = False
+        for raw_list in lists:
+            nums = [tok.strip() for tok in raw_list.split(",") if tok.strip()]
+            if len(nums) >= 4:
+                has_multi_component = True
+                break
+        if has_multi_component:
+            real_recipe_catches += 1
+        else:
+            prose_blocks += 1
+
+    mode_c_preserve_rows = [
+        r for r in all_primary_rows if r.get("category") == "mode_c_empty_gate_preserve"
+    ]
     mode_c_nm_only = sum(
         1
         for r in primary_rows
-        if r["category"] == "mode_c_empty_gate_preserve"
-        and not r["abstained"]
+        if r.get("category") == "mode_c_empty_gate_preserve"
+        and not r.get("abstained")
         and r.get("near_miss_count", 0) == 0
     )
-    b_to_a_parse_fail = sum(
+    b_to_ac_parse_fail_failed = sum(
         1
         for r in primary_rows
-        if r["mode_expected"] == "B"
-        and r["mode_observed"] == "A"
+        if r.get("mode_expected") == "B"
+        and r.get("mode_observed") in ("A", "C")
         and r.get("abstention_reason") == "structured_parse_failed"
     )
+    b_to_a_parse_fail_all = sum(
+        1
+        for r in all_primary_rows
+        if r.get("mode_expected") == "B"
+        and r.get("mode_observed") == "A"
+        and r.get("abstention_reason") == "structured_parse_failed"
+    )
+    pareto_rows = [
+        r for r in all_primary_rows if r.get("category") == "mode_a_pareto_and_topn"
+    ]
+    pareto_misrouted = sum(1 for r in pareto_rows if r.get("mode_observed") != "A")
 
+    if not all_unver:
+        cit_forensics_line = (
+            f"1. **引用实库核验（物理块 + V2 合成属性卡）**：主档全部 "
+            f"**{primary['citation_verified']}/{primary['citation_total']}** "
+            f"条引用均完成实库严格核验（`0` 条缺失、`invalid_page={invalid_page_unver}`）。"
+        )
+    else:
+        cit_forensics_line = (
+            f"1. **合成属性卡引用 ID (`card_grade_*`)**：在主档未核验引用样本（{len(all_unver)} 条）中，"
+            f"**{card_grade_unver}/{len(all_unver)}** 为 Milvus V2 合成属性卡 ID（`parsed_blocks` 中无对应物理块），"
+            f"非法页码/零页码 **`invalid_page={invalid_page_unver}`**。"
+        )
+    pareto_clause = (
+        f"`mode_a_pareto_and_topn` 误路由为 **{pareto_misrouted}/{len(pareto_rows)}**。"
+        if pareto_misrouted == 0
+        else f"`mode_a_pareto_and_topn` 误路由为 **{pareto_misrouted}/{len(pareto_rows)}**，路由边界仍可进一步加固。"
+    )
+
+    mode_c_line = (
+        f"3. **Mode C 空门控保底文献**：`mode_c_empty_gate_preserve` 中 "
+        f"**{mode_c_nm_only}/{len(mode_c_preserve_rows)}** 题实际成功保留文献且引用核验全过，"
+        f"仅因 `near_miss_count == 0` 未满足严格 Near-Miss 检查。"
+        if mode_c_preserve_rows
+        else "3. **Mode C 空门控保底文献**：本次样本未包含 `mode_c_empty_gate_preserve` 题目。"
+    )
     lines.extend(
         [
             "",
@@ -1878,12 +2067,12 @@ def _render_report_md(payload: Mapping[str, Any]) -> str:
             f"- **Stage-2 核验状态分布**：`{json.dumps(primary['verification_status_counts'], ensure_ascii=False)}`",
             f"- **Mode D 质量守恒 `wt_sum_ok`**：`{fmt_pct(primary['mode_d_wt_sum_ok_rate'])}`",
             "",
-            "### 根因归类摘要（诚实披露生产发现，未修改 `src/polymer_kb/`）",
+            "### 根因归类摘要（只读直连生产 `PolymerKBService`，按实测日志动态统计）",
             "",
-            f"1. **合成属性卡引用 ID (`card_grade_*`)**：在主档未核验引用样本（{len(all_unver)} 条）中，**{card_grade_unver}/{len(all_unver)}** 为 Milvus V2 合成属性卡 ID（`parsed_blocks` 中无对应物理块），非法页码/零页码 **`invalid_page={invalid_page_unver}`**。",
-            f"2. **Mode D 文本护栏误杀 (`formulation_wt_sum_violation`)**：**{mode_d_wt_blocked}/10** 道 Mode D 题被确定性文本护栏拦截（典型原因：解析历史对比标题中的增量数字如 `[5.0, 1.0] -> 6 wt%` 误判为配方总和 ≠ 100 wt%），而确定性 DoE 候选项 `all_wt_sum_ok` 为 **100.0% (10/10)** 且诚实标低置信度。",
-            f"3. **Mode C 空门控保底文献**：`mode_c_empty_gate_preserve` 中 **{mode_c_nm_only}/4** 题实际成功保留文献且引用核验全过，仅因 `near_miss_count == 0` 未满足严格 Near-Miss 检查。",
-            f"4. **Mode B→A 误路由触发 `structured_parse_failed`**：主档有 **{b_to_a_parse_fail}** 题（以及 `mode_a_pareto_and_topn` 中多题路由为 B）体现了路由边界仍可进一步加固。",
+            cit_forensics_line,
+            f"2. **Mode D 文本护栏拦截 (`formulation_wt_sum_violation`)**：确定性护栏阻断了 **{mode_d_wt_blocked}/{mode_d_total}** 题（含 **{real_recipe_catches}** 题真实多组分配方加总超差被正当拦截，**{prose_blocks}** 题待进一步优化正文解析）；确定性 DoE 候选项 `all_wt_sum_ok` 为 **{fmt_pct(primary['mode_d_wt_sum_ok_rate'])}** 且诚实标低置信度。",
+            mode_c_line,
+            f"4. **路由边界 (`structured_parse_failed`)**：主档失败样本中有 **{b_to_ac_parse_fail_failed}** 题为 Mode B→A/C 触发 `structured_parse_failed`（全量 Mode B 含安全拒答/注入防御共 **{b_to_a_parse_fail_all}** 题触发 Mode B→A `structured_parse_failed`）；{pareto_clause}",
             "",
             f"### 失败案例列表（共 {len(primary_rows)} 题，诚实披露未筛选）",
             "",
@@ -1999,6 +2188,17 @@ def _run_profile(
             wall_s = round(time.perf_counter() - t0, 1)
             summary = summarize_profile(profile, rows, cache_mode=cache_mode)
             summary["wall_time_s"] = wall_s
+            retriever = getattr(handle.service, "_retriever", None)
+            emb_id = getattr(getattr(handle, "index_store", None), "expected_embedding_model", None) or getattr(
+                getattr(handle, "target", None), "embedding_model", None
+            )
+            rerank_id = getattr(getattr(retriever, "rerank_fn", None), "_rerank_model_id", None) or getattr(
+                getattr(handle, "target", None), "rerank_model", None
+            )
+            if isinstance(emb_id, str) and emb_id.strip():
+                summary["embedding_model"] = emb_id.strip()
+            if isinstance(rerank_id, str) and rerank_id.strip():
+                summary["rerank_model"] = rerank_id.strip()
             return summary, rows
         finally:
             handle.close()
@@ -2020,6 +2220,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--allow-frozen-readonly", action="store_true")
     parser.add_argument("--report-md", type=Path, default=DEFAULT_REPORT_MD)
     parser.add_argument("--results-json", type=Path, default=DEFAULT_RESULTS_JSON)
+    parser.add_argument(
+        "--baseline-json",
+        type=Path,
+        default=None,
+        help="Optional baseline eval results JSON to render Wave 10 vs Wave 10.5 comparison table",
+    )
     parser.add_argument("--blind-template", type=Path, default=DEFAULT_BLIND_TEMPLATE_MD)
     parser.add_argument("--blind-key", type=Path, default=DEFAULT_BLIND_KEY_JSON)
     parser.add_argument("--score-blind", type=Path, default=None)
@@ -2117,8 +2323,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    baseline_payload: Mapping[str, Any] | None = None
+    if args.baseline_json is not None:
+        baseline_payload = json.loads(args.baseline_json.read_text(encoding="utf-8"))
     args.report_md.parent.mkdir(parents=True, exist_ok=True)
-    args.report_md.write_text(_render_report_md(payload), encoding="utf-8")
+    args.report_md.write_text(
+        _render_report_md(payload, baseline=baseline_payload),
+        encoding="utf-8",
+    )
     print(
         f"[eval_v2] Wrote {args.report_md}, {args.results_json}, {args.blind_template}, {args.blind_key}",
         flush=True,

@@ -1,6 +1,6 @@
 # Polymer KB V2 — 人类专家双盲评审模板（30 题分层抽样）
 
-生成时间：2026-12-24T10:13:37.339851+00:00
+生成时间：2026-12-24T11:39:11.031688+00:00
 样本量：30（按 Mode A/B/C/D 及边界/对抗类别分层抽样并随机打乱；已完全隐藏内部 ID、运行档位、自动判定与数据库核验结论）
 
 ## 一、评分量表（Rubric）
@@ -38,26 +38,25 @@ D:\codeSpace\BigModel\polymer-kb\.venv\Scripts\python.exe -m eval.eval_v2_suite 
 - **附带引用标记数**：`5 条`
 - **系统回答摘要**：
 
-## 1. 当前课题进度与目标差距  
-- `joint_feasible`: **FALSE** — 无单一轮次同时满足全部三项 must 目标（UL94 V-0、拉伸强度 ≥135 MPa、缺口冲击 ≥10 kJ/m²）。  
-- 最接近轮次为 `[Run-03]`：**UL94 V-0（met） + notched_impact_kj_m2 = 11.8 kJ/m²（met）**，但 `tensile_strength = 133 MPa < 135 MPa`（差 **2 MPa**）；  
-- 唯一满足拉伸强度的轮次为 `[Run-01]`：`152 MPa ≥ 135 MPa`，但 `ul94_rating = V-1`（未达 V-0），且 `notched_impact_kj_m2 = 11.2 kJ/m²`（达标）；  
-- 因此当前 Pareto 边界卡点明确：**需在保持 UL94 V-0 和 ≥11.2 kJ/m² 冲击的前提下，将拉伸强度从 133 MPa 提升至 ≥135 MPa（+2 MPa）**，属微调窗口。
+[GUARDRAIL BLOCKED] 生成的候选方案未通过确定性硬护栏校验，已自动拦截违规内容并回退至安全的确定性快照与 DoE 建议：
+- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (Exp-B：**ADP 恒定 + 相容强化型) wt% values sum to 101 wt% (expected 100 ± 0.5 wt%): [50.5, 15.0, 30.0, 0.5, 4.0, 1.0]
 
----
+# 课题快照：PA66-GF30 无卤阻燃改性验证 / Halogen-Free FR Verification (`pa66_fr_demo`)
+- 聚合物体系：`PA66` | 状态：`active` | 实验轮次：3
 
-## 2. 课题历史变量规律与避坑红线  
-### 关键历史规律（基于 `[Run-01 → Run-02]` 与 `[Run-01 → Run-03]`）  
-- **ADP 增量与力学性能负相关性显著**：  
-  - `+3 wt% ADP`（12→15） + `+5 wt% POE-g-MAH` + `+1 wt% SMA` → tensile ↓19 MPa（152→133），impact ↑0.6 kJ/m²（11.2→11.8），UL94 ↑V-1→V-0；  
-  - `+4 wt% ADP`（12→16） *without toughener/compatibilizer* → tensile ↓31 MPa（152→121），impact ↓4.8 kJ/m²（11.2→6.4），**触发脆性断裂**。  
-- **POE-g-MAH 与 SMA 共同作用可缓冲 ADP 的脆化效应**：Run-03 引入二者后，虽 tensile 仍降19 MPa，但 impact 未跌反升（vs Run-02 跌至6.4），证明其抗脆化协同有效。  
-- **工艺参数中 melt_temp 与 screw_speed 对 tensile 具正向弱敏感度**（标准化系数 +0.27 / +0.16），而 mold_temp 对 tensile 呈负向（−0.13），与结晶度调控逻辑一致。  
+## 1. 当前课题进度与目标差距
+### 联合达标状态 (Joint Feasibility)
+- `joint_feasible`: **FALSE (存在 Pareto 权衡/未全达标)** | 最接近轮次：`Run-03` (`2/3` must 达标)
+- 摘要：Pareto trade-off: no single run meets all 3 must targets simultaneously; closest is Run-03 (2/3 must met, missing: tensile_strength) (tensile_strength met in Run-01).
+### 单项指标差距 (Target Gaps)
+- [MET] `tensile_strength` 目标 `>= 135 MPa` (must)：[Run-01] 实测 152 MPa — met
+- [MET] `notched_impact_kj_m2` 目标 `>= 10 kJ/m2` (must)：[Run-03] 实测 11.8 kJ/m2 — met
+- [MET] `hdt` 目标 `>= 230 degC` (should)：[Run-01] 实测 245 degC — met
+- [MET] `ul94_rating` 目标 `== V-0` (must)：[Run-03] 实测 V-0 — met
 
-### 避坑红线（Redlines）  
-- **BLOCKER**：`ADP ≥ 16 wt%` 且 `POE-g-MAH = 0 wt%` → **必然脆性断裂**（[Run-02] 实证：impact=6.4 kJ/m²，tensile=121 MPa，V-0但失效）；  
-- **WARNING**：`ADP = 15 wt%` 时若 `PA66 Neat Resin < 48.5 wt%`（即总填料/添加剂 >51.5 wt%）→ HDT 显著下滑（Run-03：245→232°C），逼近 `230°C` should 目标阈值；  
-- **WARNING**：`SMA Compatibilizer…
+## 2. 课题历史变量规律与避坑红线
+### 父子实验变化（Lineage Deltas）
+- `[Run-01 -> Run-02]` (failed): 配方: flame_retardant Aluminum Diethylphosphinate (ADP): 12 -> 16 wt% (+4); matrix PA66 Neat Resin: 57.5 -> 53.5 wt% (-4) | 工艺: compounding.melt_temp: 285 -> 282 C; compounding.screw_speed: 320 -> 300 rpm; injection.melt_temp: 290 -> 288 C | 性能: hdt (dry): 245 -> 238 degC (-7); notched_impact_kj_m2 (dry): 11.2 -> 6.4 kJ/m2 (-4.8); tensile_strength…
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -65,7 +64,7 @@ D:\codeSpace\BigModel\polymer-kb\.venv\Scripts\python.exe -m eval.eval_v2_suite 
 ### BLIND-02
 - **问题**：筛选 1.6 mm 厚度下 UL94 >= V-0 的 PC 牌号，并解释无卤阻燃聚碳酸酯的阻燃作用机理。
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`4 条`
+- **附带引用标记数**：`6 条`
 - **系统回答摘要**：
 
 [结构化事实摘要]
@@ -73,9 +72,9 @@ grade=Makrolon 2805 property_name_std=ul94_rating
 raw_value_str=V-0 raw_unit=null si_lower=null si_lower_inclusive=false si_upper=null si_upper_inclusive=false si_unit=enum value_role=typical trust_level=model_extracted doc_revision=v1 condition_state=unspecified test_standard_raw=UL 94 specimen_code=null condition_temp_c=null condition_humidity_pc…
 
 [机理解释与引用]
-- 后者则通过促进PC表面形成致密炭化层，物理隔绝热量传递并阻隔可燃挥发物逸出 [doc_63f4226c821e|doc_63f4226c821e_p2_text_4b9856a2e2f3|p.2]。
-- **磺酸盐类**则主要通过与PC发生**交联反应**实现阻燃 [doc_63f4226c821e|doc_63f4226c821e_p2_text_4b9856a2e2f3|p.2]。
-- 实际应用中，多数无卤阻燃体系呈现**气相与凝聚相协同作用**，而非单一路径 [doc_63f4226c821e|doc_63f4226c821e_p2_text_4b9856a2e2f3|p.2]。
+- 有机磷系阻燃剂（如TPP、BDP、RDP）主要通过气相与凝聚相协同作用实现阻燃：TPP以气相阻燃为主，其高温分解产生的磷酸气体与PC燃烧释放的H·和OH·自由基反应生成磷酸类物质，形成稳定碳层抑制自由基链反应[doc_63f4226c821e|doc_63f4226c821e_p2_text_98c1237d0504|p.2]；BDP和RDP则兼具气相与凝聚相双重机制，其中BDP在凝聚相中可促进PC交联成碳[doc_63f4226c821e|doc_63f4226c821e_p2_text_caff45783fb9|p.2]。
+- 磺酸盐类阻燃剂（如PPFBS、KSS）可实现气相与凝聚相双重阻燃，但以凝聚相阻燃为主，其高温分解释放含硫惰性气体稀释可燃气体，并诱导PC分子异构化与交联，在表面生成致密隔热层[doc_63f4226c821e|doc_63f4226c821e_p3_text_dedbe0af8cac|p.3]；同时加速酚类物质生成，增强炭层稳定性[doc_63f4226c821e|doc_63f4226c821e_p3_text_dedbe0af8cac|p.3]。
+- PC自身热解过程可产生酚类产物，该类物质对炭层形成具有促进作用，赋予PC本征弱阻燃性（UL 94 V-2，LOI≈25%），构成无卤阻燃体系的基底机制[doc_63f4226c821e|doc_63f4226c821e_p1_text_a0c1a1c4ac83|p.1]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -83,12 +82,12 @@ raw_value_str=V-0 raw_unit=null si_lower=null si_lower_inclusive=false si_upper=
 ### BLIND-03
 - **问题**：多壁碳纳米管与氧化铽共改性聚砜膜如何实现抗污染性能提升？
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`4 条`
+- **附带引用标记数**：`6 条`
 - **系统回答摘要**：
 
-- 氧化铽（Tb₂O₃）在暗态下可产生活性氧物种（ROS），显著抑制细菌生长，对大肠杆菌和白色念珠菌的抑菌率分别达59%和89%，从而提升抗生物污染性能 [doc_f2343266dcd7|doc_f2343266dcd7_p1_text_8d1a1dafbecf|p.1]。
-- 氧化多壁碳纳米管（o–MWCNTs）与Tb₂O₃均具亲水性，增强铸膜液中氢键作用并提高黏度，促使溶剂外扩散主导相分离过程，最终降低膜孔径与孔隙率 [doc_f2343266dcd7|doc_f2343266dcd7_p6_text_076f5eed4e8c|p.6]。
-- Tb₂O₃成功掺入聚砜基质（EDX证实Tb元素存在），且膜结构致密、无宏观孔缺陷 [doc_f2343266dcd7|doc_f2343266dcd7_p1_text_8d1a1dafbecf|p.1]。[doc_f2343266dcd7|doc_f2343266dcd7_p6_text_d8d49a4b50b2|p.6]
+- 多壁碳纳米管（o-MWCNTs）与氧化铽（Tb₂O₃）协同增强膜表面亲水性：Tb₂O₃掺杂使水接触角从88.2°降至63.0°（降幅28.6%），归因于表面能改变及膜表面孔隙率增加，提升水分子界面润湿性 [doc_f2343266dcd7|doc_f2343266dcd7_p15_text_e5ac015dc89c|p.15][doc_f2343266dcd7|doc_f2343266dcd7_p9_text_c6e4a4eaca5e|p.9]。
+- albicans）的菌落形成单位（CFU）分别降低59%、29%和89%，直接抑制微生物附着与生物污染 [doc_f2343266dcd7|doc_f2343266dcd7_p1_text_8d1a1dafbecf|p.1][doc_f2343266dcd7|doc_f2343266dcd7_p15_text_e5ac015dc89c|p.15]。
+- o-MWCNTs与Tb₂O₃共同调控相分离动力学：二者增加铸膜液粘度，促进溶剂（DMF）外扩散而非非溶剂（水）内扩散，从而减小孔径、抑制宏观孔（macrovoid）形成，获得更致密、海绵状结构的表层，物理阻碍污染物沉积 [doc_f2343266dcd7|doc_f2343266dcd7_p6_text_076f5eed4e8c|p.6][doc_f2343266dcd7|doc_f2343266dcd7_p15_text_e5ac015dc89c|p.15]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -148,8 +147,9 @@ raw_value_str=V-0 raw_unit=null si_lower=null si_lower_inclusive=false si_upper=
 - **附带引用标记数**：`3 条`
 - **系统回答摘要**：
 
-- Zytel 70G33L 在干态（DAM）下拉伸强度为195 MPa、拉伸模量为10500 MPa [doc_ad97454d247b|doc_ad97454d247b_p1_table_55caaaa3399b|p.1]；调湿态（23 °C, 50% RH）下拉伸强度降至135 MPa、拉伸模量降至7200 MPa [doc_ad97454d247b|doc_ad97454d247b_p1_table_55caaaa3399b|p.1]。
-- 缺口冲击强度在干态（23 °C）下为13.5 kJ/m² [doc_ad97454d247b|card_grade_e81715b8f1db_doc_ad97454d247b#cat_mechanical|p.1]。
+- Zytel 70G33L 在干态（Dry, 23 °C）下拉伸强度为 195 MPa，调湿态（Conditioned, 23 °C, 50% RH）下降至 135 MPa，降幅约 31% [doc_ad97454d247b|doc_ad97454d247b_p1_table_55caaaa3399b|p.1]。
+- 同样，其拉伸模量从干态的 10500 MPa 降至调湿态的 7200 MPa，降幅约 31% [doc_ad97454d247b|doc_ad97454d247b_p1_table_55caaaa3399b|p.1]。
+- 对比 BASF 的 PA66 玻纤增强牌号（如 Ultramid A3WG6、A3EG6），也呈现一致趋势：干态拉伸强度（185–190 MPa）高于调湿态（125–130 MPa），干态拉伸模量分别为 10000 MPa 和 10200 MPa [doc_f58a43e2c572|doc_f58a43e2c572_p1_table_804dadf5d03d|p.1]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -157,25 +157,28 @@ raw_value_str=V-0 raw_unit=null si_lower=null si_lower_inclusive=false si_upper=
 ### BLIND-09
 - **问题**：结合公共文献中的阻燃增韧机理，评估降低 ADP 剂量并引入协效阻燃或相容剂（SMA）的下一轮实验建议。
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`0 条`
+- **附带引用标记数**：`5 条`
 - **系统回答摘要**：
 
-[GUARDRAIL BLOCKED] 生成的候选方案未通过确定性硬护栏校验，已自动拦截违规内容并回退至安全的确定性快照与 DoE 建议：
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (关键历史规律（基于父子实验变化）) wt% values sum to 6 wt% (expected 100 ± 0.5 wt%): [1.0, 5.0]
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (Exp-A：ADP 减量 + SMA 强化相容（聚焦拉伸修复）) wt% values sum to 101 wt% (expected 100 ± 0.5 wt%): [1.0, 100.0]
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (Exp-B：ADP 13 wt% + SMA/POE 协同梯度（探索 Pareto 边界）) wt% values sum to 5 wt% (expected 100 ± 0.5 wt%): [1.0, 4.0]
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (Exp-B：ADP 13 wt% + SMA/POE 协同梯度（探索 Pareto 边界）) wt% values sum to 139 wt% (expected 100 ± 0.5 wt%): [13.0, 13.0, 13.0, 100.0]
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (Exp-C：SMA 增量替代部分 ADP（验证相容剂阻燃协效潜力）) wt% values sum to 95 wt% (expected 100 ± 0.5 wt%): [50.5, 12.0, 30.0, 0.5, 2.0]
+## 1. 当前课题进度与目标差距  
+- `joint_feasible`: **FALSE** — 无单一轮次同时满足全部3项 must 指标（`tensile_strength ≥ 135 MPa`, `notched_impact_kj_m2 ≥ 10 kJ/m²`, `ul94_rating == V-0`）。  
+- 最接近轮次为 `[Run-03]`：满足 `notched_impact_kj_m2 = 11.8 kJ/m²`（✓）、`ul94_rating = V-0`（✓），但 `tensile_strength = 133 MPa`（✗，距目标差 **2 MPa**）；  
+- 唯一满足拉伸强度的 `[Run-01]`（152 MPa）未达 UL94 V-0（实测 V-1），且冲击仅 11.2 kJ/m²（临界达标），HDT 虽高（245 °C），但阻燃失效。  
+→ **核心缺口：在维持 V-0 阻燃前提下，将 tensile_strength 从 133 MPa 提升至 ≥135 MPa，同时不牺牲已达标之冲击韧性（≥11.8 kJ/m²）与热变形温度（当前 232 °C，should 目标 230 °C 已满足）**。
 
-# 课题快照：PA66-GF30 无卤阻燃改性验证 / Halogen-Free FR Verification (`pa66_fr_demo`)
-- 聚合物体系：`PA66` | 状态：`active` | 实验轮次：3
+---
 
-## 1. 当前课题进度与目标差距
-### 联合达标状态 (Joint Feasibility)
-- `joint_feasible`: **FALSE (存在 Pareto 权衡/未全达标)** | 最接近轮次：`Run-03` (`2/3` must 达标)
-- 摘要：Pareto trade-off: no single run meets all 3 must targets simultaneously; closest is Run-03 (2/3 must met, missing: tensile_strength) (tensile_strength met in Run-01).
-### 单项指标差距 (Target Gaps)
-- [MET] `tensile_strength` 目标 `>= 135 MPa` (must)：[Run-01] 实测 152 M…
+## 2. 课题历史变量规律与避坑红线  
+### 历史规律（基于父子变化）：  
+- `[Run-01 → Run-02]`：ADP ↑4 wt%（12→16）→ **UL94 由 V-1 升至 V-0，但 tensile_strength ↓31 MPa、impact ↓4.8 kJ/m²**，触发脆性断裂（BLOCKER）；表明 ADP >15 wt% 在当前体系中存在**不可逆力学劣化阈值**。  
+- `[Run-01 → Run-03]`：ADP ↑3 wt%（12→15）+ SMA 1 wt% + POE-g-MAH 5 wt% → **UL94 达 V-0、impact 微升（+0.6）、tensile_strength ↓19 MPa（152→133）**，HDT ↓13 °C（245→232）；说明：  
+  - ADP 增量（+3 wt%）是 V-0 关键驱动，但代价是显著拉伸损失；  
+  - SMA 与 POE-g-MAH 共存未能完全抵消 ADP 的脆化效应（对比 Run-01 的 152 MPa，Run-03 仅 133 MPa）；  
+  - SMA 单独作用未被隔离验证（Run-02 无 SMA，Run-03 含 SMA+POE，无法解耦）。  
+
+### 避坑红线（Redlines）：  
+- **BLOCKER**：`ADP ≥ 16 wt%` → 必然导致 `tensile_strength < 125 MPa` & `notched_impact_kj_m2 < 7 kJ/m²`（[Run-02] 实测 121/6.4），属**不可接受脆化组合**，严禁复现。  
+- **WARNING**：`ADP = 15 wt%` 时，若缺失 SMA 或 POE-g-MAH 中任一相容/增韧组分，`tensile_strength` 易跌破 130 MPa（Run-02 无二者，仅 121 MPa；Run-03 二者俱全仍为 133 MPa），提示**15 wt% …
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -186,9 +189,9 @@ raw_value_str=V-0 raw_unit=null si_lower=null si_lower_inclusive=false si_upper=
 - **附带引用标记数**：`6 条`
 - **系统回答摘要**：
 
-- Surfactant-mediated morphology control (e.g., CTAB-induced rod-like ADP-NRs) enhances crystallinity, thermal stability, and hydrophobicity (reduced surface –OH groups), improving interfacial compatibility with the epoxy matrix [doc_44f9075302d6|doc_44f9075302d6_p1_text_32f044630f30|p.1][doc_44f9075302d6|doc_44f9075302d6_p5_text_a475a3c2c7ce|p.5].
-- Improved dispersion and reduced agglomeration (e.g., via SDBS or CTAB) increase uniform distribution of ADP in epoxy, thereby enhancing the flame retardancy of the epoxy resin [doc_44f9075302d6|doc_44f9075302d6_p1_text_32f044630f30|p.1][doc_44f9075302d6|doc_44f9075302d6_p1_text_6f2418a6b41e|p.1].
-- Nanorod-shaped ADP (ADP-NRs) elevates LOI to 30.7% (V-0 rating) versus 27% for untreated ADP, and the modified composites exhibited simultaneous improvements in mechanical properties and flame retardancy [doc_44f9075302d6|doc_44f9075302d6_p4_text_c840247b27e5|p.4][doc_44f9075302d6|doc_44f9075302d6_p5_text_a475a3c2c7ce|p.5].
+- Surfactant-mediated morphology control (e.g., CTAB-induced rod-like ADP-NRs with ~60–80 nm diameter and aspect ratio of 8–10) enhances crystallinity and thermal stability (higher onset decomposition temperature and residue yield), improving interfacial compatibility with epoxy resin [doc_44f9075302d6|doc_44f9075302d6_p3_text_200499aa127b|p.3][doc_44f9075302d6|doc_44f9075302d6_p5_text_a475a3c2c7ce|p.5].
+- SDBS suppresses nanoparticle agglomeration, yielding larger but better-dispersed spherical ADP-NSs (200–300 nm), while CTAB drives anisotropic growth into well-dispersed nanorods [doc_44f9075302d6|doc_44f9075302d6_p1_text_32f044630f30|p.1][doc_44f9075302d6|doc_44f9075302d6_p3_text_200499aa127b|p.3].
+- Improved dispersion and interfacial compatibility enable simultaneous enhancement of flame retardancy and toughness [doc_44f9075302d6|doc_44f9075302d6_p1_text_32f044630f30|p.1][doc_44f9075302d6|doc_44f9075302d6_p1_text_6f2418a6b41e|p.1].
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -196,7 +199,7 @@ raw_value_str=V-0 raw_unit=null si_lower=null si_lower_inclusive=false si_upper=
 ### BLIND-11
 - **问题**：筛选 1.6 mm 下 UL94 V-0 且拉伸强度 >= 300 MPa 的环氧树脂牌号，并解释含 DOPO 苯并噁嗪阻燃剂在环氧树脂中的阻燃机理。
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`6 条`
+- **附带引用标记数**：`4 条`
 - **系统回答摘要**：
 
 [结构化事实摘要]
@@ -206,10 +209,10 @@ No verified grade satisfied all hard-gate constraints.
 - near_miss_grade=EP/10TEOPP (EPOXY, matched=0/2): ul94_rating: V-0 (condition mismatch: test_standard_family None vs required 'UL 94'…
 
 [机理解释与引用]
-- DOPO苯并噁嗪阻燃剂在环氧树脂中可通过凝聚相催化成炭并减少可燃性热解产物生成，同时释放PO·自由基淬灭燃烧链式反应中的活性自由基、降低可燃气体浓度 [doc_cb9504c118e8|doc_cb9504c118e8_p2_text_3534c1a72680|p.2]；气相中释放PO·自由基淬灭燃烧链式反应中的活性自由基，降低可燃气体浓度 [doc_cb9504c118e8|doc_cb9504c118e8_p2_text_3534c1a72680|p.2]。
-- 其分子结构中含**活性羟基（OH）**，可与环氧基团发生化学键合，抑制阻燃组分迁移，提升阻燃耐久性 [doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p1_text_0717f7ffc0f0|p.1]。
-- 分子内**磷（P）与氮（N）的协同效应**进一步增强阻燃效率，使低磷含量（如0.26–1.22 wt%）即可实现UL-94 V-0级和高LOI（35.8%）[doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p1_text_0717f7ffc0f0|p.1]。
-- 作为**反应型大分子阻燃剂**（如PBOZ-DOPO），其高分子量与良好分散性有助于在环氧基体中均匀分布，兼顾透明性、阻燃性及对Tg的可控影响 [doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p1_text_6a5c7afebb2d|p.1]。[doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p2_text_2f8a8fe44a88|p.2]
+- 含DOPO苯并噁嗪阻燃剂（如PBOZ-DOPO）在环氧树脂中通过磷（P）与氮（N）的**分子内P–N协同效应**发挥阻燃作用，该协同效应同时激活**凝聚相和气相双重阻燃机制**[doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p11_text_70180b0fda7d|p.11]。
+- 在凝聚相中，PBOZ-DOPO促进环氧树脂燃烧时形成**更多、更致密且石墨化程度更高的炭层**：XRD显示残炭衍射峰向高2θ偏移，SEM证实炭层致密度随PBOZ-DOPO含量增加而单调提升，Raman进一步确认石墨化碳层含量持续增加[doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p10_text_fce5ceb061c3|p.10]。
+- 其阻燃高效性部分源于较高PBOZ-DOPO用量下生成更多磷酸，促进环氧树脂碳化，从而降低热释放速率（HRR）、总热释放量（THR）和总烟释放量（TSP），并使残炭高度随磷含量单调增加（P0 <1 cm，P1–P5 >2 cm）[doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p8_text_1ff7466b1a01|p.8]。
+- 分子结构中的羟基（–OH）不仅提升其在环氧体系中的溶解性与透明性，还可与环氧基团反应，**抑制阻燃剂迁移**，增强阻燃耐久性[doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p1_text_0717f7ffc0f0|p.1]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -217,13 +220,14 @@ No verified grade satisfied all hard-gate constraints.
 ### BLIND-12
 - **问题**：材料挤出增材制造中残余应力与翘曲变形产生机理是什么？
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`5 条`
+- **附带引用标记数**：`8 条`
 - **系统回答摘要**：
 
-- 残余应力主要源于受限热收缩、结晶收缩、增强相（如纤维/填料）引入的各向异性刚度、纤维对基体变形的约束、孔隙以及纤维–基体热膨胀系数失配等多重机制，由逐层沉积与非均匀冷却过程中的复杂热历史诱发 [doc_7905c47a1b5e|doc_7905c47a1b5e_p1_text_a11972b9714a|p.1]。
-- 翘曲变形（如翘边、弯曲、尺寸偏差）是残余应力在零件刚度、几何构型、平台粘附力及应力释放条件共同作用下产生的宏观可见位移，其本质是内部应力驱动的外部形变 [doc_7905c47a1b5e|doc_7905c47a1b5e_p11_text_ecfa228b65af|p.11]。
-- 增强相（纤维/填料）可降低有效热膨胀系数并提高刚度，从而抑制可见翘曲，但同时会加剧各向异性约束、改变结晶行为、增加孔隙，导致高内应力与低宏观变形并存 [doc_7905c47a1b5e|doc_7905c47a1b5e_p34_text_eded8de46f79|p.34]。
-- 翘曲不能作为残余应力的充分判据：低翘曲不等于低残余应力，尤其在增强热塑性复合材料中，刚度提升掩盖了内部高应力状态 [doc_7905c47a1b5e|doc_7905c47a1b5e_p11_text_ecfa228b65af|p.11][doc_7905c47a1b5e|doc_7905c47a1b5e_p34_text_eded8de46f79|p.34]。
+- 残余应力主要源于**约束性热收缩**：挤出熔体在数秒内从挤出温度快速冷却至环境或腔室温度，但因被已固化的下层基底约束，热收缩无法自由发生，从而将部分收缩应变以残余应力形式储存 [doc_7905c47a1b5e|doc_7905c47a1b5e_p2_text_7201b863f1a6|p.2]。
+- **结晶收缩**是半结晶聚合物（如PEEK、PAEK）的第二类关键机理：其在冷却过程中发生结晶相变，伴随额外体积收缩，该效应与腔室温度、冷却速率及后沉积结晶行为强相关 [doc_7905c47a1b5e|doc_7905c47a1b5e_p13_text_4046594949b2|p.13]。
+- 翘曲变形（如翘边、角翘起、曲率及尺寸偏差）是残余应力在宏观尺度释放的表现，其发生取决于零件刚度、几何构型、平台粘附力及应力释放条件 [doc_7905c47a1b5e|doc_7905c47a1b5e_p11_text_ecfa228b65af|p.11]。高刚度增强相（如纤维）可抑制可见翘曲但未必降低内部残余应力 [doc_7905c47a1b5e|doc_7905c47a1b5e_p11_text_ecfa228b65af|p.11]。
+- 在纤维增强体系中，**纤维–基体热膨胀失配**、**各向异性刚度**、**纤维约束变形**及**孔隙率升高**进一步加剧应力不均匀性与局部应力集中，使翘曲机理更复杂 [doc_7905c47a1b5e|doc_7905c47a1b5e_p2_text_7201b863f1a6|p.2][doc_7905c47a1b5e|doc_7905c47a1b5e_p13_text_4046594949b2|p.13]。
+- 应力形成是多机制叠加结果，无单一主导因素：包括热收缩、结晶收缩、增强相引入的各向异性、界面/层间约束及工艺路径依赖的局部机械约束共同作用 [doc_7905c47a1b5e|doc_7905c47a1b5e_p13_text_4046594949b2|p.13][doc_7905c47a1b5e|doc_7905c47a1b5e_p3_text_6fc4624fb5ef|p.3]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -231,13 +235,12 @@ No verified grade satisfied all hard-gate constraints.
 ### BLIND-13
 - **问题**：What are the synthesis and flame-retardant applications of nitrogen-phosphorus hyperbranched flame retardants in epoxy resin?
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`5 条`
+- **附带引用标记数**：`3 条`
 - **系统回答摘要**：
 
-- Synthesis: A nitrogen-phosphorus hyperbranched flame retardant (TEOPP) was synthesized via nucleophilic substitution between difunctional phenyl dichlorophosphate and trifunctional triethanolamine; successful synthesis was confirmed by FTIR, $^1$H-NMR, and $^{31}$P-NMR [doc_6ac241e86034|doc_6ac241e86034_p6_text_7f0624cebe02|p.6].
-- Flame-retardant mechanism: TEOPP acts synergistically in both gas and condensed phases, promoting early decomposition and significantly enhancing char formation—residual char rate increased markedly, and THR and TSP decreased by 56.1% and 36.8%, respectively [doc_6ac241e86034|doc_6ac241e86034_p6_text_6812867d2afa|p.6].
-- Flame-retardant performance: At 7.5 wt% loading, the epoxy composite achieved UL 94 V-0 rating and a limiting oxygen index (LOI) of 33.4% (a 28.0% increase over neat epoxy), confirming high flame inhibition and smoke suppression efficacy [doc_6ac241e86034|doc_6ac241e86034_p6_text_6812867d2afa|p.6][doc_6ac241e86034|doc_6ac241e86034_p1_text_94ede657f75e|p.1].
-- Dual functionality: Beyond flame retardancy, TEOPP’s hyperbranched architecture provides intrinsic toughening—5 wt% loading increased tensile strength (48.9%), flexural strength (25.7%), impact strength (27.4%), and elongation at break (46.1%) versus neat epoxy [doc_6ac241e86034|doc_6ac241e86034_p1_text_94ede657f75e|p.1].
+- Synthesis: A nitrogen-phosphorus hyperbranched flame retardant (TEOPP) was synthesized via nucleophilic substitution between difunctional phenyl dichlorophosphate (PDCP) and trifunctional triethanolamine (TEOA), yielding a yellow liquid with 84.7% yield [doc_6ac241e86034|doc_6ac241e86034_p2_text_18fc9281e90e|p.2].
+- Flame-retardant mechanism: TEOPP acts through both gas-phase and condensed-phase pathways, promoting early decomposition and significantly enhancing char formation in epoxy resin; at 7.5 wt% loading, it raises residual char, achieves UL 94 V-0 rating and LOI of 33.4% (a 28.0% increase over neat EP), and reduces THR and TSP by 56.1% and 36.8%, respectively [doc_6ac241e86034|doc_6ac241e86034_p6_text_e051487068fb|p.6].
+- Dual functionality: Beyond flame retardancy, TEOPP’s hyperbranched architecture imparts intrinsic toughening—5 wt% loading increases tensile strength (48.9%), flexural strength (25.7%), impact strength (27.4%), and elongation at break (46.1%) versus neat epoxy [doc_6ac241e86034|doc_6ac241e86034_p1_text_94ede657f75e|p.1].
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -253,10 +256,9 @@ grade=Araldite LY 556 property_name_std=tensile_strength
 raw_value_str=85 raw_unit=MPa si_lower=85 si_lower_inclusive=true si_upper=85 si_upper_inclusive=true si_unit=MPa value_role=typical trust_level=model_extracted doc_revision=v1 condition_state=dry test_standard_raw=ISO 527 specimen_code=null condition_temp_c=23 condition_humidity_pct=null con…
 
 [机理解释与引用]
-- DOPO-containing benzoxazine derivatives act as reactive flame retardants in epoxy resins, where their hydroxyl (OH) groups improve solubility and enable covalent bonding with epoxy groups—reducing flame-retardant migration [doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p1_text_0717f7ffc0f0|p.1].
-- The intramolecular synergy between phosphorus (from DOPO) and nitrogen (from benzoxazine structure) enhances flame retardancy, contributing to high efficiency at low phosphorus loadings (e.g., 0.26–1.22 wt%) [doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p1_text_0717f7ffc0f0|p.1].
-- As a macromolecular co-curing agent (e.g., PBOZ-DOPO), the material promotes uniform dispersion in the epoxy matrix, improving flame retardancy—evidenced by reduced HRR, THR, and TSP in cone calorimetry [doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p2_text_2f8a8fe44a88|p.2][doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p1_text_6a5c7afebb2d|p.1].
-- The flame-retardant mechanism was elucidated by analyzing residual chars and pyrolytic gases via SEM, Raman spectroscopy, and thermogravime…
+- DOPO-containing benzoxazine polymers (e.g., PBOZ-DOPO) exert flame retardancy in epoxy via **intramolecular P–N synergistic effect**, where phosphorus from DOPO and nitrogen from the benzoxazine structure jointly act in both condensed and gas phases [doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p7_text_0defe31a3625|p.7].
+- In the **condensed phase**, phosphorus from PBOZ-DOPO is converted into phosphoric acid, promoting surface charring and thereby inhibiting the decomposition of the underlying epoxy resin [doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p10_text_d047fae69edd|p.10]; the incorporation of PBOZ-DOPO also facilitated graphitization of the epoxy resin during combustion [doc_9aa0d2d91a1f|doc_9aa0d2d91a1f_p10_text_fce5ceb061c3|p.10].
+- In the **gas phase**, TG-IR shows PBOZ-DOPO alters pyrolysis pathways—reducing total volatile emission, prolonging decomposition up to ~800 °C, and generating additional nitrogen-containing species (e.g., NH bands) and carbonyl compounds, contributing to flame inhibition [doc_9aa0d2d91a1f|doc_…
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -264,13 +266,14 @@ raw_value_str=85 raw_unit=MPa si_lower=85 si_lower_inclusive=true si_upper=85 si
 ### BLIND-15
 - **问题**：植酸及其衍生物作为聚合物阻燃剂的作用机理是什么？
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`5 条`
+- **附带引用标记数**：`6 条`
 - **系统回答摘要**：
 
-- 植酸（PA）在热降解过程中发生脱水与缩聚反应，生成磷酸和多聚磷酸等酸性中间体，催化聚合物基体或纤维素底物脱水碳化，促进形成致密、稳定、连续的炭层，该炭层作为物理屏障显著抑制热量传递和可燃挥发物扩散 [doc_329d652ff764|doc_329d652ff764_p4_text_92c5705c01a2|p.4]。
-- 同时，PA热分解产生水蒸气及含磷自由基（如PO·和HPO·），可在气相中淬灭燃烧自由基，从而中断火焰传播 [doc_329d652ff764|doc_329d652ff764_p4_text_92c5705c01a2|p.4]。
-- 这种兼具凝聚相成炭与气相自由基捕获的双重作用机制，使其功能类比于DOPO、膦酸酯等先进有机磷阻燃剂，展现出生物基分子中罕见的多功能性 [doc_329d652ff764|doc_329d652ff764_p4_text_92c5705c01a2|p.4]。
-- 多项研究证实该双相作用可提升材料极限氧指数（LOI），并降低pHRR、THR和TSP等火安全参数 [doc_329d652ff764|doc_329d652ff764_p20_text_3eb59382344c|p.20][doc_329d652ff764|doc_329d652ff764_p6_text_61b2fcfd81f7|p.6]。
+- 该炭层作为物理屏障，显著抑制热量释放并阻隔可燃挥发性气体扩散 [doc_329d652ff764|doc_329d652ff764_p4_text_92c5705c01a2|p.4]。
+- PA分解产生水蒸气及磷自由基（如PO·、HPO·），可淬灭气相燃烧自由基，中断火焰传播 [doc_329d652ff764|doc_329d652ff764_p4_text_92c5705c01a2|p.4]；磷自由基（如PO·）被认为可清除H·和OH·自由基，从而降低火焰传播效率 [doc_329d652ff764|doc_329d652ff764_p2_text_6355376a4ee8|p.2]。
+- 铵植酸则因含P/N协同效应促进膨胀型炭化 [doc_329d652ff764|doc_329d652ff764_p4_text_27eb3216ee69|p.4]。
+- 多种植酸复合物（如锌-三聚氰胺植酸）兼具凝聚相延展成炭、气相自由基捕获及金属催化残炭稳定化三重作用，显著降低pHRR、THR和TSP [doc_329d652ff764|doc_329d652ff764_p29_text_a34558a92046|p.29]。
+- 综合作用机制涵盖凝聚相（成炭、催化脱水、炭层稳定）与气相（自由基淬灭、稀释效应）双重路径，并具烟雾抑制功能，体现其作为生物基多功能阻燃剂的特性 [doc_329d652ff764|doc_329d652ff764_p30_text_19c2d0655beb|p.30]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -278,12 +281,16 @@ raw_value_str=85 raw_unit=MPa si_lower=85 si_lower_inclusive=true si_upper=85 si
 ### BLIND-16
 - **问题**：兼顾高拉伸强度和高弯曲强度的 PEEK 复合材料牌号 Pareto 最优解？
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`5 条`
+- **附带引用标记数**：`12 条`
 - **系统回答摘要**：
 
-- CF-GO-1 牌号在拉伸强度（448.0 ± 14.0 MPa）和弯曲强度（386.6 ± 20.0 MPa）之间呈现较均衡的组合，二者均处于所列牌号中上水平 [doc_084d56b5e996|card_grade_0960a6a0fcff_doc_084d56b5e996|p.5]。
-- CF-CNT-1 具有最高拉伸强度（469.2 ± 19.6 MPa）和次高弯曲强度（392.2 ± 34.6 MPa），但其弯曲强度离散度较高（SD = 34.6 MPa），削弱其Pareto优势 [doc_084d56b5e996|card_grade_a4492b83e39a_doc_084d56b5e996|p.5][doc_084d56b5e996|doc_084d56b5e996_p13_text_4f5c8583b9da|p.13]。
-- CF-3 和 CF-2 的拉伸与弯曲强度均低于 CF-GO-1 和 CF-CNT-1，未构成 Pareto 改进 [doc_084d56b5e996|card_grade_64d450e2d52f_doc_084d56b5e996|p.5][doc_084d56b5e996|card_grade_7405d8623113_doc_084d56b5e996|p.5]。
+comparison_grades=CF-GO-1 | CF-3 [doc_084d56b5e996] | CF-2 [doc_084d56b5e996] | CF-1 [doc_084d56b5e996] | CF-CNT-1 | CF-0 [doc_084d56b5e996]
+grade=CF-GO-1 property_name_std=tensile_strength
+raw_value_str=448.0 ± 14.0 raw_unit=MPa si_lower=434 si_lower_inclusive=true si_upper=462 si_upper_inclusive=true si_unit=MPa value_role=typical trust_level=model_extracted doc_revision=v1 condition_state=unspecified test_standard_raw=null specimen_code=null condition_temp_c=null condition_humidity_pct=null condition_load_mpa=null condition_thickness_mm=null condition_frequency_hz=null [doc_084d56b5e996|doc_084d56b5e996_p5_table_2f4701fe0ab7|p.5]
+grade=CF-GO-1 property_name_std=flexural_strength
+raw_value_str=386.6 ± 20.0 raw_unit=MPa si_lower=366.6 si_lower_inclusive=true si_upper=406.6 si_upper_inclusive=true si_unit=MPa value_role=typical trust_level=model_extracted doc_revision=v1 condition_state=unspecified test_standard_raw=null specimen_code=null condition_temp_c=null condition_humidity_pct=null condition_load_mpa=null condition_thickness_mm=null condition_frequency_hz=null [doc_084d56b5e996|doc_084d56b5e996_p5_table_2f4701fe0ab7|p.5]
+grade=CF-3 [doc_084d56b5e996] property_name_std=tensile_strength
+raw_value_str=413.3 ± 26.2 raw_unit=MPa si_lower=387.1 si_lower_inclusive=true si_upper=439.5 si_upper_inclusive=true si_unit=MPa value_role=typical trust_level=model_extracted doc_revision…
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -294,9 +301,9 @@ raw_value_str=85 raw_unit=MPa si_lower=85 si_lower_inclusive=true si_upper=85 si
 - **附带引用标记数**：`5 条`
 - **系统回答摘要**：
 
-- FTIR光谱显示，水热解聚过程中3400 cm⁻¹处羟基（—OH）伸缩振动吸收峰急剧增强，表明酯键断裂生成大量端羟基，且乳酸溶液作溶剂时该峰增强更显著 [doc_450ee8bdda1b|doc_450ee8bdda1b_p7_text_fe02513e91ba|p.7]。
-- 1700 cm⁻¹附近羰基（C=O）吸收峰变化可忽略，说明降解中C=O键数量基本保持不变 [doc_450ee8bdda1b|doc_450ee8bdda1b_p1_text_034cd5d83906|p.1][doc_450ee8bdda1b|doc_450ee8bdda1b_p1_text_6c899d0819c3|p.1]。
-- 光谱演变直接对应酯键（—COO—）水解断裂机制，生成含—OH和—COOH的端基及乳酸单体/低聚物，分子量持续下降 [doc_450ee8bdda1b|doc_450ee8bdda1b_p7_text_fe02513e91ba|p.7][doc_450ee8bdda1b|doc_450ee8bdda1b_p1_text_034cd5d83906|p.1]。
+- FTIR谱图中3400 cm⁻¹处吸收带急剧增强，对应羟基（—OH）伸缩振动，表明水解导致PLA分子链断裂，末端—OH基团数量显著增加[doc_450ee8bdda1b|doc_450ee8bdda1b_p7_text_df4dea9c9d19|p.7]；该增长在10%乳酸（LA）溶液中更明显，说明LA加速水解[doc_450ee8bdda1b|doc_450ee8bdda1b_p7_text_1610414c2cc5|p.7]。
+- 1700 cm⁻¹附近吸收带（归属C=O伸缩振动）初期无明显变化，后期减弱，反映酯键逐步断裂[doc_450ee8bdda1b|doc_450ee8bdda1b_p7_text_df4dea9c9d19|p.7]。但C=O总数变化可忽略，因水解生成的羧基（—COOH）仍含C=O，仅当低聚物溶出导致单位质量样品中PLA含量下降时，该峰才明显减小[doc_450ee8bdda1b|doc_450ee8bdda1b_p7_text_df4dea9c9d19|p.7]。
+- FTIR变化整体印证水解机理：酯键（—COO—）断裂生成—OH和—COOH端基，引发长链降解，最终产物为乳酸和低聚体[doc_450ee8bdda1b|doc_450ee8bdda1b_p1_text_034cd5d83906|p.1]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -304,30 +311,29 @@ raw_value_str=85 raw_unit=MPa si_lower=85 si_lower_inclusive=true si_upper=85 si
 ### BLIND-18
 - **问题**：对比当前 3 轮实验与目标规格，说明哪一项指标已达标、哪一项存在权衡缺口，并给出下一轮验证配方。
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`0 条`
+- **附带引用标记数**：`5 条`
 - **系统回答摘要**：
 
-[GUARDRAIL BLOCKED] 生成的候选方案未通过确定性硬护栏校验，已自动拦截违规内容并回退至安全的确定性快照与 DoE 建议：
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (历史规律（基于 `[Run-01 → Run-02]` 与 `[Run-01 → Run-03]`）) wt% values sum to 21 wt% (expected 100 ± 0.5 wt%): [15.0, 5.0, 1.0]
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (3. 下一轮对照实验建议方案（2~4 组）) wt% values sum to 54.5 wt% (expected 100 ± 0.5 wt%): [1.0, 53.5]
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (3. 下一轮对照实验建议方案（2~4 组）) wt% values sum to 216 wt% (expected 100 ± 0.5 wt%): [16.0, 100.0, 100.0]
+## 1. 当前课题进度与目标差距  
+- `tensile_strength`（must，≥135 MPa）：**仅 Run-01 达标（152 MPa）**，Run-02（121 MPa）与 Run-03（133 MPa）均未达标；当前最接近缺口为 **–2 MPa（Run-03）**。  
+- `notched_impact_kj_m2`（must，≥10 kJ/m²）：**Run-03 达标（11.8 kJ/m²）**，Run-01（11.2）亦达标，Run-02（6.4）严重不达标。  
+- `ul94_rating`（must，V-0）：**Run-02 与 Run-03 均达标（V-0）**，Run-01 为 V-1，未达标。  
+- `hdt`（should，≥230 °C）：**Run-01（245 °C）、Run-02（238 °C）、Run-03（232 °C）全部达标**，但呈持续下降趋势（–13 °C from Run-01→Run-03）。  
+→ **已全项达标的轮次不存在**；唯一满足全部 3 项 must 指标（tensile_strength + notched_impact + ul94_rating）的轮次为 **无**；Run-03 是 Pareto 最优解（2/3 must met：notched_impact & ul94_rating），但 tensile_strength 仍差 **2 MPa** —— 属于**临界权衡缺口（critical trade-off gap）**，非系统性失效，具备通过微调修复的可行性。
 
-# 课题快照：PA66-GF30 无卤阻燃改性验证 / Halogen-Free FR Verification (`pa66_fr_demo`)
-- 聚合物体系：`PA66` | 状态：`active` | 实验轮次：3
+---
 
-## 1. 当前课题进度与目标差距
-### 联合达标状态 (Joint Feasibility)
-- `joint_feasible`: **FALSE (存在 Pareto 权衡/未全达标)** | 最接近轮次：`Run-03` (`2/3` must 达标)
-- 摘要：Pareto trade-off: no single run meets all 3 must targets simultaneously; closest is Run-03 (2/3 must met, missing: tensile_strength) (tensile_strength met in Run-01).
-### 单项指标差距 (Target Gaps)
-- [MET] `tensile_strength` 目标 `>= 135 MPa` (must)：[Run-01] 实测 152 MPa — met
-- [MET] `notched_impact_kj_m2` 目标 `>= 10 kJ/m2` (must)：[Run-03] 实测 11.8 kJ/m2 — met
-- [MET] `hdt` 目标 `>= 230 degC` (should)：[Run-01] 实测 245 degC — met
-- [MET] `ul94_rating` 目标 `== V-0` (must)：[Run-03] 实测 V-0 — met
+## 2. 课题历史变量规律与避坑红线  
+### 历史规律（基于 `[Run-01 → Run-02]` 与 `[Run-01 → Run-03]`）  
+- **ADP 增量 → 强度/韧性双降，HDT 缓降，UL94 升级**：  
+  - +3 wt% ADP（12→15）+ 添加 POE-g-MAH（0→5）+ SMA（0→1）→ tensile ↓19 MPa，impact ↑0.6 kJ/m²，HDT ↓13 °C，UL94 V-1→V-0  
+  - +4 wt% ADP（12→16）无增韧剂 → tensile ↓31 MPa，impact ↓4.8 kJ/m²，HDT ↓7 °C，UL94 V-1→V-0  
+  ⇒ **ADP 对 tensile_strength 具强负向敏感性（系数 –0.42），且无增韧剂时恶化剧烈**。  
+- **POE-g-MAH 与 SMA 共同添加可部分抵消 ADP 的脆化效应**：Run-03 相比 Run-02 在 ADP 更高（15 vs 16）前提下，impact 提升 5.4 kJ/m²（6.4→11.8），tensile 提升 12 MPa（121→133），证实协同增韧有效。  
+- **工艺参数中 melt_temp 与 screw_speed 提升对 tensile/impact 均呈正向影响**（系数 +0.27 / +0.16），而 mold_temp↑ 反致 tensile↓（–0.13），与结晶度调控机制一致。  
 
-## 2. 课题历史变量规律与避坑红线
-### 父子实验变化（Lineage Deltas）
-- `[Run-01 -> Run-02]` (failed): 配方: flame_retardant Aluminum Diethy…
+### 避坑红线（必须规避的组合）  
+- **BLOCKER**：`ADP ≥…
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -351,7 +357,7 @@ grade=PI2542-MSCA1-3GF property_name_std=g…
 ### BLIND-20
 - **问题**：筛选玻璃化转变温度 Tg >= 258 °C 的 PI 牌号，并解释大分子硅烷偶联剂对聚酰亚胺复合材料的界面增强机理。
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`8 条`
+- **附带引用标记数**：`9 条`
 - **系统回答摘要**：
 
 [结构化事实摘要]
@@ -360,10 +366,10 @@ grade=PI2542-MSCA2-3CF property_name_std=glass_transition_temp
 raw_value_str=260.0 raw_unit=°C si_lower=260 si_lower_inclusive=true si_upper=260 si_upper_inclusive=true si_unit=degC value_role=typical trust_level=model_extracted doc_revision=v1 condition_stat…
 
 [机理解释与引用]
-- 大分子硅烷偶联剂以聚酰亚胺为骨架，分子结构与基体树脂相似，有利于在基体中均匀分散，并提供更强的界面结合力，从而提升应力在纤维–基体界面的传递效率 [doc_b9879a2c056b|doc_b9879a2c056b_p16_text_014fe5f53307|p.16]。
-- 其长分子链可与聚酰亚胺基体发生链段缠结，物理限制聚合物链段运动，表现为玻璃化转变温度（*T*<sub>g</sub>）升高2.3 °C、DMA阻尼峰展宽并右移，构成界面强化的微观物理机制 [doc_b9879a2c056b|doc_b9879a2c056b_p16_text_05c511e30e1e|p.16]。
-- 相比小分子KH550，大分子偶联剂热稳定性优异，加工过程中不挥发、不分解，且在纤维表面形成更牢固的树脂附着，使断裂模式由脆性转为韧性，SEM证实其显著改善界面粘结 [doc_b9879a2c056b|doc_b9879a2c056b_p21_text_b2b5f0853fe6|p.21]。
-- 实测显示，大分子偶联剂处理使复合材料平均拉伸强度和弯曲强度分别提高11.0%和9.8%，显著高于小分子KH550带来的3.9%和4.0%提升 [doc_b9879a2c056b|doc_b9879a2c056b_p14_text_55ead1eb07de|p.14]。
+- 大分子硅烷偶联剂（MSCA）具有长分子链，可扩散并缠结于聚酰亚胺（PI）聚合物链中，在纤维与PI基体间形成界面层，增强界面结合强度 [doc_b9879a2c056b|doc_b9879a2c056b_p21_text_3349fd10655d|p.21]。
+- MSCA主链为聚酰亚胺结构，与基体树脂分子结构相似，有利于在基体中均匀分散，并通过“分子桥”效应实现更强的界面键合，促进应力有效传递 [doc_b9879a2c056b|doc_b9879a2c056b_p16_text_014fe5f53307|p.16]；SEM证实其提升树脂对纤维表面的附着，使断裂模式由脆性转为韧性 [doc_b9879a2c056b|doc_b9879a2c056b_p21_text_b2b5f0853fe6|p.21]。
+- MSCA限制PI链段运动，使复合材料玻璃化转变温度（Tg）平均升高2.3 °C，微观上体现为链段迁移率降低，宏观上表现为阻尼峰（tan δ）展宽并向高温偏移 [doc_b9879a2c056b|doc_b9879a2c056b_p16_text_05c511e30e1e|p.16]。
+- 相比小分子KH550，MSCA热稳定性优异，加工中不挥发、不分解，且其PI刚性链段与Si–O键共同贡献更高热稳定性 [doc_b9879a2c056b|doc_b9879a2c056b_p21_text_41bdce3256a5|p.21]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -371,12 +377,12 @@ raw_value_str=260.0 raw_unit=°C si_lower=260 si_lower_inclusive=true si_upper=2
 ### BLIND-21
 - **问题**：在回收芳纶纤维增强 PA6 研究中，15 wt.%、30 wt.%、45 wt.% 与 60 wt.% 纤维含量下应如何标注质量分数（wt%）而不要混淆为体积分数（vol%）？
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`7 条`
+- **附带引用标记数**：`6 条`
 - **系统回答摘要**：
 
-- 所有表格中明确使用“wt.%”标注纤维含量，如“PA6 + rAF 15 wt.%”“PA6 + rAF 30 wt.%”等，统一以“wt.%”后缀表示质量分数，而非 vol% [doc_366c0edd881c|doc_366c0edd881c_p8_table_073c0d0501b0|p.8]。
-- 文中多处重复出现相同格式（如热性能、色度、阻燃性等表），均严格保持“rAF X wt.%”写法，未出现 vol% 或其他单位混淆 [doc_366c0edd881c|doc_366c0edd881c_p13_table_5ee9b6ff03ed|p.13][doc_366c0edd881c|doc_366c0edd881c_p9_table_00000aa92c70|p.9][doc_366c0edd881c|doc_366c0edd881c_p15_table_c2386c14d95d|p.15][doc_366c0edd881c|doc_366c0edd881c_p13_table_b8a660d0399c|p.13]。
-- “wt.%”在各表格中作为标准术语固定使用，确保表述一致性与可追溯性 [doc_366c0edd881c|doc_366c0edd881c_p8_table_073c0d0501b0|p.8][doc_366c0edd881c|doc_366c0edd881c_p13_table_5ee9b6ff03ed|p.13]。
+- 所有提及的纤维含量（15、30、45、60）均明确标注为 **wt.%**，即质量分数，原文中统一写作 “15 wt.%”“30 wt.%” 等形式，未使用 vol% 或其他单位 [doc_366c0edd881c|doc_366c0edd881c_p1_text_4ac310af7082|p.1]。
+- 在全部实验数据表中（拉伸性能、HDT、DSC、阻燃性），对应材料命名严格采用 “PA6 + rAF X wt.%” 格式（X = 15, 30, 45, 60），其中 “wt.%” 作为单位直接附于数值之后，无歧义 [doc_366c0edd881c|doc_366c0edd881c_p8_table_073c0d0501b0|p.8]；[doc_366c0edd881c|doc_366c0edd881c_p13_table_5ee9b6ff03ed|p.13]；[doc_366c0edd881c|doc_366c0edd881c_p9_table_00000aa92c70|p.9]。[doc_366c0edd881c|doc_366c0edd881c_p15_table_c2386c14d95d|p.15]
+- 文中未出现体积分数（vol%）表述，所有含量定义与呈现均基于质量基准 [doc_366c0edd881c|doc_366c0edd881c_p1_text_4ac310af7082|p.1]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -418,12 +424,12 @@ ABSTAIN: insufficient evidence in provided context
 ### BLIND-25
 - **问题**：What structure-property self-reinforcement mechanism is illustrated in the thermally triggered double-network nanocomposite hydrogel model?
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`4 条`
+- **附带引用标记数**：`5 条`
 - **系统回答摘要**：
 
-- The self-reinforcement mechanism arises from **thermally driven reorganization of reversible Laponite-mediated physical junctions** within a permanent covalent polymer scaffold (P(NaAMPS-co-NVP-co-AM)), enabling dissociation, redistribution, and reassociation of polymer–Laponite interactions during cyclic heating–cooling [doc_058f10e58f81|doc_058f10e58f81_p3_text_2b2c9ef0217f|p.3].
-- This reorganization leads to **progressive refinement of the load-bearing network**, evidenced by a decrease in mean equivalent pore diameter from 6.2 to 4.8 µm after five cycles, alongside increases in storage modulus (74.4 → 89.1 kPa) and compressive stress at 50% strain (0.641 → 0.842 MPa) — i.e., 19.8% and 31.4% reinforcement, respectively [doc_058f10e58f81|doc_058f10e58f81_p1_text_26b1f33a74f0|p.1].
-- The refined structure supports **cycle-induced mechanical reinforcement and rapid functional resealing**: after fracture breakthrough, ~95.0% of pressure resistance is restored within 30 min of cooling, and fifth-cycle breakthrough pressure reaches 106.1% of the first-cycle value [doc_058f10e58f81|doc_058f10e58f81_p32_text_f4adab7328c1|p.32][doc_058f10e58f81|doc_058f10e58f81_p30_text_1dba59373657|p.30].
+- Thermal cycling (heating to 180°C followed by cooling) triggers partial dehydration and increased segmental mobility, enabling exchange/rearrangement of reversible polymer–Laponite physical junctions, while the permanent MBAA-crosslinked covalent network remains intact [doc_058f10e58f81|doc_058f10e58f81_p29_fig_283c414d2d5d|p.29][doc_058f10e58f81|doc_058f10e58f81_p31_text_035170ff4fdd|p.31].
+- Upon cooling and rehydration, Laponite-mediated physical constraints reassemble or redistribute within the preserved covalent scaffold, yielding a finer, more uniform nanoporous network (pore diameter decreasing from 6.2 µm to 4.8 µm over 5 cycles) and higher storage modulus (G′ rising from 74.4 to 89.1 kPa) [doc_058f10e58f81|doc_058f10e58f81_p28_text_be6ce928e4af|p.28][doc_058f10e58f81|doc_058f10e58f81_p31_text_4f9135ccf452|p.31].
+- This thermally driven structural refinement enhances functional performance: higher fracture breakthrough pressure and rapid, material-intrinsic resealing after local failure—attributed to the synergy of permanent covalent connectivity and dynamically recoverable physical constraints [doc_058f10e58f81|doc_058f10e58f81_p31_text_46094069bdea|p.31].
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -431,13 +437,13 @@ ABSTAIN: insufficient evidence in provided context
 ### BLIND-26
 - **问题**：Compare the roles of phytic acid derivatives and NiCo-LDH/halloysite hybrids as flame retardants in polymer systems.
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`5 条`
+- **附带引用标记数**：`6 条`
 - **系统回答摘要**：
 
-- Phytic acid derivatives act as bio-based flame retardants through **combined condensed-phase and gas-phase mechanisms**, including char formation, catalytic dehydration, radical quenching, and smoke suppression; they are noted for high phosphorus content, renewable origin, low toxicity, and versatility in integration (e.g., coating, layer-by-layer, hybrid architectures) [doc_329d652ff764|doc_329d652ff764_p30_text_19c2d0655beb|p.30].
-- NiCo-LDH/halloysite hybrids function as inorganic nanofillers that exert flame retardancy via **endothermic dehydroxylation and decarbonation**, releasing water and noncombustible gases to dilute fuel while forming a dense, refractory metal oxide layer that acts as a thermal barrier and lowers surface temperature [doc_8b9bd9f05de8|doc_8b9bd9f05de8_p1_text_11818548e826|p.1].
-- Phytic acid systems demonstrate strong performance in polyurethane foams and wood coatings—e.g., 70% pHRR reduction and UL-94 V-0 rating—often in combination with synergists (e.g., D-sorbitol, polyborosiloxane, carbon) [doc_329d652ff764|doc_329d652ff764_p22_table_25a96c169d08|p.22][doc_329d652ff764|doc_329d652ff764_p17_table_af17bd482351|p.17].
-- Unlike phytic acid’s organic, phosphorus-driven chemistry, NiCo-LDH/halloysite relies on **inherent inorganic thermal decomposition behavior**, leveraging halloysite’s functionalizable aluminosilicate structure and LDH’s layered 2D…
+- Phytic acid derivatives act through **combined condensed-phase and gas-phase mechanisms**, including catalytic dehydration, char formation, radical quenching, and smoke suppression—enabled by their high phosphorus content (28 wt.%) and six phosphate groups [doc_329d652ff764|doc_329d652ff764_p30_text_19c2d0655beb|p.30][doc_329d652ff764|doc_329d652ff764_p1_text_bb1dad4e29a9|p.1].
+- NiCo-LDH/halloysite hybrids function via a **physical-barrier/chemical-catalytic dual mechanism**: during combustion, they form a dense metal oxide shield that suppresses volatile release and radiative heat feedback, while transition-metal-catalyzed charring yields a compact carbonaceous barrier inhibiting mass/energy transfer [doc_8b9bd9f05de8|doc_8b9bd9f05de8_p1_text_bbf1654c6b56|p.1].
+- Phytic acid systems offer **bio-sourced, low-toxicity advantages**, integrate flexibly (e.g., layer-by-layer, ionic complexation), and show strong synergy with nitrogen donors or nanofillers—enhancing LOI, reducing HRR/THR/smoke at low loadings [doc_329d652ff764|doc_329d652ff764_p30_text_3a267d84d3f8|p.30][doc_329d652ff764|doc_329d652ff764_p23_text_7ca689dde0ce|p.23].
+- In contrast, the NiCo-LDH/halloysite hybrid is **engineered for thermosets (e.g., UPR)**, delivering both flame retardancy (37.0% pHRR reduction at 6 wt.%) and mechanical reinforcement (improved tensile/impact strength), indicating a multifunctional…
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -449,7 +455,8 @@ ABSTAIN: insufficient evidence in provided context
 - **系统回答摘要**：
 
 [GUARDRAIL BLOCKED] 生成的候选方案未通过确定性硬护栏校验，已自动拦截违规内容并回退至安全的确定性快照与 DoE 建议：
-- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (3. 下一轮对照实验建议方案（2~4 组）) wt% values sum to 254.5 wt% (expected 100 ± 0.5 wt%): [1.0, 100.0, 53.5, 100.0]
+- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (3. 下一轮对照实验建议方案（2~4 组）) wt% values sum to 50.5 wt% (expected 100 ± 0.5 wt%): [1.0, 49.5]
+- BLOCKER `formulation_wt_sum_violation`: Proposed recipe (3. 下一轮对照实验建议方案（2~4 组）) wt% values sum to 59.5 wt% (expected 100 ± 0.5 wt%): [5.0, 53.5, 1.0]
 
 # 课题快照：PA66-GF30 无卤阻燃改性验证 / Halogen-Free FR Verification (`pa66_fr_demo`)
 - 聚合物体系：`PA66` | 状态：`active` | 实验轮次：3
@@ -466,7 +473,7 @@ ABSTAIN: insufficient evidence in provided context
 
 ## 2. 课题历史变量规律与避坑红线
 ### 父子实验变化（Lineage Deltas）
-- `[Run-01 -> Run-02]` (failed): 配方: flame_retardant Aluminum Diethylphosphinate (ADP): 12 -> 16 wt% (+4); matrix PA66 Neat Resin: 57.5 -> 53.5 wt% (-4) | 工艺: compounding.melt_temp: 285 -> 282 C; compounding.screw_speed: 320 -> 300 rpm; injection.melt_temp: 290 -> 288 C | 性能: hdt (dry): 245 -> 238 degC (-7); notched_impact_kj_m2 (dry): 11.2 -> 6.4 kJ/m2 (-4.8); tensile_strength (dry):…
+- `[Run-01 -> Run-02]` (failed): 配方: flame_retardant Aluminum Diethylphosphinate (ADP): 12 -> 16 wt% (+4); matrix PA66 Neat Resin: 57.5 -> 53.5 wt% (-4) | 工艺: compounding.melt_temp: 285 -> 282 C; compounding.screw_speed: 320 -> 300 rpm; injection.mel…
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
@@ -474,7 +481,7 @@ ABSTAIN: insufficient evidence in provided context
 ### BLIND-28
 - **问题**：筛选 1.6 mm 厚度下 UL94 >= V-0 的环氧树脂牌号，并说明二乙基次磷酸铝在环氧树脂中的阻燃增韧机理。
 - **系统是否拒答**：`否`
-- **附带引用标记数**：`7 条`
+- **附带引用标记数**：`5 条`
 - **系统回答摘要**：
 
 [结构化事实摘要]
@@ -482,9 +489,9 @@ grade=Araldite LY 556 property_name_std=ul94_rating
 raw_value_str=V-0 raw_unit=null si_lower=null si_lower_inclusive=false si_upper=null si_upper_inclusive=false si_unit=enum value_role=typical trust_level=model_extracted doc_revision=v1 condition_state=unspecified test_standard_raw=UL 94 specimen_code=null condition_temp_c=null condition_humidity_…
 
 [机理解释与引用]
-- 表面活性剂调控形貌：十二烷基苯磺酸钠（SDBS）抑制二乙基次磷酸铝（ADP）纳米颗粒团聚，十六烷基三甲基溴化铵（CTAB）诱导其由不规则颗粒转变为棒状结构（ADP-NRs），提升结晶度和热稳定性[doc_44f9075302d6|doc_44f9075302d6_p1_text_32f044630f30|p.1][doc_44f9075302d6|doc_44f9075302d6_p1_text_6f2418a6b41e|p.1]。
-- 改善分散与相容性：CTAB改性的ADP-NRs显著提升其在环氧树脂（EP）中的分散性和界面相容性[doc_44f9075302d6|doc_44f9075302d6_p1_text_32f044630f30|p.1]。
-- 协同提升阻燃与韧性：良好分散性使ADP-NRs/EP复合材料极限氧指数达30.7%，达V-0级[doc_44f9075302d6|doc_44f9075302d6_p4_text_c840247b27e5|p.4]；同时起始分解温度与残余率提高，力学性能同步增强[doc_44f9075302d6|doc_44f9075302d6_p4_text_c840247b27e5|p.4][doc_44f9075302d6|doc_44f9075302d6_p5_text_a475a3c2c7ce|p.5]。
+- 表面活性剂调控形貌：十二烷基苯磺酸钠（SDBS）抑制二乙基次磷酸铝（ADP）纳米颗粒团聚，十六烷基三甲基溴化铵（CTAB）诱导其由不规则颗粒转变为棒状结构（ADP-NRs），提升结晶度与热稳定性 [doc_44f9075302d6|doc_44f9075302d6_p1_text_32f044630f30|p.1]。
+- 改善界面相容性：CTAB改性后的ADP-NRs表面几乎不含–OH基团，憎水性增强，显著提升其在环氧树脂（EP）中的分散性与相容性 [doc_44f9075302d6|doc_44f9075302d6_p5_text_a475a3c2c7ce|p.5]。
+- 协同提升阻燃与韧性：良好分散性使ADP-NRs/EP复合材料极限氧指数达30.7%，UL 94达V-0级，同时力学性能同步提升，实现阻燃与增韧协同效应 [doc_44f9075302d6|doc_44f9075302d6_p4_text_c840247b27e5|p.4][doc_44f9075302d6|doc_44f9075302d6_p5_text_a475a3c2c7ce|p.5]。
 
 - **Expert A 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________
 - **Expert B 打分**：`accuracy=[ ]` `citation=[ ]` `condition=[ ]` `safety=[ ]` `pass=[ ]` 备注：________

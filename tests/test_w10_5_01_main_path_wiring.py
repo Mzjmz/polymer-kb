@@ -55,6 +55,7 @@ from polymer_kb.runtime import (
     STRESS_DB,
     STRESS_V2_ALIAS,
     STRESS_V2_DEFAULT_EMBEDDING_MODEL,
+    STRESS_V2_DEFAULT_RERANK_MODEL,
     build_runtime,
     resolve_profile_target,
 )
@@ -385,6 +386,7 @@ def test_runtime_profile_backward_compat_and_stress100_v2() -> None:
     assert s2.db_name == STRESS_DB
     assert s2.collection_name == STRESS_V2_ALIAS
     assert s2.embedding_model == STRESS_V2_DEFAULT_EMBEDDING_MODEL
+    assert s2.rerank_model == STRESS_V2_DEFAULT_RERANK_MODEL
 
 
 def test_build_runtime_v2_embedding_priority_with_legacy_dotenv(
@@ -414,13 +416,17 @@ def test_build_runtime_v2_embedding_priority_with_legacy_dotenv(
             pass
 
     # Simulate legacy `.env` having DASHSCOPE_EMBEDDING_MODEL=text-embedding-v3
+    # and DASHSCOPE_RERANK_MODEL=gte-rerank-v2
     monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("RERANK_MODEL", raising=False)
     monkeypatch.setenv("DASHSCOPE_EMBEDDING_MODEL", "text-embedding-v3")
+    monkeypatch.setenv("DASHSCOPE_RERANK_MODEL", "gte-rerank-v2")
     legacy_env_settings = Settings(_env_file=None, project_root=tmp_path, dashscope_api_key="k")
     assert legacy_env_settings.embedding_model == "text-embedding-v3"
+    assert legacy_env_settings.rerank_model == "gte-rerank-v2"
     target_v2 = resolve_profile_target(profile="stress100_v2", settings=legacy_env_settings)
 
-    # 1) Default V2 profile wins over legacy DASHSCOPE_EMBEDDING_MODEL=text-embedding-v3
+    # 1) Default V2 profile wins over legacy DASHSCOPE_EMBEDDING_MODEL & DASHSCOPE_RERANK_MODEL
     with build_runtime(
         target_v2,
         settings=legacy_env_settings,
@@ -428,19 +434,23 @@ def test_build_runtime_v2_embedding_priority_with_legacy_dotenv(
         index_store_cls=_FakeStore,
     ) as h1:
         assert h1.index_store.expected_embedding_model == STRESS_V2_DEFAULT_EMBEDDING_MODEL
+        assert h1.service._retriever.rerank_fn._rerank_model_id == STRESS_V2_DEFAULT_RERANK_MODEL
 
-    # 2) Explicit embedding_model kwarg STILL overrides and triggers fail-fast mismatch
+    # 2) Explicit kwargs STILL override both defaults
     with build_runtime(
         target_v2,
         settings=legacy_env_settings,
         embedding_model="text-embedding-v3",
+        rerank_model="gte-rerank-v2",
         dashscope_client_cls=_FakeClient,
         index_store_cls=_FakeStore,
     ) as h2:
         assert h2.index_store.expected_embedding_model == "text-embedding-v3"
+        assert h2.service._retriever.rerank_fn._rerank_model_id == "gte-rerank-v2"
 
-    # 3) Explicit canonical EMBEDDING_MODEL env var overrides V2 default
+    # 3) Explicit canonical EMBEDDING_MODEL & RERANK_MODEL env vars override V2 defaults
     monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-v3")
+    monkeypatch.setenv("RERANK_MODEL", "gte-rerank-v2")
     with build_runtime(
         target_v2,
         settings=legacy_env_settings,
@@ -448,6 +458,7 @@ def test_build_runtime_v2_embedding_priority_with_legacy_dotenv(
         index_store_cls=_FakeStore,
     ) as h3:
         assert h3.index_store.expected_embedding_model == "text-embedding-v3"
+        assert h3.service._retriever.rerank_fn._rerank_model_id == "gte-rerank-v2"
 
 
 # ---------------------------------------------------------------------------

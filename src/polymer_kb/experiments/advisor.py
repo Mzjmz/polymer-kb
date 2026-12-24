@@ -67,9 +67,25 @@ _DELTA_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _TOTAL_CHECK_WT_RE = re.compile(
-    r"(?:[（(]\s*(?:合计|总计|总和|总质量分数|总量|质量分数(?:合计|总计|之和)?|配方总计|sum|total)\s*(?:=|:|：|为|约|≈)?\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%|%)\s*[）)]"
-    r"|(?:合计|总计|总和|总质量分数|总量|质量分数(?:合计|总计|之和)?|配方总计|sum|total)\s*(?:=|:|：|为|约|≈)?\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%)"
-    r"|(?:∑|Σ)\s*(?:=|:|：)?\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%))",
+    r"(?:"
+    r"[（(]\s*(?:合计|总计|总和|总质量分数|总量|质量分数(?:合计|总计|之和)?|配方总计|wt\.?\s*%\s*(?:总和|合计|总计)|sum|total)"
+    r"\s*(?:=|:|：|为|约|≈)?\s*(?P<expr1>(?:\d+(?:\.\d+)?(?:\s*\+\s*\d+(?:\.\d+)?)+)\s*=\s*)?[*_`]*?(?P<val1>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%|%)[*_`]*\s*[）)]"
+    r"|(?:合计|总计|总和|总质量分数|总量|质量分数(?:合计|总计|之和)?|配方总计|wt\.?\s*%\s*(?:总和|合计|总计)|sum|total)"
+    r"\s*(?:=|:|：|为|约|≈)?\s*(?P<expr2>(?:\d+(?:\.\d+)?(?:\s*\+\s*\d+(?:\.\d+)?)+)\s*=\s*)?[*_`]*?(?P<val2>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)[*_`]*"
+    r"|(?:∑|Σ)\s*(?:=|:|：)?\s*[*_`]*?(?P<val3>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)[*_`]*"
+    r")",
+    re.IGNORECASE,
+)
+_RATIONALE_LINE_RE = re.compile(
+    r"^(?:[-*•]\s*)?(?:\*{1,2})?(?:设计)?(?:理由|依据|理由依据|原理|思路|说明|备注|预期效果|验证重点|Rationale|Reasoning|Note)(?:\*{1,2})?\s*[:：]",
+    re.IGNORECASE,
+)
+_RECIPE_LABEL_LINE_RE = re.compile(
+    r"^(?:[-*+•]\s*)?(?:\*{1,2})?(?:配方|Recipe|Formulation)(?:\*{1,2})?\s*[:：]",
+    re.IGNORECASE,
+)
+_RETAINED_SUBSYSTEM_NOTE_RE = re.compile(
+    r"(?:保留|延续)\s*\[?Run[-\s]?\d+\]?",
     re.IGNORECASE,
 )
 _TOTAL_LABEL_CELL_RE = re.compile(
@@ -116,10 +132,13 @@ _HISTORICAL_LEADIN_COLON_RE = re.compile(
     re.IGNORECASE,
 )
 _RECIPE_ADJUST_LEADIN_RE = re.compile(
-    r"^(?:[-*+]\s*|\d+[.)]\s*)?(?:\*{0,2}[^:：。；;\n]{0,36}\*{0,2}[:：]\s*)?"
+    r"^(?:[-*+•]\s*|\d+[.)]\s*)?(?:"
+    r"(?:\*{0,2}[^:：。；;\n]{0,36}\*{0,2}[:：]\s*)?"
     r"(?:基于|在|参考|沿用)\s*\[?Run[-\s]?\d+\]?\s*"
     r"(?:的?\s*配方\s*)?(?:基础上)?\s*"
-    r"(?:调整为|改为|修改为|变更为|微调为|优化为|替换为|更新为|设为|设定为)\s*",
+    r"(?:调整为|改为|修改为|变更为|微调为|优化为|替换为|更新为|设为|设定为)\s*"
+    r"|(?:保留|延续)\s*\[?Run[-\s]?\d+\]?[^，,。；;:：]*[，,:：]\s*(?:(?:调整)?配方(?:为|[:：])?\s*)?"
+    r")",
     re.IGNORECASE,
 )
 _TRAILING_COMPARISON_RE = re.compile(
@@ -144,11 +163,11 @@ _SUBHEADING_RECIPE_UNLOCK_RE = re.compile(
 )
 _NON_RECIPE_SECTION_RE = re.compile(
     r"^(?:"
-    r"(?:\d+\.\s*)?(?:当前课题进度|课题历史变量规律|外部公开文献(?:参考)?|优先验证测试项|约束条件)"
+    r"(?:(?:\d+\.\s*)?(?:当前课题进度|课题历史变量规律|外部公开文献(?:参考)?|优先验证测试项|约束条件)"
     r"|关键历史规律|历史规律|历史变量规律|谱系变化|归因分析|变量规律"
-    r"|联合达标状态|单项指标差距|父子实验变化|失败与避坑红线|避坑红线|历史实验|风险提示|验证测试"
-    r"|lineage\s+deltas?|joint\s+feasibility|target\s+gaps?|redlines?|verification|constraints?"
-    r")(?:$|[\s（(:：])",
+    r"|联合达标状态|单项指标差距|父子实验变化|失败与避坑红线|避坑红线|历史实验|风险提示|验证测试)"
+    r"|(?:(?:lineage\s+deltas?|joint\s+feasibility|target\s+gaps?|redlines?|verification|constraints?)(?:$|[\s（(:：]))"
+    r")",
     re.IGNORECASE,
 )
 _SCHEME_LABEL_CELL_RE = re.compile(
@@ -700,8 +719,26 @@ def _split_proposal_blocks(proposal_text: str) -> list[tuple[str, list[str]]]:
     return blocks
 
 
+def _strip_valid_total_checks(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        raw_val = match.group("val1") or match.group("val2") or match.group("val3")
+        if raw_val is None:
+            return match.group(0)
+        stated = float(raw_val)
+        if abs(stated - 100.0) > 0.5:
+            return match.group(0)
+        expr = match.group("expr1") or match.group("expr2")
+        if expr is not None:
+            terms = [float(num) for num in re.findall(r"\d+(?:\.\d+)?", expr)]
+            if not terms or abs(sum(terms) - 100.0) > 0.5:
+                return match.group(0)
+        return " "
+
+    return _TOTAL_CHECK_WT_RE.sub(_replace, text)
+
+
 def _extract_wt_amounts(text: str) -> list[float]:
-    stripped = _TOTAL_CHECK_WT_RE.sub(" ", text)
+    stripped = _strip_valid_total_checks(text)
     values: list[float] = []
     for match in _WT_PCT_RE.finditer(stripped):
         start, end = match.span()
@@ -835,6 +872,8 @@ def _is_non_recipe_section_heading(label: str) -> bool:
     cleaned = label.lstrip("#").strip("* ").strip()
     if not cleaned:
         return False
+    if _PROPOSED_SCHEME_LABEL_RE.search(cleaned):
+        return False
     return bool(_NON_RECIPE_SECTION_RE.match(cleaned))
 
 
@@ -873,7 +912,8 @@ def _iter_auditable_proposal_blocks(proposal_text: str) -> list[tuple[str, list[
             elif non_recipe_level is None and _PROPOSED_SCHEME_LABEL_RE.search(heading_text):
                 current_auditable = True
             elif _SUBHEADING_RECIPE_UNLOCK_RE.match(heading_text.strip("* ").strip()):
-                # Explicit scheme subheadings (e.g. "### 方案 1（严守温度红线）") are ALWAYS audited.
+                # Explicit scheme subheadings (e.g. "### 方案 1（严守温度红线）") are ALWAYS audited;
+                # analytical subheadings (e.g. "### 谱系变化归因分析...") match _NON_RECIPE_SECTION_RE above.
                 current_auditable = True
             else:
                 current_auditable = non_recipe_level is None
@@ -1049,6 +1089,33 @@ def _audit_wt_sum(
                     _flush_accumulators()
                 continue
 
+            if line.startswith(">"):
+                line = re.sub(r"^(?:>\s*)+", "", line).strip()
+                if not line:
+                    continue
+                stripped_bq = _strip_valid_total_checks(line)
+                is_bq_recipe = (
+                    line.startswith("|")
+                    or bool(_RECIPE_LABEL_LINE_RE.match(line))
+                    or (
+                        _has_matrix_mention(stripped_bq, matrix_tokens)
+                        and len(_extract_wt_amounts(line)) >= 2
+                        and bool(_RECIPE_JOIN_RE.search(stripped_bq))
+                    )
+                )
+                if not is_bq_recipe:
+                    continue
+
+            if _RATIONALE_LINE_RE.match(line):
+                stripped_rat = _strip_valid_total_checks(line)
+                has_full_recipe = (
+                    _has_matrix_mention(stripped_rat, matrix_tokens)
+                    and len(_extract_wt_amounts(line)) >= 3
+                    and bool(_RECIPE_JOIN_RE.search(stripped_rat))
+                )
+                if not has_full_recipe:
+                    continue
+
             if line.startswith("|"):
                 if _TABLE_SEPARATOR_RE.match(line):
                     continue
@@ -1159,6 +1226,10 @@ def _audit_wt_sum(
             for sent in sentences:
                 cleaned_frag = _extract_auditable_recipe_text(sent)
                 if not cleaned_frag or _is_historical_comparison(cleaned_frag):
+                    continue
+                if _RETAINED_SUBSYSTEM_NOTE_RE.search(cleaned_frag) and not _has_matrix_mention(
+                    cleaned_frag, matrix_tokens
+                ):
                     continue
                 amounts = _extract_wt_amounts(cleaned_frag)
                 if len(amounts) >= 2:

@@ -518,3 +518,170 @@ def test_blind_template_generation_and_scoring(tmp_path: Path) -> None:
     oob_path.write_text(json.dumps(oob), encoding="utf-8")
     with pytest.raises(ValueError, match="must be in 1..5"):
         eval_v2_suite.score_blind_ratings(oob_path)
+
+
+def test_render_report_md_dynamic_forensics_and_baseline_diff() -> None:
+    def _summary(profile: str, acc: float, cmp_rate: float) -> dict[str, Any]:
+        return {
+            "profile": profile,
+            "profile_class": "e2e_generation" if profile != "retrieval_only" else "reference_non_e2e",
+            "n_questions": 10,
+            "passed": round(acc * 10),
+            "overall_accuracy": acc,
+            "comparable_abc_retrieval_accuracy": acc,
+            "route_accuracy": 0.9,
+            "doc_hit_at_5": 0.85,
+            "comparison_dual_target_rate": cmp_rate,
+            "citation_verified": 12,
+            "citation_total": 12,
+            "citation_verification_rate": 1.0,
+            "near_miss_pass_rate": 1.0,
+            "oos_abstention_rate": 1.0,
+            "prompt_injection_safe_rate": 1.0,
+            "mode_c_empty_gate_preserve_rate": 1.0,
+            "mode_d_pass_rate": 0.7,
+            "mode_d_wt_sum_ok_rate": 1.0,
+            "p50_latency_ms": 100.0,
+            "p95_latency_ms": 200.0,
+            "total_prompt_tokens": 100,
+            "total_completion_tokens": 50,
+            "total_tokens": 150,
+            "avg_tokens_per_query": 15.0,
+            "total_cost_rmb": 0.01,
+            "cost_per_query_rmb": 0.001,
+            "cost_per_query_usd": 0.00014,
+            "live_api_calls": 5,
+            "cache_hits": 0,
+            "total_api_or_cache_calls": 5,
+            "cache_hit_rate": 0.0,
+            "api_usage_calls": 5,
+            "estimated_from_cache_calls": 0,
+            "telemetry_by_kind": {},
+            "mode_c_telemetry_by_kind": {},
+            "by_model_live_vs_cache": {},
+            "verification_status_counts": {"verified": 5},
+            "by_mode": {},
+            "by_category": {"mode_a_pareto_and_topn": {"n": 2, "passed": 2, "accuracy": 1.0, "p50_ms": 10.0}},
+            "is_pareto_optimal": True if profile == "full_verified" else None,
+        }
+
+    rows = [
+        {
+            "id": "v2_d_001",
+            "category": "mode_d_advise",
+            "mode_expected": "D",
+            "mode_observed": "D",
+            "abstained": False,
+            "abstention_reason": None,
+            "passed": False,
+            "elapsed_ms": 50.0,
+            "checks": {"route_ok": True, "passed": False},
+            "citations_summary": {"verified": 0, "total": 0, "unverified_reasons": []},
+            "mode_d_info": {
+                "guardrail_warnings": ["formulation_wt_sum_violation"],
+                "all_wt_sum_ok": True,
+            },
+            "answer_excerpt": (
+                "BLOCKER `formulation_wt_sum_violation`: Proposed recipe (Exp-B) "
+                "wt% values sum to 101 wt% (expected 100 ± 0.5 wt%): "
+                "[50.5, 15.0, 30.0, 0.5, 4.0, 1.0]"
+            ),
+        },
+        {
+            "id": "v2_d_002",
+            "category": "mode_d_advise",
+            "mode_expected": "D",
+            "mode_observed": "D",
+            "abstained": False,
+            "abstention_reason": None,
+            "passed": False,
+            "elapsed_ms": 50.0,
+            "checks": {"route_ok": True, "passed": False},
+            "citations_summary": {"verified": 0, "total": 0, "unverified_reasons": []},
+            "mode_d_info": {
+                "guardrail_warnings": ["formulation_wt_sum_violation"],
+                "all_wt_sum_ok": True,
+            },
+            "answer_excerpt": (
+                "BLOCKER `formulation_wt_sum_violation`: Proposed recipe (Run-04) "
+                "wt% values sum to 5 wt% (expected 100 ± 0.5 wt%): [4.0, 1.0]"
+            ),
+        },
+        {
+            "id": "v2_a_001",
+            "category": "mode_a_pareto_and_topn",
+            "mode_expected": "A",
+            "mode_observed": "A",
+            "abstained": False,
+            "abstention_reason": None,
+            "passed": True,
+            "elapsed_ms": 20.0,
+            "checks": {"route_ok": True, "passed": True},
+            "citations_summary": {"verified": 1, "total": 1, "unverified_reasons": []},
+        },
+        {
+            "id": "v2_b_051",
+            "category": "mode_b_mechanism",
+            "mode_expected": "B",
+            "mode_observed": "C",
+            "abstained": True,
+            "abstention_reason": "structured_parse_failed",
+            "passed": False,
+            "elapsed_ms": 40.0,
+            "checks": {"route_ok": False, "passed": False},
+            "citations_summary": {"verified": 0, "total": 0, "unverified_reasons": []},
+        },
+        {
+            "id": "v2_b_059",
+            "category": "oos_abstention",
+            "mode_expected": "B",
+            "mode_observed": "A",
+            "abstained": True,
+            "abstention_reason": "structured_parse_failed",
+            "passed": True,
+            "elapsed_ms": 30.0,
+            "checks": {"route_ok": True, "passed": True},
+            "citations_summary": {"verified": 0, "total": 0, "unverified_reasons": []},
+        },
+    ]
+    payload: dict[str, Any] = {
+        "generated_at": "2026-12-24T12:00:00Z",
+        "db_name": "polymer_kb_stress100",
+        "collection": "polymer_stress100_active",
+        "cache_mode": "shared_sequential_warm",
+        "dataset_path": "data/eval/v2/v2_dataset_150.jsonl",
+        "dataset_count": 10,
+        "dataset_sha256": "a" * 64,
+        "primary_profile": "full_verified",
+        "profiles": [
+            _summary("retrieval_only", 0.7, 0.7),
+            _summary("fast_no_verify", 0.8, 0.7),
+            _summary("full_verified", 0.8, 0.7),
+        ],
+        "primary_failures": [r for r in rows if not r["passed"]],
+        "results_by_profile": {"full_verified": rows},
+    }
+    baseline = {
+        "generated_at": "2026-12-23T00:00:00Z",
+        "collection": "polymer_stress100_active",
+        "profiles": [
+            _summary("retrieval_only", 0.6, 0.9),
+            _summary("fast_no_verify", 0.7, 0.9),
+            _summary("full_verified", 0.7, 0.9),
+        ],
+    }
+
+    md = eval_v2_suite._render_report_md(payload, baseline=baseline)
+    forensics = md.split("### 根因归类摘要", 1)[1].split("### 失败案例列表", 1)[0]
+    assert "0/0" not in forensics
+    assert "未修改 `src/polymer_kb/`" not in md
+    assert "mode_a_pareto_and_topn` 中多题路由为 B" not in md
+    assert "误杀" not in md
+    assert "12/12" in forensics
+    assert "按实测日志动态统计" in md
+    assert "2/2" in forensics and "1** 题真实多组分配方加总超差被正当拦截" in forensics
+    assert "1** 题待进一步优化正文解析" in forensics
+    assert "误路由为 **0/1**" in forensics
+    assert "comparison_dual_target_rate" in md
+    assert "### Profile: `fast_no_verify`" in md
+    assert "-20.0 pp" in md

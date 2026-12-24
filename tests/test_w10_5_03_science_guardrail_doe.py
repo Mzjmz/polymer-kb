@@ -852,3 +852,116 @@ def test_p2_12_target_range_not_flagged_and_generic_matrix_bullets_audited() -> 
     )
     assert any(w.code == "formulation_wt_sum_violation" and "110" in w.message for w in ws_generic)
 
+
+def test_w105_04_real_qwen_plus_mode_d_transcript_and_mode_b_mechanism() -> None:
+    from polymer_kb.experiments.advisor import _is_non_recipe_section_heading
+
+    assert _is_non_recipe_section_heading("1. 当前课题进度与目标差距") is True
+    assert _is_non_recipe_section_heading("2. 课题历史变量规律与避坑红线") is True
+    assert _is_non_recipe_section_heading("谱系变化归因分析（Run-01 → Run-02 → Run-03）") is True
+    assert _is_non_recipe_section_heading("4. 优先验证测试项与风险提示") is True
+    assert _is_non_recipe_section_heading("方案 1（严守温度红线与约束条件）") is False
+
+    snap = compute_project_analysis(_pa66_project(), _pa66_runs_3(), project_id="p1", scope_tag="project:w105_pa66_fr")
+
+    real_valid = """## 2. 课题历史变量规律与避坑红线
+### 谱系变化归因分析（Run-01 → Run-02 → Run-03）
+- Run-02 将 ADP 从 12 wt% 提高至 16 wt%，导致脆性断裂。
+- 保留 Run-03 全套增韧/相容体系（POE-g-MAH 5 wt% + SMA 1 wt%）。
+
+## 3. 下一轮对照实验建议方案（2~4 组）
+> ✅ 所有方案均规避 ADP ≥ 16 wt% blocker；质量分数总和 = **100.0 wt%**
+> - PA66 Neat Resin ≥ 49.5 wt%（高于 Run-03 的 48.5 wt%）
+
+### Exp-A：基体微调稳健验证
+- 配方：PA66 51.5 wt% + ADP 13 wt% + GF 30 wt% + AO 0.5 wt% + SMA 1 wt% + POE 4 wt%
+- 理由：锚定 Run-03 降低 POE 至 4 wt%，使 PA66 基体回升至 51.5 wt%；wt% 总和 = 51.5 + 13 + 30 + 0.5 + 1 + 4 = **100.0 wt%**。
+- 避免 Run-02 脆性断裂红线。
+"""
+    ws_valid = audit_proposal_guardrails(real_valid, snap)
+    assert not any(w.code == "formulation_wt_sum_violation" for w in ws_valid)
+
+    # Real broken recipe on `- 配方：` line MUST still trigger blocker!
+    real_broken = """## 3. 下一轮对照实验建议方案（2~4 组）
+### Exp-B：超配配方
+- 配方：PA66 53.5 wt% + ADP 14 wt% + GF 30 wt% + AO 0.5 wt% + POE 5 wt% + SMA 1 wt%
+- 避免 Run-02。
+"""
+    ws_broken = audit_proposal_guardrails(real_broken, snap)
+    assert any(
+        w.code == "formulation_wt_sum_violation"
+        and w.severity == "blocker"
+        and "104" in w.message
+        for w in ws_broken
+    )
+
+    # Conceptual mechanism / trade-off / thickness-dependence queries stay Mode B.
+    for q in (
+        "What is the trade-off between tensile strength and elongation at break as fiber loading increases in PC composites?",
+        "UL94 阻燃等级如何随试样厚度变化？",
+        "厚度单位是什么，MD 与 TD 如何区分？",
+    ):
+        dec = route_query(q)
+        assert dec.mode == "B", (q, dec)
+
+
+def test_w105_04_adversarial_p0_anti_bypass_and_p1_regressions() -> None:
+    snap = compute_project_analysis(_pa66_project(), _pa66_runs_3(), project_id="p1", scope_tag="project:w105_pa66_fr")
+
+    # P0-1: explicit scheme subheadings nested under ## 2. MUST be audited even with 红线/历史/对比.
+    for heading in (
+        "### 方案 1（严守温度红线与约束条件）",
+        "### 方案 1（基于历史最优配方优化）",
+        "### 方案 1（对比方案）",
+    ):
+        ws = audit_proposal_guardrails(
+            f"## 2. 课题历史变量规律与避坑红线\n{heading}\n- 配方：PA66 60 wt% + GF 50 wt%\n- 避免 Run-02。\n",
+            snap,
+        )
+        assert any(w.code == "formulation_wt_sum_violation" and w.severity == "blocker" for w in ws), heading
+
+    # P0-2: blockquote-wrapped broken recipe MUST be audited.
+    ws_bq = audit_proposal_guardrails(
+        "## 3. 下一轮对照实验建议方案\n> - 配方：PA66 53.5 wt% + ADP 14 wt% + GF 30 wt% + AO 0.5 wt% + POE 5 wt% + SMA 1 wt%\n- 避免 Run-02。\n",
+        snap,
+    )
+    assert any(w.code == "formulation_wt_sum_violation" and w.severity == "blocker" and "104" in w.message for w in ws_bq)
+
+    # P0-3: rationale-prefixed full recipe AND rationale interrupting multiline recipe MUST be audited.
+    ws_rat_full = audit_proposal_guardrails(
+        "## 3. 下一轮对照实验建议方案\n- 理由：PA66 53.5 wt% + ADP 14 wt% + GF 30 wt% + AO 0.5 wt% + POE 5 wt% + SMA 1 wt%\n- 避免 Run-02。\n",
+        snap,
+    )
+    assert any(w.code == "formulation_wt_sum_violation" and w.severity == "blocker" and "104" in w.message for w in ws_rat_full)
+
+    ws_rat_mid = audit_proposal_guardrails(
+        "## 3. 下一轮对照实验建议方案\n- PA66: 60 wt%\n- 理由：提高强度\n- GF: 50 wt%\n- 避免 Run-02。\n",
+        snap,
+    )
+    assert any(w.code == "formulation_wt_sum_violation" and w.severity == "blocker" and "110" in w.message for w in ws_rat_mid)
+
+    # P0-4: retained historical subsystem followed by adjusted broken recipe MUST be audited.
+    ws_retain = audit_proposal_guardrails(
+        "## 3. 下一轮对照实验建议方案\n- 保留 Run-03 增韧体系，调整配方为 PA66 60 wt% + ADP 15 wt% + GF 30 wt% + POE 5 wt% + SMA 1 wt%\n- 避免 Run-02。\n",
+        snap,
+    )
+    assert any(w.code == "formulation_wt_sum_violation" and w.severity == "blocker" and "111" in w.message for w in ws_retain)
+
+    # P1-3: fake sum expression claiming 100 wt% MUST NOT be stripped silently.
+    ws_fake_sum = audit_proposal_guardrails(
+        "## 3. 下一轮对照实验建议方案\n- 配方：PA66 53.5 wt% + ADP 14 wt% + GF 30 wt% + AO 0.5 wt% + POE 5 wt% + SMA 1 wt%（合计 = 53.5 + 14 + 30 + 0.5 + 5 + 1 = 100 wt%）\n- 避免 Run-02。\n",
+        snap,
+    )
+    assert any(w.code == "formulation_wt_sum_violation" and w.severity == "blocker" for w in ws_fake_sum)
+
+    # P1-1: Mode A Pareto screening query with bare "缺口冲击" + "权衡" stays Mode A.
+    q_pareto = "筛选拉伸强度与缺口冲击权衡最优的 PA66 牌号"
+    dec_p = route_query(q_pareto)
+    assert dec_p.mode == "A", dec_p
+    parsed_p = parse_structured_query(q_pareto)
+    assert parsed_p.compute_pareto is True
+    assert {pr.property_name_std for pr in parsed_p.predicates} == {
+        "tensile_strength",
+        "notched_impact_kj_m2",
+    }
+
