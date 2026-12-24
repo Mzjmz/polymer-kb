@@ -1666,6 +1666,160 @@ work_items:
   "evidence": [".awr/artifacts/w10-04-report.json"]
   "verification": {"evidence_level":"locally_verified"}
 
+# ==================== Wave 10.5：主干接线止血与实测清雷包 ====================
+- id: W105-01
+  goal: evolution-goal
+  tags:
+  - wave-10-5
+  - wiring
+  - runtime
+  - milvus
+  - trgm
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W10-04
+  title: Wave 10.5.1：主干全链路接线（gated_bridge/空门控/trgm/.env 别名）与 V2 向量空间 Fail-Fast 强校验
+  summary: |-
+    Claimed W105-01 in Stage 10.5-A: main-path wiring (gated_bridge, empty-gate preserve, trgm, .env aliases, Milvus embedding_model fail-fast)
+  acceptance:
+  - 经由真实 build_runtime() -> PolymerKBService 的端到端单测实证 <verified_gated_facts> 100% 抵达合成器与核验器、空门控保留文献生效、DASHSCOPE_EMBEDDING_MODEL 被 Settings 真实解析；
+  - 用 text-embedding-v3 打开 qwen3.7 V2 集合 100% 触发 Fail-Fast 报错（零静默混搜）；
+  - resolve_material_entity 经由 pg_trgm 命中拼写容错且严格隔离 scope_tag；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Implement W105-01 via Helium High worker and verify with Helium XHigh adversarial review"
+  "evidence": [".awr/artifacts/w105-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W105-02
+  goal: evolution-goal
+  tags:
+  - wave-10-5
+  - v2-sync
+  - reconcile
+  - figures
+  - pua
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W10-04
+  title: Wave 10.5.2：V2 增量同步与对账修复、body_text PUA 清零、V2 卡片溯源与实图摘要入活库
+  summary: |-
+    Claimed W105-02 in Stage 10.5-A: V2-aware worker/reconcile, PUA body_text clean, figure summaries into live stress100_v2, V2 card citation check
+  acceptance:
+  - 临时 V2 集合实测 worker 增量 upsert + 逻辑删文档 + reconcile --check/--repair total_diff=0 且零误删子块；冻结 v1 reconcile --check 保持 1055+22 / total_diff=0；
+  - "V2 body_text 零 PUA 私有区乱码，图表块 #c0 100% 含 Summary/Peaks 且 10 篇实图摘要真实入活库 polymer_stress100_active；"
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Implement W105-02 via Helium High worker and verify with Helium XHigh adversarial review"
+  "evidence": [".awr/artifacts/w105-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W105-03
+  goal: evolution-goal
+  tags:
+  - wave-10-5
+  - domain
+  - mode-a
+  - mode-d
+  - doe
+  priority: P0
+  required: true
+  status: completed
+  depends_on:
+  - W10-04
+  title: Wave 10.5.3：Router/PG-Gate 科学修补、Mode D 护栏去误杀+堵逃逸与 DoE 噪声/条件纠偏
+  summary: |-
+    Claimed W105-03 in Stage 10.5-A: router PES/PPA/Pareto fixes, pg_gate condition-aware Pareto/Near-Miss, advisor Mode D anti-FP/bypass, doe GP noise/per-target
+  acceptance:
+  - PES/PPSU 不再折成 PSU，PPA 返回 unsupported_polymer_family，无比较符 Top-N/Pareto 准确路由 Mode A；
+  - 干湿态/载荷不同条件不跨桶淘汰 Pareto，Near-Miss 半界区与 eq 零误判；
+  - Mode D 合法历史差分零误杀且多温区/°F/基于 Run-01 超 100 wt% 100% 拦截；
+  - doe.py 单目标 <6 实测不拟合 GP 且噪声网格含 0.15/0.30；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Implement W105-03 via Helium High worker and verify with Helium XHigh adversarial review"
+  "evidence": [".awr/artifacts/w105-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
+
+- id: W105-04
+  goal: evolution-goal
+  tags:
+  - wave-10-5
+  - evaluation
+  - benchmark
+  priority: P0
+  required: true
+  status: in_progress
+  depends_on:
+  - W105-01
+  - W105-02
+  - W105-03
+  title: Wave 10.5.4：156 题 V2 生产直连全量复测与 Wave 10 vs Wave 10.5 实测对比验收
+  summary: |-
+    Claimed W105-04 for 156-question production re-evaluation and before/after comparison
+  acceptance:
+  - 156 题 full_verified 端到端通过率由 76.3% 显著跃升（目标 >= 88%）、Mode D 通过率由 0/10 跃升至 >= 8/10、引用核验率 >= 99%；
+  - 报告明确展示 Wave 10 vs Wave 10.5 前后实测对比且冻结 v1 total_diff=0；
+  - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
+  next_action: "Run eval_v2_suite.py live, generate Wave 10 vs Wave 10.5 comparison report, pass Helium XHigh audit, close W105-04"
+
+# ==================== Wave 11：企业级生产治理与单一 React 门户大一统 ====================
+- id: W11-01
+  goal: evolution-goal
+  tags:
+  - wave-11
+  - production
+  - concurrency
+  - cache
+  - security
+  - observability
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - W105-04
+  title: Wave 11.1：高并发队列/熔断/真取消、2 级分片 LRU 缓存、Prometheus 指标与安全部署加固
+  summary: |-
+    正面清零 43 分生产并发、缓存与部署安全短板：
+    (1) LLM 并发升级为可配置槽位 + 有界排队等待（告别 50ms 瞬杀 429）+ 上游熔断器 + httpx 级客户端断连真取消（覆盖 _post_json 与 stream_chat）+ /mcp & 导入/写端点纳入限流 + 白名单 X-Forwarded-For + cli.py 接线 mcp_stateless_http=True + 可选 Redis 后端降级；
+    (2) data/llm_cache 升级 2 级哈希前缀分片（兼容旧平铺只读回退）+ 无全局读锁/去热路径 fsync + 默认 500MB/30天 LRU 清理与 polymer-kb cache-gc CLI；
+    (3) 新增 Prometheus /metrics、修复 openai_compat.py usage=0 真实计费、完善 audit.jsonl 字段并把 data/logs/ 加入 .gitignore；
+    (4) 加固 docker-compose*.yml（绑定 127.0.0.1、去硬编码弱口令与 seccomp:unconfined、挂日志/缓存卷、补齐全部 VERIFIER_*/模型/连接池 env）、Caddyfile/nginx.conf 补 /advise/stream、全写口统一 SELECT current_database() 冻结 v1 护栏、引入 defusedxml 统一 Zip/UTF-32 防护、加 CSP 与 api_key 门控 /docs & /openapi.json。
+  acceptance:
+  - 20+ 并发压测零 50ms 瞬时 429 雪崩，客户端断连 1s 内释放上游请求与槽位，/mcp 与 /projects/import 均受限流；
+  - 2 级分片缓存 + cache-gc 验通且旧缓存 100% 兼容读取，/metrics 输出完整指标，openai_compat 返回真实 token usage；
+  - Compose/Caddy/Nginx/defusedxml/CSP/current_database() 冻结护栏全项单测通过且 docker compose config 退出码 0；
+  - 严守 /healthz 零 IO、15 路径 OpenAPI、4 工具 FastMCP 与冻结 v1 total_diff=0，通过 Helium XHigh 复审。
+  next_action: "Execute W11-01 after Wave 10.5 closes."
+
+- id: W11-02
+  goal: evolution-goal
+  tags:
+  - wave-11
+  - frontend
+  - react
+  - ux
+  - pdf-bbox
+  priority: P0
+  required: true
+  status: ready
+  depends_on:
+  - W11-01
+  title: Wave 11.2：单一 React V3 门户大一统（方案 A 第 5 入口“实验与审核”+多轮+SSE 新事件+PDF 红框）并退役 api/ui.py
+  summary: |-
+    彻底终结 web/dist 遮蔽 api/ui.py 的前端双脑割裂（按已批准方案 A 执行）：
+    (1) 在 React V3 门户现有 4 大一级导航下方新增第 5 入口「实验与审核」（含 Mode D 方案助手 & DoE 看板、批次克隆微调、周报抽取确认与 7-Sheet Excel 导入、人工审核工作台 4 子页签），并把 /catalog 的待人工复核数字打通一键跳转；
+    (2) 接入多轮追问（conversation_history + resolved_query）、消费 W9-03/W10-02 SSE（answer_revised / answer_abstained / proposal_revised）并修正过期取消文案、渲染 W10-01 Near-Miss 候补表与 Skyline Pareto 徽章、支持多牌号对比 CSV/XLSX 导出与答案点赞/点踩/标错反馈落库；
+    (3) 后端新增作用域鉴权的只读原 PDF 单页渲染端点（include_in_schema=False），EvidenceDrawer 支持切换文本溯源与原 PDF 页 bbox 视觉红框定位；
+    (4) 重建 web/dist 并正式退役 250KB 旧 api/ui.py（保留轻量回退提示），全站零 CDN / 零 innerHTML / 零科技蓝 / 三套主题 WCAG AA 达标。
+  acceptance:
+  - 唯一 React V3 门户 100% 覆盖全部核心后端能力（0 功能藏匿），250KB 旧 api/ui.py 正式退役；
+  - 多轮追问、SSE 纠偏/阻断横幅、Near-Miss/Pareto、Mode D/DoE/克隆/周报/审核工作台、PDF 红框定位与反馈落库全链路验通；
+  - ruff 0、tsc 0、vite build 0、vitest 全绿、pytest 全绿、冻结 v1 total_diff=0、Helium XHigh 代码与实机复审通过。
+  next_action: "Execute W11-02 after W11-01 closes."
+
+
 
 
 
