@@ -25,6 +25,11 @@ from polymer_kb.api.auth import (
     get_current_principal,
     get_current_request_id,
 )
+from polymer_kb.api.metrics import (
+    PROMETHEUS_CONTENT_TYPE,
+    GatewayMetricsRegistry,
+    get_metrics_registry,
+)
 from polymer_kb.api.middleware import error_envelope, install_gateway_middleware
 from polymer_kb.api.schemas import (
     AnswerRequest,
@@ -122,10 +127,15 @@ def create_app(
     enable_openai_compat: bool = False,
     cors_origins: Sequence[str] | None = None,
     max_concurrent_llm: int | None = None,
+    llm_queue_timeout_s: float | None = None,
+    max_queue_depth: int | None = None,
     llm_rate_limit_per_min: int | None = None,
     llm_rate_limit_burst: int | None = None,
+    trusted_proxies: str | Sequence[str] | None = None,
+    redis_url: str | None = None,
+    metrics_registry: GatewayMetricsRegistry | None = None,
     audit_log_enabled: bool | None = None,
-    mcp_stateless_http: bool = False,
+    mcp_stateless_http: bool = True,
     web_dist_dir: Path | str | None = None,
 ) -> FastAPI:
     """Build the REST app (and optional ``/mcp`` Streamable HTTP mount).
@@ -211,19 +221,35 @@ def create_app(
         app.mount("/mcp", mcp_http_app)
         app.add_middleware(_McpPathNormalizeMiddleware)
 
+    resolved_metrics = metrics_registry if metrics_registry is not None else get_metrics_registry()
+    app.state.metrics_registry = resolved_metrics
+
     install_gateway_middleware(
         app,
         auth_policy=policy_provider,
         cors_origins=cors_origins,
         max_concurrent_llm=max_concurrent_llm,
+        llm_queue_timeout_s=llm_queue_timeout_s,
+        max_queue_depth=max_queue_depth,
         llm_rate_limit_per_min=llm_rate_limit_per_min,
         llm_rate_limit_burst=llm_rate_limit_burst,
+        trusted_proxies=trusted_proxies,
+        redis_url=redis_url,
+        metrics_registry=resolved_metrics,
         audit_log_enabled=audit_log_enabled,
     )
 
     @app.get("/healthz", response_model=HealthResponse)
     def healthz() -> HealthResponse:
         return resolved.health()
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics() -> Response:
+        _require_authenticated()
+        return Response(
+            content=resolved_metrics.render_prometheus(),
+            media_type=PROMETHEUS_CONTENT_TYPE,
+        )
 
     @app.get("/readyz", response_model=ReadinessResponse)
     def readyz(response: Response) -> ReadinessResponse:
@@ -561,6 +587,7 @@ def create_app(
                 resolved,
                 require_authenticated=_require_authenticated,
                 enforce_scope=_enforce_scope,
+                metrics_registry=resolved_metrics,
             )
         )
 

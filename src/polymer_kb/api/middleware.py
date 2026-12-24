@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import logging
 import logging.handlers
@@ -22,6 +23,7 @@ import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -41,6 +43,11 @@ from polymer_kb.api.auth import (
     LazyAuthPolicy,
     is_auth_exempt_path,
 )
+from polymer_kb.api.metrics import (
+    GatewayMetricsRegistry,
+    _normalize_path_group,
+    get_metrics_registry,
+)
 from polymer_kb.config import get_settings
 from polymer_kb.runtime import redact_secrets
 
@@ -49,16 +56,97 @@ _AUDIT_HANDLER_TAG = "_polymer_kb_audit_handler"
 _audit_config_lock = threading.RLock()
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_USER_AGENT_CHARS = 160
 _MAX_BODY_INSPECT_BYTES = 2 * 1024 * 1024
 _HEAVY_EXACT_POST_PATHS: frozenset[str] = frozenset(
     {
+        "/mcp",
+        "/mcp/",
         "/api/v1/answer",
         "/api/v1/answer/stream",
         "/api/v1/query",
+        "/api/v1/query/routed",
+        "/api/v1/query/properties",
         "/api/v1/search/literature",
+        "/api/v1/projects/import",
         "/v1/chat/completions",
     }
 )
+_HEAVY_PROJECT_SUFFIXES: tuple[str, ...] = (
+    "/advise",
+    "/advise/stream",
+    "/runs/clone",
+    "/report-drafts/extract",
+)
+_HEAVY_REPORT_CONFIRM_RE = re.compile(r"^/api/v1/projects/[^/]+/report-drafts/[^/]+/confirm$")
+_HEAVY_REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
+_PROJECT_CODE_RE = re.compile(r"^/api/v1/projects/([^/]+)(?:/|$)")
+_RESERVED_PROJECT_SEGMENTS: frozenset[str] = frozenset({"import", "template.xlsx"})
+_DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
+_PROJECT_SNAPSHOT_RE = re.compile(r"^/api/v1/projects/[^/]+/snapshot$")
+_PROJECT_DOE_RE = re.compile(r"^/api/v1/projects/[^/]+/doe$")
+_PROJECT_ADVISE_RE = re.compile(r"^/api/v1/projects/[^/]+/advise$")
+_PROJECT_ADVISE_STREAM_RE = re.compile(r"^/api/v1/projects/[^/]+/advise/stream$")
+_PROJECT_CLONE_RE = re.compile(r"^/api/v1/projects/[^/]+/runs/clone$")
+_PROJECT_EXTRACT_RE = re.compile(r"^/api/v1/projects/[^/]+/report-drafts/extract$")
+
+_DOCS_PATHS: frozenset[str] = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
+_DEFAULT_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+_DOCS_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "img-src 'self' data: blob: https://fastapi.tiangolo.com; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+_PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()"
+_COOP_HEADER = "same-origin"
+
+_DEFAULT_LLM_QUEUE_TIMEOUT_S = 15.0
+_REDIS_TOKEN_BUCKET_LUA = """
+local key = KEYS[1]
+local rate = tonumber(ARGV[1])
+local capacity = tonumber(ARGV[2])
+local now = tonumber(ARGV[3])
+local ttl_ms = tonumber(ARGV[4])
+local data = redis.call('HMGET', key, 'tokens', 'ts')
+local tokens = tonumber(data[1])
+local last_ts = tonumber(data[2])
+if tokens == nil or last_ts == nil then
+  tokens = capacity
+  last_ts = now
+else
+  local elapsed = math.max(0, now - last_ts)
+  tokens = math.min(capacity, tokens + elapsed * rate)
+  last_ts = now
+end
+if tokens >= 1 then
+  tokens = tokens - 1
+  redis.call('HSET', key, 'tokens', tokens, 'ts', last_ts)
+  redis.call('PEXPIRE', key, ttl_ms)
+  return {1, 0}
+else
+  redis.call('HSET', key, 'tokens', tokens, 'ts', last_ts)
+  redis.call('PEXPIRE', key, ttl_ms)
+  local retry = (1 - tokens) / rate
+  return {0, tostring(retry)}
+end
+"""
 _POST_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
     {
         "/api/v1/query/properties",
@@ -167,9 +255,161 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
         return False
     if path in _HEAVY_EXACT_POST_PATHS:
         return True
-    return path.startswith("/api/v1/projects/") and path.endswith(
-        ("/advise", "/advise/stream", "/report-drafts/extract")
+    if path.startswith("/api/v1/projects/") and path.endswith(_HEAVY_PROJECT_SUFFIXES):
+        return True
+    if _HEAVY_REPORT_CONFIRM_RE.match(path):
+        return True
+    return bool(_HEAVY_REVIEW_DECISION_RE.match(path))
+
+
+_IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def _parse_trusted_proxies(raw: str | Sequence[str] | None) -> tuple[_IPNetwork, ...]:
+    """Parse comma-separated IP addresses or CIDRs into immutable network objects."""
+
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+    else:
+        items = [str(part).strip() for part in raw if str(part).strip()]
+    networks: list[_IPNetwork] = []
+    for token in items:
+        try:
+            networks.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            _audit_logger.warning("Ignoring invalid trusted proxy entry: %r", token)
+    return tuple(networks)
+
+
+def _is_ip_trusted(ip_str: str, networks: tuple[_IPNetwork, ...]) -> bool:
+    if not networks or not ip_str:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return any(addr in net for net in networks)
+
+
+def _resolve_client_ip(
+    scope: Scope,
+    headers: dict[str, str],
+    trusted_networks: tuple[_IPNetwork, ...],
+) -> str:
+    """Resolve caller IP, honoring ``X-Forwarded-For`` only from trusted proxies."""
+
+    client = scope.get("client")
+    peer_ip = (
+        client[0].strip()
+        if client and isinstance(client[0], str) and client[0].strip()
+        else "unknown"
     )
+    if not trusted_networks or peer_ip == "unknown":
+        return peer_ip
+    if not _is_ip_trusted(peer_ip, trusted_networks):
+        return peer_ip
+
+    xff = headers.get("x-forwarded-for", "")
+    if not xff:
+        return peer_ip
+    hops = [part.strip() for part in xff.split(",") if part.strip()]
+    valid_hops: list[str] = []
+    for hop in hops:
+        try:
+            ipaddress.ip_address(hop)
+            valid_hops.append(hop)
+        except ValueError:
+            continue
+    if not valid_hops:
+        return peer_ip
+    for hop in reversed(valid_hops):
+        if not _is_ip_trusted(hop, trusted_networks):
+            return hop
+    return valid_hops[0]
+
+
+def _sanitize_user_agent(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = _CONTROL_CHARS_RE.sub("", raw).strip()
+    if not cleaned:
+        return None
+    return cleaned[:_MAX_USER_AGENT_CHARS]
+
+
+def _extract_project_code(path: str) -> str | None:
+    match = _PROJECT_CODE_RE.match(path)
+    if not match:
+        return None
+    code = match.group(1)
+    if code in _RESERVED_PROJECT_SEGMENTS:
+        return None
+    return code
+
+
+def _classify_action(method: str, path: str) -> str:
+    m = method.upper()
+    if path == "/healthz":
+        return "healthz"
+    if path == "/readyz":
+        return "readyz"
+    if path == "/metrics":
+        return "metrics"
+    if path == "/mcp" or path.startswith("/mcp/"):
+        return "mcp"
+    if path == "/v1/chat/completions":
+        return "chat_completions"
+    if path == "/v1/models":
+        return "list_models"
+    if path == "/api/v1/answer":
+        return "answer"
+    if path == "/api/v1/answer/stream":
+        return "answer_stream"
+    if path in {"/api/v1/query", "/api/v1/query/routed"}:
+        return "query_routed"
+    if path == "/api/v1/query/properties":
+        return "query_properties"
+    if path == "/api/v1/search/literature":
+        return "search_literature"
+    if path == "/api/v1/entities/resolve":
+        return "resolve_entity"
+    if path.startswith("/api/v1/evidence/"):
+        return "get_evidence"
+    if _DOCUMENT_REVISIONS_RE.match(path):
+        return "document_revisions"
+    if path == "/api/v1/projects":
+        return "list_projects"
+    if path == "/api/v1/projects/import":
+        return "import_project"
+    if path == "/api/v1/projects/template.xlsx":
+        return "download_template"
+    if _PROJECT_SNAPSHOT_RE.match(path):
+        return "project_snapshot"
+    if _PROJECT_DOE_RE.match(path):
+        return "project_doe"
+    if _PROJECT_ADVISE_STREAM_RE.match(path):
+        return "advise_stream"
+    if _PROJECT_ADVISE_RE.match(path):
+        return "advise"
+    if _PROJECT_CLONE_RE.match(path):
+        return "clone_run"
+    if _PROJECT_EXTRACT_RE.match(path):
+        return "extract_report_draft"
+    if _HEAVY_REPORT_CONFIRM_RE.match(path):
+        return "confirm_report_draft"
+    if path == "/api/v1/review/queue":
+        return "review_queue"
+    if _HEAVY_REVIEW_DECISION_RE.match(path):
+        return "review_decision"
+    if path == "/api/v1/catalog/overview":
+        return "catalog_overview"
+    if path == "/api/v1/catalog/documents":
+        return "catalog_documents"
+    if path == "/api/v1/catalog/grades":
+        return "catalog_grades"
+    return f"{m.lower()}_{_normalize_path_group(path)}"
 
 
 _GET_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
@@ -228,7 +468,15 @@ def _decode_headers(raw_headers: Any) -> dict[str, str]:
     for name_bytes, value_bytes in raw_headers or ():
         name = name_bytes.decode("latin-1").lower()
         value = value_bytes.decode("latin-1")
-        decoded[name] = value
+        if name == "x-forwarded-for" and name in decoded:
+            existing = decoded[name].strip()
+            incoming = value.strip()
+            if existing and incoming:
+                decoded[name] = f"{existing}, {incoming}"
+            elif incoming:
+                decoded[name] = incoming
+        else:
+            decoded[name] = value
     return decoded
 
 
@@ -405,6 +653,156 @@ class TokenBucketRateLimiter:
             return False, max(0.0, deficit / self._rate_per_s)
 
 
+class RedisTokenBucketRateLimiter:
+    """Optional Redis-backed atomic token bucket with graceful in-memory fallback."""
+
+    def __init__(
+        self,
+        rate_per_min: int,
+        burst: int = 0,
+        *,
+        redis_url: str = "",
+        key_prefix: str = "polymer_kb:rl:",
+        max_keys: int = 4096,
+        connect_timeout_s: float = 1.0,
+        reconnect_cooldown_s: float = 30.0,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._fallback = TokenBucketRateLimiter(
+            rate_per_min=rate_per_min,
+            burst=burst,
+            max_keys=max_keys,
+        )
+        self._rate_per_min = self._fallback.rate_per_min
+        self._rate_per_s = self._rate_per_min / 60.0
+        self._capacity = self._fallback.capacity
+        self._key_prefix = key_prefix
+        self._redis_url = (redis_url or "").strip()
+        self._redis_client: Any = None
+        self._fallback_warned = False
+        self._lock = threading.Lock()
+        self._reconnect_cooldown_s = max(0.0, float(reconnect_cooldown_s))
+        self._clock = time.monotonic if clock is None else clock
+        self._cooldown_until = 0.0
+        self._ttl_ms = max(60_000, int((self._capacity / max(self._rate_per_s, 1e-6)) * 2000))
+
+        if self._redis_url:
+            try:
+                import redis  # type: ignore[import-not-found]
+
+                self._redis_client = redis.Redis.from_url(
+                    self._redis_url,
+                    socket_connect_timeout=connect_timeout_s,
+                    socket_timeout=connect_timeout_s,
+                    decode_responses=True,
+                )
+            except Exception as exc:  # noqa: BLE001 - graceful fallback required
+                self._redis_client = None
+                self._enter_cooldown(exc)
+
+    def _in_cooldown(self) -> bool:
+        with self._lock:
+            return self._cooldown_until > 0.0 and self._clock() < self._cooldown_until
+
+    def _enter_cooldown(self, exc: Exception) -> None:
+        now_mono = self._clock()
+        should_warn = False
+        with self._lock:
+            if self._reconnect_cooldown_s > 0.0:
+                self._cooldown_until = now_mono + self._reconnect_cooldown_s
+            if not self._fallback_warned:
+                self._fallback_warned = True
+                should_warn = True
+        if should_warn:
+            _audit_logger.warning(
+                "Redis rate limiter unavailable (%s); falling back to in-memory limiter.",
+                type(exc).__name__,
+            )
+
+    @property
+    def rate_per_min(self) -> int:
+        return self._rate_per_min
+
+    @property
+    def capacity(self) -> float:
+        return self._capacity
+
+    @property
+    def in_cooldown(self) -> bool:
+        return self._in_cooldown()
+
+    @property
+    def using_fallback(self) -> bool:
+        return self._redis_client is None or self._in_cooldown()
+
+    @property
+    def backend(self) -> str:
+        return "memory" if self._redis_client is None else "redis"
+
+    def allow(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        client = self._redis_client
+        if client is None or self._in_cooldown():
+            return self._fallback.allow(key, now=now)
+        ts = time.time() if now is None else float(now)
+        try:
+            res = client.eval(
+                _REDIS_TOKEN_BUCKET_LUA,
+                1,
+                f"{self._key_prefix}{key}",
+                str(self._rate_per_s),
+                str(self._capacity),
+                str(ts),
+                str(self._ttl_ms),
+            )
+            with self._lock:
+                self._cooldown_until = 0.0
+                self._fallback_warned = False
+            allowed = int(res[0]) == 1
+            retry_after_s = max(0.0, float(res[1]))
+            return allowed, retry_after_s
+        except Exception as exc:  # noqa: BLE001 - never break requests on Redis failure
+            self._enter_cooldown(exc)
+            return self._fallback.allow(key, now=now)
+
+    async def allow_async(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        """Non-blocking async check: offloads Redis network I/O to a worker thread."""
+
+        if self._redis_client is None or self._in_cooldown():
+            return self._fallback.allow(key, now=now)
+        return await asyncio.to_thread(self.allow, key, now=now)
+
+
+async def _cleanup_acquire_task(
+    task: asyncio.Task[bool],
+    semaphore: asyncio.Semaphore,
+) -> None:
+    """Cancel an in-flight semaphore acquire task without leaking any acquired slot."""
+
+    if not task.done():
+        task.cancel()
+        try:
+            await asyncio.gather(task, return_exceptions=True)
+        except asyncio.CancelledError:
+            def _release_if_acquired(done_task: asyncio.Task[bool]) -> None:
+                if not done_task.cancelled() and done_task.exception() is None:
+                    semaphore.release()
+
+            if task.done():
+                _release_if_acquired(task)
+            else:
+                task.add_done_callback(_release_if_acquired)
+            raise
+    if not task.cancelled() and task.exception() is None:
+        semaphore.release()
+
+
+@dataclass
+class _LoopQueueState:
+    semaphore: asyncio.Semaphore
+    limit: int
+    waiters: int = 0
+
+
 class GatewayGovernanceMiddleware:
     """Pure-ASGI governance middleware with lazy zero-IO construction."""
 
@@ -415,19 +813,30 @@ class GatewayGovernanceMiddleware:
         auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy] | None = None,
         cors_origins: Sequence[str] | None = None,
         max_concurrent_llm: int | None = None,
+        llm_queue_timeout_s: float | None = None,
+        max_queue_depth: int | None = None,
         llm_rate_limit_per_min: int | None = None,
         llm_rate_limit_burst: int | None = None,
+        trusted_proxies: str | Sequence[str] | None = None,
+        redis_url: str | None = None,
+        metrics_registry: GatewayMetricsRegistry | None = None,
         audit_log_enabled: bool | None = None,
-        acquire_timeout_s: float = 0.05,
+        acquire_timeout_s: float | None = None,
     ) -> None:
         self.app = app
         self._explicit_auth_policy = auth_policy
         self._explicit_cors_origins = tuple(cors_origins) if cors_origins is not None else None
         self._explicit_max_concurrent_llm = max_concurrent_llm
+        self._explicit_llm_queue_timeout_s = llm_queue_timeout_s
+        self._explicit_max_queue_depth = max_queue_depth
         self._explicit_llm_rate_limit_per_min = llm_rate_limit_per_min
         self._explicit_llm_rate_limit_burst = llm_rate_limit_burst
+        self._explicit_trusted_proxies = trusted_proxies
+        self._explicit_redis_url = redis_url
         self._explicit_audit_log_enabled = audit_log_enabled
-        self._acquire_timeout_s = acquire_timeout_s
+        # Legacy acquire_timeout_s overrides llm_queue_timeout_s when explicitly passed.
+        self._explicit_acquire_timeout_s = acquire_timeout_s
+        self._metrics_registry: GatewayMetricsRegistry | None = metrics_registry
 
         self._lock = threading.RLock()
         self._settings_loaded = False
@@ -437,13 +846,30 @@ class GatewayGovernanceMiddleware:
         )
         self._cors_origins_cache: tuple[str, ...] | None = self._explicit_cors_origins
         self._max_concurrent_llm_cache: int | None = max_concurrent_llm
+        self._llm_queue_timeout_cache: float | None = (
+            float(acquire_timeout_s)
+            if acquire_timeout_s is not None
+            else (float(llm_queue_timeout_s) if llm_queue_timeout_s is not None else None)
+        )
+        self._trusted_proxies_loaded = trusted_proxies is not None
+        self._trusted_proxies_cache: tuple[_IPNetwork, ...] = (
+            _parse_trusted_proxies(trusted_proxies) if trusted_proxies is not None else ()
+        )
         self._rate_limiter_loaded = False
-        self._rate_limiter_cache: TokenBucketRateLimiter | None = None
+        self._rate_limiter_cache: TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None = None
         self._audit_log_enabled_cache: bool | None = audit_log_enabled
         self._audit_handler_configured = False
-        self._semaphores: weakref.WeakKeyDictionary[
-            asyncio.AbstractEventLoop, asyncio.Semaphore
+        self._queue_states: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, _LoopQueueState
         ] = weakref.WeakKeyDictionary()
+
+    def _get_metrics(self) -> GatewayMetricsRegistry:
+        if self._metrics_registry is not None:
+            return self._metrics_registry
+        with self._lock:
+            if self._metrics_registry is None:
+                self._metrics_registry = get_metrics_registry()
+            return self._metrics_registry
 
     def _get_settings_lazy(self) -> Any:
         with self._lock:
@@ -471,14 +897,40 @@ class GatewayGovernanceMiddleware:
         with self._lock:
             if self._max_concurrent_llm_cache is None:
                 self._max_concurrent_llm_cache = int(
-                    self._get_settings_lazy().gateway_max_concurrent_llm
+                    getattr(self._get_settings_lazy(), "gateway_max_concurrent_llm", 12)
                 )
             return self._max_concurrent_llm_cache
 
-    def _get_rate_limiter(self) -> TokenBucketRateLimiter | None:
+    def _get_llm_queue_timeout_s(self) -> float:
+        with self._lock:
+            if self._llm_queue_timeout_cache is None:
+                self._llm_queue_timeout_cache = float(
+                    getattr(
+                        self._get_settings_lazy(),
+                        "gateway_llm_queue_timeout_s",
+                        _DEFAULT_LLM_QUEUE_TIMEOUT_S,
+                    )
+                )
+            return self._llm_queue_timeout_cache
+
+    def _get_max_queue_depth(self, limit: int) -> int:
+        if self._explicit_max_queue_depth is not None:
+            return max(0, int(self._explicit_max_queue_depth))
+        return max(32, max(1, limit) * 4)
+
+    def _get_trusted_proxies(self) -> tuple[_IPNetwork, ...]:
+        with self._lock:
+            if not self._trusted_proxies_loaded:
+                raw = getattr(self._get_settings_lazy(), "gateway_trusted_proxies", "")
+                self._trusted_proxies_cache = _parse_trusted_proxies(raw)
+                self._trusted_proxies_loaded = True
+            return self._trusted_proxies_cache
+
+    def _get_rate_limiter(self) -> TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None:
         with self._lock:
             if self._rate_limiter_loaded:
                 return self._rate_limiter_cache
+            settings: Any = None
             if self._explicit_llm_rate_limit_per_min is not None:
                 rate_per_min = int(self._explicit_llm_rate_limit_per_min)
                 burst = (
@@ -488,17 +940,32 @@ class GatewayGovernanceMiddleware:
                 )
             else:
                 settings = self._get_settings_lazy()
-                rate_per_min = int(settings.gateway_llm_rate_limit_per_min)
+                rate_per_min = int(getattr(settings, "gateway_llm_rate_limit_per_min", 0))
                 burst = (
                     int(self._explicit_llm_rate_limit_burst)
                     if self._explicit_llm_rate_limit_burst is not None
-                    else int(settings.gateway_llm_rate_limit_burst)
+                    else int(getattr(settings, "gateway_llm_rate_limit_burst", 0))
                 )
-            self._rate_limiter_cache = (
-                TokenBucketRateLimiter(rate_per_min=rate_per_min, burst=burst)
-                if rate_per_min > 0
-                else None
-            )
+            if rate_per_min <= 0:
+                self._rate_limiter_cache = None
+            else:
+                if self._explicit_redis_url is not None:
+                    redis_url = str(self._explicit_redis_url)
+                else:
+                    if settings is None:
+                        settings = self._get_settings_lazy()
+                    redis_url = str(getattr(settings, "gateway_redis_url", "") or "")
+                if redis_url.strip():
+                    self._rate_limiter_cache = RedisTokenBucketRateLimiter(
+                        rate_per_min=rate_per_min,
+                        burst=burst,
+                        redis_url=redis_url.strip(),
+                    )
+                else:
+                    self._rate_limiter_cache = TokenBucketRateLimiter(
+                        rate_per_min=rate_per_min,
+                        burst=burst,
+                    )
             self._rate_limiter_loaded = True
             return self._rate_limiter_cache
 
@@ -509,18 +976,18 @@ class GatewayGovernanceMiddleware:
             if self._audit_log_enabled_cache is not None:
                 return self._audit_log_enabled_cache
             self._audit_log_enabled_cache = bool(
-                self._get_settings_lazy().gateway_audit_log_enabled
+                getattr(self._get_settings_lazy(), "gateway_audit_log_enabled", True)
             )
             return self._audit_log_enabled_cache
 
-    def _get_semaphore(self, limit: int) -> asyncio.Semaphore:
+    def _get_queue_state(self, limit: int) -> _LoopQueueState:
         loop = asyncio.get_running_loop()
         with self._lock:
-            sem = self._semaphores.get(loop)
-            if sem is None:
-                sem = asyncio.Semaphore(limit)
-                self._semaphores[loop] = sem
-            return sem
+            state = self._queue_states.get(loop)
+            if state is None or state.limit != limit:
+                state = _LoopQueueState(semaphore=asyncio.Semaphore(limit), limit=limit)
+                self._queue_states[loop] = state
+            return state
 
     def _redact_for_log(self, text: str, *, exempt_request: bool = False) -> str:
         with self._lock:
@@ -541,6 +1008,9 @@ class GatewayGovernanceMiddleware:
         path: str,
         status_code: int,
         started_at: float,
+        client_ip: str | None = None,
+        user_agent: str | None = None,
+        scope_tag: str | None = None,
     ) -> None:
         if not self._is_audit_log_enabled(exempt_request=exempt_request):
             return
@@ -564,6 +1034,11 @@ class GatewayGovernanceMiddleware:
             "caller_id": principal.caller_id if principal is not None else None,
             "role": principal.role if principal is not None else None,
             "protocol": _classify_protocol(path),
+            "action": _classify_action(method, path),
+            "project_code": _extract_project_code(path),
+            "scope_tag": scope_tag,
+            "client_ip": client_ip,
+            "user_agent": user_agent,
             "method": method,
             "path": path,
             "status_code": status_code,
@@ -582,6 +1057,7 @@ class GatewayGovernanceMiddleware:
         policy: AuthPolicy,
         principal: AuthPrincipal,
         path: str,
+        scope: Scope | None = None,
     ) -> tuple[Receive, bool]:
         chunks: list[bytes] = []
         total = 0
@@ -618,9 +1094,15 @@ class GatewayGovernanceMiddleware:
                 if isinstance(parsed, dict):
                     if "caller_scope_filter" in parsed:
                         val = parsed["caller_scope_filter"]
-                        policy.enforce_scope(principal, val if isinstance(val, str) else "")
+                        resolved_scope = policy.enforce_scope(
+                            principal, val if isinstance(val, str) else ""
+                        )
+                        if scope is not None:
+                            scope["_polymer_kb_audit_scope_tag"] = resolved_scope
                     elif _is_post_scope_bearing_path(path):
-                        policy.enforce_scope(principal, "public")
+                        resolved_scope = policy.enforce_scope(principal, "public")
+                        if scope is not None:
+                            scope["_polymer_kb_audit_scope_tag"] = resolved_scope
                     if "extra_scope_filters" in parsed and parsed["extra_scope_filters"] is not None:
                         extra_scopes = parsed["extra_scope_filters"]
                         if not isinstance(extra_scopes, list):
@@ -698,6 +1180,10 @@ class GatewayGovernanceMiddleware:
         status_code = 500
         response_started = False
         principal: AuthPrincipal | None = None
+        client_ip: str | None = None
+        user_agent = _sanitize_user_agent(headers.get("user-agent"))
+        audit_scope_tag: str | None = None
+        error_code_recorded = False
 
         request_id_token = CURRENT_REQUEST_ID.set(request_id)
         principal_token = CURRENT_PRINCIPAL.set(None)
@@ -707,6 +1193,12 @@ class GatewayGovernanceMiddleware:
             target_headers.setdefault("X-Content-Type-Options", "nosniff")
             target_headers.setdefault("X-Frame-Options", "DENY")
             target_headers.setdefault("Referrer-Policy", "same-origin")
+            target_headers.setdefault(
+                "Content-Security-Policy",
+                _DOCS_CSP if path in _DOCS_PATHS else _DEFAULT_CSP,
+            )
+            target_headers.setdefault("Permissions-Policy", _PERMISSIONS_POLICY)
+            target_headers.setdefault("Cross-Origin-Opener-Policy", _COOP_HEADER)
             if origin_allowed and origin is not None:
                 target_headers["Access-Control-Allow-Origin"] = (
                     "*" if "*" in allowed_origins else origin
@@ -754,6 +1246,8 @@ class GatewayGovernanceMiddleware:
 
             receive_to_use = receive
             if not exempt_request:
+                trusted_networks = self._get_trusted_proxies()
+                client_ip = _resolve_client_ip(scope, headers, trusted_networks)
                 policy = self._get_auth_policy()
                 auth_headers = (
                     _normalize_auth_headers(raw_headers) if policy.mode == "api_key" else headers
@@ -761,13 +1255,16 @@ class GatewayGovernanceMiddleware:
                 principal = policy.authenticate_headers(auth_headers)
                 CURRENT_PRINCIPAL.set(principal)
 
+                raw_query = scope.get("query_string", b"")
+                query_str = raw_query.decode("latin-1") if raw_query else ""
+                qs_params = parse_qs(query_str, keep_blank_values=True)
+                if qs_params.get("caller_scope_filter"):
+                    audit_scope_tag = qs_params["caller_scope_filter"][-1].strip() or None
+
                 if policy.mode == "api_key":
-                    raw_query = scope.get("query_string", b"")
-                    query_str = raw_query.decode("latin-1") if raw_query else ""
-                    qs_params = parse_qs(query_str, keep_blank_values=True)
                     if "caller_scope_filter" in qs_params:
                         for scope_value in qs_params["caller_scope_filter"]:
-                            policy.enforce_scope(principal, scope_value)
+                            audit_scope_tag = policy.enforce_scope(principal, scope_value)
                     elif method == "GET" and _is_get_scope_bearing_path(path):
                         discover_vals = qs_params.get("discover")
                         is_project_discover = (
@@ -776,7 +1273,7 @@ class GatewayGovernanceMiddleware:
                             and discover_vals[-1].strip().lower() in _TRUTHY_QUERY_VALUES
                         )
                         if not is_project_discover:
-                            policy.enforce_scope(principal, "public")
+                            audit_scope_tag = policy.enforce_scope(principal, "public")
 
                     is_mcp = path == "/mcp" or path.startswith("/mcp/")
                     if (
@@ -791,20 +1288,25 @@ class GatewayGovernanceMiddleware:
                                 policy=policy,
                                 principal=principal,
                                 path=path,
+                                scope=scope,
                             )
+                            stashed_scope = scope.pop("_polymer_kb_audit_scope_tag", None)
+                            if isinstance(stashed_scope, str) and stashed_scope:
+                                audit_scope_tag = stashed_scope
                             if disconnected:
                                 status_code = 499
                                 return
                         elif _is_post_scope_bearing_path(path) and (
                             "caller_scope_filter" not in qs_params
                         ):
-                            policy.enforce_scope(principal, "public")
+                            audit_scope_tag = policy.enforce_scope(principal, "public")
 
             semaphore: asyncio.Semaphore | None = None
             acquired = False
             slot_transferred = False
             slot_released = False
             release_on_loop: Callable[[], None] | None = None
+            metrics = self._get_metrics()
             try:
                 if is_heavy_llm_path(path, method):
                     limiter = self._get_rate_limiter()
@@ -812,15 +1314,19 @@ class GatewayGovernanceMiddleware:
                         if principal is not None and principal.authenticated:
                             rate_key = f"caller:{principal.caller_id}"
                         else:
-                            client = scope.get("client")
-                            client_host = (
-                                client[0]
-                                if client and isinstance(client[0], str) and client[0]
-                                else "unknown"
-                            )
-                            rate_key = f"ip:{client_host}"
-                        allowed, retry_after_s = limiter.allow(rate_key)
+                            if client_ip is None:
+                                client_ip = _resolve_client_ip(
+                                    scope, headers, self._get_trusted_proxies()
+                                )
+                            rate_key = f"ip:{client_ip}"
+                        if isinstance(limiter, RedisTokenBucketRateLimiter):
+                            allowed, retry_after_s = await limiter.allow_async(rate_key)
+                        else:
+                            allowed, retry_after_s = limiter.allow(rate_key)
                         if not allowed:
+                            metrics.inc_rate_limited(path)
+                            metrics.inc_error("TOO_MANY_REQUESTS")
+                            error_code_recorded = True
                             retry_after_header = str(max(1, math.ceil(retry_after_s)))
                             response = error_envelope(
                                 status_code=429,
@@ -834,22 +1340,66 @@ class GatewayGovernanceMiddleware:
 
                     limit = self._get_max_concurrent_llm()
                     if limit > 0:
-                        semaphore = self._get_semaphore(limit)
-                        try:
-                            await asyncio.wait_for(
-                                semaphore.acquire(),
-                                timeout=self._acquire_timeout_s,
-                            )
-                            acquired = True
-                        except TimeoutError:
+                        queue_state = self._get_queue_state(limit)
+                        semaphore = queue_state.semaphore
+                        max_queue_depth = self._get_max_queue_depth(limit)
+                        timeout_s = self._get_llm_queue_timeout_s()
+                        wait_started = time.perf_counter()
+                        need_wait = semaphore.locked() or queue_state.waiters > 0
+                        if need_wait and queue_state.waiters >= max_queue_depth:
+                            metrics.inc_llm_queue_rejected()
+                            metrics.inc_error("RATE_LIMITED")
+                            error_code_recorded = True
                             response = error_envelope(
                                 status_code=429,
-                                code="TOO_MANY_REQUESTS",
-                                message="Concurrent request limit reached. Please retry shortly.",
+                                code="RATE_LIMITED",
+                                message="LLM request queue is full. Please retry shortly.",
                                 request_id=request_id,
                             )
+                            response.headers["Retry-After"] = "1"
                             await response(scope, receive_to_use, send_with_headers)
                             return
+
+                        if need_wait:
+                            queue_state.waiters += 1
+                        acquire_task: asyncio.Task[bool] | None = None
+                        try:
+                            if not need_wait:
+                                await semaphore.acquire()
+                                acquired = True
+                            else:
+                                acquire_task = asyncio.create_task(semaphore.acquire())
+                                done, _pending = await asyncio.wait(
+                                    {acquire_task},
+                                    timeout=timeout_s,
+                                )
+                                if acquire_task in done:
+                                    await acquire_task
+                                    acquired = True
+                                else:
+                                    await _cleanup_acquire_task(acquire_task, semaphore)
+                                    metrics.inc_llm_queue_rejected()
+                                    metrics.inc_error("TOO_MANY_REQUESTS")
+                                    error_code_recorded = True
+                                    response = error_envelope(
+                                        status_code=429,
+                                        code="TOO_MANY_REQUESTS",
+                                        message="Concurrent request limit reached. Please retry shortly.",
+                                        request_id=request_id,
+                                    )
+                                    response.headers["Retry-After"] = "1"
+                                    await response(scope, receive_to_use, send_with_headers)
+                                    return
+                        except asyncio.CancelledError:
+                            if acquire_task is not None and not acquired:
+                                await _cleanup_acquire_task(acquire_task, semaphore)
+                            raise
+                        finally:
+                            if need_wait:
+                                queue_state.waiters -= 1
+
+                        metrics.observe_llm_queue_wait(time.perf_counter() - wait_started)
+                        metrics.inc_llm_active_slots()
 
                         loop = asyncio.get_running_loop()
                         sem_ref = semaphore
@@ -861,6 +1411,7 @@ class GatewayGovernanceMiddleware:
                                 if slot_released:
                                     return
                                 slot_released = True
+                            metrics.dec_llm_active_slots()
                             sem_ref.release()
 
                         release_on_loop = _release_on_loop
@@ -883,12 +1434,18 @@ class GatewayGovernanceMiddleware:
                 await self.app(scope, receive_to_use, send_with_headers)
             finally:
                 scope.pop("_polymer_kb_claim_llm_slot", None)
+                scope.pop("_polymer_kb_audit_scope_tag", None)
                 if release_on_loop is not None and acquired and not slot_transferred:
                     release_on_loop()
 
+        except asyncio.CancelledError:
+            status_code = 499
+            raise
         except GatewayAuthError as exc:
             if response_started:
                 raise
+            self._get_metrics().inc_error(exc.code)
+            error_code_recorded = True
             response = error_envelope(
                 status_code=exc.status_code,
                 code=exc.code,
@@ -909,6 +1466,8 @@ class GatewayGovernanceMiddleware:
             )
             if response_started:
                 raise
+            self._get_metrics().inc_error("INTERNAL_ERROR")
+            error_code_recorded = True
             response = error_envelope(
                 status_code=500,
                 code="INTERNAL_ERROR",
@@ -917,6 +1476,11 @@ class GatewayGovernanceMiddleware:
             )
             await response(scope, receive, send_with_headers)
         finally:
+            duration_s = time.perf_counter() - started_at
+            metrics = self._get_metrics()
+            metrics.record_http_request(method, path, status_code, duration_s)
+            if status_code >= 400 and not error_code_recorded:
+                metrics.inc_error(f"HTTP_{status_code}")
             self._emit_audit(
                 exempt_request=exempt_request,
                 request_id=request_id,
@@ -925,6 +1489,9 @@ class GatewayGovernanceMiddleware:
                 path=path,
                 status_code=status_code,
                 started_at=started_at,
+                client_ip=client_ip,
+                user_agent=user_agent,
+                scope_tag=audit_scope_tag,
             )
             CURRENT_PRINCIPAL.reset(principal_token)
             CURRENT_REQUEST_ID.reset(request_id_token)
@@ -936,10 +1503,15 @@ def install_gateway_middleware(
     auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy] | None = None,
     cors_origins: Sequence[str] | None = None,
     max_concurrent_llm: int | None = None,
+    llm_queue_timeout_s: float | None = None,
+    max_queue_depth: int | None = None,
     llm_rate_limit_per_min: int | None = None,
     llm_rate_limit_burst: int | None = None,
+    trusted_proxies: str | Sequence[str] | None = None,
+    redis_url: str | None = None,
+    metrics_registry: GatewayMetricsRegistry | None = None,
     audit_log_enabled: bool | None = None,
-    acquire_timeout_s: float = 0.05,
+    acquire_timeout_s: float | None = None,
 ) -> None:
     """Attach :class:`GatewayGovernanceMiddleware` to a FastAPI app."""
 
@@ -948,8 +1520,13 @@ def install_gateway_middleware(
         auth_policy=auth_policy,
         cors_origins=cors_origins,
         max_concurrent_llm=max_concurrent_llm,
+        llm_queue_timeout_s=llm_queue_timeout_s,
+        max_queue_depth=max_queue_depth,
         llm_rate_limit_per_min=llm_rate_limit_per_min,
         llm_rate_limit_burst=llm_rate_limit_burst,
+        trusted_proxies=trusted_proxies,
+        redis_url=redis_url,
+        metrics_registry=metrics_registry,
         audit_log_enabled=audit_log_enabled,
         acquire_timeout_s=acquire_timeout_s,
     )
@@ -958,7 +1535,10 @@ def install_gateway_middleware(
 __all__ = [
     "AUDIT_LOGGER_NAME",
     "GatewayGovernanceMiddleware",
+    "RedisTokenBucketRateLimiter",
     "TokenBucketRateLimiter",
+    "_parse_trusted_proxies",
+    "_resolve_client_ip",
     "configure_audit_logger",
     "error_envelope",
     "install_gateway_middleware",

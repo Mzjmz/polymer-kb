@@ -1033,7 +1033,12 @@ def test_create_app_mounts_wave6d_without_polluting_openapi_and_supports_project
     svc = PolymerKBService(conn=_FakeConn())
     app = create_app(svc, auth_policy=project_only_policy, enable_mcp_http=False)
     with TestClient(app) as client:
-        paths = set(client.get("/openapi.json").json()["paths"])
+        paths = set(
+            client.get(
+                "/openapi.json",
+                headers={"X-API-Key": "key-pub-only"},
+            ).json()["paths"]
+        )
         assert len(paths) == 15
         for p in (
             "/api/v1/projects/{project_code}/doe",

@@ -87,7 +87,7 @@ def test_settings_gateway_defaults_paths_cors_and_repr(
     assert defaults.gateway_allow_insecure_public_bind is False
     assert defaults.gateway_cors_origins == ""
     assert defaults.cors_origins_list == ()
-    assert defaults.gateway_max_concurrent_llm == 4
+    assert defaults.gateway_max_concurrent_llm == 12
     assert defaults.gateway_enable_mcp_http is True
     assert defaults.gateway_enable_openai_compat is False
     assert defaults.gateway_audit_log_enabled is True

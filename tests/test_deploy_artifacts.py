@@ -23,7 +23,7 @@ _EXPECTED_GATEWAY_ENV = {
     "GATEWAY_API_KEYS_FILE": "",
     "GATEWAY_ALLOW_INSECURE_PUBLIC_BIND": "false",
     "GATEWAY_CORS_ORIGINS": "",
-    "GATEWAY_MAX_CONCURRENT_LLM": "4",
+    "GATEWAY_MAX_CONCURRENT_LLM": "12",
     "GATEWAY_LLM_RATE_LIMIT_PER_MIN": "0",
     "GATEWAY_LLM_RATE_LIMIT_BURST": "0",
     "GATEWAY_ENABLE_MCP_HTTP": "true",
@@ -180,10 +180,20 @@ def test_nginx_conf_supports_unbuffered_streaming_and_security_headers() -> None
     assert "X-Forwarded-For" in text
     assert "X-Forwarded-Proto" in text
     # Guard against Nginx add_header inheritance trap inside location blocks
+    # (any location using add_header must re-declare all core server security headers)
     # and trailing-slash rewrite bugs on /mcp proxy_pass.
     for loc_match in re.finditer(r"location\s+[^{]+\{([^}]*)\}", text, re.DOTALL):
         loc_body = loc_match.group(1)
-        assert "add_header" not in loc_body, f"add_header inside location drops server headers: {loc_match.group(0)}"
+        if "add_header" in loc_body:
+            for req_hdr in (
+                "Strict-Transport-Security",
+                "X-Content-Type-Options",
+                "X-Frame-Options",
+                "Referrer-Policy",
+            ):
+                assert req_hdr in loc_body, (
+                    f"add_header inside location drops server header {req_hdr}: {loc_match.group(0)}"
+                )
         assert "proxy_pass http://polymer_kb_gateway/;" not in loc_body
     for header in (
         "Strict-Transport-Security",

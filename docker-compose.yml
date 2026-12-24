@@ -1,5 +1,8 @@
 # Local stack. Memory caps are the PRD §2.2 ceiling.
 # Persistent data is bind-mounted under ./volumes/ on this project tree.
+# Host ports bind to 127.0.0.1 by default (override BIND_HOST only behind TLS/firewall).
+# SECURITY WARNING: Override all default credentials (PG_PASSWORD, MINIO_ACCESS_KEY,
+# MINIO_SECRET_KEY) in .env or your secrets manager before any shared or production deploy.
 name: polymer-kb
 
 services:
@@ -12,7 +15,7 @@ services:
       POSTGRES_PASSWORD: ${PG_PASSWORD:-polymer_local_dev}
       POSTGRES_DB: ${PG_DATABASE:-polymer_kb}
     ports:
-      - "${PG_PORT:-5432}:5432"
+      - "${BIND_HOST:-127.0.0.1}:${PG_PORT:-5432}:5432"
     volumes:
       - ./volumes/postgres:/var/lib/postgresql/data
     healthcheck:
@@ -52,8 +55,9 @@ services:
     container_name: polymer-kb-minio
     mem_limit: "1g"
     environment:
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
+      # Override default MinIO credentials in production.
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
     volumes:
       - ./volumes/minio:/minio_data
       # The image also declares VOLUME /data. Bind it so Docker does not
@@ -73,14 +77,12 @@ services:
     container_name: polymer-kb-milvus
     mem_limit: "4g"
     command: ["milvus", "run", "standalone"]
-    security_opt:
-      - seccomp:unconfined
     environment:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000
     ports:
-      - "${MILVUS_PORT:-19530}:19530"
-      - "${MILVUS_METRICS_PORT:-9091}:9091"
+      - "${BIND_HOST:-127.0.0.1}:${MILVUS_PORT:-19530}:19530"
+      - "${BIND_HOST:-127.0.0.1}:${MILVUS_METRICS_PORT:-9091}:9091"
     volumes:
       - ./volumes/milvus:/var/lib/milvus
     healthcheck:

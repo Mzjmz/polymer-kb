@@ -34,7 +34,7 @@ COPY --from=web-builder /build/web/dist /app/web/dist
 
 RUN groupadd --system --gid 10001 polymer \
     && useradd --system --uid 10001 --gid 10001 --home-dir /app --shell /sbin/nologin polymer \
-    && mkdir -p /app/data/llm_cache /app/data/parsed_cache \
+    && mkdir -p /app/data/llm_cache /app/data/parsed_cache /app/data/logs \
     && chown -R polymer:polymer /app/web/dist /app/data
 
 USER polymer

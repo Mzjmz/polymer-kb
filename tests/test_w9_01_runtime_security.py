@@ -821,8 +821,8 @@ def test_rest_and_mcp_resolve_entity_scope_and_contracts() -> None:
     )
 
     with TestClient(app) as client:
-        # Exact 15-path public OpenAPI contract preserved.
-        schema = client.get("/openapi.json")
+        # Exact 15-path public OpenAPI contract preserved (authenticated under api_key mode).
+        schema = client.get("/openapi.json", headers={"X-API-Key": "pk-public"})
         assert schema.status_code == 200
         assert set(schema.json()["paths"]) == _EXPECTED_OPENAPI_PATHS
 

@@ -444,7 +444,7 @@ def test_dashscope_experiment_advisor_caches_at_temp_zero(tmp_path: Path) -> Non
     assert seen_payloads[0]["model"] == "qwen-plus"
     assert seen_payloads[0]["max_tokens"] == 2048
 
-    cached_files = list((tmp_path / "cache" / "extraction").glob("*.json"))
+    cached_files = list((tmp_path / "cache" / "extraction").rglob("*.json"))
     assert len(cached_files) == 1
     record = json.loads(cached_files[0].read_text(encoding="utf-8"))
     assert record["prompt_version"] == "exp-advisor-v1"

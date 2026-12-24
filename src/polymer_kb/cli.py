@@ -201,10 +201,15 @@ def create_app(
     enable_openai_compat: bool = False,
     cors_origins: Sequence[str] | None = None,
     max_concurrent_llm: int | None = None,
+    llm_queue_timeout_s: float | None = None,
+    max_queue_depth: int | None = None,
     llm_rate_limit_per_min: int | None = None,
     llm_rate_limit_burst: int | None = None,
+    trusted_proxies: str | Sequence[str] | None = None,
+    redis_url: str | None = None,
+    metrics_registry: Any | None = None,
     audit_log_enabled: bool | None = None,
-    mcp_stateless_http: bool = False,
+    mcp_stateless_http: bool = True,
     web_dist_dir: Path | str | None = None,
 ) -> Any:
     """Build the FastAPI app from Track A's factory, including UI profile hints."""
@@ -221,8 +226,13 @@ def create_app(
         enable_openai_compat=enable_openai_compat,
         cors_origins=cors_origins,
         max_concurrent_llm=max_concurrent_llm,
+        llm_queue_timeout_s=llm_queue_timeout_s,
+        max_queue_depth=max_queue_depth,
         llm_rate_limit_per_min=llm_rate_limit_per_min,
         llm_rate_limit_burst=llm_rate_limit_burst,
+        trusted_proxies=trusted_proxies,
+        redis_url=redis_url,
+        metrics_registry=metrics_registry,
         audit_log_enabled=audit_log_enabled,
         mcp_stateless_http=mcp_stateless_http,
         web_dist_dir=web_dist_dir,
@@ -478,6 +488,35 @@ def _build_parser() -> argparse.ArgumentParser:
     exp_adv.add_argument("--top-k", type=int, default=5)
     exp_adv.add_argument("--json", action="store_true", help="Print ExperimentAdviseResult JSON.")
     exp_adv.set_defaults(handler=_cmd_exp_advise)
+
+    cache_gc = subparsers.add_parser(
+        "cache-gc",
+        help="Garbage-collect expired and oversized LLM disk cache entries.",
+    )
+    cache_gc.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Cache directory path (defaults to LLM_CACHE_DIR).",
+    )
+    cache_gc.add_argument(
+        "--max-mb",
+        type=int,
+        default=None,
+        help="Maximum cache size in MiB (defaults to LLM_CACHE_MAX_MB).",
+    )
+    cache_gc.add_argument(
+        "--ttl-days",
+        type=int,
+        default=None,
+        help="Maximum file age in days (defaults to LLM_CACHE_TTL_DAYS).",
+    )
+    cache_gc.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report candidate deletions without modifying files.",
+    )
+    cache_gc.add_argument("--json", action="store_true", help="Print GC summary JSON.")
+    cache_gc.set_defaults(handler=_cmd_cache_gc)
     return parser
 
 
@@ -638,9 +677,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             "enable_openai_compat": enable_openai,
             "cors_origins": settings.cors_origins_list,
             "max_concurrent_llm": settings.gateway_max_concurrent_llm,
+            "llm_queue_timeout_s": getattr(settings, "gateway_llm_queue_timeout_s", 15.0),
             "llm_rate_limit_per_min": getattr(settings, "gateway_llm_rate_limit_per_min", 0),
             "llm_rate_limit_burst": getattr(settings, "gateway_llm_rate_limit_burst", 0),
+            "trusted_proxies": getattr(settings, "gateway_trusted_proxies", ""),
+            "redis_url": getattr(settings, "gateway_redis_url", ""),
             "audit_log_enabled": settings.gateway_audit_log_enabled,
+            "mcp_stateless_http": getattr(settings, "gateway_mcp_stateless_http", True),
             "web_dist_dir": getattr(settings, "gateway_web_dist_dir", None),
         }
         params = inspect.signature(create_app).parameters
@@ -748,25 +791,58 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         else:
             server = create_mcp_server(service)
         if args.transport == "http":
-            if auth_policy is not None and auth_policy.mode == "api_key":
+            stateless_http = bool(getattr(settings, "gateway_mcp_stateless_http", True))
+            if hasattr(server, "http_app") and callable(server.http_app):
                 from polymer_kb.api.middleware import GatewayGovernanceMiddleware
 
-                http_app = server.http_app(path=args.path, transport="streamable-http")
-                http_app.add_middleware(
-                    GatewayGovernanceMiddleware,
-                    auth_policy=auth_policy,
-                    cors_origins=settings.cors_origins_list,
-                    max_concurrent_llm=settings.gateway_max_concurrent_llm,
-                    audit_log_enabled=settings.gateway_audit_log_enabled,
+                http_app_kwargs: dict[str, Any] = {
+                    "path": args.path,
+                    "transport": "streamable-http",
+                }
+                http_app_params = inspect.signature(server.http_app).parameters
+                if "stateless_http" in http_app_params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in http_app_params.values()
+                ):
+                    http_app_kwargs["stateless_http"] = stateless_http
+                http_app = server.http_app(**http_app_kwargs)
+
+                mw_candidates: dict[str, Any] = {
+                    "auth_policy": auth_policy,
+                    "cors_origins": getattr(settings, "cors_origins_list", ()),
+                    "max_concurrent_llm": getattr(settings, "gateway_max_concurrent_llm", 12),
+                    "llm_queue_timeout_s": getattr(settings, "gateway_llm_queue_timeout_s", 15.0),
+                    "llm_rate_limit_per_min": getattr(
+                        settings, "gateway_llm_rate_limit_per_min", 0
+                    ),
+                    "llm_rate_limit_burst": getattr(settings, "gateway_llm_rate_limit_burst", 0),
+                    "trusted_proxies": getattr(settings, "gateway_trusted_proxies", ""),
+                    "redis_url": getattr(settings, "gateway_redis_url", ""),
+                    "audit_log_enabled": getattr(settings, "gateway_audit_log_enabled", True),
+                }
+                mw_params = inspect.signature(GatewayGovernanceMiddleware.__init__).parameters
+                mw_has_var_kw = any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in mw_params.values()
                 )
+                mw_kwargs = {
+                    key: value
+                    for key, value in mw_candidates.items()
+                    if mw_has_var_kw or key in mw_params
+                }
+                http_app.add_middleware(GatewayGovernanceMiddleware, **mw_kwargs)
                 uvicorn.run(http_app, host=args.host, port=args.port)
             else:
-                server.run(
-                    transport="streamable-http",
-                    host=args.host,
-                    port=args.port,
-                    path=args.path,
-                )
+                run_kwargs: dict[str, Any] = {
+                    "transport": "streamable-http",
+                    "host": args.host,
+                    "port": args.port,
+                    "path": args.path,
+                }
+                run_params = inspect.signature(server.run).parameters
+                if "stateless_http" in run_params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in run_params.values()
+                ):
+                    run_kwargs["stateless_http"] = stateless_http
+                server.run(**run_kwargs)
         else:
             server.run(transport="stdio")
         return 0
@@ -775,6 +851,33 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         return 1
     finally:
         _close_quietly(close_all)
+
+
+def _cmd_cache_gc(args: argparse.Namespace) -> int:
+    from polymer_kb.clients.dashscope import gc_llm_cache
+
+    settings = get_settings()
+    cache_dir = Path(args.cache_dir) if args.cache_dir else settings.llm_cache_dir
+    max_mb = settings.llm_cache_max_mb if args.max_mb is None else int(args.max_mb)
+    ttl_days = settings.llm_cache_ttl_days if args.ttl_days is None else int(args.ttl_days)
+    summary = gc_llm_cache(
+        cache_dir,
+        max_mb=max_mb,
+        ttl_days=ttl_days,
+        dry_run=bool(args.dry_run),
+    )
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    else:
+        mode = "dry-run" if summary["dry_run"] else "applied"
+        print(
+            f"cache-gc ({mode}): dir={cache_dir} "
+            f"scanned={summary['scanned_files']} ({summary['scanned_bytes']}B) "
+            f"expired={summary['expired_files']} evicted={summary['evicted_files']} "
+            f"deleted={summary['deleted_files']} freed={summary['freed_bytes']}B "
+            f"remaining={summary['remaining_files']} ({summary['remaining_bytes']}B)"
+        )
+    return 0
 
 
 def _cmd_db_migrate(args: argparse.Namespace) -> int:
@@ -1058,6 +1161,9 @@ def _sync_outbox_for_target(
         api_key=settings.dashscope_api_key,
         base_url=settings.dashscope_base_url,
         trust_env=not direct,
+        tenant_prefix=getattr(settings, "llm_cache_tenant_prefix", ""),
+        circuit_breaker_threshold=getattr(settings, "gateway_circuit_breaker_threshold", 5),
+        circuit_breaker_reset_s=getattr(settings, "gateway_circuit_breaker_reset_s", 30.0),
     )
     store = create_index_store(
         settings,

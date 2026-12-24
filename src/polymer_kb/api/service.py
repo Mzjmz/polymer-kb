@@ -179,6 +179,13 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         "rerank_url": getattr(settings, "dashscope_rerank_url", None) or DEFAULT_RERANK_URL,
         "rerank_api_format": getattr(settings, "rerank_api_format", "dashscope"),
         "allow_empty_api_key": bool(getattr(settings, "allow_local_no_api_key", False)),
+        "tenant_prefix": getattr(settings, "llm_cache_tenant_prefix", ""),
+        "circuit_breaker_threshold": getattr(
+            settings, "gateway_circuit_breaker_threshold", 5
+        ),
+        "circuit_breaker_reset_s": getattr(
+            settings, "gateway_circuit_breaker_reset_s", 30.0
+        ),
     }
     for key, value in optional_client_kwargs.items():
         if _accepts_kwarg(DashScopeClient, key):
@@ -2008,19 +2015,35 @@ class PolymerKBService:
                     self._answer_client = found
                     return found
             settings = get_settings()
-            client = DashScopeClient(
-                settings.llm_cache_dir,
-                api_key=settings.dashscope_api_key,
-                base_url=settings.dashscope_base_url,
-                rerank_url=getattr(
+            client_kwargs: dict[str, Any] = {
+                "api_key": settings.dashscope_api_key,
+                "base_url": settings.dashscope_base_url,
+                "rerank_url": getattr(
                     settings,
                     "dashscope_rerank_url",
-                    "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+                    DEFAULT_RERANK_URL,
                 ),
-                rerank_api_format=getattr(settings, "rerank_api_format", "dashscope"),
-                allow_empty_api_key=bool(
+                "rerank_api_format": getattr(settings, "rerank_api_format", "dashscope"),
+                "allow_empty_api_key": bool(
                     getattr(settings, "allow_local_no_api_key", False)
                 ),
+            }
+            for key, value in (
+                ("tenant_prefix", getattr(settings, "llm_cache_tenant_prefix", "")),
+                (
+                    "circuit_breaker_threshold",
+                    getattr(settings, "gateway_circuit_breaker_threshold", 5),
+                ),
+                (
+                    "circuit_breaker_reset_s",
+                    getattr(settings, "gateway_circuit_breaker_reset_s", 30.0),
+                ),
+            ):
+                if _accepts_kwarg(DashScopeClient, key):
+                    client_kwargs[key] = value
+            client = DashScopeClient(
+                settings.llm_cache_dir,
+                **client_kwargs,
             )
             self._owned_clients.append(client)
             self._answer_client = client
@@ -2051,19 +2074,35 @@ class PolymerKBService:
             cached = self._verifier_client
             if cached is not None:
                 return cached
-            client = DashScopeClient(
-                settings.llm_cache_dir,
-                api_key=effective_key,
-                base_url=verifier_base_url or settings.dashscope_base_url,
-                rerank_url=getattr(
+            client_kwargs: dict[str, Any] = {
+                "api_key": effective_key,
+                "base_url": verifier_base_url or settings.dashscope_base_url,
+                "rerank_url": getattr(
                     settings,
                     "dashscope_rerank_url",
                     DEFAULT_RERANK_URL,
                 ),
-                rerank_api_format=getattr(settings, "rerank_api_format", "dashscope"),
-                allow_empty_api_key=bool(
+                "rerank_api_format": getattr(settings, "rerank_api_format", "dashscope"),
+                "allow_empty_api_key": bool(
                     getattr(settings, "allow_local_no_api_key", False)
                 ),
+            }
+            for key, value in (
+                ("tenant_prefix", getattr(settings, "llm_cache_tenant_prefix", "")),
+                (
+                    "circuit_breaker_threshold",
+                    getattr(settings, "gateway_circuit_breaker_threshold", 5),
+                ),
+                (
+                    "circuit_breaker_reset_s",
+                    getattr(settings, "gateway_circuit_breaker_reset_s", 30.0),
+                ),
+            ):
+                if _accepts_kwarg(DashScopeClient, key):
+                    client_kwargs[key] = value
+            client = DashScopeClient(
+                settings.llm_cache_dir,
+                **client_kwargs,
             )
             self._owned_clients.append(client)
             self._verifier_client = client

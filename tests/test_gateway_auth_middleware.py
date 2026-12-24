@@ -442,8 +442,8 @@ class TestScopesHeadersAndBindPolicy:
 
         assert is_heavy_llm_path("/api/v1/answer", "POST") is True
         assert is_heavy_llm_path("/api/v1/projects/alpha/advise", "POST") is True
-        assert is_heavy_llm_path("/mcp", "POST") is False
-        assert is_heavy_llm_path("/mcp/", "POST") is False
+        assert is_heavy_llm_path("/mcp", "POST") is True
+        assert is_heavy_llm_path("/mcp/", "POST") is True
         assert is_heavy_llm_path("/api/v1/answer", "GET") is False
         assert is_heavy_llm_path("/api/v1/projects", "GET") is False
 

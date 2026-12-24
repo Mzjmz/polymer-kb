@@ -1,24 +1,30 @@
-"""Zero-dependency pure-stdlib `.xlsx` / CSV / JSON experiment sheet engine.
+"""Experiment `.xlsx` / CSV / JSON table engine with hardened XML/zip guards.
 
-This module provides a standalone table I/O layer using only the Python standard
-library (`zipfile`, `xml.etree.ElementTree`, `csv`, `json`, `pathlib`, `re`).
-It intentionally has no dependency on `polymer_kb.experiments.models` or any
-third-party spreadsheet library.
+This module provides a standalone table I/O layer using the Python standard
+library (`zipfile`, `csv`, `json`, `pathlib`, `re`) plus `defusedxml` for safe
+XML parsing against DTD/entity expansion attacks. It intentionally has no
+dependency on `polymer_kb.experiments.models` or any third-party spreadsheet
+library.
 """
 
 from __future__ import annotations
 
 import csv
+import io
 import json
 import math
 import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Mapping, Sequence
+import zlib
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
+
+from defusedxml import ElementTree as DET
+from defusedxml.common import DefusedXmlException
 
 # ---------------------------------------------------------------------------
 # Standard 7-sheet workbook contract
@@ -109,14 +115,30 @@ SHEET_HEADERS: dict[str, tuple[str, ...]] = {
 _STANDARD_SHEET_BY_LOWER: dict[str, str] = {name.lower(): name for name in STANDARD_SHEETS}
 
 # ---------------------------------------------------------------------------
-# XML / zip safety constants
+# XML / zip safety constants & shared hardened helpers
 # ---------------------------------------------------------------------------
 
-_MAX_ZIP_ENTRIES = 1024
-_MAX_ENTRY_BYTES = 50 * 1024 * 1024  # 50 MiB per XML member
-_MAX_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MiB total archive
-_MAX_COMPRESSION_RATIO = 100.0
-_RATIO_CHECK_MIN_BYTES = 1 * 1024 * 1024  # check ratio above 1 MiB uncompressed
+DEFAULT_MAX_ZIP_ENTRIES = 200
+DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES = 30 * 1024 * 1024  # 30 MiB total archive
+_ZIP_STREAM_CHUNK_BYTES = 64 * 1024
+# UTF-32 "<!DOCTYPE" is 36 bytes; keep generous overlap across chunk boundaries.
+_XML_DECL_OVERLAP = 64
+_MAX_ZIP_ENTRIES = DEFAULT_MAX_ZIP_ENTRIES
+_MAX_ENTRY_BYTES = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES
+_MAX_TOTAL_UNCOMPRESSED_BYTES = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+_FORBIDDEN_XML_DECL_MARKERS: tuple[bytes, ...] = (
+    b"<!doctype",
+    b"<!entity",
+    "<!doctype".encode("utf-16le"),
+    "<!entity".encode("utf-16le"),
+    "<!doctype".encode("utf-16be"),
+    "<!entity".encode("utf-16be"),
+    "<!doctype".encode("utf-32le"),
+    "<!entity".encode("utf-32le"),
+    "<!doctype".encode("utf-32be"),
+    "<!entity".encode("utf-32be"),
+)
 
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _INVALID_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -125,6 +147,161 @@ _INVALID_SHEET_NAME_CHARS_RE = re.compile(r"[:\\/?*\[\]]")
 _NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _NS_REL_DOC = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _NS_REL_PKG = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+
+def _check_xml_forbidden_declarations(xml_bytes: bytes, *, label: str = "archive") -> None:
+    lowered = xml_bytes.lower()
+    if any(marker in lowered for marker in _FORBIDDEN_XML_DECL_MARKERS):
+        raise ValueError(
+            f"XML DTD/ENTITY declarations are not permitted in uploaded {label}."
+        )
+
+
+def _validate_open_zip_archive(
+    zf: zipfile.ZipFile,
+    *,
+    label: str,
+    max_members: int,
+    max_uncompressed_bytes: int,
+    chunk_bytes: int,
+) -> None:
+    if max_members < 0:
+        raise ValueError("max_members must be non-negative")
+    if max_uncompressed_bytes < 0:
+        raise ValueError("max_uncompressed_bytes must be non-negative")
+    if chunk_bytes <= 0:
+        raise ValueError("chunk_bytes must be positive")
+
+    infos = zf.infolist()
+    if len(infos) > max_members:
+        raise ValueError(
+            f"{label} archive contains too many members ({len(infos)} > {max_members})"
+        )
+
+    declared_total = 0
+    for info in infos:
+        for name in (info.filename, getattr(info, "orig_filename", info.filename)):
+            if (
+                "\x00" in name
+                or "\\" in name
+                or name.startswith("/")
+                or _DRIVE_PREFIX_RE.match(name)
+                or any(part == ".." for part in name.split("/"))
+            ):
+                raise ValueError(f"unsafe path in {label} archive: {name!r}")
+        if info.file_size < 0:
+            raise ValueError(f"invalid negative size in {label} archive: {info.filename!r}")
+        declared_total += info.file_size
+        if declared_total > max_uncompressed_bytes:
+            raise ValueError(
+                f"{label} archive exceeds maximum uncompressed size "
+                f"({max_uncompressed_bytes} bytes)"
+            )
+
+    actual_total = 0
+    for info in infos:
+        if info.is_dir():
+            continue
+        check_xml = info.filename.lower().endswith((".xml", ".rels"))
+        tail = b""
+        with zf.open(info, mode="r") as stream:
+            while True:
+                chunk = stream.read(chunk_bytes)
+                if not chunk:
+                    break
+                actual_total += len(chunk)
+                if actual_total > max_uncompressed_bytes:
+                    raise ValueError(
+                        f"{label} archive exceeds maximum uncompressed size "
+                        f"({max_uncompressed_bytes} bytes)"
+                    )
+                if check_xml:
+                    combined = tail + chunk
+                    _check_xml_forbidden_declarations(combined, label=label)
+                    tail = combined[-_XML_DECL_OVERLAP:]
+
+
+def validate_safe_zip_archive(
+    source: bytes | zipfile.ZipFile | Path,
+    *,
+    label: str = "zip",
+    max_members: int = DEFAULT_MAX_ZIP_ENTRIES,
+    max_uncompressed_bytes: int = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
+    chunk_bytes: int = _ZIP_STREAM_CHUNK_BYTES,
+) -> None:
+    """Validate zip member paths, entry count, streamed decompressed size, and XML safety."""
+    try:
+        if isinstance(source, zipfile.ZipFile):
+            _validate_open_zip_archive(
+                source,
+                label=label,
+                max_members=max_members,
+                max_uncompressed_bytes=max_uncompressed_bytes,
+                chunk_bytes=chunk_bytes,
+            )
+            return
+        zip_target: io.BytesIO | Path = io.BytesIO(source) if isinstance(source, bytes) else Path(source)
+        with zipfile.ZipFile(zip_target, mode="r") as zf:
+            _validate_open_zip_archive(
+                zf,
+                label=label,
+                max_members=max_members,
+                max_uncompressed_bytes=max_uncompressed_bytes,
+                chunk_bytes=chunk_bytes,
+            )
+    except ValueError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+        RuntimeError,
+        EOFError,
+        OSError,
+    ) as exc:
+        raise ValueError(f"invalid {label} zip archive: {exc}") from exc
+
+
+def safe_parse_xml_bytes(xml_bytes: bytes, *, label: str = "XML") -> ET.Element:
+    """Parse XML bytes using defusedxml with DTD/entities/externals forbidden."""
+    _check_xml_forbidden_declarations(xml_bytes, label=label)
+    try:
+        return DET.fromstring(
+            xml_bytes,
+            forbid_dtd=True,
+            forbid_entities=True,
+            forbid_external=True,
+        )
+    except DefusedXmlException as exc:
+        raise ValueError(
+            f"XML DTD/ENTITY declarations are not permitted in {label}: {exc}"
+        ) from exc
+    except ET.ParseError as exc:
+        raise ValueError(f"malformed XML in {label}: {exc}") from exc
+
+
+def safe_iterparse_xml(
+    xml_bytes: bytes,
+    *,
+    events: tuple[str, ...] = ("start", "end"),
+    label: str = "XML",
+) -> Iterator[tuple[str, ET.Element]]:
+    """Iteratively parse XML bytes via defusedxml with DTD/entities/externals forbidden."""
+    _check_xml_forbidden_declarations(xml_bytes, label=label)
+    try:
+        yield from DET.iterparse(
+            io.BytesIO(xml_bytes),
+            events=events,
+            forbid_dtd=True,
+            forbid_entities=True,
+            forbid_external=True,
+        )
+    except DefusedXmlException as exc:
+        raise ValueError(
+            f"XML DTD/ENTITY declarations are not permitted in {label}: {exc}"
+        ) from exc
+    except ET.ParseError as exc:
+        raise ValueError(f"malformed XML in {label}: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -454,33 +631,38 @@ def write_xlsx_sheets(path: Path, sheets: Mapping[str, Sequence[Sequence[Any]]])
 
 
 def _validate_zip_archive(zf: zipfile.ZipFile) -> None:
-    infos = zf.infolist()
-    if len(infos) > _MAX_ZIP_ENTRIES:
-        raise ValueError(f"xlsx archive contains too many entries ({len(infos)})")
-    total_size = 0
-    for info in infos:
-        if info.file_size > _MAX_ENTRY_BYTES:
-            raise ValueError(f"xlsx entry too large: {info.filename} ({info.file_size} bytes)")
-        total_size += info.file_size
-        if total_size > _MAX_TOTAL_UNCOMPRESSED_BYTES:
-            raise ValueError(f"xlsx uncompressed size exceeds limit ({total_size} bytes)")
-        if (
-            info.file_size >= _RATIO_CHECK_MIN_BYTES
-            and info.compress_size > 0
-            and (info.file_size / info.compress_size) > _MAX_COMPRESSION_RATIO
-        ):
-            raise ValueError(f"xlsx entry compression ratio too high: {info.filename}")
+    validate_safe_zip_archive(
+        zf,
+        label="xlsx",
+        max_members=DEFAULT_MAX_ZIP_ENTRIES,
+        max_uncompressed_bytes=DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
+    )
 
 
-def _read_zip_member(zf: zipfile.ZipFile, name: str, name_map: dict[str, str]) -> bytes:
+def _read_zip_member(
+    zf: zipfile.ZipFile,
+    name: str,
+    name_map: dict[str, str],
+    *,
+    max_bytes: int = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
+) -> bytes:
     actual = name if name in name_map.values() else name_map.get(name.lower())
     if actual is None:
         raise ValueError(f"missing required xlsx member: {name}")
+    chunks: list[bytes] = []
+    total = 0
     with zf.open(actual, mode="r") as stream:
-        data = stream.read(_MAX_ENTRY_BYTES + 1)
-    if len(data) > _MAX_ENTRY_BYTES:
-        raise ValueError(f"xlsx member exceeds size limit: {actual}")
-    return data
+        while True:
+            chunk = stream.read(_ZIP_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"xlsx archive exceeds maximum uncompressed size ({max_bytes} bytes)"
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _extract_text_skip_phonetic(elem: ET.Element) -> str:
@@ -502,7 +684,7 @@ def _extract_text_skip_phonetic(elem: ET.Element) -> str:
 
 
 def _parse_shared_strings(xml_bytes: bytes) -> list[str]:
-    root = ET.fromstring(xml_bytes)
+    root = safe_parse_xml_bytes(xml_bytes, label="xlsx")
     strings: list[str] = []
     for elem in root:
         if _local_name(elem.tag) == "si":
@@ -524,7 +706,7 @@ def _normalize_rel_target(target: str) -> str:
 def _parse_workbook_sheets(
     workbook_bytes: bytes, rels_bytes: bytes
 ) -> list[tuple[str, str]]:
-    rels_root = ET.fromstring(rels_bytes)
+    rels_root = safe_parse_xml_bytes(rels_bytes, label="xlsx")
     rel_targets: dict[str, tuple[str, str]] = {}
     for rel in rels_root:
         if _local_name(rel.tag) != "Relationship":
@@ -537,7 +719,7 @@ def _parse_workbook_sheets(
         if rel_id and target:
             rel_targets[rel_id] = (_normalize_rel_target(target), rel_type)
 
-    wb_root = ET.fromstring(workbook_bytes)
+    wb_root = safe_parse_xml_bytes(workbook_bytes, label="xlsx")
     resolved: list[tuple[str, str]] = []
     for elem in wb_root.iter():
         if _local_name(elem.tag) != "sheet":
@@ -598,7 +780,7 @@ def _extract_cell_value(cell: ET.Element, shared_strings: Sequence[str]) -> str:
 
 
 def _parse_worksheet_rows(xml_bytes: bytes, shared_strings: Sequence[str]) -> list[list[str]]:
-    root = ET.fromstring(xml_bytes)
+    root = safe_parse_xml_bytes(xml_bytes, label="xlsx")
     rows: list[list[str]] = []
     for elem in root.iter():
         if _local_name(elem.tag) != "row":
@@ -648,7 +830,15 @@ def read_xlsx_sheets(path: Path) -> dict[str, list[dict[str, str]]]:
             return result
     except ValueError:
         raise
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, ET.ParseError, OSError, UnicodeDecodeError) as exc:
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+        ET.ParseError,
+        DefusedXmlException,
+        OSError,
+        UnicodeDecodeError,
+    ) as exc:
         raise ValueError(f"invalid xlsx workbook '{target}': {exc}") from exc
 
 
@@ -915,6 +1105,8 @@ def write_experiment_template_xlsx(path: Path, *, include_sample: bool = True) -
 
 
 __all__ = [
+    "DEFAULT_MAX_ZIP_ENTRIES",
+    "DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES",
     "SHEET_FORMULATION",
     "SHEET_HEADERS",
     "SHEET_OUTCOMES",
@@ -926,6 +1118,9 @@ __all__ = [
     "STANDARD_SHEETS",
     "read_experiment_tables",
     "read_xlsx_sheets",
+    "safe_iterparse_xml",
+    "safe_parse_xml_bytes",
+    "validate_safe_zip_archive",
     "write_experiment_template_xlsx",
     "write_xlsx_sheets",
 ]

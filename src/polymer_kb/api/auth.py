@@ -34,10 +34,6 @@ _AUTH_EXEMPT_GET_PATHS: frozenset[str] = frozenset(
     {
         "/",
         "/healthz",
-        "/docs",
-        "/docs/oauth2-redirect",
-        "/redoc",
-        "/openapi.json",
         "/favicon.ico",
         "/explorer",
         "/catalog",

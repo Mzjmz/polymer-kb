@@ -183,7 +183,7 @@ def test_env_example_lists_safe_defaults() -> None:
         if stripped.startswith("#") or "=" not in stripped:
             continue
         key, _, value = stripped.partition("=")
-        if key.endswith("API_KEY"):
+        if key.endswith("API_KEY") and not key.startswith("ALLOW_"):
             assert value.strip() == ""
 
 

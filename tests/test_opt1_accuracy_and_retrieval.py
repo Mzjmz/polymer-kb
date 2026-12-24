@@ -327,7 +327,7 @@ def test_dashscope_structured_query_parser_offline(tmp_path: Any) -> None:
     assert "LOI" in body["messages"][0]["content"]
     parse_structured_query(_UNPARSEABLE, llm_parser=parser, caller_scope_filter="lab")
     assert len(calls) == 1
-    cached = list((tmp_path / "extraction").glob("*.json"))
+    cached = list((tmp_path / "extraction").rglob("*.json"))
     assert cached
     record = json.loads(cached[0].read_text(encoding="utf-8"))
     assert record["prompt_version"] == "router-v1"

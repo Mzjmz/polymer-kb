@@ -77,7 +77,8 @@ def _client(cache_dir: Path, handler: Any, **kwargs: Any) -> DashScopeClient:
 
 
 def _load_cache(cache_dir: Path, namespace: str, cache_key: str) -> dict[str, Any]:
-    path = cache_dir / namespace / f"{cache_key}.json"
+    sharded = cache_dir / namespace / cache_key[:2] / cache_key[2:4] / f"{cache_key}.json"
+    path = sharded if sharded.is_file() else (cache_dir / namespace / f"{cache_key}.json")
     return json.loads(path.read_text(encoding="utf-8"))
 
 

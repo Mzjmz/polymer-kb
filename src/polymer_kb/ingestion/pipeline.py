@@ -363,6 +363,13 @@ def ingest_pdf_file(
             settings.llm_cache_dir,
             api_key=settings.dashscope_api_key,
             base_url=settings.dashscope_base_url,
+            tenant_prefix=getattr(settings, "llm_cache_tenant_prefix", ""),
+            circuit_breaker_threshold=getattr(
+                settings, "gateway_circuit_breaker_threshold", 5
+            ),
+            circuit_breaker_reset_s=getattr(
+                settings, "gateway_circuit_breaker_reset_s", 30.0
+            ),
         )
     try:
         if offline_zip_path is not None:

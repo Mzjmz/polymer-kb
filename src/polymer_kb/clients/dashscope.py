@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import queue
 import random
 import re
 import tempfile
@@ -24,7 +25,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 from urllib.parse import quote
 
 import httpx
@@ -64,6 +65,7 @@ _SENSITIVE_KEYS = frozenset(
 )
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _CACHE_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+_TENANT_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 _CACHE_IO_LOCK = threading.RLock()
 _CACHE_IO_MAX_ATTEMPTS = 5
 _CACHE_IO_BASE_DELAY_S = 0.01
@@ -106,6 +108,265 @@ class DashScopeHTTPError(DashScopeError):
     def __init__(self, status_code: int, message: str) -> None:
         self.status_code = status_code
         super().__init__(message)
+
+
+class DashScopeCircuitOpenError(DashScopeError):
+    """Upstream circuit breaker is open; request failed fast without HTTP."""
+
+
+class DashScopeCancelledError(DashScopeError):
+    """Caller cancelled an in-flight or queued DashScope request."""
+
+
+class UpstreamCircuitBreaker:
+    """Thread-safe consecutive-failure circuit breaker for upstream HTTP calls."""
+
+    def __init__(
+        self,
+        failure_threshold: int = 5,
+        reset_timeout_s: float = 30.0,
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if (
+            isinstance(failure_threshold, bool)
+            or not isinstance(failure_threshold, int)
+            or failure_threshold < 1
+        ):
+            raise ValueError("failure_threshold must be an integer >= 1")
+        if (
+            isinstance(reset_timeout_s, bool)
+            or not isinstance(reset_timeout_s, (int, float))
+            or not math.isfinite(float(reset_timeout_s))
+            or float(reset_timeout_s) <= 0
+        ):
+            raise ValueError("reset_timeout_s must be a positive finite number")
+        self._failure_threshold = failure_threshold
+        self._reset_timeout_s = float(reset_timeout_s)
+        self._clock = time.monotonic if clock is None else clock
+        self._lock = threading.Lock()
+        self._consecutive_failures = 0
+        self._state: Literal["closed", "open", "half_open"] = "closed"
+        self._opened_at: float | None = None
+        self._half_open_probe_in_flight = False
+
+    @property
+    def failure_threshold(self) -> int:
+        return self._failure_threshold
+
+    @property
+    def reset_timeout_s(self) -> float:
+        return self._reset_timeout_s
+
+    @property
+    def state(self) -> Literal["closed", "open", "half_open"]:
+        with self._lock:
+            return self._state
+
+    @property
+    def consecutive_failures(self) -> int:
+        with self._lock:
+            return self._consecutive_failures
+
+    @property
+    def opened_at(self) -> float | None:
+        with self._lock:
+            return self._opened_at
+
+    def allow_request(self) -> bool:
+        now = self._clock()
+        with self._lock:
+            if self._state == "closed":
+                return True
+            if self._state == "open":
+                if self._opened_at is not None and (now - self._opened_at) >= self._reset_timeout_s:
+                    self._state = "half_open"
+                    self._half_open_probe_in_flight = True
+                    return True
+                return False
+            if not self._half_open_probe_in_flight:
+                self._half_open_probe_in_flight = True
+                return True
+            return False
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._consecutive_failures = 0
+            self._state = "closed"
+            self._opened_at = None
+            self._half_open_probe_in_flight = False
+
+    def record_failure(self) -> None:
+        now = self._clock()
+        with self._lock:
+            self._consecutive_failures += 1
+            if (
+                self._state == "half_open"
+                or self._consecutive_failures >= self._failure_threshold
+            ):
+                self._state = "open"
+                self._opened_at = now
+                self._half_open_probe_in_flight = False
+
+    def release_probe(self) -> None:
+        """Release a half-open probe slot when a call did not hit upstream outcome."""
+        with self._lock:
+            if self._state == "half_open":
+                self._half_open_probe_in_flight = False
+
+
+def _normalize_tenant_prefix(tenant_prefix: str) -> str:
+    if not isinstance(tenant_prefix, str):
+        raise TypeError("tenant_prefix must be a string")
+    raw = tenant_prefix.strip()
+    if not raw:
+        return ""
+    if raw in {".", ".."} or ".." in raw or "/" in raw or "\\" in raw:
+        raise ValueError("tenant_prefix must not contain path traversal characters")
+    if not _TENANT_PREFIX_RE.fullmatch(raw):
+        raise ValueError("tenant_prefix must match ^[A-Za-z0-9._-]{1,48}$")
+    return raw
+
+
+def gc_llm_cache(
+    cache_dir: Path | str,
+    *,
+    max_mb: int = 500,
+    ttl_days: int = 30,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Evict expired and oldest LLM cache JSON files safely under ``cache_dir``.
+
+    Strictly skips symlinks and any resolved path escaping ``cache_dir``.
+    1. Deletes files older than ``ttl_days`` (by ``mtime``).
+    2. If remaining bytes exceed ``max_mb * 1024 * 1024``, deletes oldest
+       ``mtime`` files until total size is ``<= max_bytes``.
+    3. Removes empty leaf shard directories without deleting ``cache_dir``.
+    """
+
+    if isinstance(max_mb, bool) or not isinstance(max_mb, int) or max_mb < 0:
+        raise ValueError("max_mb must be an integer >= 0")
+    if isinstance(ttl_days, bool) or not isinstance(ttl_days, int) or ttl_days < 0:
+        raise ValueError("ttl_days must be an integer >= 0")
+
+    base_path = Path(cache_dir)
+    if not base_path.exists():
+        return {
+            "scanned_files": 0,
+            "scanned_bytes": 0,
+            "expired_files": 0,
+            "evicted_files": 0,
+            "deleted_files": 0,
+            "freed_bytes": 0,
+            "remaining_files": 0,
+            "remaining_bytes": 0,
+            "dry_run": bool(dry_run),
+        }
+
+    root = base_path.resolve()
+    entries: list[tuple[Path, int, float]] = []
+    scanned_bytes = 0
+
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        current_dir = Path(dirpath)
+        safe_dirnames: list[str] = []
+        for dname in dirnames:
+            child = current_dir / dname
+            if child.is_symlink():
+                continue
+            try:
+                resolved_child = child.resolve(strict=True)
+            except OSError:
+                continue
+            if resolved_child.is_relative_to(root):
+                safe_dirnames.append(dname)
+        dirnames[:] = safe_dirnames
+
+        for fname in filenames:
+            if not fname.endswith(".json"):
+                continue
+            entry_path = current_dir / fname
+            if entry_path.is_symlink():
+                continue
+            try:
+                resolved_file = entry_path.resolve(strict=True)
+            except OSError:
+                continue
+            if not resolved_file.is_relative_to(root):
+                continue
+            try:
+                st = entry_path.stat()
+            except OSError:
+                continue
+            entries.append((entry_path, st.st_size, st.st_mtime))
+            scanned_bytes += st.st_size
+
+    scanned_files = len(entries)
+    ttl_cutoff = time.time() - (ttl_days * 86400.0)
+    max_bytes = max_mb * 1024 * 1024
+
+    to_delete: list[tuple[Path, int, float]] = []
+    remaining: list[tuple[Path, int, float]] = []
+    for item in entries:
+        if item[2] < ttl_cutoff:
+            to_delete.append(item)
+        else:
+            remaining.append(item)
+    expired_files = len(to_delete)
+
+    remaining_bytes = sum(size for _, size, _ in remaining)
+    evicted_files = 0
+    if remaining_bytes > max_bytes:
+        remaining.sort(key=lambda item: (item[2], str(item[0])))
+        kept: list[tuple[Path, int, float]] = []
+        for item in remaining:
+            if remaining_bytes > max_bytes:
+                to_delete.append(item)
+                remaining_bytes -= item[1]
+                evicted_files += 1
+            else:
+                kept.append(item)
+        remaining = kept
+
+    deleted_files = 0
+    freed_bytes = 0
+    if dry_run:
+        deleted_files = len(to_delete)
+        freed_bytes = sum(size for _, size, _ in to_delete)
+    else:
+        for file_path, file_size, _mtime in to_delete:
+            try:
+                file_path.unlink()
+                deleted_files += 1
+                freed_bytes += file_size
+            except OSError:
+                continue
+        for dirpath, _dirnames, _filenames in os.walk(root, topdown=False, followlinks=False):
+            current_dir = Path(dirpath)
+            if current_dir == root or current_dir.is_symlink():
+                continue
+            try:
+                resolved_dir = current_dir.resolve(strict=True)
+            except OSError:
+                continue
+            if not resolved_dir.is_relative_to(root):
+                continue
+            with suppress(OSError):
+                current_dir.rmdir()
+
+    final_remaining_files = scanned_files - deleted_files
+    final_remaining_bytes = max(0, scanned_bytes - freed_bytes)
+    return {
+        "scanned_files": scanned_files,
+        "scanned_bytes": scanned_bytes,
+        "expired_files": expired_files,
+        "evicted_files": evicted_files,
+        "deleted_files": deleted_files,
+        "freed_bytes": freed_bytes,
+        "remaining_files": final_remaining_files,
+        "remaining_bytes": final_remaining_bytes,
+        "dry_run": bool(dry_run),
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,9 +552,10 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
     The temporary file sits next to the destination so the replace stays on
     one volume and a crash cannot leave a half-written cache record in place.
-    Guards only the ``os.replace`` step with ``_CACHE_IO_LOCK`` and retries
-    transient ``PermissionError`` failures (Windows sharing violations)
-    without holding the lock during backoff sleeps.
+    Avoids hot-path ``fsync`` so concurrent readers stay fast; guards only
+    the ``os.replace`` step with ``_CACHE_IO_LOCK`` and retries transient
+    ``PermissionError`` failures (Windows sharing violations) without holding
+    the lock during backoff sleeps.
     """
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -307,7 +569,6 @@ def _atomic_write_text(path: Path, text: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
             handle.flush()
-            os.fsync(handle.fileno())
         for attempt in range(_CACHE_IO_MAX_ATTEMPTS):
             try:
                 with _CACHE_IO_LOCK:
@@ -663,6 +924,11 @@ class DashScopeClient:
         sleep_fn: Callable[[float], None] | None = None,
         trust_env: bool = True,
         embed_lru_max_size: int = 2048,
+        tenant_prefix: str = "",
+        sharded_cache: bool = True,
+        circuit_breaker: UpstreamCircuitBreaker | None = None,
+        circuit_breaker_threshold: int = 5,
+        circuit_breaker_reset_s: float = 30.0,
     ) -> None:
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be an integer >= 0")
@@ -691,6 +957,8 @@ class DashScopeClient:
                 f"rerank_api_format must be one of {sorted(_RERANK_API_FORMATS)}, "
                 f"got {rerank_api_format!r}"
             )
+        self._tenant_prefix = _normalize_tenant_prefix(tenant_prefix)
+        self._sharded_cache = bool(sharded_cache)
         self._cache_dir = Path(cache_dir)
         self._api_key = (api_key or "").strip()
         self._base_url = str(base_url).strip()
@@ -704,9 +972,19 @@ class DashScopeClient:
         self._retry_backoff_s = float(retry_backoff_s)
         self._sleep_fn = time.sleep if sleep_fn is None else sleep_fn
         self._trust_env = trust_env
+        self._default_timeout = timeout
+        self._transport = transport
         self._embed_lru_max_size = embed_lru_max_size
         self._embed_lru: OrderedDict[tuple[str, int, str], tuple[float, ...]] = OrderedDict()
         self._embed_lru_lock = threading.Lock()
+        self._circuit_breaker = (
+            circuit_breaker
+            if circuit_breaker is not None
+            else UpstreamCircuitBreaker(
+                failure_threshold=circuit_breaker_threshold,
+                reset_timeout_s=circuit_breaker_reset_s,
+            )
+        )
         self._owns_client = http_client is None
         if http_client is None:
             self._client = httpx.Client(
@@ -722,6 +1000,10 @@ class DashScopeClient:
         else:
             self._client = http_client
         self._closed = False
+
+    @property
+    def circuit_breaker(self) -> UpstreamCircuitBreaker:
+        return self._circuit_breaker
 
     def __enter__(self) -> Self:
         return self
@@ -758,6 +1040,7 @@ class DashScopeClient:
         enable_thinking: bool | None = None,
         timeout: float | None = None,
         max_retries: int | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> ExtractionResponse:
         """Extract JSON at temperature 0, replaying ``cache_dir`` on a hit.
 
@@ -802,6 +1085,7 @@ class DashScopeClient:
             body,
             timeout=timeout,
             max_retries=max_retries,
+            cancel_event=cancel_event,
         )
         content, parsed = _chat_message(payload)
         stored = self._store(
@@ -919,133 +1203,199 @@ class DashScopeClient:
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 break
+            if not self._circuit_breaker.allow_request():
+                raise DashScopeCircuitOpenError(
+                    "DashScope upstream circuit breaker is open"
+                )
+            probe_resolved = False
+
+            def _record_success() -> None:
+                nonlocal probe_resolved
+                self._circuit_breaker.record_success()
+                probe_resolved = True
+
+            def _record_failure() -> None:
+                nonlocal probe_resolved
+                self._circuit_breaker.record_failure()
+                probe_resolved = True
+
+            def _release_probe() -> None:
+                nonlocal probe_resolved
+                self._circuit_breaker.release_probe()
+                probe_resolved = True
+
             try:
-                with self._client.stream(
-                    "POST", url, content=payload_bytes, headers=headers
-                ) as response:
-                    if response.status_code >= 400:
-                        response.read()
-                        if (
-                            response.status_code in _RETRYABLE_STATUS
-                            and attempt < self._max_retries
-                            and not emitted_any_token
-                        ):
-                            self._sleep_before_retry(attempt, response)
-                            attempt += 1
-                            continue
-                        self._raise_http(response)
-
-                    content_type = (response.headers.get("content-type") or "").lower()
-                    if (
-                        "application/json" in content_type
-                        and "text/event-stream" not in content_type
-                    ):
-                        response.read()
-                        try:
-                            payload = response.json()
-                        except json.JSONDecodeError:
-                            raise DashScopeError("DashScope response was not JSON") from None
-                        if not isinstance(payload, dict):
-                            raise DashScopeError("DashScope response was not a JSON object")
-                        if payload.get("error"):
-                            self._raise_payload_error(payload["error"])
-                        choices = payload.get("choices")
-                        if (
-                            isinstance(choices, list)
-                            and choices
-                            and isinstance(choices[0], dict)
-                        ):
-                            raw_finish = choices[0].get("finish_reason")
-                            if isinstance(raw_finish, str) and raw_finish:
-                                finish_reason = raw_finish
-                        content_text, _ = _chat_message(payload)
-                        usage = _usage(payload)
-                        if content_text:
-                            chunks.append(content_text)
-                            emitted_any_token = True
-                            if on_token is not None:
-                                if cancel_event is not None and cancel_event.is_set():
-                                    cancelled = True
-                                else:
-                                    with suppress(Exception):
-                                        on_token(content_text)
-                        if cancel_event is not None and cancel_event.is_set():
-                            cancelled = True
-                        else:
-                            stream_done = True
+                if cancel_event is not None:
+                    (
+                        attempt_retry,
+                        retry_resp,
+                        stream_done,
+                        cancelled,
+                        emitted_any_token,
+                        finish_reason,
+                        usage,
+                    ) = self._run_stream_attempt_cancellable(
+                        url=url,
+                        payload_bytes=payload_bytes,
+                        headers=headers,
+                        attempt=attempt,
+                        chunks=chunks,
+                        emitted_any_token=emitted_any_token,
+                        finish_reason=finish_reason,
+                        usage=usage,
+                        on_token=on_token,
+                        cancel_event=cancel_event,
+                        on_record_failure=_record_failure,
+                        on_release_probe=_release_probe,
+                    )
+                    if cancelled:
+                        _release_probe()
                         break
-
-                    for raw_line in response.iter_lines():
-                        if cancel_event is not None and cancel_event.is_set():
+                    if attempt_retry:
+                        _release_probe()
+                        if self._sleep_before_retry(attempt, retry_resp, cancel_event=cancel_event):
                             cancelled = True
                             break
-                        line = raw_line.rstrip("\r")
-                        if not line or line.startswith(":"):
-                            continue
-                        if not line.startswith("data:"):
-                            continue
-                        payload_str = line[5:].strip()
-                        if not payload_str:
-                            continue
-                        if payload_str == "[DONE]":
-                            stream_done = True
-                            break
-                        try:
-                            chunk_obj = json.loads(payload_str)
-                        except json.JSONDecodeError:
-                            continue
-                        if not isinstance(chunk_obj, dict):
-                            continue
-                        if chunk_obj.get("error"):
-                            self._raise_payload_error(chunk_obj["error"])
-                        chunk_usage = chunk_obj.get("usage")
-                        if isinstance(chunk_usage, dict):
-                            usage = dict(chunk_usage)
-                        choices = chunk_obj.get("choices")
-                        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                            choice = choices[0]
-                            raw_finish = choice.get("finish_reason")
-                            if isinstance(raw_finish, str) and raw_finish:
-                                finish_reason = raw_finish
-                            delta = choice.get("delta")
-                            piece: Any = None
-                            if isinstance(delta, dict):
-                                piece = delta.get("content")
-                            elif isinstance(choice.get("message"), dict):
-                                piece = choice["message"].get("content")
-                            if isinstance(piece, str) and piece:
-                                chunks.append(piece)
+                        attempt += 1
+                        continue
+                    _record_success()
+                    break
+
+                try:
+                    with self._client.stream(
+                        "POST", url, content=payload_bytes, headers=headers
+                    ) as response:
+                        if response.status_code >= 400:
+                            response.read()
+                            if (
+                                response.status_code in _RETRYABLE_STATUS
+                                and attempt < self._max_retries
+                                and not emitted_any_token
+                            ):
+                                _release_probe()
+                                self._sleep_before_retry(attempt, response)
+                                attempt += 1
+                                continue
+                            if response.status_code >= 500:
+                                _record_failure()
+                            else:
+                                _release_probe()
+                            self._raise_http(response)
+
+                        content_type = (response.headers.get("content-type") or "").lower()
+                        if (
+                            "application/json" in content_type
+                            and "text/event-stream" not in content_type
+                        ):
+                            response.read()
+                            try:
+                                payload = response.json()
+                            except (json.JSONDecodeError, UnicodeDecodeError):
+                                _record_failure()
+                                raise DashScopeError("DashScope response was not JSON") from None
+                            if not isinstance(payload, dict):
+                                _record_failure()
+                                raise DashScopeError("DashScope response was not a JSON object")
+                            if payload.get("error"):
+                                _release_probe()
+                                self._raise_payload_error(payload["error"])
+                            choices = payload.get("choices")
+                            if (
+                                isinstance(choices, list)
+                                and choices
+                                and isinstance(choices[0], dict)
+                            ):
+                                raw_finish = choices[0].get("finish_reason")
+                                if isinstance(raw_finish, str) and raw_finish:
+                                    finish_reason = raw_finish
+                            content_text, _ = _chat_message(payload)
+                            usage = _usage(payload)
+                            if content_text:
+                                chunks.append(content_text)
                                 emitted_any_token = True
                                 if on_token is not None:
                                     with suppress(Exception):
-                                        on_token(piece)
-                    if cancel_event is not None and cancel_event.is_set():
-                        cancelled = True
-                    if not cancelled and not stream_done and finish_reason is None:
-                        if not emitted_any_token and attempt < self._max_retries:
-                            self._sleep_before_retry(attempt, response)
-                            attempt += 1
-                            continue
-                        raise DashScopeError(
-                            "DashScope stream ended unexpectedly before completion"
-                        )
-                    break
-            except httpx.TransportError as exc:
-                if (
-                    not emitted_any_token
-                    and attempt < self._max_retries
-                    and not (cancel_event is not None and cancel_event.is_set())
-                ):
-                    self._sleep_before_retry(attempt, None)
-                    attempt += 1
-                    continue
-                raise DashScopeError(
-                    f"DashScope stream request failed ({type(exc).__name__})"
-                ) from None
-            except httpx.HTTPError as exc:
-                raise DashScopeError(
-                    f"DashScope stream request failed ({type(exc).__name__})"
-                ) from None
+                                        on_token(content_text)
+                            stream_done = True
+                            _record_success()
+                            break
+
+                        for raw_line in response.iter_lines():
+                            line = raw_line.rstrip("\r")
+                            if not line or line.startswith(":"):
+                                continue
+                            if not line.startswith("data:"):
+                                continue
+                            payload_str = line[5:].strip()
+                            if not payload_str:
+                                continue
+                            if payload_str == "[DONE]":
+                                stream_done = True
+                                break
+                            try:
+                                chunk_obj = json.loads(payload_str)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(chunk_obj, dict):
+                                continue
+                            if chunk_obj.get("error"):
+                                _release_probe()
+                                self._raise_payload_error(chunk_obj["error"])
+                            chunk_usage = chunk_obj.get("usage")
+                            if isinstance(chunk_usage, dict):
+                                usage = dict(chunk_usage)
+                            choices = chunk_obj.get("choices")
+                            if (
+                                isinstance(choices, list)
+                                and choices
+                                and isinstance(choices[0], dict)
+                            ):
+                                choice = choices[0]
+                                raw_finish = choice.get("finish_reason")
+                                if isinstance(raw_finish, str) and raw_finish:
+                                    finish_reason = raw_finish
+                                delta = choice.get("delta")
+                                piece: Any = None
+                                if isinstance(delta, dict):
+                                    piece = delta.get("content")
+                                elif isinstance(choice.get("message"), dict):
+                                    piece = choice["message"].get("content")
+                                if isinstance(piece, str) and piece:
+                                    chunks.append(piece)
+                                    emitted_any_token = True
+                                    if on_token is not None:
+                                        with suppress(Exception):
+                                            on_token(piece)
+                        if not stream_done and finish_reason is None:
+                            if not emitted_any_token and attempt < self._max_retries:
+                                _release_probe()
+                                self._sleep_before_retry(attempt, response)
+                                attempt += 1
+                                continue
+                            _record_failure()
+                            raise DashScopeError(
+                                "DashScope stream ended unexpectedly before completion"
+                            )
+                        _record_success()
+                        break
+                except httpx.TransportError as exc:
+                    if not emitted_any_token and attempt < self._max_retries:
+                        _release_probe()
+                        self._sleep_before_retry(attempt, None)
+                        attempt += 1
+                        continue
+                    _record_failure()
+                    raise DashScopeError(
+                        f"DashScope stream request failed ({type(exc).__name__})"
+                    ) from None
+                except httpx.HTTPError as exc:
+                    _record_failure()
+                    raise DashScopeError(
+                        f"DashScope stream request failed ({type(exc).__name__})"
+                    ) from None
+            finally:
+                if not probe_resolved:
+                    self._circuit_breaker.release_probe()
 
         content = "".join(chunks)
         parsed = _parse_json_text(content)
@@ -1078,6 +1428,334 @@ class DashScopeClient:
             from_cache=False,
         )
 
+    def _run_stream_attempt_cancellable(
+        self,
+        *,
+        url: str,
+        payload_bytes: bytes,
+        headers: Mapping[str, str],
+        attempt: int,
+        chunks: list[str],
+        emitted_any_token: bool,
+        finish_reason: str | None,
+        usage: dict[str, Any] | None,
+        on_token: Callable[[str], None] | None,
+        cancel_event: threading.Event,
+        on_record_failure: Callable[[], None] | None = None,
+        on_release_probe: Callable[[], None] | None = None,
+    ) -> tuple[bool, httpx.Response | None, bool, bool, bool, str | None, dict[str, Any] | None]:
+        """Run one streaming attempt on a daemon thread so ``cancel_event`` aborts promptly."""
+
+        record_failure = (
+            on_record_failure
+            if on_record_failure is not None
+            else self._circuit_breaker.record_failure
+        )
+        release_probe = (
+            on_release_probe
+            if on_release_probe is not None
+            else self._circuit_breaker.release_probe
+        )
+        events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        aborted = threading.Event()
+        holder: dict[str, Any] = {"response": None, "isolated_client": None}
+        use_isolated = self._owns_client and self._transport is None
+
+        def _abort_transport() -> None:
+            aborted.set()
+            resp = holder.get("response")
+            if resp is not None:
+                with suppress(Exception):
+                    resp.close()
+            iso = holder.get("isolated_client")
+            if iso is not None:
+                with suppress(Exception):
+                    iso.close()
+
+        def _worker() -> None:
+            req_client: httpx.Client | None = None
+            try:
+                if use_isolated:
+                    req_client = httpx.Client(
+                        timeout=self._default_timeout,
+                        trust_env=self._trust_env,
+                    )
+                    holder["isolated_client"] = req_client
+                else:
+                    req_client = self._client
+                if aborted.is_set():
+                    return
+                with req_client.stream(
+                    "POST", url, content=payload_bytes, headers=dict(headers)
+                ) as response:
+                    holder["response"] = response
+                    if aborted.is_set():
+                        return
+                    if response.status_code >= 400:
+                        response.read()
+                        events.put(("http_error", response))
+                        return
+                    content_type = (response.headers.get("content-type") or "").lower()
+                    if (
+                        "application/json" in content_type
+                        and "text/event-stream" not in content_type
+                    ):
+                        response.read()
+                        events.put(("json_body", response))
+                        return
+                    for raw_line in response.iter_lines():
+                        if aborted.is_set():
+                            return
+                        events.put(("line", raw_line))
+                    events.put(("eof", response))
+            except BaseException as exc:  # noqa: BLE001 - marshalled back to caller thread
+                if not aborted.is_set():
+                    events.put(("exc", exc))
+            finally:
+                if use_isolated and req_client is not None:
+                    with suppress(Exception):
+                        req_client.close()
+                events.put(("done", None))
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+
+        stream_done = False
+        cancelled = False
+        try:
+            while True:
+                if cancel_event.is_set():
+                    cancelled = True
+                    _abort_transport()
+                    return (
+                        False,
+                        None,
+                        stream_done,
+                        True,
+                        emitted_any_token,
+                        finish_reason,
+                        usage,
+                    )
+                try:
+                    kind, payload = events.get(timeout=0.02)
+                except queue.Empty:
+                    continue
+
+                if kind == "http_error":
+                    response = payload
+                    _abort_transport()
+                    if (
+                        response.status_code in _RETRYABLE_STATUS
+                        and attempt < self._max_retries
+                        and not emitted_any_token
+                    ):
+                        return (
+                            True,
+                            response,
+                            stream_done,
+                            False,
+                            emitted_any_token,
+                            finish_reason,
+                            usage,
+                        )
+                    if response.status_code >= 500:
+                        record_failure()
+                    else:
+                        release_probe()
+                    self._raise_http(response)
+
+                if kind == "json_body":
+                    response = payload
+                    try:
+                        data = response.json()
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        record_failure()
+                        raise DashScopeError("DashScope response was not JSON") from None
+                    if not isinstance(data, dict):
+                        record_failure()
+                        raise DashScopeError("DashScope response was not a JSON object")
+                    if data.get("error"):
+                        release_probe()
+                        self._raise_payload_error(data["error"])
+                    choices = data.get("choices")
+                    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                        raw_finish = choices[0].get("finish_reason")
+                        if isinstance(raw_finish, str) and raw_finish:
+                            finish_reason = raw_finish
+                    content_text, _ = _chat_message(data)
+                    usage = _usage(data)
+                    if content_text:
+                        chunks.append(content_text)
+                        emitted_any_token = True
+                        if on_token is not None:
+                            if cancel_event.is_set():
+                                cancelled = True
+                            else:
+                                with suppress(Exception):
+                                    on_token(content_text)
+                    if cancel_event.is_set():
+                        cancelled = True
+                    else:
+                        stream_done = True
+                    _abort_transport()
+                    return (
+                        False,
+                        None,
+                        stream_done,
+                        cancelled,
+                        emitted_any_token,
+                        finish_reason,
+                        usage,
+                    )
+
+                if kind == "line":
+                    line = str(payload).rstrip("\r")
+                    if not line or line.startswith(":") or not line.startswith("data:"):
+                        continue
+                    payload_str = line[5:].strip()
+                    if not payload_str:
+                        continue
+                    if payload_str == "[DONE]":
+                        stream_done = True
+                        _abort_transport()
+                        return (
+                            False,
+                            None,
+                            stream_done,
+                            cancel_event.is_set(),
+                            emitted_any_token,
+                            finish_reason,
+                            usage,
+                        )
+                    try:
+                        chunk_obj = json.loads(payload_str)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(chunk_obj, dict):
+                        continue
+                    if chunk_obj.get("error"):
+                        _abort_transport()
+                        release_probe()
+                        self._raise_payload_error(chunk_obj["error"])
+                    chunk_usage = chunk_obj.get("usage")
+                    if isinstance(chunk_usage, dict):
+                        usage = dict(chunk_usage)
+                    choices = chunk_obj.get("choices")
+                    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                        choice = choices[0]
+                        raw_finish = choice.get("finish_reason")
+                        if isinstance(raw_finish, str) and raw_finish:
+                            finish_reason = raw_finish
+                        delta = choice.get("delta")
+                        piece: Any = None
+                        if isinstance(delta, dict):
+                            piece = delta.get("content")
+                        elif isinstance(choice.get("message"), dict):
+                            piece = choice["message"].get("content")
+                        if isinstance(piece, str) and piece:
+                            chunks.append(piece)
+                            emitted_any_token = True
+                            if on_token is not None:
+                                with suppress(Exception):
+                                    on_token(piece)
+                            if cancel_event.is_set():
+                                _abort_transport()
+                                return (
+                                    False,
+                                    None,
+                                    stream_done,
+                                    True,
+                                    emitted_any_token,
+                                    finish_reason,
+                                    usage,
+                                )
+                    continue
+
+                if kind == "eof":
+                    response = payload
+                    if cancel_event.is_set():
+                        return (
+                            False,
+                            None,
+                            stream_done,
+                            True,
+                            emitted_any_token,
+                            finish_reason,
+                            usage,
+                        )
+                    if not stream_done and finish_reason is None:
+                        if not emitted_any_token and attempt < self._max_retries:
+                            return (
+                                True,
+                                response,
+                                stream_done,
+                                False,
+                                emitted_any_token,
+                                finish_reason,
+                                usage,
+                            )
+                        record_failure()
+                        raise DashScopeError(
+                            "DashScope stream ended unexpectedly before completion"
+                        )
+                    return (
+                        False,
+                        None,
+                        stream_done,
+                        False,
+                        emitted_any_token,
+                        finish_reason,
+                        usage,
+                    )
+
+                if kind == "exc":
+                    exc = payload
+                    if cancel_event.is_set():
+                        return (
+                            False,
+                            None,
+                            stream_done,
+                            True,
+                            emitted_any_token,
+                            finish_reason,
+                            usage,
+                        )
+                    if isinstance(exc, httpx.TransportError):
+                        if not emitted_any_token and attempt < self._max_retries:
+                            return (
+                                True,
+                                None,
+                                stream_done,
+                                False,
+                                emitted_any_token,
+                                finish_reason,
+                                usage,
+                            )
+                        record_failure()
+                        raise DashScopeError(
+                            f"DashScope stream request failed ({type(exc).__name__})"
+                        ) from None
+                    if isinstance(exc, httpx.HTTPError):
+                        record_failure()
+                        raise DashScopeError(
+                            f"DashScope stream request failed ({type(exc).__name__})"
+                        ) from None
+                    release_probe()
+                    raise exc
+
+                if kind == "done":
+                    return (
+                        False,
+                        None,
+                        stream_done,
+                        cancel_event.is_set(),
+                        emitted_any_token,
+                        finish_reason,
+                        usage,
+                    )
+        finally:
+            _abort_transport()
+
     def _raise_payload_error(self, error_obj: Any) -> None:
         if isinstance(error_obj, Mapping):
             raw_detail = error_obj.get("message") or error_obj.get("code") or str(error_obj)
@@ -1102,6 +1780,8 @@ class DashScopeClient:
         texts: Sequence[str],
         model_id: str = DEFAULT_EMBEDDING_MODEL,
         dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> EmbeddingResponse:
         """Embed ``texts``, checking RAM LRU then disk before calling HTTP.
 
@@ -1146,7 +1826,12 @@ class DashScopeClient:
                 cache_misses=0,
             )
         self._ensure_live("embedding")
-        fetched, usage = self._fetch_embeddings(miss_texts, model_id, dimensions)
+        fetched, usage = self._fetch_embeddings(
+            miss_texts,
+            model_id,
+            dimensions,
+            cancel_event=cancel_event,
+        )
         for vector in fetched:
             _require_dimensions(vector, dimensions)
         for text, vector in zip(miss_texts, fetched, strict=True):
@@ -1183,6 +1868,8 @@ class DashScopeClient:
         model_id: str = DEFAULT_RERANK_MODEL,
         top_n: int | None = None,
         instruct: str | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> RerankResponse:
         """Rerank ``documents`` and sort by descending relevance score.
 
@@ -1234,7 +1921,11 @@ class DashScopeClient:
                 "input": {"query": query, "documents": docs},
                 "parameters": parameters,
             }
-        payload = self._post_json(self._rerank_url, body)
+        payload = self._post_json(
+            self._rerank_url,
+            body,
+            cancel_event=cancel_event,
+        )
         items = _parse_rerank(payload, docs)
         if top_n is not None:
             items = items[:top_n]
@@ -1254,23 +1945,40 @@ class DashScopeClient:
     def _url(self, path: str) -> str:
         return self._base_url.rstrip("/") + "/" + path.lstrip("/")
 
-    def _cache_path(self, namespace: str, cache_key: str) -> Path:
+    def _validate_cache_key(self, namespace: str, cache_key: str) -> None:
         if namespace not in {_EXTRACTION_NS, _EMBEDDING_NS, _RERANK_NS}:
             raise DashScopeError("unknown cache namespace")
         if not _CACHE_KEY_RE.fullmatch(cache_key):
             raise DashScopeError("invalid cache key")
+
+    def _sharded_cache_path(self, namespace: str, cache_key: str) -> Path:
+        self._validate_cache_key(namespace, cache_key)
+        base = self._cache_dir / self._tenant_prefix if self._tenant_prefix else self._cache_dir
+        return base / namespace / cache_key[:2] / cache_key[2:4] / f"{cache_key}.json"
+
+    def _legacy_flat_cache_path(self, namespace: str, cache_key: str) -> Path | None:
+        self._validate_cache_key(namespace, cache_key)
+        if self._tenant_prefix:
+            return None
         return self._cache_dir / namespace / f"{cache_key}.json"
 
-    def _load(self, namespace: str, cache_key: str) -> dict[str, Any] | None:
-        path = self._cache_path(namespace, cache_key)
+    def _cache_path(self, namespace: str, cache_key: str) -> Path:
+        if self._sharded_cache:
+            return self._sharded_cache_path(namespace, cache_key)
+        self._validate_cache_key(namespace, cache_key)
+        base = self._cache_dir / self._tenant_prefix if self._tenant_prefix else self._cache_dir
+        return base / namespace / f"{cache_key}.json"
+
+    def _read_cache_file(self, path: Path, cache_key: str) -> dict[str, Any] | None:
+        """Read one cache JSON file without holding ``_CACHE_IO_LOCK``."""
+
         raw: str | None = None
         for attempt in range(_CACHE_IO_MAX_ATTEMPTS):
             try:
-                with _CACHE_IO_LOCK:
-                    if not path.is_file():
-                        return None
-                    raw = path.read_text(encoding="utf-8")
+                raw = path.read_text(encoding="utf-8")
                 break
+            except FileNotFoundError:
+                return None
             except PermissionError:
                 if attempt >= _CACHE_IO_MAX_ATTEMPTS - 1:
                     raise DashScopeError(f"corrupt cache file {path.name}") from None
@@ -1287,6 +1995,17 @@ class DashScopeClient:
             raise DashScopeError(f"corrupt cache file {path.name}")
         _require_record(data, cache_key)
         return data
+
+    def _load(self, namespace: str, cache_key: str) -> dict[str, Any] | None:
+        primary = self._cache_path(namespace, cache_key)
+        data = self._read_cache_file(primary, cache_key)
+        if data is not None:
+            return data
+        if self._sharded_cache and not self._tenant_prefix:
+            legacy = self._legacy_flat_cache_path(namespace, cache_key)
+            if legacy is not None:
+                return self._read_cache_file(legacy, cache_key)
+        return None
 
     def _store(self, namespace: str, record: dict[str, Any]) -> dict[str, Any]:
         cleaned = _scrub(record, self._api_key)
@@ -1328,6 +2047,7 @@ class DashScopeClient:
         *,
         timeout: float | None = None,
         max_retries: int | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         if self._offline_replay_only:
             raise CacheMissInOfflineModeError(
@@ -1337,6 +2057,8 @@ class DashScopeClient:
             raise DashScopeConfigError(
                 "dashscope_api_key is required when the response is not already cached"
             )
+        if cancel_event is not None and cancel_event.is_set():
+            raise DashScopeCancelledError("DashScope request cancelled by caller")
         try:
             encoded = json.dumps(dict(body), ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
@@ -1355,44 +2077,213 @@ class DashScopeClient:
             if isinstance(timeout, bool) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
                 raise ValueError("timeout must be a positive finite number")
             post_kwargs["timeout"] = httpx.Timeout(float(timeout))
+        if not self._circuit_breaker.allow_request():
+            raise DashScopeCircuitOpenError("DashScope upstream circuit breaker is open")
+        probe_resolved = False
         attempt = 0
-        while True:
-            try:
-                response = self._client.post(url, **post_kwargs)
-            except _TRANSIENT_HTTPX as exc:
-                if attempt >= retry_limit:
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    self._circuit_breaker.release_probe()
+                    probe_resolved = True
+                    raise DashScopeCancelledError("DashScope request cancelled by caller")
+                try:
+                    if cancel_event is None:
+                        response = self._client.post(url, **post_kwargs)
+                    else:
+                        response = self._post_cancellable(url, post_kwargs, cancel_event)
+                except DashScopeCancelledError:
+                    self._circuit_breaker.release_probe()
+                    probe_resolved = True
+                    raise
+                except _TRANSIENT_HTTPX as exc:
+                    if cancel_event is not None and cancel_event.is_set():
+                        self._circuit_breaker.release_probe()
+                        probe_resolved = True
+                        raise DashScopeCancelledError(
+                            "DashScope request cancelled by caller"
+                        ) from None
+                    if attempt >= retry_limit:
+                        self._circuit_breaker.record_failure()
+                        probe_resolved = True
+                        raise DashScopeError(
+                            f"DashScope request failed ({type(exc).__name__})"
+                        ) from None
+                    if self._sleep_before_retry(attempt, None, cancel_event=cancel_event):
+                        self._circuit_breaker.release_probe()
+                        probe_resolved = True
+                        raise DashScopeCancelledError(
+                            "DashScope request cancelled by caller"
+                        ) from None
+                    attempt += 1
+                    continue
+                except httpx.HTTPError as exc:
+                    if cancel_event is not None and cancel_event.is_set():
+                        self._circuit_breaker.release_probe()
+                        probe_resolved = True
+                        raise DashScopeCancelledError(
+                            "DashScope request cancelled by caller"
+                        ) from None
+                    self._circuit_breaker.record_failure()
+                    probe_resolved = True
                     raise DashScopeError(
                         f"DashScope request failed ({type(exc).__name__})"
                     ) from None
-                self._sleep_before_retry(attempt, None)
-                attempt += 1
-                continue
-            except httpx.HTTPError as exc:
-                raise DashScopeError(
-                    f"DashScope request failed ({type(exc).__name__})"
-                ) from None
-            if 200 <= response.status_code < 300:
-                try:
-                    payload = response.json()
-                except json.JSONDecodeError:
-                    raise DashScopeError("DashScope response was not JSON") from None
-                if not isinstance(payload, dict):
-                    raise DashScopeError("DashScope response was not a JSON object")
-                return payload
-            if response.status_code in _RETRYABLE_STATUS and attempt < retry_limit:
-                self._sleep_before_retry(attempt, response)
-                attempt += 1
-                continue
-            self._raise_http(response)
+                if 200 <= response.status_code < 300:
+                    try:
+                        payload = response.json()
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        self._circuit_breaker.record_failure()
+                        probe_resolved = True
+                        raise DashScopeError("DashScope response was not JSON") from None
+                    if not isinstance(payload, dict):
+                        self._circuit_breaker.record_failure()
+                        probe_resolved = True
+                        raise DashScopeError("DashScope response was not a JSON object")
+                    self._circuit_breaker.record_success()
+                    probe_resolved = True
+                    return payload
+                if response.status_code in _RETRYABLE_STATUS and attempt < retry_limit:
+                    if self._sleep_before_retry(attempt, response, cancel_event=cancel_event):
+                        self._circuit_breaker.release_probe()
+                        probe_resolved = True
+                        raise DashScopeCancelledError(
+                            "DashScope request cancelled by caller"
+                        ) from None
+                    attempt += 1
+                    continue
+                if response.status_code >= 500:
+                    self._circuit_breaker.record_failure()
+                    probe_resolved = True
+                else:
+                    self._circuit_breaker.release_probe()
+                    probe_resolved = True
+                self._raise_http(response)
+        finally:
+            if not probe_resolved:
+                self._circuit_breaker.release_probe()
 
-    def _sleep_before_retry(self, attempt: int, response: httpx.Response | None) -> None:
+    def _post_cancellable(
+        self,
+        url: str,
+        post_kwargs: Mapping[str, Any],
+        cancel_event: threading.Event,
+    ) -> httpx.Response:
+        """Execute one POST so ``cancel_event`` aborts both sockets and slow mocks."""
+
+        if cancel_event.is_set():
+            raise DashScopeCancelledError("DashScope request cancelled by caller")
+        done = threading.Event()
+        aborted = threading.Event()
+        holder: dict[str, Any] = {
+            "response": None,
+            "result": None,
+            "exc": None,
+            "isolated_client": None,
+        }
+        use_isolated = self._owns_client and self._transport is None
+
+        def _abort() -> None:
+            aborted.set()
+            resp = holder.get("response")
+            if resp is not None:
+                with suppress(Exception):
+                    resp.close()
+            iso = holder.get("isolated_client")
+            if iso is not None:
+                with suppress(Exception):
+                    iso.close()
+
+        def _worker() -> None:
+            req_client: httpx.Client | None = None
+            try:
+                if use_isolated:
+                    eff_timeout = post_kwargs.get("timeout", self._default_timeout)
+                    req_client = httpx.Client(
+                        timeout=eff_timeout,
+                        trust_env=self._trust_env,
+                    )
+                    holder["isolated_client"] = req_client
+                    if aborted.is_set():
+                        return
+                    with req_client.stream("POST", url, **dict(post_kwargs)) as resp:
+                        holder["response"] = resp
+                        if aborted.is_set():
+                            return
+                        resp.read()
+                        holder["result"] = resp
+                else:
+                    if aborted.is_set():
+                        return
+                    resp = self._client.post(url, **dict(post_kwargs))
+                    holder["response"] = resp
+                    if aborted.is_set():
+                        with suppress(Exception):
+                            resp.close()
+                        return
+                    holder["result"] = resp
+            except BaseException as exc:  # noqa: BLE001 - marshalled back to caller thread
+                if not aborted.is_set():
+                    holder["exc"] = exc
+            finally:
+                if use_isolated and req_client is not None:
+                    with suppress(Exception):
+                        req_client.close()
+                done.set()
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+
+        while not done.wait(0.02):
+            if cancel_event.is_set():
+                _abort()
+                raise DashScopeCancelledError("DashScope request cancelled by caller")
+
+        if cancel_event.is_set():
+            _abort()
+            raise DashScopeCancelledError("DashScope request cancelled by caller")
+        if holder["exc"] is not None:
+            raise holder["exc"]
+        return holder["result"]
+
+    def _sleep_cancellable(
+        self,
+        delay: float,
+        cancel_event: threading.Event | None,
+    ) -> bool:
+        """Sleep ``delay`` seconds in <=0.05s steps; return True if cancelled."""
+
+        if delay <= 0:
+            return bool(cancel_event is not None and cancel_event.is_set())
+        if cancel_event is None:
+            self._sleep_fn(delay)
+            return False
+        remaining = delay
+        while remaining > 0:
+            if cancel_event.is_set():
+                return True
+            step = min(0.05, remaining)
+            if self._sleep_fn is time.sleep:
+                if cancel_event.wait(step):
+                    return True
+            else:
+                self._sleep_fn(step)
+            remaining -= step
+        return bool(cancel_event.is_set())
+
+    def _sleep_before_retry(
+        self,
+        attempt: int,
+        response: httpx.Response | None,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> bool:
         delay = self._retry_backoff_s * (2 ** attempt)
         if response is not None and response.status_code in _RETRY_AFTER_STATUS:
             retry_after = _retry_after_delay(response)
             if retry_after is not None:
                 delay = retry_after
-        if delay > 0:
-            self._sleep_fn(delay)
+        return self._sleep_cancellable(delay, cancel_event)
 
     def _raise_http(self, response: httpx.Response) -> None:
         detail = _redact_text(
@@ -1483,10 +2374,13 @@ class DashScopeClient:
         texts: Sequence[str],
         model_id: str,
         dimensions: int,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[list[list[float]], dict[str, Any] | None]:
         payload = self._post_json(
             self._url("embeddings"),
             {"model": model_id, "input": list(texts), "dimensions": dimensions},
+            cancel_event=cancel_event,
         )
         vectors = _align_embeddings(_embedding_rows(payload), len(texts))
         return vectors, _usage(payload)

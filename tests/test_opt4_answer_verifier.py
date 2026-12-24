@@ -219,7 +219,7 @@ def test_dashscope_answer_verifier_caches_draft_passages_and_query(tmp_path: Any
     assert "[doc-b|block-b|p.3]" in user_text
     assert "Excessive feed rate lowers SME." in user_text
     assert "screw speed" in user_text
-    cache_files = list((tmp_path / "extraction").glob("*.json"))
+    cache_files = list((tmp_path / "extraction").rglob("*.json"))
     assert len(cache_files) == 2
     versions = {json.loads(path.read_text(encoding="utf-8"))["prompt_version"] for path in cache_files}
     assert versions == {"answer-verify-v7"}

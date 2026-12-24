@@ -999,7 +999,12 @@ def test_create_app_mounts_workflows_without_polluting_openapi() -> None:
     )
     with TestClient(app) as client:
         # 1) OpenAPI keeps exact 15 core REST paths (workflows stay include_in_schema=False)
-        schema_paths = set(client.get("/openapi.json").json()["paths"])
+        schema_paths = set(
+            client.get(
+                "/openapi.json",
+                headers={"X-API-Key": "key-pub-reader"},
+            ).json()["paths"]
+        )
         for workflow_path in (
             "/api/v1/projects/template.xlsx",
             "/api/v1/projects/import",

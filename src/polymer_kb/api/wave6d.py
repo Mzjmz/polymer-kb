@@ -8,6 +8,7 @@ performs no disk, database, or network IO.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import threading
 import time
@@ -34,8 +35,10 @@ from polymer_kb.api.middleware import error_envelope
 from polymer_kb.api.schemas import ExperimentAdviseRequest, LiteratureSearchRequest
 from polymer_kb.api.streaming import format_sse_event
 from polymer_kb.api.workflows import (
+    _check_conn_frozen_v1_write,
     _contains_nul,
     _frozen_db_names,
+    _frozen_v1_blocked_response,
     _reject_nul_fields,
     _require_admin_role,
     _require_writer_role,
@@ -95,15 +98,7 @@ def _check_frozen_v1_write(service: Any, *, allow_v1_write: bool) -> JSONRespons
     target_db = _resolve_target_db_name(service, settings=active_settings)
     frozen_dbs = _frozen_db_names(active_settings)
     if target_db and target_db.lower() in frozen_dbs:
-        return error_envelope(
-            status_code=409,
-            code="FROZEN_V1_WRITE_BLOCKED",
-            message=(
-                "Refusing write to frozen v1 database; pass allow_v1_write=true "
-                "or target an isolated database."
-            ),
-            request_id=get_current_request_id(),
-        )
+        return _frozen_v1_blocked_response()
     return None
 
 
@@ -190,10 +185,32 @@ def _optional_llm_extractor(
                 else:
                     from polymer_kb.clients.dashscope import DashScopeClient
 
+                    cb_threshold = getattr(settings, "gateway_circuit_breaker_threshold", 5)
+                    cb_reset_s = getattr(settings, "gateway_circuit_breaker_reset_s", 30.0)
+                    client_kwargs: dict[str, Any] = {
+                        "api_key": api_key,
+                        "base_url": settings.dashscope_base_url,
+                    }
+                    optional_kwargs: dict[str, Any] = {
+                        "tenant_prefix": getattr(settings, "llm_cache_tenant_prefix", "") or "",
+                        "circuit_breaker_threshold": 5 if cb_threshold is None else cb_threshold,
+                        "circuit_breaker_reset_s": 30.0 if cb_reset_s is None else cb_reset_s,
+                    }
+                    try:
+                        sig = inspect.signature(DashScopeClient)
+                        params = sig.parameters
+                        has_var_kw = any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                        )
+                    except (TypeError, ValueError):
+                        params = {}
+                        has_var_kw = True
+                    for kw_name, kw_val in optional_kwargs.items():
+                        if has_var_kw or kw_name in params:
+                            client_kwargs[kw_name] = kw_val
                     owned_client = DashScopeClient(
                         settings.llm_cache_dir,
-                        api_key=api_key,
-                        base_url=settings.dashscope_base_url,
+                        **client_kwargs,
                     )
                     extractor = dashscope_report_draft_extractor(owned_client)
     except Exception:  # noqa: BLE001 - fall back to deterministic heuristic extractor
@@ -316,6 +333,13 @@ def create_wave6d_router(
                 return blocked
 
         with _service_connection(service) as conn:
+            if not body.dry_run:
+                blocked_live = _check_conn_frozen_v1_write(
+                    conn,
+                    allow_v1_write=body.allow_v1_write,
+                )
+                if blocked_live is not None:
+                    return blocked_live
             use_tx = (
                 not body.dry_run
                 and getattr(service, "_conn", None) is None
@@ -352,10 +376,17 @@ def create_wave6d_router(
         project_code: str,
         expected_scope: str,
         use_llm: bool,
+        allow_v1_write: bool,
     ) -> ReportDraftExtractResponse | JSONResponse:
         with _optional_llm_extractor(service, use_llm=use_llm) as llm_extract_fn:
             try:
                 with _service_connection(service) as conn:
+                    blocked_live = _check_conn_frozen_v1_write(
+                        conn,
+                        allow_v1_write=allow_v1_write,
+                    )
+                    if blocked_live is not None:
+                        return blocked_live
                     use_tx = (
                         getattr(service, "_conn", None) is None
                         and callable(getattr(conn, "transaction", None))
@@ -460,6 +491,7 @@ def create_wave6d_router(
                 project_code=project_code,
                 expected_scope=expected_scope,
                 use_llm=use_llm,
+                allow_v1_write=allow_v1_write,
             )
         finally:
             await file.close()
@@ -506,6 +538,12 @@ def create_wave6d_router(
             return blocked
 
         with _service_connection(service) as conn:
+            blocked_live = _check_conn_frozen_v1_write(
+                conn,
+                allow_v1_write=body.allow_v1_write,
+            )
+            if blocked_live is not None:
+                return blocked_live
             use_tx = (
                 getattr(service, "_conn", None) is None
                 and callable(getattr(conn, "transaction", None))

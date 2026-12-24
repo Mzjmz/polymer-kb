@@ -160,6 +160,7 @@ def test_cli_mcp_stdio_and_http_and_closes_on_error(
         "host": "0.0.0.0",
         "port": 8009,
         "path": "/mcp",
+        "stateless_http": True,
     }
 
     class _BoomMCP:
@@ -227,6 +228,7 @@ def test_mcp_server_main_default_stdio_vs_custom_http(monkeypatch: pytest.Monkey
         "host": "127.0.0.1",
         "port": 8012,
         "path": "/mcp",
+        "stateless_http": True,
     }
     assert fake_handle.closed == 1
 
@@ -535,3 +537,124 @@ def test_cli_edge_cases_and_equals_forwarding(
         "--collection-name=my_explicit_col",
         "--drain",
     ]
+
+
+@pytest.mark.parametrize("auth_mode", ["none", "api_key"])
+def test_standalone_mcp_http_wraps_governance_middleware_unconditionally(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_mode: str,
+) -> None:
+    from polymer_kb.api.middleware import GatewayGovernanceMiddleware
+
+    class _FakeSettings:
+        gateway_auth_mode = auth_mode
+        gateway_api_keys_json = (
+            '[{"key":"pk-standalone-test","caller_id":"bot","role":"reader","allowed_scopes":["public"]}]'
+            if auth_mode == "api_key"
+            else ""
+        )
+        gateway_api_keys_file = None
+        gateway_allow_insecure_public_bind = False
+        gateway_mcp_stateless_http = True
+        cors_origins_list: tuple[str, ...] = ("https://ui.example.test",)
+        gateway_max_concurrent_llm = 8
+        gateway_llm_queue_timeout_s = 12.5
+        gateway_llm_rate_limit_per_min = 45
+        gateway_llm_rate_limit_burst = 9
+        gateway_trusted_proxies = "10.0.0.0/8"
+        gateway_redis_url = "redis://127.0.0.1:6379/2"
+        gateway_audit_log_enabled = True
+
+    cli_captured: dict[str, Any] = {}
+    mod_captured: dict[str, Any] = {}
+
+    def _make_fake_server(bucket: dict[str, Any]) -> Any:
+        class _FakeHTTPApp:
+            def add_middleware(self, mw_cls: Any, **kwargs: Any) -> None:
+                bucket["mw_cls"] = mw_cls
+                bucket["mw_kwargs"] = kwargs
+
+        class _FakeHTTPServer:
+            def http_app(
+                self,
+                *,
+                path: str = "/mcp",
+                transport: str = "streamable-http",
+                stateless_http: bool = False,
+            ) -> _FakeHTTPApp:
+                bucket["http_app_kwargs"] = {
+                    "path": path,
+                    "transport": transport,
+                    "stateless_http": stateless_http,
+                }
+                return _FakeHTTPApp()
+
+        return _FakeHTTPServer()
+
+    # 1) polymer-kb mcp --transport http
+    service = _FakeReadinessService()
+    seen_cli = _patch_cli_builder(monkeypatch, service)
+    resolved_target = cli_mod.resolve_profile_target(profile="v1")
+    monkeypatch.setattr(cli_mod, "resolve_profile_target", lambda **_kw: resolved_target)
+    monkeypatch.setattr(cli_mod, "get_settings", lambda: _FakeSettings())
+    monkeypatch.setattr(
+        cli_mod,
+        "create_mcp_server",
+        lambda _svc, **_kw: _make_fake_server(cli_captured),
+    )
+    monkeypatch.setattr(
+        cli_mod.uvicorn,
+        "run",
+        lambda app, **kw: cli_captured.update({"uvicorn_app": app, "uvicorn_kwargs": kw}),
+    )
+
+    assert cli_mod.main(["mcp", "--transport", "http", "--port", "8011", "--path", "/mcp"]) == 0
+    assert seen_cli["closed"] == 1
+    assert cli_captured["http_app_kwargs"] == {
+        "path": "/mcp",
+        "transport": "streamable-http",
+        "stateless_http": True,
+    }
+    assert cli_captured["mw_cls"] is GatewayGovernanceMiddleware
+    assert cli_captured["mw_kwargs"]["auth_policy"].mode == auth_mode
+    assert cli_captured["mw_kwargs"]["max_concurrent_llm"] == 8
+    assert cli_captured["mw_kwargs"]["llm_queue_timeout_s"] == 12.5
+    assert cli_captured["mw_kwargs"]["llm_rate_limit_per_min"] == 45
+    assert cli_captured["mw_kwargs"]["llm_rate_limit_burst"] == 9
+    assert cli_captured["mw_kwargs"]["trusted_proxies"] == "10.0.0.0/8"
+    assert cli_captured["mw_kwargs"]["redis_url"] == "redis://127.0.0.1:6379/2"
+    assert cli_captured["mw_kwargs"]["audit_log_enabled"] is True
+
+    # 2) python -m polymer_kb.mcp.server --transport http
+    fake_handle = _FakeHandle(service)
+    monkeypatch.setattr(mcp_server_mod, "get_settings", lambda: _FakeSettings())
+    monkeypatch.setattr(mcp_server_mod, "build_runtime", lambda *_a, **_kw: fake_handle)
+    monkeypatch.setattr(
+        mcp_server_mod,
+        "create_mcp_server",
+        lambda _svc, **_kw: _make_fake_server(mod_captured),
+    )
+    monkeypatch.setattr(
+        mcp_server_mod.uvicorn,
+        "run",
+        lambda app, **kw: mod_captured.update({"uvicorn_app": app, "uvicorn_kwargs": kw}),
+    )
+
+    assert (
+        mcp_server_mod.main(["--transport", "http", "--port", "8013", "--path", "/mcp"]) == 0
+    )
+    assert fake_handle.closed == 1
+    assert mod_captured["http_app_kwargs"] == {
+        "path": "/mcp",
+        "transport": "streamable-http",
+        "stateless_http": True,
+    }
+    assert mod_captured["mw_cls"] is GatewayGovernanceMiddleware
+    assert mod_captured["mw_kwargs"]["auth_policy"].mode == auth_mode
+    assert mod_captured["mw_kwargs"]["max_concurrent_llm"] == 8
+    assert mod_captured["mw_kwargs"]["llm_queue_timeout_s"] == 12.5
+    assert mod_captured["mw_kwargs"]["llm_rate_limit_per_min"] == 45
+    assert mod_captured["mw_kwargs"]["llm_rate_limit_burst"] == 9
+    assert mod_captured["mw_kwargs"]["trusted_proxies"] == "10.0.0.0/8"
+    assert mod_captured["mw_kwargs"]["redis_url"] == "redis://127.0.0.1:6379/2"
+    assert mod_captured["mw_kwargs"]["audit_log_enabled"] is True

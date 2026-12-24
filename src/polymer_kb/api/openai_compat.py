@@ -22,6 +22,11 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from polymer_kb.api.metrics import (
+    GatewayMetricsRegistry,
+    estimate_token_count,
+    get_metrics_registry,
+)
 from polymer_kb.api.schemas import AnswerRequest, AnswerResponse
 from polymer_kb.api.service import PolymerKBService
 from polymer_kb.query.answerer import render_gated_facts_answer
@@ -48,6 +53,14 @@ class OpenAIChatMessage(BaseModel):
     content: str | list[dict[str, Any]] | None = None
 
 
+class OpenAIStreamOptions(BaseModel):
+    """OpenAI streaming options payload."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    include_usage: bool = False
+
+
 class OpenAIChatCompletionRequest(BaseModel):
     """Validated request body for ``POST /v1/chat/completions``."""
 
@@ -56,11 +69,76 @@ class OpenAIChatCompletionRequest(BaseModel):
     model: str | None = "polymer-kb"
     messages: list[OpenAIChatMessage] = Field(..., min_length=1)
     stream: bool = False
+    stream_options: OpenAIStreamOptions | None = None
     caller_scope_filter: str = "public"
     experiment_id: ExperimentId | None = None
     top_k: int = Field(default=5, ge=1, le=50)
     allow_cross_doc_join: bool = False
     verify_answer: bool | None = None
+
+
+def _messages_to_prompt_text(messages: Sequence[OpenAIChatMessage]) -> str:
+    parts: list[str] = []
+    for msg in messages:
+        if isinstance(msg.content, str):
+            if msg.content.strip():
+                parts.append(msg.content.strip())
+        elif isinstance(msg.content, list):
+            for item in msg.content:
+                if (
+                    isinstance(item, dict)
+                    and item.get("type") == "text"
+                    and isinstance(item.get("text"), str)
+                    and item["text"].strip()
+                ):
+                    parts.append(item["text"].strip())
+    return "\n".join(parts)
+
+
+def _compute_token_usage(
+    messages: Sequence[OpenAIChatMessage],
+    answer: AnswerResponse | None,
+    completion_text: str,
+    *,
+    metrics_registry: GatewayMetricsRegistry | None = None,
+    endpoint: str = "/v1/chat/completions",
+) -> dict[str, int]:
+    """Compute real or deterministically estimated token usage and record metrics."""
+
+    raw_usage: Any = None
+    if answer is not None:
+        raw_usage = getattr(answer, "usage", None)
+        if raw_usage is None and isinstance(getattr(answer, "model_extra", None), dict):
+            raw_usage = answer.model_extra.get("usage")
+
+    prompt_tokens = 0
+    completion_tokens = 0
+    if isinstance(raw_usage, dict):
+        p_val = raw_usage.get("prompt_tokens")
+        c_val = raw_usage.get("completion_tokens")
+        if isinstance(p_val, int) and not isinstance(p_val, bool) and p_val > 0:
+            prompt_tokens = p_val
+        if isinstance(c_val, int) and not isinstance(c_val, bool) and c_val > 0:
+            completion_tokens = c_val
+
+    if prompt_tokens <= 0:
+        prompt_text = _messages_to_prompt_text(messages)
+        prompt_tokens = estimate_token_count(prompt_text)
+    if completion_tokens <= 0:
+        completion_tokens = estimate_token_count(completion_text)
+
+    total_tokens = prompt_tokens + completion_tokens
+    if metrics_registry is not None:
+        metrics_registry.record_tokens(
+            endpoint=endpoint,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+    }
 
 
 def extract_user_query(messages: Sequence[OpenAIChatMessage]) -> str:
@@ -188,22 +266,31 @@ def _sse_chunk(
     completion_id: str,
     created: int,
     model: str,
-    delta: dict[str, Any],
-    finish_reason: str | None,
+    delta: dict[str, Any] | None = None,
+    finish_reason: str | None = None,
+    choices: list[dict[str, Any]] | None = None,
+    usage: dict[str, int] | None = None,
 ) -> str:
-    payload = {
+    resolved_choices = (
+        choices
+        if choices is not None
+        else [
+            {
+                "index": 0,
+                "delta": delta if delta is not None else {},
+                "finish_reason": finish_reason,
+            }
+        ]
+    )
+    payload: dict[str, Any] = {
         "id": completion_id,
         "object": "chat.completion.chunk",
         "created": created,
         "model": model,
-        "choices": [
-            {
-                "index": 0,
-                "delta": delta,
-                "finish_reason": finish_reason,
-            }
-        ],
+        "choices": resolved_choices,
     }
+    if usage is not None:
+        payload["usage"] = usage
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
@@ -213,6 +300,8 @@ def _iter_completion_sse(
     created: int,
     model: str,
     content: str,
+    include_usage: bool = False,
+    usage: dict[str, int] | None = None,
 ) -> Iterator[str]:
     yield _sse_chunk(
         completion_id=completion_id,
@@ -236,6 +325,14 @@ def _iter_completion_sse(
         delta={},
         finish_reason="stop",
     )
+    if include_usage and usage is not None:
+        yield _sse_chunk(
+            completion_id=completion_id,
+            created=created,
+            model=model,
+            choices=[],
+            usage=usage,
+        )
     yield "data: [DONE]\n\n"
 
 
@@ -243,10 +340,13 @@ def _stream_live_completion(
     *,
     service: PolymerKBService,
     answer_request: AnswerRequest,
+    messages: Sequence[OpenAIChatMessage],
     request: Request,
     completion_id: str,
     created: int,
     model: str,
+    include_usage: bool = False,
+    metrics_registry: GatewayMetricsRegistry | None = None,
     keepalive_interval_s: float = 10.0,
 ) -> AsyncIterator[str]:
     async def _gen() -> AsyncIterator[str]:
@@ -339,6 +439,7 @@ def _stream_live_completion(
         emitted_structured = False
         emitted_mech_header = False
         streamed_tokens: list[str] = []
+        emitted_parts: list[str] = []
         try:
             while True:
                 try:
@@ -362,6 +463,7 @@ def _stream_live_completion(
                         )
                         emitted_header = True
                         emitted_structured = True
+                        emitted_parts.append(prefix)
                         yield _sse_chunk(
                             completion_id=completion_id,
                             created=created,
@@ -384,6 +486,7 @@ def _stream_live_completion(
                             "> Note: Figures cited from literature context are unverified "
                             "and are not promoted as verified facts.\n\n"
                         )
+                        emitted_parts.append(intro)
                         yield _sse_chunk(
                             completion_id=completion_id,
                             created=created,
@@ -392,6 +495,7 @@ def _stream_live_completion(
                             finish_reason=None,
                         )
                     streamed_tokens.append(payload)
+                    emitted_parts.append(payload)
                     yield _sse_chunk(
                         completion_id=completion_id,
                         created=created,
@@ -403,6 +507,7 @@ def _stream_live_completion(
                     answer: AnswerResponse = payload
                     if not emitted_header and not emitted_mech_header:
                         full_md = format_openai_answer_markdown(answer)
+                        emitted_parts.append(full_md)
                         for start in range(0, len(full_md), _STREAM_CHUNK_SIZE):
                             yield _sse_chunk(
                                 completion_id=completion_id,
@@ -450,6 +555,7 @@ def _stream_live_completion(
                             tail_parts.append(footer)
                         if tail_parts:
                             tail_text = "\n\n" + "\n\n".join(tail_parts)
+                            emitted_parts.append(tail_text)
                             for start in range(0, len(tail_text), _STREAM_CHUNK_SIZE):
                                 yield _sse_chunk(
                                     completion_id=completion_id,
@@ -458,6 +564,12 @@ def _stream_live_completion(
                                     delta={"content": tail_text[start : start + _STREAM_CHUNK_SIZE]},
                                     finish_reason=None,
                                 )
+                    usage = _compute_token_usage(
+                        messages,
+                        answer,
+                        "".join(emitted_parts),
+                        metrics_registry=metrics_registry,
+                    )
                     yield _sse_chunk(
                         completion_id=completion_id,
                         created=created,
@@ -465,6 +577,14 @@ def _stream_live_completion(
                         delta={},
                         finish_reason="stop",
                     )
+                    if include_usage:
+                        yield _sse_chunk(
+                            completion_id=completion_id,
+                            created=created,
+                            model=model,
+                            choices=[],
+                            usage=usage,
+                        )
                     yield "data: [DONE]\n\n"
                     break
                 elif kind == "error":
@@ -489,10 +609,14 @@ def create_openai_compat_router(
     require_authenticated: Callable[[], None],
     enforce_scope: Callable[[str], str],
     model_id: str = "polymer-kb",
+    metrics_registry: GatewayMetricsRegistry | None = None,
 ) -> APIRouter:
     """Create the OpenAI-compatible router excluded from ``/openapi.json``."""
 
     router = APIRouter(include_in_schema=False)
+    resolved_metrics = (
+        metrics_registry if metrics_registry is not None else get_metrics_registry()
+    )
 
     @router.get("/v1/models", include_in_schema=False)
     def list_models() -> dict[str, Any]:
@@ -525,28 +649,40 @@ def create_openai_compat_router(
         created = int(time.time())
         resolved_model = body.model or model_id
 
+        include_usage = bool(body.stream_options and body.stream_options.include_usage)
         if body.stream:
             if _accepts_kwarg(service.answer_query, "on_token"):
                 return StreamingResponse(
                     _stream_live_completion(
                         service=service,
                         answer_request=answer_request,
+                        messages=body.messages,
                         request=request,
                         completion_id=completion_id,
                         created=created,
                         model=resolved_model,
+                        include_usage=include_usage,
+                        metrics_registry=resolved_metrics,
                     ),
                     media_type="text/event-stream",
                     headers=dict(_STREAM_HEADERS),
                 )
             answer = service.answer_query(answer_request)
             content = format_openai_answer_markdown(answer)
+            usage = _compute_token_usage(
+                body.messages,
+                answer,
+                content,
+                metrics_registry=resolved_metrics,
+            )
             return StreamingResponse(
                 _iter_completion_sse(
                     completion_id=completion_id,
                     created=created,
                     model=resolved_model,
                     content=content,
+                    include_usage=include_usage,
+                    usage=usage,
                 ),
                 media_type="text/event-stream",
                 headers=dict(_STREAM_HEADERS),
@@ -554,6 +690,12 @@ def create_openai_compat_router(
 
         answer = service.answer_query(answer_request)
         content = format_openai_answer_markdown(answer)
+        usage = _compute_token_usage(
+            body.messages,
+            answer,
+            content,
+            metrics_registry=resolved_metrics,
+        )
         return {
             "id": completion_id,
             "object": "chat.completion",
@@ -569,11 +711,7 @@ def create_openai_compat_router(
                     "finish_reason": "stop",
                 }
             ],
-            "usage": {
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "total_tokens": 0,
-            },
+            "usage": usage,
         }
 
     return router
@@ -582,6 +720,7 @@ def create_openai_compat_router(
 __all__ = [
     "OpenAIChatCompletionRequest",
     "OpenAIChatMessage",
+    "OpenAIStreamOptions",
     "create_openai_compat_router",
     "extract_user_query",
     "format_openai_answer_markdown",

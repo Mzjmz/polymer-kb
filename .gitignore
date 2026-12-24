@@ -29,6 +29,7 @@ volumes/
 data/raw_pdfs/
 data/parsed_cache/
 data/llm_cache/
+data/logs/
 data/eval/eval_traces/
 
 # Vendor PDFs stay out of the public repo.

@@ -244,7 +244,7 @@ def test_dashscope_answer_verifier_pass_sends_json_mode_and_caches(tmp_path: Any
     assert "Draft Answer:" in user_msg
     assert "S1: 进料速率过高会降低 SME [doc-b|block-b|p.3]。" in user_msg
     assert "S2: 高湿度下 PA66 拉伸强度下降 [doc-c|block-c|p.5]。" in user_msg
-    cache_files = list((tmp_path / "extraction").glob("*.json"))
+    cache_files = list((tmp_path / "extraction").rglob("*.json"))
     assert len(cache_files) == 1
     cached = json.loads(cache_files[0].read_text(encoding="utf-8"))
     assert cached["prompt_version"] == "answer-verify-v7"

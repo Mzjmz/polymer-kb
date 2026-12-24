@@ -6,6 +6,7 @@ must not import AWR: AWR is research-time status tracking only.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -15,6 +16,7 @@ from pydantic import AliasChoices, Field, computed_field, field_validator, model
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_TENANT_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 
 
 def _under_root(root: Path, path: Path) -> Path:
@@ -79,11 +81,17 @@ class Settings(BaseSettings):
     gateway_api_keys_file: Path | None = None
     gateway_allow_insecure_public_bind: bool = False
     gateway_cors_origins: str = ""
-    gateway_max_concurrent_llm: int = Field(default=4, ge=0)
+    gateway_trusted_proxies: str = ""
+    gateway_redis_url: str = Field(default="", repr=False)
+    gateway_max_concurrent_llm: int = Field(default=12, ge=0)
+    gateway_llm_queue_timeout_s: float = Field(default=15.0, ge=0.0, le=300.0)
     gateway_llm_rate_limit_per_min: int = Field(default=0, ge=0)
     gateway_llm_rate_limit_burst: int = Field(default=0, ge=0)
     gateway_enable_mcp_http: bool = True
+    gateway_mcp_stateless_http: bool = True
     gateway_enable_openai_compat: bool = False
+    gateway_circuit_breaker_threshold: int = Field(default=5, ge=1, le=100)
+    gateway_circuit_breaker_reset_s: float = Field(default=30.0, ge=1.0, le=600.0)
     gateway_audit_log_enabled: bool = True
     gateway_audit_log_file: Path = Path("data/logs/audit.jsonl")
     gateway_audit_log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
@@ -94,7 +102,30 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     parsed_cache_dir: Path = Path("data/parsed_cache")
     llm_cache_dir: Path = Path("data/llm_cache")
+    llm_cache_max_mb: int = Field(default=500, ge=10, le=100_000)
+    llm_cache_ttl_days: int = Field(default=30, ge=1, le=3650)
+    llm_cache_tenant_prefix: str = ""
     eval_dir: Path = Path("data/eval")
+
+    @field_validator("llm_cache_tenant_prefix", mode="before")
+    @classmethod
+    def _validate_llm_cache_tenant_prefix(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise TypeError("llm_cache_tenant_prefix must be a string")
+        stripped = value.strip()
+        if not stripped:
+            return ""
+        if stripped in {".", ".."} or ".." in stripped or "/" in stripped or "\\" in stripped:
+            raise ValueError(
+                "llm_cache_tenant_prefix must not contain path traversal characters"
+            )
+        if not _TENANT_PREFIX_RE.fullmatch(stripped):
+            raise ValueError(
+                "llm_cache_tenant_prefix must match ^[A-Za-z0-9._-]{1,48}$"
+            )
+        return stripped
 
     @field_validator("gateway_api_keys_file", mode="before")
     @classmethod

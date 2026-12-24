@@ -323,6 +323,13 @@ def build_runtime(
         "allow_empty_api_key": bool(
             getattr(resolved_settings, "allow_local_no_api_key", False)
         ),
+        "tenant_prefix": getattr(resolved_settings, "llm_cache_tenant_prefix", ""),
+        "circuit_breaker_threshold": getattr(
+            resolved_settings, "gateway_circuit_breaker_threshold", 5
+        ),
+        "circuit_breaker_reset_s": getattr(
+            resolved_settings, "gateway_circuit_breaker_reset_s", 30.0
+        ),
     }
     try:
         client_params = inspect.signature(client_cls).parameters

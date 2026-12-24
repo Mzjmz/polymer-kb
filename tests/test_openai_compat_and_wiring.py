@@ -502,7 +502,12 @@ def test_openai_compat_enabled_models_completion_and_openapi_exclusion() -> None
         assert "unverified" in content.lower()
         assert "[doc-tds|blk-1|p.2] Zytel_70G33L.pdf (verified)" in content
         assert "[doc-lit|blk-2|p.5] (unverified)" in content
-        assert data["usage"] == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        assert data["usage"]["prompt_tokens"] > 0
+        assert data["usage"]["completion_tokens"] > 0
+        assert (
+            data["usage"]["total_tokens"]
+            == data["usage"]["prompt_tokens"] + data["usage"]["completion_tokens"]
+        )
 
         # Multi-part text content
         mp = client.post(
@@ -701,6 +706,7 @@ def test_openai_compat_auth_scope_and_concurrency_limit() -> None:
         enable_mcp_http=False,
         enable_openai_compat=True,
         max_concurrent_llm=1,
+        llm_queue_timeout_s=0.05,
         audit_log_enabled=False,
     )
 

@@ -18,7 +18,6 @@ import io
 import json
 import math
 import re
-import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from collections.abc import Callable, Sequence
@@ -57,33 +56,29 @@ from polymer_kb.experiments.models import (
     project_scope_tag,
     validate_workbook,
 )
+from polymer_kb.experiments.spreadsheet import (
+    DEFAULT_MAX_ZIP_ENTRIES,
+    DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
+    safe_iterparse_xml,
+    validate_safe_zip_archive,
+)
 
 # ---------------------------------------------------------------------------
 # Security & Staging Constants
 # ---------------------------------------------------------------------------
 
 MAX_REPORT_BYTES = 10 * 1024 * 1024
-MAX_DOCX_UNCOMPRESSED_BYTES = 30 * 1024 * 1024
-MAX_DOCX_MEMBERS = 200
+MAX_DOCX_UNCOMPRESSED_BYTES = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES
+MAX_DOCX_MEMBERS = DEFAULT_MAX_ZIP_ENTRIES
 MAX_REPORT_PAGES = 50
 MAX_REPORT_CHARS = 80_000
 REPORT_DRAFT_REASON_CODE = "experiment_report_draft"
 
 _REPORT_PARSER_FINGERPRINT = "exp_report_draft_v1"
 _REPORT_CHUNK_BYTES = 64 * 1024
-_XML_DECL_OVERLAP = 32
 _RAW_EXCERPT_CHARS = 1200
 _EPS = 1e-6
-_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _ALLOWED_REPORT_EXTENSIONS: frozenset[str] = frozenset({".docx", ".pdf", ".txt", ".md"})
-_FORBIDDEN_XML_DECL_MARKERS: tuple[bytes, ...] = (
-    b"<!doctype",
-    b"<!entity",
-    "<!doctype".encode("utf-16le"),
-    "<!entity".encode("utf-16le"),
-    "<!doctype".encode("utf-16be"),
-    "<!entity".encode("utf-16be"),
-)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _MARKDOWN_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 
@@ -656,68 +651,13 @@ def _local_tag(tag: str) -> str:
 
 
 def _validate_docx_zip_safety(raw_bytes: bytes) -> None:
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw_bytes), mode="r") as zf:
-            infos = zf.infolist()
-            if len(infos) > MAX_DOCX_MEMBERS:
-                raise ValueError(
-                    f"docx archive contains too many members ({len(infos)} > {MAX_DOCX_MEMBERS})"
-                )
-            declared_total = 0
-            for info in infos:
-                for name in (info.filename, getattr(info, "orig_filename", info.filename)):
-                    if (
-                        "\x00" in name
-                        or "\\" in name
-                        or name.startswith("/")
-                        or _DRIVE_PREFIX_RE.match(name)
-                        or any(part == ".." for part in name.split("/"))
-                    ):
-                        raise ValueError(f"unsafe path in docx archive: {name!r}")
-                if info.file_size < 0:
-                    raise ValueError(f"invalid negative size in docx archive: {info.filename!r}")
-                declared_total += info.file_size
-                if declared_total > MAX_DOCX_UNCOMPRESSED_BYTES:
-                    raise ValueError(
-                        "docx archive exceeds maximum uncompressed size "
-                        f"({MAX_DOCX_UNCOMPRESSED_BYTES} bytes)"
-                    )
-
-            actual_total = 0
-            for info in infos:
-                if info.is_dir():
-                    continue
-                check_xml = info.filename.lower().endswith((".xml", ".rels"))
-                tail = b""
-                with zf.open(info, mode="r") as stream:
-                    while True:
-                        chunk = stream.read(_REPORT_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        actual_total += len(chunk)
-                        if actual_total > MAX_DOCX_UNCOMPRESSED_BYTES:
-                            raise ValueError(
-                                "docx archive exceeds maximum uncompressed size "
-                                f"({MAX_DOCX_UNCOMPRESSED_BYTES} bytes)"
-                            )
-                        if check_xml:
-                            window = (tail + chunk).lower()
-                            if any(marker in window for marker in _FORBIDDEN_XML_DECL_MARKERS):
-                                raise ValueError(
-                                    "XML DTD/ENTITY declarations are not permitted in uploaded docx."
-                                )
-                            tail = (tail + chunk)[-_XML_DECL_OVERLAP:]
-    except ValueError:
-        raise
-    except (
-        zipfile.BadZipFile,
-        zipfile.LargeZipFile,
-        zlib.error,
-        RuntimeError,
-        EOFError,
-        OSError,
-    ) as exc:
-        raise ValueError(f"invalid docx zip archive: {exc}") from exc
+    validate_safe_zip_archive(
+        raw_bytes,
+        label="docx",
+        max_members=MAX_DOCX_MEMBERS,
+        max_uncompressed_bytes=MAX_DOCX_UNCOMPRESSED_BYTES,
+        chunk_bytes=_REPORT_CHUNK_BYTES,
+    )
 
 
 def _extract_docx_text(raw_bytes: bytes) -> str:
@@ -737,56 +677,58 @@ def _extract_docx_text(raw_bytes: bytes) -> str:
     except (zipfile.BadZipFile, zlib.error, KeyError, OSError) as exc:
         raise ValueError(f"failed to read word/document.xml: {exc}") from exc
 
-    # Iterative streaming XML parse with explicit stacks (immune to deep-nesting RecursionError).
+    # Iterative streaming XML parse via defusedxml with explicit stacks
+    # (immune to DTD/entity attacks and deep-nesting RecursionError).
     lines: list[str] = []
     para_stack: list[list[str]] = []
     tc_stack: list[list[str]] = []
     tr_stack: list[list[str]] = []
 
-    try:
-        for event, elem in ET.iterparse(io.BytesIO(doc_xml), events=("start", "end")):
-            tag = _local_tag(elem.tag)
-            if event == "start":
-                if tag == "p":
-                    para_stack.append([])
-                elif tag == "tr":
-                    tr_stack.append([])
-                elif tag == "tc":
-                    tc_stack.append([])
-            else:
-                if tag == "t":
-                    if para_stack and elem.text:
-                        para_stack[-1].append(elem.text)
-                elif tag == "tab":
-                    if para_stack:
-                        para_stack[-1].append("\t")
-                elif tag in ("br", "cr"):
-                    if para_stack:
-                        para_stack[-1].append("\n")
-                elif tag == "p":
-                    parts = para_stack.pop() if para_stack else []
-                    p_text = "".join(parts).strip()
-                    if p_text:
-                        if tc_stack:
-                            tc_stack[-1].append(p_text)
-                        else:
-                            lines.append(p_text)
-                elif tag == "tc":
-                    cell_paras = tc_stack.pop() if tc_stack else []
-                    cell_text = " ".join(p.replace("\n", " ").strip() for p in cell_paras if p.strip())
-                    if tr_stack:
-                        tr_stack[-1].append(cell_text)
-                elif tag == "tr":
-                    cells = tr_stack.pop() if tr_stack else []
-                    if any(cell.strip() for cell in cells):
-                        row_text = " | ".join(cell.strip() for cell in cells)
-                        if tc_stack:
-                            tc_stack[-1].append(row_text)
-                        else:
-                            lines.append(row_text)
-                elem.clear()
-    except ET.ParseError as exc:
-        raise ValueError(f"malformed XML in docx word/document.xml: {exc}") from exc
+    for event, elem in safe_iterparse_xml(
+        doc_xml,
+        events=("start", "end"),
+        label="docx word/document.xml",
+    ):
+        tag = _local_tag(elem.tag)
+        if event == "start":
+            if tag == "p":
+                para_stack.append([])
+            elif tag == "tr":
+                tr_stack.append([])
+            elif tag == "tc":
+                tc_stack.append([])
+        else:
+            if tag == "t":
+                if para_stack and elem.text:
+                    para_stack[-1].append(elem.text)
+            elif tag == "tab":
+                if para_stack:
+                    para_stack[-1].append("\t")
+            elif tag in ("br", "cr"):
+                if para_stack:
+                    para_stack[-1].append("\n")
+            elif tag == "p":
+                parts = para_stack.pop() if para_stack else []
+                p_text = "".join(parts).strip()
+                if p_text:
+                    if tc_stack:
+                        tc_stack[-1].append(p_text)
+                    else:
+                        lines.append(p_text)
+            elif tag == "tc":
+                cell_paras = tc_stack.pop() if tc_stack else []
+                cell_text = " ".join(p.replace("\n", " ").strip() for p in cell_paras if p.strip())
+                if tr_stack:
+                    tr_stack[-1].append(cell_text)
+            elif tag == "tr":
+                cells = tr_stack.pop() if tr_stack else []
+                if any(cell.strip() for cell in cells):
+                    row_text = " | ".join(cell.strip() for cell in cells)
+                    if tc_stack:
+                        tc_stack[-1].append(row_text)
+                    else:
+                        lines.append(row_text)
+            elem.clear()
 
     return "\n".join(lines)
 

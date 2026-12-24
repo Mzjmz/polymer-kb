@@ -209,7 +209,7 @@ def create_mcp_http_app(
     service: PolymerKBService,
     *,
     auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy | None] | None = None,
-    stateless_http: bool = False,
+    stateless_http: bool = True,
     path: str = "/",
 ) -> Any:
     """Build a mountable Streamable HTTP Starlette app for the four MCP tools."""
@@ -340,25 +340,58 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             server = create_mcp_server(handle.service)
         if args.transport == "http":
-            if auth_policy is not None and auth_policy.mode == "api_key":
+            stateless_http = bool(getattr(settings, "gateway_mcp_stateless_http", True))
+            if hasattr(server, "http_app") and callable(server.http_app):
                 from polymer_kb.api.middleware import GatewayGovernanceMiddleware
 
-                http_app = server.http_app(path=args.path, transport="streamable-http")
-                http_app.add_middleware(
-                    GatewayGovernanceMiddleware,
-                    auth_policy=auth_policy,
-                    cors_origins=settings.cors_origins_list,
-                    max_concurrent_llm=settings.gateway_max_concurrent_llm,
-                    audit_log_enabled=settings.gateway_audit_log_enabled,
+                http_app_kwargs: dict[str, Any] = {
+                    "path": args.path,
+                    "transport": "streamable-http",
+                }
+                http_app_params = inspect.signature(server.http_app).parameters
+                if "stateless_http" in http_app_params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in http_app_params.values()
+                ):
+                    http_app_kwargs["stateless_http"] = stateless_http
+                http_app = server.http_app(**http_app_kwargs)
+
+                mw_candidates: dict[str, Any] = {
+                    "auth_policy": auth_policy,
+                    "cors_origins": getattr(settings, "cors_origins_list", ()),
+                    "max_concurrent_llm": getattr(settings, "gateway_max_concurrent_llm", 12),
+                    "llm_queue_timeout_s": getattr(settings, "gateway_llm_queue_timeout_s", 15.0),
+                    "llm_rate_limit_per_min": getattr(
+                        settings, "gateway_llm_rate_limit_per_min", 0
+                    ),
+                    "llm_rate_limit_burst": getattr(settings, "gateway_llm_rate_limit_burst", 0),
+                    "trusted_proxies": getattr(settings, "gateway_trusted_proxies", ""),
+                    "redis_url": getattr(settings, "gateway_redis_url", ""),
+                    "audit_log_enabled": getattr(settings, "gateway_audit_log_enabled", True),
+                }
+                mw_params = inspect.signature(GatewayGovernanceMiddleware.__init__).parameters
+                mw_has_var_kw = any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in mw_params.values()
                 )
+                mw_kwargs = {
+                    key: value
+                    for key, value in mw_candidates.items()
+                    if mw_has_var_kw or key in mw_params
+                }
+                http_app.add_middleware(GatewayGovernanceMiddleware, **mw_kwargs)
                 uvicorn.run(http_app, host=args.host, port=args.port)
             else:
-                server.run(
-                    transport="streamable-http",
-                    host=args.host,
-                    port=args.port,
-                    path=args.path,
-                )
+                run_kwargs: dict[str, Any] = {
+                    "transport": "streamable-http",
+                    "host": args.host,
+                    "port": args.port,
+                    "path": args.path,
+                }
+                run_params = inspect.signature(server.run).parameters
+                if "stateless_http" in run_params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in run_params.values()
+                ):
+                    run_kwargs["stateless_http"] = stateless_http
+                server.run(**run_kwargs)
         else:
             server.run(transport="stdio")
         return 0

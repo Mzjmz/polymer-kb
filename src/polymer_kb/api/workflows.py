@@ -7,19 +7,18 @@ performs no disk, database, or network IO.
 
 from __future__ import annotations
 
-import io
 import json
 import re
 import tempfile
 import zipfile
-import zlib
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
+from psycopg import Connection as PsycopgConnection
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
@@ -50,6 +49,8 @@ from polymer_kb.experiments.models import (
     project_scope_tag,
 )
 from polymer_kb.experiments.spreadsheet import (
+    DEFAULT_MAX_ZIP_ENTRIES,
+    DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
     SHEET_FORMULATION,
     SHEET_OUTCOMES,
     SHEET_PROCESS,
@@ -57,6 +58,7 @@ from polymer_kb.experiments.spreadsheet import (
     SHEET_RESULTS,
     SHEET_RUNS,
     SHEET_TARGETS,
+    validate_safe_zip_archive,
     write_experiment_template_xlsx,
 )
 from polymer_kb.ingestion.conflicts import ExpertConflictBlockedError
@@ -68,25 +70,15 @@ from polymer_kb.ingestion.review_cli import (
 from polymer_kb.runtime import redact_secrets
 
 MAX_IMPORT_BYTES = 10 * 1024 * 1024
-MAX_XLSX_UNCOMPRESSED_BYTES = 30 * 1024 * 1024
-MAX_XLSX_MEMBERS = 200
+MAX_XLSX_UNCOMPRESSED_BYTES = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES
+MAX_XLSX_MEMBERS = DEFAULT_MAX_ZIP_ENTRIES
 
 _ALLOWED_IMPORT_EXTENSIONS: frozenset[str] = frozenset({".xlsx", ".json"})
 _IMPORT_CHUNK_BYTES = 64 * 1024
 _WRITER_ROLES: frozenset[str] = frozenset({"reviewer", "admin"})
-_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _EMPTY_SETTINGS = object()
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-_FORBIDDEN_XML_DECL_MARKERS: tuple[bytes, ...] = (
-    b"<!doctype",
-    b"<!entity",
-    "<!doctype".encode("utf-16le"),
-    "<!entity".encode("utf-16le"),
-    "<!doctype".encode("utf-16be"),
-    "<!entity".encode("utf-16be"),
-)
-_XML_DECL_OVERLAP = 32
 
 
 def _safe_redact(message: str) -> str:
@@ -166,69 +158,13 @@ def _safe_source_name(filename: str | None, fallback_ext: str) -> str:
 
 
 def _validate_xlsx_zip_safety(raw_bytes: bytes) -> None:
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw_bytes), mode="r") as zf:
-            infos = zf.infolist()
-            if len(infos) > MAX_XLSX_MEMBERS:
-                raise ValueError(
-                    f"xlsx archive contains too many members ({len(infos)} > {MAX_XLSX_MEMBERS})"
-                )
-            declared_total = 0
-            for info in infos:
-                for name in (info.filename, getattr(info, "orig_filename", info.filename)):
-                    if (
-                        "\x00" in name
-                        or "\\" in name
-                        or name.startswith("/")
-                        or _DRIVE_PREFIX_RE.match(name)
-                        or any(part == ".." for part in name.split("/"))
-                    ):
-                        raise ValueError(f"unsafe path in xlsx archive: {name!r}")
-                if info.file_size < 0:
-                    raise ValueError(f"invalid negative size in xlsx archive: {name!r}")
-                declared_total += info.file_size
-                if declared_total > MAX_XLSX_UNCOMPRESSED_BYTES:
-                    raise ValueError(
-                        "xlsx archive exceeds maximum uncompressed size "
-                        f"({MAX_XLSX_UNCOMPRESSED_BYTES} bytes)"
-                    )
-
-            actual_total = 0
-            for info in infos:
-                if info.is_dir():
-                    continue
-                check_xml = info.filename.lower().endswith((".xml", ".rels"))
-                tail = b""
-                with zf.open(info, mode="r") as stream:
-                    while True:
-                        chunk = stream.read(_IMPORT_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        actual_total += len(chunk)
-                        if actual_total > MAX_XLSX_UNCOMPRESSED_BYTES:
-                            raise ValueError(
-                                "xlsx archive exceeds maximum uncompressed size "
-                                f"({MAX_XLSX_UNCOMPRESSED_BYTES} bytes)"
-                            )
-                        if check_xml:
-                            window = (tail + chunk).lower()
-                            if any(marker in window for marker in _FORBIDDEN_XML_DECL_MARKERS):
-                                raise ValueError(
-                                    "XML DTD/ENTITY declarations are not permitted "
-                                    "in uploaded workbooks."
-                                )
-                            tail = chunk[-_XML_DECL_OVERLAP:]
-    except ValueError:
-        raise
-    except (
-        zipfile.BadZipFile,
-        zipfile.LargeZipFile,
-        zlib.error,
-        RuntimeError,
-        EOFError,
-        OSError,
-    ) as exc:
-        raise ValueError(f"invalid xlsx zip archive: {exc}") from exc
+    validate_safe_zip_archive(
+        raw_bytes,
+        label="xlsx",
+        max_members=MAX_XLSX_MEMBERS,
+        max_uncompressed_bytes=MAX_XLSX_UNCOMPRESSED_BYTES,
+        chunk_bytes=_IMPORT_CHUNK_BYTES,
+    )
 
 
 def _infer_issue_sheet(field: str | None) -> str | None:
@@ -275,16 +211,89 @@ def _frozen_db_names(settings: Any) -> set[str]:
     return names
 
 
+def _is_psycopg_connection(conn: Any) -> bool:
+    if isinstance(conn, PsycopgConnection):
+        return True
+    cls = getattr(conn, "__class__", None)
+    mod = getattr(cls, "__module__", "")
+    return isinstance(mod, str) and (mod == "psycopg" or mod.startswith("psycopg."))
+
+
 def _current_conn_db_name(conn: Any) -> str:
-    with conn.cursor(row_factory=dict_row) as cursor:
-        cursor.execute("SELECT current_database() AS db_name")
-        row = cursor.fetchone()
+    cursor_fn = getattr(conn, "cursor", None)
+    if not callable(cursor_fn):
+        return ""
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    was_idle = (not autocommit) and (
+        (not isinstance(tx_status, bool) and tx_status == 0)
+        or getattr(tx_status, "name", "") == "IDLE"
+    )
+    is_real_pg = _is_psycopg_connection(conn)
+    row: Any = None
+    raised = False
+    try:
+        try:
+            cursor_ctx = cursor_fn(row_factory=dict_row)
+        except TypeError:
+            if is_real_pg:
+                raise
+            cursor_ctx = cursor_fn()
+        with cursor_ctx as cursor:
+            cursor.execute("SELECT current_database() AS db_name")
+            row = cursor.fetchone()
+    except (TypeError, AttributeError, NotImplementedError, ProgrammingError):
+        if is_real_pg:
+            raised = True
+            raise
+        return ""
+    except BaseException:
+        raised = True
+        raise
+    finally:
+        if was_idle:
+            rollback_fn = getattr(conn, "rollback", None)
+            if callable(rollback_fn):
+                if raised:
+                    with suppress(Exception):
+                        rollback_fn()
+                else:
+                    rollback_fn()
     if isinstance(row, dict):
         raw = row.get("db_name")
         return str(raw).strip().rstrip("/") if raw is not None else ""
     if isinstance(row, (tuple, list)) and row and row[0] is not None:
         return str(row[0]).strip().rstrip("/")
     return ""
+
+
+def _frozen_v1_blocked_response() -> JSONResponse:
+    return error_envelope(
+        status_code=409,
+        code="FROZEN_V1_WRITE_BLOCKED",
+        message=(
+            "Refusing write to frozen v1 database; pass allow_v1_write=true "
+            "or target an isolated database."
+        ),
+        request_id=get_current_request_id(),
+    )
+
+
+def _check_conn_frozen_v1_write(
+    conn: Any,
+    *,
+    allow_v1_write: bool,
+    settings: Any | None = None,
+) -> JSONResponse | None:
+    if allow_v1_write:
+        return None
+    active_settings = settings if settings is not None else get_settings()
+    frozen_dbs = _frozen_db_names(active_settings)
+    live_db = _current_conn_db_name(conn)
+    if live_db and live_db.lower() in frozen_dbs:
+        return _frozen_v1_blocked_response()
+    return None
 
 
 def _resolve_target_db_name(
@@ -470,29 +479,45 @@ def create_workflows_router(
             if not dry_run:
                 _require_writer_role(policy)
 
+        active_settings = get_settings()
+        frozen_dbs = _frozen_db_names(active_settings)
         if not dry_run and not allow_v1_write and getattr(service, "_conn", None) is None:
-            active_settings = get_settings()
             target_db = _resolve_target_db_name(service, settings=active_settings)
-            frozen_dbs = _frozen_db_names(active_settings)
             if target_db and target_db.lower() in frozen_dbs:
-                return error_envelope(
-                    status_code=409,
-                    code="FROZEN_V1_WRITE_BLOCKED",
-                    message=(
-                        "Refusing write to frozen v1 database; pass allow_v1_write=true "
-                        "or target an isolated database."
-                    ),
-                    request_id=get_current_request_id(),
-                )
+                return _frozen_v1_blocked_response()
 
-        result = import_experiment_workbook(
-            workbook,
-            conn=getattr(service, "_conn", None),
-            database_url=getattr(service, "_database_url", None),
-            source_name=safe_source_name,
-            dry_run=dry_run,
-            enqueue_outbox=enqueue_outbox,
-        )
+        if not dry_run and not allow_v1_write:
+            with _service_connection(service) as conn:
+                blocked = _check_conn_frozen_v1_write(
+                    conn,
+                    allow_v1_write=allow_v1_write,
+                    settings=active_settings,
+                )
+                if blocked is not None:
+                    return blocked
+                use_tx = (
+                    getattr(service, "_conn", None) is None
+                    and callable(getattr(conn, "transaction", None))
+                )
+                tx_ctx = conn.transaction() if use_tx else nullcontext()
+                with tx_ctx:
+                    result = import_experiment_workbook(
+                        workbook,
+                        conn=conn,
+                        database_url=None,
+                        source_name=safe_source_name,
+                        dry_run=dry_run,
+                        enqueue_outbox=enqueue_outbox,
+                    )
+        else:
+            result = import_experiment_workbook(
+                workbook,
+                conn=getattr(service, "_conn", None),
+                database_url=getattr(service, "_database_url", None),
+                source_name=safe_source_name,
+                dry_run=dry_run,
+                enqueue_outbox=enqueue_outbox,
+            )
 
         sync_summary: dict[str, Any] | None = None
         warnings: list[str] = []
@@ -753,30 +778,17 @@ def create_workflows_router(
         if not allow_v1_write and getattr(service, "_conn", None) is None:
             target_db = _resolve_target_db_name(service, settings=active_settings)
             if target_db and target_db.lower() in frozen_dbs:
-                return error_envelope(
-                    status_code=409,
-                    code="FROZEN_V1_WRITE_BLOCKED",
-                    message=(
-                        "Refusing write to frozen v1 database; pass allow_v1_write=true "
-                        "or target an isolated database."
-                    ),
-                    request_id=get_current_request_id(),
-                )
+                return _frozen_v1_blocked_response()
 
         try:
             with _service_connection(service) as conn:
-                if not allow_v1_write:
-                    live_db = _current_conn_db_name(conn)
-                    if live_db and live_db.lower() in frozen_dbs:
-                        return error_envelope(
-                            status_code=409,
-                            code="FROZEN_V1_WRITE_BLOCKED",
-                            message=(
-                                "Refusing write to frozen v1 database; pass allow_v1_write=true "
-                                "or target an isolated database."
-                            ),
-                            request_id=get_current_request_id(),
-                        )
+                blocked = _check_conn_frozen_v1_write(
+                    conn,
+                    allow_v1_write=allow_v1_write,
+                    settings=active_settings,
+                )
+                if blocked is not None:
+                    return blocked
                 use_tx = (
                     getattr(service, "_conn", None) is None
                     and callable(getattr(conn, "transaction", None))
