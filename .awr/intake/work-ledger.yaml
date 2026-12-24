@@ -1649,23 +1649,22 @@ work_items:
   - benchmark
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W10-01
   - W10-02
   - W10-03
   title: Wave 10.4：生产直连 V2 150 题评测体系、stress100.py 漏洞修复与 Accuracy–Latency–Cost Pareto 报告
   summary: |-
-    彻底消灭“测试绕过生产代码”与评测自嗨（Stage 10-C 串行收官，绝对不触碰冻结 data/eval/* 原文件）：
-    (1) 修复 eval/stress100.py L1728 截断 800 字漏判后半段幻觉与 L1787 放行 page_no==0 的漏洞；
-    (2) 构建全新隔离的 data/eval/v2/v2_dataset_150.jsonl（>=150 题，基于 polymer_kb_stress100 真实中英文论文 + TDS + 课题实验），全覆盖 Mode A（含 Near-Miss/UL94 偏序/Pareto/跨族）、Mode B（ZH->EN、EN->ZH、对比、冲突文献、单位换算、wt% vs vol%、间接提示注入、域外拒答）、Mode C（门控桥接）与 Mode D（硬阻断护栏 + GP-BO DoE）；
-    (3) 新增 eval/eval_v2_suite.py 强制直调生产 PolymerKBService（绝不自写平行 prompt），采集真实 Token 消耗、估算 RMB/USD 成本、P50/P95 延迟与分模式准确率，实机运行产出 docs/EVAL_V2_PRODUCTION_REPORT.md（含 Accuracy–Latency–Cost Pareto 汇总）与 docs/EVAL_V2_HUMAN_BLIND_TEMPLATE.md（含 Cohen kappa 计算脚手架的专家双盲评阅签字表）。
+    Claimed W10-04 in Stage 10-C (final Wave 10 item)
   acceptance:
   - stress100.py 不再截断 800 字且拒绝 page_no==0；冻结 data/eval/* 旧文件零修改；
   - data/eval/v2/v2_dataset_150.jsonl 严格 >=150 题覆盖全部 4 模式与对抗用例；
   - eval_v2_suite.py 经由真实 PolymerKBService 实机跑通并落盘 Pareto 评测报告与专家双盲签字表；
   - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
-  next_action: "Implement W10-04 serially in Stage 10-C after Stage 10-B completes."
+  next_action: "Implement W10-04 via Helium High worker, execute live production-wired eval on polymer_kb_stress100 + polymer_stress100_active, and pass Helium XHigh adversarial review"
+  "evidence": [".awr/artifacts/w10-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
