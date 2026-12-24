@@ -123,13 +123,22 @@
 
 ---
 
+### ~~优先级 8：Wave 9A/9B、Wave 10、Wave 10.5 & Wave 11.1 — 零 GPU 算法重构、156 题生产实测与企业生产治理加固~~（✅ `W9-01..07` / `W10-01..04` / `W105-01..04` / `W11-01` 全部闭环验收！全仓 **72/73 AWR 工作项完成**）
+
+- ~~**Wave 9A + 9B (`W9-01..07`)**~~ ✅ **已完成 @ `a1ea798`**（运行时安全加固、两级分块与 V2 向量集合 `polymer_stress100_active` 零停机别名切流、`qwen3.7-text-embedding` / `qwen3.7-text-rerank`、`pg_trgm` 索引与全文检索增强、SSE `answer_revised`/`answer_abstained` 二阶段纠偏事件、Mode A 放宽 Near-Miss 与 Skyline Pareto 基础）。
+- ~~**Wave 10 (`W10-01..04`)**~~ ✅ **已完成 @ `93d4aef`**（Mode A 放宽候补与 Pareto 排序、Mode C `<verified_gated_facts readonly="true">` 桥接、Mode D 硬阻断+单次自修复与纯 NumPy `Matern52GaussianProcess`/Scheffé/有序 UL94 DoE、离线 VLM 图表摘要、`data/eval/v2/v2_dataset_150.jsonl` 156 题 × 3 档生产直连评测与盲测签字表）。
+- ~~**Wave 10.5 (`W105-01..04`)**~~ ✅ **已完成 @ `dc88009`**（主干全链路接线 `gated_bridge`/`pg_trgm`/`.env` 别名/V2 向量空间 Fail-Fast、V2-aware `worker`/`reconcile` 与 15 篇公开实图入活库、Router/PG-Gate/Mode D 护栏去误杀+堵逃逸与 DoE 噪声校准；156 题实机复测 `full_verified` `76.3% → 84.6% (+8.3 pp, 0 回归)`、引用核验 `96.1% → 100.0% (578/578)`、Pareto 路由 `37.5% → 100.0% (8/8)`、Mode D `0/10 → 5/10`）。
+- ~~**`W11-01`**~~ ✅ **已完成 @ `c7559d4`**（有界并发队列 `12` 槽/`15s` 等待/防抢占/零泄漏取消、RAII 防死锁 `UpstreamCircuitBreaker`、真 HTTP `cancel_event` 取消、`/mcp` 与写端点全覆盖限流与可选非阻塞 Redis 限流+30s 冷却降级、2 级分片无锁 LRU 缓存 + `polymer-kb cache-gc`、零依赖 Prometheus `/metrics`、真实 `openai_compat` Token `usage`、`defusedxml` + UTF-32 + 30 MiB 流式解压炸弹防护、`SELECT current_database()` 冻结 `v1` 实库护栏与 IDLE 回滚安全、严格 CSP/安全头/鉴权文档路由、加固 Compose/Caddy/Nginx/Dockerfile 与 Linux LF `requirements.lock`；全量 `ruff 0`、`docker compose config 0`、`pytest 1,724 passed / 2 skipped`、冻结 `v1` `total_diff=0`、`Neon XHigh` 二轮毒舌复审 `VERDICT: APPROVE` 0 P0 / 0 P1）。
+
+---
+
 ## 三、下次开工速查命令（PowerShell）
 
 ```powershell
 cd D:\codeSpace\BigModel\polymer-kb
 $env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; $env:MKL_NUM_THREADS='1'
 
-# 全量静态检查 + 回归 + 冻结基线核对（基线 1278 passed + web 78 passed）
+# 全量静态检查 + 回归 + 冻结基线核对（基线 1724 passed + web 78 passed）
 .\.venv\Scripts\python.exe -m ruff check src tests eval
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m polymer_kb.sync.reconcile --check

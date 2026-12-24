@@ -1778,7 +1778,7 @@ work_items:
   - observability
   priority: P0
   required: true
-  status: in_progress
+  status: completed
   depends_on:
   - W105-04
   title: Wave 11.1：高并发队列/熔断/真取消、2 级分片 LRU 缓存、Prometheus 指标与安全部署加固
@@ -1790,6 +1790,8 @@ work_items:
   - Compose/Caddy/Nginx/defusedxml/CSP/current_database() 冻结护栏全项单测通过且 docker compose config 退出码 0；
   - 严守 /healthz 零 IO、15 路径 OpenAPI、4 工具 FastMCP 与冻结 v1 total_diff=0，通过 Helium XHigh 复审。
   next_action: "Execute W11-01 via 3 disjoint parallel Helium High workers and verify with Helium XHigh adversarial audit"
+  "evidence": [".awr/artifacts/w11-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W11-02
   goal: evolution-goal
