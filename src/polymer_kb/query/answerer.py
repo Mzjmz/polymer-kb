@@ -881,7 +881,7 @@ def _analyze_draft_lint(
     for passage in passages:
         text = "\n".join(
             str(passage.get(key) or "")
-            for key in ("header_context", "body_text", "footnote_text")
+            for key in ("header_context", "body_text", "footnote_text", "surrounding_context")
         )
         lower = text.lower()
         nums = _extract_normalized_numbers(text)
@@ -2387,7 +2387,7 @@ def _matching_item(
 
 def _passage(item: EvidenceItem) -> dict[str, Any]:
     block_or_chunk_id = item.block_id or item.chunk_id
-    return {
+    payload: dict[str, Any] = {
         "doc_id": item.doc_id,
         "block_id": item.block_id,
         "chunk_id": item.chunk_id,
@@ -2402,6 +2402,10 @@ def _passage(item: EvidenceItem) -> dict[str, Any]:
         "trust_level": item.trust_level,
         "can_promote_numbers_as_verified_fact": item.can_promote_numbers_as_verified_fact,
     }
+    surrounding = getattr(item, "surrounding_context", "") or ""
+    if surrounding:
+        payload["surrounding_context"] = surrounding
+    return payload
 
 
 def _join_sections(structured: str, mechanism: str | None) -> str:
@@ -2855,6 +2859,12 @@ def _format_passage_with_tag(passage: Mapping[str, Any]) -> tuple[str | None, st
         if key not in passage or passage[key] in (None, ""):
             continue
         lines.append(f"{label}: {passage[key]}")
+    surrounding = passage.get("surrounding_context")
+    if isinstance(surrounding, str) and surrounding.strip():
+        lines.append(
+            "[Surrounding Context (context only, cite primary tag above)]\n"
+            f"{surrounding.strip()}"
+        )
     return "\n".join(lines), tag
 
 

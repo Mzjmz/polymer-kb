@@ -59,7 +59,10 @@ from polymer_kb.api.schemas import (
 from polymer_kb.clients.dashscope import DEFAULT_RERANK_URL, DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
-from polymer_kb.domain.bilingual import dashscope_bilingual_query_rewriter
+from polymer_kb.domain.bilingual import (
+    dashscope_bilingual_query_rewriter,
+    dashscope_query_planner,
+)
 from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
@@ -89,7 +92,10 @@ from polymer_kb.query.models import (
 )
 from polymer_kb.query.multiturn import resolve_followup_query
 from polymer_kb.query.pg_gate import execute_pg_gate
-from polymer_kb.query.reranker import dashscope_reranker
+from polymer_kb.query.reranker import (
+    dashscope_reranker,
+    recommended_rerank_thresholds,
+)
 from polymer_kb.query.retriever import (
     EvidenceItem,
     HybridRetriever,
@@ -106,6 +112,7 @@ from polymer_kb.sync.worker import dashscope_embedder
 _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
 _ANSWER_CACHE_PROMPT_VERSIONS = "answer-v7|answer-verify-v7|bilingual-v2"
+_ANSWER_CACHE_RETRIEVAL_VERSION = "retrieval-v9b"
 _ANSWER_CACHE_SKIP_WARNINGS = frozenset(
     {
         "answer_verification_fallback",
@@ -167,8 +174,17 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         **client_kwargs,
     )
     embedding_model = getattr(settings, "embedding_model", "text-embedding-v3")
-    rerank_model = getattr(settings, "rerank_model", "gte-rerank-v2")
-    rewrite_model = getattr(settings, "rewrite_model", "qwen-flash")
+    rerank_model = getattr(settings, "rerank_model", "qwen3.7-text-rerank")
+    rewrite_model = getattr(settings, "rewrite_model", "deepseek-v4.1-flash")
+    tau_low, tau_high, tau_floor = recommended_rerank_thresholds(rerank_model)
+    default_cfg = RetrievalConfig(
+        min_relevance_score=tau_low,
+        crag_high_threshold=tau_high,
+        per_item_min_score_floor=tau_floor,
+        enforce_per_item_floor=True,
+        enable_crag_retry=True,
+        enable_adjacent_context=True,
+    )
     embed_fn = (
         dashscope_embedder(client, model_id=embedding_model)
         if _accepts_kwarg(dashscope_embedder, "model_id")
@@ -184,15 +200,27 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         if _accepts_kwarg(dashscope_bilingual_query_rewriter, "model_id")
         else dashscope_bilingual_query_rewriter(client)
     )
-    retriever = HybridRetriever(
-        index_store=store,
-        embed_fn=embed_fn,
-        rerank_fn=rerank_fn,
-        database_url=url,
-        conn=None,
-        llm_parser=dashscope_structured_query_parser(client),
-        bilingual_rewriter=bilingual_rewriter,
-    )
+    query_planner = None
+    if callable(getattr(client, "extract_structured", None)):
+        query_planner = (
+            dashscope_query_planner(client, model_id=rewrite_model)
+            if _accepts_kwarg(dashscope_query_planner, "model_id")
+            else dashscope_query_planner(client)
+        )
+    retriever_kwargs: dict[str, Any] = {
+        "index_store": store,
+        "embed_fn": embed_fn,
+        "rerank_fn": rerank_fn,
+        "database_url": url,
+        "conn": None,
+        "llm_parser": dashscope_structured_query_parser(client),
+        "bilingual_rewriter": bilingual_rewriter,
+    }
+    if _accepts_kwarg(HybridRetriever, "config"):
+        retriever_kwargs["config"] = default_cfg
+    if query_planner is not None and _accepts_kwarg(HybridRetriever, "query_planner"):
+        retriever_kwargs["query_planner"] = query_planner
+    retriever = HybridRetriever(**retriever_kwargs)
     retriever._owned_dashscope_client = client
     return retriever
 
@@ -434,14 +462,16 @@ class PolymerKBService:
     def routed_query(self, request: RoutedQueryRequest) -> RoutedQueryResponse:
         """Route one question and map the retriever response."""
 
+        retriever = self._require_retriever()
         config = _retrieval_config(
             experiment_id=request.experiment_id,
             top_k=request.top_k,
             include_property_cards=request.include_property_cards,
             enable_mode_a_routing=request.enable_mode_a_routing,
             fetch_mode_a_supplementary_context=request.fetch_mode_a_supplementary_context,
+            base_config=getattr(retriever, "config", None),
         )
-        response = self._require_retriever().query(
+        response = retriever.query(
             request.query,
             structured_query=request.structured_query,
             caller_scope_filter=request.caller_scope_filter,
@@ -483,11 +513,18 @@ class PolymerKBService:
         if self._should_use_answer_cache():
             corpus_gen_id = self._corpus_generation_token(request.caller_scope_filter)
             if corpus_gen_id is not None:
+                active_settings = None
+                with suppress(Exception):
+                    active_settings = get_settings()
+                active_cfg = getattr(self._retriever, "config", None)
                 cache_key = _answer_cache_key(
                     request,
                     effective_query=effective_query,
                     corpus_gen_id=corpus_gen_id,
                     effective_verify=effective_verify,
+                    retrieval_config=active_cfg if isinstance(active_cfg, RetrievalConfig) else None,
+                    rerank_model=getattr(active_settings, "rerank_model", None),
+                    rewrite_model=getattr(active_settings, "rewrite_model", None),
                 )
                 cached = self._get_cached_answer(
                     cache_key,
@@ -551,14 +588,15 @@ class PolymerKBService:
                                 on_token(text[start : start + 48])
                     return cached
 
+        retriever = self._require_retriever()
         config = _retrieval_config(
             experiment_id=request.experiment_id,
             top_k=request.top_k,
             include_property_cards=request.include_property_cards,
             enable_mode_a_routing=request.enable_mode_a_routing,
             fetch_mode_a_supplementary_context=request.fetch_mode_a_supplementary_context,
+            base_config=getattr(retriever, "config", None),
         )
-        retriever = self._require_retriever()
         query_kwargs: dict[str, Any] = {
             "structured_query": request.structured_query,
             "caller_scope_filter": request.caller_scope_filter,
@@ -647,14 +685,16 @@ class PolymerKBService:
     ) -> LiteratureSearchResponse:
         """Run Mode B retrieval. ``grade`` filters ``canonical_grade``."""
 
+        retriever = self._require_retriever()
         config = _retrieval_config(
             experiment_id=request.experiment_id,
             top_k=request.top_k,
             include_property_cards=request.include_property_cards,
             enable_mode_a_routing=False,
             fetch_mode_a_supplementary_context=None,
+            base_config=getattr(retriever, "config", None),
         )
-        result = self._require_retriever().search_literature(
+        result = retriever.search_literature(
             request.query,
             caller_scope_filter=request.caller_scope_filter,
             config=config,
@@ -1995,9 +2035,10 @@ def _retrieval_config(
     include_property_cards: bool | None,
     enable_mode_a_routing: bool | None,
     fetch_mode_a_supplementary_context: bool | None,
+    base_config: RetrievalConfig | None = None,
 ) -> RetrievalConfig:
     if experiment_id is None:
-        config = RetrievalConfig()
+        config = base_config if isinstance(base_config, RetrievalConfig) else RetrievalConfig()
     else:
         config = RetrievalConfig.for_experiment(experiment_id)  # type: ignore[arg-type]
     changes: dict[str, Any] = {}
@@ -2020,8 +2061,12 @@ def _answer_cache_key(
     effective_query: str,
     corpus_gen_id: str,
     effective_verify: bool,
+    retrieval_config: RetrievalConfig | None = None,
+    rerank_model: str | None = None,
+    rewrite_model: str | None = None,
 ) -> str:
     norm_query = " ".join(unicodedata.normalize("NFKC", effective_query).split())
+    cfg = retrieval_config
     payload = {
         "scope_tag": request.caller_scope_filter,
         "corpus_gen_id": corpus_gen_id,
@@ -2040,6 +2085,20 @@ def _answer_cache_key(
         "fetch_mode_a_supplementary_context": request.fetch_mode_a_supplementary_context,
         "verify_answer": bool(effective_verify),
         "prompt_versions": _ANSWER_CACHE_PROMPT_VERSIONS,
+        "retrieval_version": _ANSWER_CACHE_RETRIEVAL_VERSION,
+        "rerank_model": rerank_model,
+        "rewrite_model": rewrite_model,
+        "retrieval_cfg": (
+            {
+                "min_relevance_score": cfg.min_relevance_score,
+                "crag_high_threshold": cfg.crag_high_threshold,
+                "enable_crag_retry": bool(cfg.enable_crag_retry),
+                "enforce_per_item_floor": bool(cfg.enforce_per_item_floor),
+                "enable_adjacent_context": bool(cfg.enable_adjacent_context),
+            }
+            if cfg is not None
+            else None
+        ),
     }
     canonical = json.dumps(
         payload,

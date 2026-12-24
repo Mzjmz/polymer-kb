@@ -280,9 +280,15 @@ def build_runtime(
     else:
         client_cls = dashscope_client_cls
 
-    from polymer_kb.domain.bilingual import dashscope_bilingual_query_rewriter
-    from polymer_kb.query.reranker import dashscope_reranker
-    from polymer_kb.query.retriever import HybridRetriever
+    from polymer_kb.domain.bilingual import (
+        dashscope_bilingual_query_rewriter,
+        dashscope_query_planner,
+    )
+    from polymer_kb.query.reranker import (
+        dashscope_reranker,
+        recommended_rerank_thresholds,
+    )
+    from polymer_kb.query.retriever import HybridRetriever, RetrievalConfig
     from polymer_kb.query.router import dashscope_structured_query_parser
     from polymer_kb.sync.worker import dashscope_embedder
 
@@ -312,8 +318,17 @@ def build_runtime(
             client_kwargs[key] = value
 
     embedding_model = getattr(resolved_settings, "embedding_model", "text-embedding-v3")
-    rerank_model = getattr(resolved_settings, "rerank_model", "gte-rerank-v2")
-    rewrite_model = getattr(resolved_settings, "rewrite_model", "qwen-flash")
+    rerank_model = getattr(resolved_settings, "rerank_model", "qwen3.7-text-rerank")
+    rewrite_model = getattr(resolved_settings, "rewrite_model", "deepseek-v4.1-flash")
+    tau_low, tau_high, tau_floor = recommended_rerank_thresholds(rerank_model)
+    default_cfg = RetrievalConfig(
+        min_relevance_score=tau_low,
+        crag_high_threshold=tau_high,
+        per_item_min_score_floor=tau_floor,
+        enforce_per_item_floor=True,
+        enable_crag_retry=True,
+        enable_adjacent_context=True,
+    )
 
     client = client_cls(
         resolved_settings.llm_cache_dir,
@@ -335,17 +350,26 @@ def build_runtime(
                 database_url=target.database_url,
             )
 
+        query_planner = None
+        if callable(getattr(client, "extract_structured", None)):
+            query_planner = dashscope_query_planner(
+                client,
+                model_id=rewrite_model,
+            )
+
         retriever = HybridRetriever(
             index_store=store,
             embed_fn=dashscope_embedder(client, model_id=embedding_model),
             rerank_fn=dashscope_reranker(client, model_id=rerank_model),
             database_url=target.database_url,
             conn=None,
+            config=default_cfg,
             llm_parser=dashscope_structured_query_parser(client),
             bilingual_rewriter=dashscope_bilingual_query_rewriter(
                 client,
                 model_id=rewrite_model,
             ),
+            query_planner=query_planner,
         )
         retriever._owned_dashscope_client = client
 

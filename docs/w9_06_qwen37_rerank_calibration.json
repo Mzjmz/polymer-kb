@@ -1,0 +1,3262 @@
+{
+  "profile": "stress100",
+  "db_name": "polymer_kb_stress100",
+  "collection_name": "polymer_knowledge_chunks_stress100",
+  "pipeline": "channel_search -> fuse_channel_hits -> is_literature_noise_hit -> merge_cross_lingual_hits -> format_rerank_document",
+  "num_queries": 29,
+  "num_pos": 19,
+  "num_neg": 10,
+  "instruct": "Given a polymer material science query in Chinese or English, retrieve passages that directly answer the mechanism, formula, processing condition, or material property question regardless of language, and penalize references, author headers, or unrelated polymer systems.",
+  "models": {
+    "qwen3.7-text-rerank": {
+      "pos_top1": {
+        "count": 19.0,
+        "min": 0.9017,
+        "p25": 0.9888,
+        "median": 0.9998,
+        "p75": 1.0,
+        "max": 1.0,
+        "mean": 0.989
+      },
+      "neg_top1": {
+        "count": 10.0,
+        "min": 0.0336,
+        "p25": 0.0469,
+        "median": 0.1108,
+        "p75": 0.1633,
+        "max": 0.3889,
+        "mean": 0.1591
+      },
+      "pos_top2_5": {
+        "count": 76.0,
+        "min": 0.7478,
+        "p25": 0.9126,
+        "median": 0.9802,
+        "p75": 0.9973,
+        "max": 1.0,
+        "mean": 0.9458
+      },
+      "pos_top6_10": {
+        "count": 95.0,
+        "min": 0.3303,
+        "p25": 0.7709,
+        "median": 0.9067,
+        "p75": 0.977,
+        "max": 1.0,
+        "mean": 0.855
+      },
+      "f1_sweep": {
+        "best": {
+          "tau": 0.9,
+          "f1": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "tp": 19,
+          "fp": 0,
+          "fn": 0,
+          "tn": 10
+        },
+        "optimal_band": [
+          0.39,
+          0.9
+        ]
+      },
+      "recommended_thresholds": {
+        "tau_low": 0.65,
+        "tau_high": 0.9,
+        "tau_floor": 0.42
+      },
+      "queries": [
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "退役消防防护服回收芳纶纤维增强PA6复合材料的界面结合机理是什么？",
+          "branch_queries": [
+            "退役消防防护服回收芳纶纤维增强PA6复合材料的界面结合机理是什么？",
+            "PA6 end-of-life firefighter protective clothing recycled aramid fiber rAF interfacial adhesion mechanism"
+          ],
+          "num_candidates": 30,
+          "top_scores": [
+            1.0,
+            0.9532,
+            0.9121,
+            0.8866,
+            0.8459,
+            0.8317,
+            0.8316,
+            0.6839,
+            0.6376,
+            0.6317
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "The Alicante Provincial Firefighters Consortium provided recycled textile waste "
+            },
+            {
+              "score": 0.9532,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "A commercial Polyamide 6 (PA6) grade GP1100A(W) was selected as the polymer matr"
+            },
+            {
+              "score": 0.9121,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "The recycling of technical textile waste represents a major challenge due to the"
+            },
+            {
+              "score": 0.8866,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "The silane-compatibilized composite containing 30 wt.% rAF exhibited a particula"
+            },
+            {
+              "score": 0.8459,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "Regarding the compatibilized system, the $\\mathrm { P A } 6 + 3 0$ wt.% rAF + si"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "主链型苯并噁嗪含DOPO阻燃剂在环氧树脂中的阻燃机理是什么？",
+          "branch_queries": [
+            "主链型苯并噁嗪含DOPO阻燃剂在环氧树脂中的阻燃机理是什么？",
+            "DOPO main-chain benzoxazine PBOZ flame retardant epoxy resin EP flame retardant mechanism"
+          ],
+          "num_candidates": 49,
+          "top_scores": [
+            0.9971,
+            0.9865,
+            0.9686,
+            0.9609,
+            0.9472,
+            0.9154,
+            0.853,
+            0.8026,
+            0.7951,
+            0.7709
+          ],
+          "top5": [
+            {
+              "score": 0.9971,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "A polymeric <sup></sup>ame retardant, PBOZ-DOPO, featuring active phenolic OH g"
+            },
+            {
+              "score": 0.9865,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "The <sup></sup>ame retardancy of epoxy thermosets was evaluated by UL-94 and LO"
+            },
+            {
+              "score": 0.9686,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "The nucleophilic addition of DOPO to heterocyclic benzoxazines, <sup></sup>rst "
+            },
+            {
+              "score": 0.9609,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "The application of reactive macromolecular flame retardants in polymers is gaini"
+            },
+            {
+              "score": 0.9472,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "<sup></sup>ame-retardant samples were notably lower than that of P0 (Fig. 7c), "
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "氨基化多壁碳纳米管如何改善聚合物复合材料的性能？",
+          "branch_queries": [
+            "氨基化多壁碳纳米管如何改善聚合物复合材料的性能？",
+            "aminated multi-walled carbon nanotubes a-MWCNTs"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.9017,
+            0.8851,
+            0.8649,
+            0.8638,
+            0.8195,
+            0.812,
+            0.7831,
+            0.7827,
+            0.7688,
+            0.7467
+          ],
+          "top5": [
+            {
+              "score": 0.9017,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "The present study demonstrates that amino-functionalized double-walled carbon na"
+            },
+            {
+              "score": 0.8851,
+              "doc_id": "doc_5863868aff23",
+              "family": "EPOXY",
+              "snippet": "Epoxy resins have been extensively applied in aerospace and automotive fields. N"
+            },
+            {
+              "score": 0.8649,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "The influence of amino-functionalized double-walled carbon nanotubes (DWCNTNH ) "
+            },
+            {
+              "score": 0.8638,
+              "doc_id": "doc_5863868aff23",
+              "family": "EPOXY",
+              "snippet": "Figure 7 presents the SEM images of COOH-MWCNTs before and after modification. A"
+            },
+            {
+              "score": 0.8195,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "The epoxy formulations were prepared using diglycidyl ether of bisphenol A (DGEB"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "无卤阻燃聚碳酸酯的凝聚相与气相阻燃作用机理是什么？",
+          "branch_queries": [
+            "无卤阻燃聚碳酸酯的凝聚相与气相阻燃作用机理是什么？",
+            "halogen-free flame retardant polycarbonate PC condensed-phase gas-phase flame retardancy mechanism"
+          ],
+          "num_candidates": 30,
+          "top_scores": [
+            0.9921,
+            0.9433,
+            0.9372,
+            0.903,
+            0.867,
+            0.8581,
+            0.8422,
+            0.7323,
+            0.7205,
+            0.692
+          ],
+          "top5": [
+            {
+              "score": 0.9921,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "通常,阻燃剂在聚合物材料中的阻燃作用主要通过气相和凝聚相两种机制实现。在气相阻燃机制中,阻燃剂与聚合物作用释放大量不可燃气体或抑制可燃气体的分解以实现阻燃效果。"
+            },
+            {
+              "score": 0.9433,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "磺酸盐是一种含有磺酸基团( $—SO_{3}$ )的碱土金属盐类化合物,通常由有机化合物烷基、芳香基等与磺酸根结合而形成。因其具有添加量少、热稳定性好等优势被广"
+            },
+            {
+              "score": 0.9372,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "为了改善 TPP 对材料热性能的影响,在其基础上继续开发了 BDP 与 RDP 两种液体阻燃剂。BDP 含有与 PC 相同的双酚 A 部分,与 PC 材料相容性"
+            },
+            {
+              "score": 0.903,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "磷系阻燃剂具有良好的环境友好性,是目前用于聚合物无卤阻燃的主流阻燃剂。如图2所示，三苯基磷酸酯(TPP)、间苯二酚双(二苯基磷酸酯)(RDP)以及双酚A双(二苯"
+            },
+            {
+              "score": 0.867,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "PC可根据分子结构分为脂肪族、脂肪-芳香族和芳香族三类。其中双酚A型PC属于芳香族PC，因其综合性能优异，该类材料已经成为最受欢迎的工程塑料之一[5]。双酚A型"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "二乙基次磷酸铝形貌调控对环氧树脂阻燃与增韧性能的影响？",
+          "branch_queries": [
+            "二乙基次磷酸铝形貌调控对环氧树脂阻燃与增韧性能的影响？",
+            "aluminum diethylphosphinate ADP epoxy resin EP flame retardant toughening"
+          ],
+          "num_candidates": 43,
+          "top_scores": [
+            1.0,
+            0.9961,
+            0.9901,
+            0.9865,
+            0.9834,
+            0.9745,
+            0.9691,
+            0.9671,
+            0.9671,
+            0.9611
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "摘 要: 探讨了不同表面活性剂对二乙基次磷酸铝纳米颗粒形貌、热稳定性及其在环氧树脂(EP)中的应用性能的影响。通过扫描电子显微镜、X射线衍射仪、红外光谱表征和热"
+            },
+            {
+              "score": 0.9961,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "Abstract: This study explores the effect of various surfactants on the morpholog"
+            },
+            {
+              "score": 0.9901,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "在图1中可以观察到二乙基次磷酸铝纳米颗粒的形貌变化明显。在没有添加表面活性剂的情况下，ADP形成了100～200 nm的纳米颗粒，这些颗粒显示出明显的团聚现象["
+            },
+            {
+              "score": 0.9865,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "(3) CTAB辅助制备的二乙基次磷酸铝纳米棒(ADP-NRs)在热稳定性方面表现更佳,其起始分解温度和残余率均有所提高,同时显著改善了环氧树脂的力学性能和阻燃"
+            },
+            {
+              "score": 0.9834,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "表1展示了所制备的二乙基次磷酸铝样品对环氧树脂(EP)力学性能的影响。结果表明，在无表面活性剂的情况下制备的ADP，显著降低了环氧树脂(EP)的力学性能，缺口冲"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "碳纤维增强聚醚醚酮复合材料上浆剂的界面增强作用？",
+          "branch_queries": [
+            "碳纤维增强聚醚醚酮复合材料上浆剂的界面增强作用？",
+            "carbon fiber CF PEEK"
+          ],
+          "num_candidates": 49,
+          "top_scores": [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.9998,
+            0.9993,
+            0.9988
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "无浆 CF 和基体之间弱黏合强度往往导致界面黏合失效，化学改性型上浆剂通过在树脂分子主链或侧链引入—SO₃H、—NH₂、—COOH 等活性官能团，经过化学改性上"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "MA等[34]设计合成了一种含邻苯二酚侧基的活性阳离子聚(酰胺-酰亚胺)(PAI-D)可溶性上浆剂,其分子结构中引入可电离季铵盐基团,无需表面活性剂即可形成稳定"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "以 PEEK 或其反应性衍生物作为主料来制备上浆剂，凭借其与基体树脂的化学结构一致性，通过分子级相容与界面结晶耦合，可显著改善碳纤维表面与 PEEK 基体的浸润"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "为突破物理附着型上浆剂的界面性能瓶颈,研究者通过化学改性树脂分子主链/侧链(如磺化、接枝、胺基化),实现磺酸基( $—SO_{3}H$ )、氨基( $—NH_{"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "由上表可以看出,物理附着型上浆剂(如PEEK乳液、PAI复合体系)将耐高温热塑性树脂附着在碳纤维表面,通过分子链物理缠绕和表面粗糙度调控实现机械互锁增强界面,其"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "聚乳酸水热全量解聚的特性与影响因素是什么？",
+          "branch_queries": [
+            "聚乳酸水热全量解聚的特性与影响因素是什么？",
+            "polylactic acid PLA depolymerization"
+          ],
+          "num_candidates": 48,
+          "top_scores": [
+            0.9979,
+            0.9924,
+            0.9908,
+            0.9868,
+            0.9839,
+            0.9825,
+            0.981,
+            0.9705,
+            0.9661,
+            0.9644
+          ],
+          "top5": [
+            {
+              "score": 0.9979,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "摘 要：研究了聚乳酸(PLA)塑料餐具和纯PLA材料在特定条件下(190℃高温水热环境)的降解行为，通过质量变化、扫描电子显微镜(SEM)、高效液相色谱(HPL"
+            },
+            {
+              "score": 0.9924,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "以聚烯烃为代表的石油基废塑料给生态环境带来了严重的危害[1]，因此利用可降解聚合物替代难降解材料成为当前的研究热点[2-3]。其中，PLA因其出色的生物相容性、"
+            },
+            {
+              "score": 0.9908,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "Abstract: This study investigates the degradation behavior of polylactic acid (P"
+            },
+            {
+              "score": 0.9868,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "(1)在 $190^{\\circ}$ C的水热条件下,纯PLA随着水解时间的延长,体积逐渐减小,这表明反应机理本质上是表面侵蚀的,即聚合物中的低水扩散率和高水解"
+            },
+            {
+              "score": 0.9839,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "(2)PLA固体降解达到 $100\\%$ ，乳酸溶液对PLA的水解过程起较强促进作用，且并不影响最终的乳酸转化率，均在 $90\\%$ 以上；滑石粉、纤维素、PL"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "氮磷超支化阻燃剂在环氧树脂中的阻燃机理是什么？",
+          "branch_queries": [
+            "氮磷超支化阻燃剂在环氧树脂中的阻燃机理是什么？",
+            "hyperbranched flame retardant epoxy resin EP flame retardant mechanism"
+          ],
+          "num_candidates": 44,
+          "top_scores": [
+            1.0,
+            0.9973,
+            0.9928,
+            0.9884,
+            0.968,
+            0.966,
+            0.9272,
+            0.9087,
+            0.7962,
+            0.7452
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "解产生的含磷自由基(如PO·和 $PO_{2}$ ·等)能够在气相中捕获EP基体热解链式反应所必需的H·和HO·自由基,中断了燃烧链式反应;(2)TEOPP中的"
+            },
+            {
+              "score": 0.9973,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "纯EP和EP/7.5TEOPP复合材料的残炭形貌如图5所示。锥形量热测试后，纯EP充分燃烧，只有少部分残渣得以保留，没能形成完整的炭层结构，SEM照片[图5(c"
+            },
+            {
+              "score": 0.9928,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "在阻燃改性领域,含磷阻燃剂因其环境友好特性逐步取代多溴联苯醚等传统的卤系阻燃剂。磷系化合物在燃烧过程中可同步发挥气相猝灭和凝聚相成炭双重作用：一方面通过捕获H·"
+            },
+            {
+              "score": 0.9884,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "36.8%，表明TEOPP是一种高效的阻燃抑烟剂。阻燃机理研究表明，TEOPP同时通过气相和凝聚相作用，使环氧树脂复合材料达到良好的阻燃效果。"
+            },
+            {
+              "score": 0.968,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "Abstract: A novel hyperbranched flame retardant featuring dual functionality, ni"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "双螺杆挤出机出口熔压预测模型及其影响因素？",
+          "branch_queries": [
+            "双螺杆挤出机出口熔压预测模型及其影响因素？",
+            "twin-screw extrusion"
+          ],
+          "num_candidates": 35,
+          "top_scores": [
+            0.9997,
+            0.996,
+            0.9955,
+            0.991,
+            0.989,
+            0.9823,
+            0.9813,
+            0.9792,
+            0.9787,
+            0.977
+          ],
+          "top5": [
+            {
+              "score": 0.9997,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "根据互信息法计算得到的各特征变量与熔压的相关性如图4所示。量化结果显示，在影响熔压的特征变量中，柱塞泵A、B的加料温度相关性最强，其次是主挤熔温、主挤运行电流和"
+            },
+            {
+              "score": 0.996,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "Abstract: Building upon the BiLSTM - Attention neural network model, this study "
+            },
+            {
+              "score": 0.9955,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "摘 要: 在对 BiLSTM-Attention 模型进行介绍的基础上, 通过使用互信息法对关联参数进行量化筛选, 给出了影响挤出机出口熔压参数的重要性顺序, "
+            },
+            {
+              "score": 0.991,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "互信息法可量化特征参数与熔压的关联程度，但输入参数对模型预测性能的影响仍需实验验证。本文基于互信息量排序，分别构建了3种输入维度的模型：输入特征为6（包括柱塞泵"
+            },
+            {
+              "score": 0.989,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "为探究滑滑动窗口法截取特征参数子序列长度对模型预测性能的影响,将输入维度设置为3,选择A、B口的加料温度与熔压自身作为输入,随后将滑动窗口依次设置为40步、20"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "含磷POSS交联剂对硅橡胶热稳定性和阻燃性的影响？",
+          "branch_queries": [
+            "含磷POSS交联剂对硅橡胶热稳定性和阻燃性的影响？",
+            "POSS thermal stability flame retardancy"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            1.0,
+            0.9999,
+            0.9995,
+            0.9988,
+            0.9944,
+            0.9794,
+            0.9749,
+            0.9704,
+            0.9551,
+            0.9547
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "$CH_{3}$ ) 的氧化分解。SR 的最大分解峰 ( $T_{max}$ ) 温度在 479℃，这是由于碳硅键断裂和主链无规分解重排成小分子环状硅氧烷导致 "
+            },
+            {
+              "score": 0.9999,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "(2)通过气相和凝聚相分析得知,CD-POSS能够完全抑制硅橡胶中端羟基的分解,在高温下生成的POSS自由基能催化主链交联成炭,DOPO基团在凝聚相中起到协同阻"
+            },
+            {
+              "score": 0.9995,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "Abstract: In this work, two polyhedral oligomeric silsesquioxane (POSS)-based cr"
+            },
+            {
+              "score": 0.9988,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "摘 要: 通过一步法合成得到了两种同时含有 DOPO 阻燃基团和硅氧烷交联基团的多面体低聚硅倍半氧烷交联剂 (CD-POSS), 并通过 NMR、FTIR 与 "
+            },
+            {
+              "score": 0.9944,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "图10为氮气环境下，SR和SR-CDPOSS热降解气体的TG-IR光谱，升温速率为 $20^{\\circ}\\mathrm{C / min}$ 。图10(a)为环"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "microcapsule self-healing carbon fiber reinforced epoxy composite molding properties",
+          "branch_queries": [
+            "microcapsule self-healing carbon fiber reinforced epoxy composite molding properties",
+            "微胶囊 自修复 碳纤维 环氧树脂"
+          ],
+          "num_candidates": 45,
+          "top_scores": [
+            1.0,
+            1.0,
+            1.0,
+            0.9983,
+            0.9973,
+            0.9862,
+            0.9855,
+            0.9838,
+            0.9761,
+            0.9721
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "该自修复复合材料的制备过程如下: 将 30 g 含 X% (X=1.0、3.0、6.0) 微胶囊的环氧树脂均匀倾倒于一层纤维布表面, 通过倾斜控制使环氧树脂充分"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "摘 要: 采用新铺层方式制备了含环氧微胶囊与胺类微胶囊的自修复碳纤维增强环氧基复合材料,重点研究了该自修复复合材料的结构参数、微胶囊的分散分布及其存活性能。结果"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "图7(d)展示了不同成型压强下以式(4)计算的环氧微胶囊存活率。当成型压强较小( $\\leqslant$ 13.6 kPa)时，环氧微胶囊的存活率为100%；当"
+            },
+            {
+              "score": 0.9983,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "Abstract: This study employed a novel layup method to fabricate self-healing car"
+            },
+            {
+              "score": 0.9973,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "在制备该微胶囊型自修复复合材料时,本文采用了通过施加外部载荷挤压纤维铺层的方式以控制其厚度。表1列出了当固定纤维布为8层而所需制备的复合材料厚度为1.5、1.8"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "twin-screw extrusion melt pressure prediction BiLSTM attention model",
+          "branch_queries": [
+            "twin-screw extrusion melt pressure prediction BiLSTM attention model",
+            "双螺杆 挤出"
+          ],
+          "num_candidates": 38,
+          "top_scores": [
+            0.9998,
+            0.9993,
+            0.9985,
+            0.998,
+            0.9953,
+            0.99,
+            0.9896,
+            0.9894,
+            0.9876,
+            0.9875
+          ],
+          "top5": [
+            {
+              "score": 0.9998,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "化 $^{[2]}$ 。因此及时预测熔体压力波动，并根据预测结果对生产工艺进行实时调整就显得愈发重要。传统流体力学模型虽能描述熔压动态特性 $^{[3-4]}$"
+            },
+            {
+              "score": 0.9993,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "BiLSTM-attention是一种改进型的LSTM网络,其通过引入双向信息流(Bi)和自注意力机制(Attention层),加强了模型的特征提取与泛化能力 "
+            },
+            {
+              "score": 0.9985,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "本研究通过系统实验确定了输入特征维度为3、时间窗口长度为20的最优组合(详见3.1、3.2节)，在此基础上进一步分析模型架构对预测效果的增强作用。在相同超参数配"
+            },
+            {
+              "score": 0.998,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "Abstract: Building upon the BiLSTM - Attention neural network model, this study "
+            },
+            {
+              "score": 0.9953,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "$$ m = \\frac {M - k}{s} + 1\\tag{2} $$"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "arylamide nucleating agent effect on rPET crystallization and thermal aging",
+          "branch_queries": [
+            "arylamide nucleating agent effect on rPET crystallization and thermal aging",
+            "结晶"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            1.0,
+            1.0,
+            1.0,
+            0.9973,
+            0.9952,
+            0.9863,
+            0.9849,
+            0.9783,
+            0.978,
+            0.9761
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "Abstract: To mitigate the challenges of thermal degradation and deteriorating cr"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "(2) Am-CBAB 和 Al-CBAB 主要通过提供异相成核位点促进 rPET 结晶，在热老化过程中能更好地维持 rPET 分子链的完整性，从而减缓性能衰减"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "rPET/成核剂共混物样品的结晶曲线如图4所示，数据记录在表1中。热老化前后，成核剂的加入均使rPET的结晶峰向高温方向偏移，且结晶峰变窄。这一现象表明，成核剂"
+            },
+            {
+              "score": 0.9973,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "rPET/成核剂共混物样品在 $5^{\\circ}C/min$ 、 $10^{\\circ}C/min$ 、 $20^{\\circ}C/min$ 三种降温速率下的"
+            },
+            {
+              "score": 0.9952,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "rPET/成核剂共混物样品的二次熔融曲线如图5所示，数据记录在表1中。可以看出，rPET的熔融峰由低温的肩峰和高温的主峰组成 $^{[13]}$ 。这是因为rP"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "LLDPE blown cast film thickness effect on structure and mechanical properties",
+          "branch_queries": [
+            "LLDPE blown cast film thickness effect on structure and mechanical properties",
+            "力学性能 LLDPE"
+          ],
+          "num_candidates": 40,
+          "top_scores": [
+            0.9888,
+            0.9769,
+            0.9722,
+            0.9365,
+            0.9279,
+            0.8606,
+            0.8599,
+            0.8585,
+            0.833,
+            0.8217
+          ],
+          "top5": [
+            {
+              "score": 0.9888,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "Abstract: Linear low-density polyethylene cast films with thicknesses ranging fr"
+            },
+            {
+              "score": 0.9769,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "摘 要: 通过改变进料螺杆转速得到厚度范围在9\\~135 μm的线形低密度聚乙烯(LLDPE)流延膜, 分别采用DSC, WAXD, SAXS, LS和WLI等"
+            },
+            {
+              "score": 0.9722,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "厚度/μm | 熔点/°C | 结晶度/% | 长周期/nm | 晶区厚度/nm | Hermans取向因子 135 | 122.9 | 32 | 13.8 |"
+            },
+            {
+              "score": 0.9365,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "线形低密度聚乙烯薄膜因其成本低、力学性能优异、水汽阻隔性能好等被广泛应用于包装领域[1-3]。随着印刷速度的加快，相比于吹膜，厚度更加均匀、更加透明的流延膜成为"
+            },
+            {
+              "score": 0.9279,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "(3)随厚度减小,流延膜沿MD的拉伸强度变化不大,沿TD的拉伸强度下降,断裂伸长率先是变化不大而后减小,沿MD的撕裂强度先减小而后增大,穿刺强度呈现逐渐上升的趋"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "hot-melt welding mechanical properties of thick-wall polyethylene pipe",
+          "branch_queries": [
+            "hot-melt welding mechanical properties of thick-wall polyethylene pipe",
+            "力学性能 聚乙烯"
+          ],
+          "num_candidates": 31,
+          "top_scores": [
+            0.9877,
+            0.9755,
+            0.9648,
+            0.9599,
+            0.9336,
+            0.9328,
+            0.9174,
+            0.915,
+            0.9067,
+            0.8962
+          ],
+          "top5": [
+            {
+              "score": 0.9877,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "(1)基于分子结晶动力学及分子链蠕动理论,揭示了聚乙烯管热熔焊接界面力学性能的形成机制。提出焊接界面温度场时空演变规律是决定分子链构象和扩散深度的关键因素,进而"
+            },
+            {
+              "score": 0.9755,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "综上,温度是调控聚乙烯结晶速率的关键因素,直接影响晶体微观结构与最终力学性能。通过优化焊接界面温度场,可有效提升聚乙烯管热熔焊接接头的力学性能。"
+            },
+            {
+              "score": 0.9648,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "Abstract: Based on the theories of polymer crystallization kinetics and molecula"
+            },
+            {
+              "score": 0.9599,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "聚乙烯(polyethylene, PE)是当今应用最为广泛的高分子材料之一[1]。金属催化剂控制的聚合过程决定了聚乙烯的关键结构参数 $^{[2]}$ 。双峰"
+            },
+            {
+              "score": 0.9336,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "$$ \\eta_ {0} (T) = \\eta_ {0} \\cdot \\exp \\left(\\frac {E _ {\\mathrm{a}}}{R T}\\righ"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "addition-cure two-component liquid silicone rubber crosslinking vulcanization",
+          "branch_queries": [
+            "addition-cure two-component liquid silicone rubber crosslinking vulcanization"
+          ],
+          "num_candidates": 22,
+          "top_scores": [
+            0.9672,
+            0.9531,
+            0.9228,
+            0.8559,
+            0.8417,
+            0.8345,
+            0.8327,
+            0.8224,
+            0.8035,
+            0.7824
+          ],
+          "top5": [
+            {
+              "score": 0.9672,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "加成型双组分液体硅橡胶是一种由有机硅元素组成的材料[1]。与其他类型的硅橡胶相比，加成型双组分液体硅橡胶具有许多独特的优势。加成型液体硅橡胶多以乙烯基硅油为基胶"
+            },
+            {
+              "score": 0.9531,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "自20世纪70年代以来，人们探讨了加成型双组分液体硅橡胶的交联硫化过程，多数体现在交联剂用量、交联剂类型、硅橡胶硫化机理等方面[7-9]。然而，关于加成型双组分"
+            },
+            {
+              "score": 0.9228,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "Abstract: This study systematically investigated the crosslinking kinetics of ad"
+            },
+            {
+              "score": 0.8559,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "(1)研究了乙烯基与硅氢基反应官能团摩尔比、硫化温度、PHMS活性氢含量及预剪切等因素的影响"
+            },
+            {
+              "score": 0.8417,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "(4)随着双组分硅油加成反应的进行,反应体系中的交联点密度逐渐增加,交联程度逐渐加深,体系的状态由液态向固态转变。"
+            }
+          ]
+        },
+        {
+          "category": "grade",
+          "label": "pos",
+          "query": "Zytel 70G33L PA66 tensile strength modulus",
+          "branch_queries": [
+            "Zytel 70G33L PA66 tensile strength modulus",
+            "聚酰胺66 拉伸强度 70G33L PA66"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            1.0,
+            1.0,
+            0.7936,
+            0.785,
+            0.7478,
+            0.7314,
+            0.7104,
+            0.6938,
+            0.6724,
+            0.6572
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "Property | Test Standard | Condition | Zytel 70G33L | Zytel 70G30HSL | Unit Tens"
+            },
+            {
+              "score": 1.0,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "density: 1.39 g/cm $^{3}$ (SI: 1.39 g/cm3) | role=typical | std=ISO 1183 (family"
+            },
+            {
+              "score": 0.7936,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "density: 1.37 g/cm $^{3}$ (SI: 1.37 g/cm3) | role=typical | std=ISO 1183 (family"
+            },
+            {
+              "score": 0.785,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "Property | Test Standard | Condition | Zytel 70G33L | Zytel 70G30HSL | Unit HDT;"
+            },
+            {
+              "score": 0.7478,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "Property | Test Standard | Condition | Zytel 70G33L | Zytel 70G30HSL | Unit Flex"
+            }
+          ]
+        },
+        {
+          "category": "grade",
+          "label": "pos",
+          "query": "Makrolon 2405 polycarbonate properties",
+          "branch_queries": [
+            "Makrolon 2405 polycarbonate properties",
+            "聚碳酸酯"
+          ],
+          "num_candidates": 49,
+          "top_scores": [
+            1.0,
+            0.9984,
+            0.9191,
+            0.9126,
+            0.7745,
+            0.773,
+            0.7522,
+            0.6855,
+            0.653,
+            0.5089
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "density: 1.20 $g/cm^3$ (SI: 1.2 g/cm3) | role=typical | std=ISO 1183 (family=ISO"
+            },
+            {
+              "score": 0.9984,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "Property | Test Standard | Condition | Makrolon 2405 | Makrolon 2805 | Unit Tens"
+            },
+            {
+              "score": 0.9191,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "Property | Test Standard | Makrolon 2405 NC010 | Unit Density; ISO 1183; Dry; 23"
+            },
+            {
+              "score": 0.9126,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "density: 1.20 g/cm $^{3}$ (SI: 1.2 g/cm3) | role=typical | std=ISO 1183 (family="
+            },
+            {
+              "score": 0.7745,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "Polycarbonate injection-molding grades for the open benchmark. Makrolon 2405 is "
+            }
+          ]
+        },
+        {
+          "category": "grade",
+          "label": "pos",
+          "query": "Ultramid A3WG6 PA66 glass fiber",
+          "branch_queries": [
+            "Ultramid A3WG6 PA66 glass fiber",
+            "聚酰胺66 玻璃纤维 A3WG6 PA66"
+          ],
+          "num_candidates": 36,
+          "top_scores": [
+            0.9594,
+            0.9373,
+            0.8619,
+            0.8367,
+            0.7489,
+            0.6901,
+            0.6559,
+            0.4164,
+            0.3983,
+            0.3303
+          ],
+          "top5": [
+            {
+              "score": 0.9594,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "density: 1.36 g/cm $^{3}$ (SI: 1.36 g/cm3) | role=typical | std=ISO 1183 (family"
+            },
+            {
+              "score": 0.9373,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "Property | Test Standard | Condition | Ultramid A3WG6 | Ultramid A3EG6 | Unit Te"
+            },
+            {
+              "score": 0.8619,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "Glass-fiber PA66 for the open benchmark. Ultramid A3WG6 is the primary grade. Ul"
+            },
+            {
+              "score": 0.8367,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "Tensile Strength | ISO 527 | 185 | MPa Tensile Modulus | ISO 527 | 10000 | MPa D"
+            },
+            {
+              "score": 0.7489,
+              "doc_id": "doc_459a76389f76",
+              "family": "MULTI",
+              "snippet": "When designing high-strength composite materials, understanding the impact of fi"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "PVC 增塑剂迁移到食品包装中的法规限量标准是多少？",
+          "branch_queries": [
+            "PVC 增塑剂迁移到食品包装中的法规限量标准是多少？",
+            "PVC migration"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.3889,
+            0.1942,
+            0.1581,
+            0.132,
+            0.1274,
+            0.0967,
+            0.0956,
+            0.0905,
+            0.0807,
+            0.0794
+          ],
+          "top5": [
+            {
+              "score": 0.3889,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "The most extensively documented manifestation of physical loss is the migration "
+            },
+            {
+              "score": 0.1942,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "Anti-migration claims in this field rest on a heterogeneous set of tests, which "
+            },
+            {
+              "score": 0.1581,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "Migration is not restricted to synthetic phenols. The natural phenolic antioxida"
+            },
+            {
+              "score": 0.132,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "It should be stressed that the matrix itself remains part of the mechanism: crys"
+            },
+            {
+              "score": 0.1274,
+              "doc_id": "doc_28ea99d041cd",
+              "family": "MULTI",
+              "snippet": "图5显示的是不同辣椒精油浓度可食用包装膜在存放过程中酸价的变化。由图5可知，空白组的AV值变化最大，在第8d时超过标准限值5mg/g，失去食用价值，后期将不再对"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "石墨烯超导临界温度Tc与扭角的关系机理是什么？",
+          "branch_queries": [
+            "石墨烯超导临界温度Tc与扭角的关系机理是什么？",
+            "Tc mechanism"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.0469,
+            0.038,
+            0.0354,
+            0.0307,
+            0.029,
+            0.0284,
+            0.0251,
+            0.0214,
+            0.0171,
+            0.0165
+          ],
+          "top5": [
+            {
+              "score": 0.0469,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "$$ T _ {d} = \\text { Temperature   at } \\max \\left(\\frac {d m}{d t}\\right)\\tag{1"
+            },
+            {
+              "score": 0.038,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "Where:"
+            },
+            {
+              "score": 0.0354,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "$$ T _ {g} = \\frac {d C _ {p}}{d Q}\\tag{11} $$"
+            },
+            {
+              "score": 0.0307,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "$$ T _ {\\max, \\text { final }} = T _ {0} + \\frac {1}{\\alpha} \\cdot \\ln \\left(\\fr"
+            },
+            {
+              "score": 0.029,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "The melting temperature (Tm) is the temperature at which the crystalline part of"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "硅橡胶长期医疗植入ISO 10993生物相容性灭菌降解标准？",
+          "branch_queries": [
+            "硅橡胶长期医疗植入ISO 10993生物相容性灭菌降解标准？",
+            "ISO degradation"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.3452,
+            0.319,
+            0.2951,
+            0.2832,
+            0.2809,
+            0.2802,
+            0.2414,
+            0.2256,
+            0.2226,
+            0.1981
+          ],
+          "top5": [
+            {
+              "score": 0.3452,
+              "doc_id": "doc_421ab8aa837a",
+              "family": "MULTI",
+              "snippet": "例[1]全国文献工作标准化技术委员会第七分委员会．GB/T5795—1986中国标准书号[S].北京：中国标准出版社，1986."
+            },
+            {
+              "score": 0.319,
+              "doc_id": "doc_b66a31829df8",
+              "family": "MULTI",
+              "snippet": "From the perspective of biodegradability assessment, mineralization constitutes "
+            },
+            {
+              "score": 0.2951,
+              "doc_id": "doc_b66a31829df8",
+              "family": "MULTI",
+              "snippet": "Standard | Parameter Measured (O2/CO2) | Standard Duration | Temperature | Mater"
+            },
+            {
+              "score": 0.2832,
+              "doc_id": "doc_a4ae9ec8ae52",
+              "family": "MULTI",
+              "snippet": "Solvent selection is also constrained by the conditions of biological contact. G"
+            },
+            {
+              "score": 0.2809,
+              "doc_id": "doc_421ab8aa837a",
+              "family": "MULTI",
+              "snippet": "通过聚合物降解到某一时刻的质量或降解到某一时刻的损失质量与初始质量的对比,可以计算出聚合物在降解过程中的质量残留率或失重,从而直观表征其降解程度。"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "lithium-ion battery solid-state sulfide electrolyte ionic conductivity mechanism",
+          "branch_queries": [
+            "lithium-ion battery solid-state sulfide electrolyte ionic conductivity mechanism",
+            "机理"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.2774,
+            0.2658,
+            0.2363,
+            0.1999,
+            0.1955,
+            0.192,
+            0.1705,
+            0.1575,
+            0.1535,
+            0.1398
+          ],
+          "top5": [
+            {
+              "score": 0.2774,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "High total ionic conductivity alone is therefore an incomplete descriptor of GPE"
+            },
+            {
+              "score": 0.2658,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "The membrane photographs and porous-network morphology illustrate the combinatio"
+            },
+            {
+              "score": 0.2363,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "HESIGPE further integrates chemical protection into a high-entropy single-ioncon"
+            },
+            {
+              "score": 0.1999,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "Lithium-ion batteries (LIBs) underpin portable electronics, electric transportat"
+            },
+            {
+              "score": 0.1955,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "A representative example is the bioinspired weakly solvated gel-polymer electrol"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "perovskite solar cell halide segregation photostability mechanism",
+          "branch_queries": [
+            "perovskite solar cell halide segregation photostability mechanism",
+            "机理"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.0393,
+            0.0345,
+            0.0184,
+            0.0155,
+            0.0148,
+            0.0138,
+            0.0134,
+            0.0133,
+            0.0122,
+            0.0119
+          ],
+          "top5": [
+            {
+              "score": 0.0393,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "$$ \\sigma_ {v} = \\sqrt {\\frac {\\left(\\sigma_ {1} - \\sigma_ {2}\\right) ^ {2} + \\l"
+            },
+            {
+              "score": 0.0345,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "Stabilization strategies follow directly from this mechanism. Chain-breaking (pr"
+            },
+            {
+              "score": 0.0184,
+              "doc_id": "doc_3ad7013f7c23",
+              "family": "PSU",
+              "snippet": "$$ J ^ {- 1 / 2} = J _ {0} ^ {- 1 / 2} + k _ {\\mathrm{d}} t\\tag{15} $$"
+            },
+            {
+              "score": 0.0155,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "其中， $G_{j0}$ 为速率前因子， $U^{*}$ 为扩散激活能， $K_{g}$ 为成核因子， $T_{m}$ 和 $T_{g}$ 分别为熔点与玻璃化温"
+            },
+            {
+              "score": 0.0148,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Material characterization is the process of systematically identifying the therm"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "PTFE 聚四氟乙烯核反应堆辐射耐受剂量极限是多少？",
+          "branch_queries": [
+            "PTFE 聚四氟乙烯核反应堆辐射耐受剂量极限是多少？",
+            "PTFE polytetrafluoroethylene"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.1168,
+            0.0868,
+            0.0865,
+            0.0756,
+            0.0451,
+            0.0398,
+            0.0277,
+            0.018,
+            0.0173,
+            0.0128
+          ],
+          "top5": [
+            {
+              "score": 0.1168,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Parameter | Symbol | Numerical Value | Unit Reference temperature | Tref | 25 | "
+            },
+            {
+              "score": 0.0868,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Validation Response | Simulation Prediction | Experimental Measurement | Absolut"
+            },
+            {
+              "score": 0.0865,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "该自修复复合材料的制备过程如下: 将 30 g 含 X% (X=1.0、3.0、6.0) 微胶囊的环氧树脂均匀倾倒于一层纤维布表面, 通过倾斜控制使环氧树脂充分"
+            },
+            {
+              "score": 0.0756,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Response Parameter | Unit | Mean Value | Standard Deviation | Standard Error | 9"
+            },
+            {
+              "score": 0.0451,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Parameter | Symbol | Value | Unit Bearing type | BT | PEEK radial bearing | Dime"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "航空航天钛合金Ti-6Al-4V激光选区熔化残余应力调控机理？",
+          "branch_queries": [
+            "航空航天钛合金Ti-6Al-4V激光选区熔化残余应力调控机理？",
+            "Ti-6Al-4V mechanism"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.0336,
+            0.0299,
+            0.0299,
+            0.0195,
+            0.0184,
+            0.0169,
+            0.0167,
+            0.0145,
+            0.0141,
+            0.0098
+          ],
+          "top5": [
+            {
+              "score": 0.0336,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "$$ T _ {\\max, \\text { final }} = T _ {0} + \\frac {1}{\\alpha} \\cdot \\ln \\left(\\fr"
+            },
+            {
+              "score": 0.0299,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "Where:"
+            },
+            {
+              "score": 0.0299,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "Where:"
+            },
+            {
+              "score": 0.0195,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "这个阶段的影响因子分别为:环境温度 $T_{env}$ ，环境风速 $V_{wind}$ ，作用时间 $t_{3}$ 。边界 x=0 受环境温度影响辐射散热，x"
+            },
+            {
+              "score": 0.0184,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "微信公众号:CHINAPLASTICS-ZGSL"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "sodium-ion battery hard carbon anode SEI film formation mechanism",
+          "branch_queries": [
+            "sodium-ion battery hard carbon anode SEI film formation mechanism",
+            "机理 SEI"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.1633,
+            0.0635,
+            0.0412,
+            0.0246,
+            0.0245,
+            0.0141,
+            0.0111,
+            0.0101,
+            0.0099,
+            0.0098
+          ],
+          "top5": [
+            {
+              "score": 0.1633,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "Bulk conductivity cannot predict cell lifetime when interfacial reactions domina"
+            },
+            {
+              "score": 0.0635,
+              "doc_id": "doc_c7c76519f665",
+              "family": "PC",
+              "snippet": "elongation_at_break: 3.1 ± 0.1 % (SI: [3, 3.2] %) | role=typical | std=N/A (fami"
+            },
+            {
+              "score": 0.0412,
+              "doc_id": "doc_c7c76519f665",
+              "family": "PC",
+              "snippet": "elongation_at_break: 2.9 ± 0.2 % (SI: [2.7, 3.1] %) | role=typical | std=N/A (fa"
+            },
+            {
+              "score": 0.0246,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "$$ \\mathrm{MAE} = \\frac {1}{N} \\sum_ {i = 1} ^ {N} \\left| y _ {i} ^ {\\prime} - y"
+            },
+            {
+              "score": 0.0245,
+              "doc_id": "doc_c7c76519f665",
+              "family": "PC",
+              "snippet": "elongation_at_break: 2.1 ± 0.6 % (SI: [1.5, 2.7] %) | role=typical | std=N/A (fa"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "混凝土钢筋锈蚀氯离子扩散寿命预测模型是什么？",
+          "branch_queries": [
+            "混凝土钢筋锈蚀氯离子扩散寿命预测模型是什么？"
+          ],
+          "num_candidates": 44,
+          "top_scores": [
+            0.1048,
+            0.0916,
+            0.0865,
+            0.0852,
+            0.0771,
+            0.0754,
+            0.074,
+            0.0659,
+            0.0566,
+            0.0557
+          ],
+          "top5": [
+            {
+              "score": 0.1048,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "图12展示了3种模型在测试集前100个数据点上的误差分布情况。结合表4可以看出，BiLSTM模型的误差范围相较于LSTM模型收窄了7.3%，而BiLSTM-At"
+            },
+            {
+              "score": 0.0916,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "其中，M 为原始数据的数据量，k 为窗口大小，s 为时间步长，m 为子序列数量，窗口大小即为截取的子序列的数据量。为了增强模型对时间序列中的局部特征变化的敏感程"
+            },
+            {
+              "score": 0.0865,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "本研究通过系统实验确定了输入特征维度为3、时间窗口长度为20的最优组合(详见3.1、3.2节)，在此基础上进一步分析模型架构对预测效果的增强作用。在相同超参数配"
+            },
+            {
+              "score": 0.0852,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "Outside packaging, extraction by water and other service fluids is the dominant "
+            },
+            {
+              "score": 0.0771,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "(4)综上所述,针对双螺杆出口熔压预测问题,在LSTM模型基础上引入双向信息流和自注意力机制均能提高模型的预测能力。在计算资源允许的情况下，本文推荐直接使用Bi"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "高温超导钇钡铜氧YBCO薄膜磁通钉扎机制是什么？",
+          "branch_queries": [
+            "高温超导钇钡铜氧YBCO薄膜磁通钉扎机制是什么？",
+            "YBCO"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.0749,
+            0.0737,
+            0.0508,
+            0.0344,
+            0.0315,
+            0.0294,
+            0.026,
+            0.0193,
+            0.0192,
+            0.0164
+          ],
+          "top5": [
+            {
+              "score": 0.0749,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "凭借优异的共混塑化和输送建压能力,同向双螺杆挤出机在高性能薄膜连续产线上得到广泛应用[1]。在连续挤出过程中，出口熔压是影响薄膜质量的重要工艺参数。熔压波动会引"
+            },
+            {
+              "score": 0.0737,
+              "doc_id": "doc_b9879a2c056b",
+              "family": "PI",
+              "snippet": "Sample | Tensile Strength (MPa) | Bending Strength (MPa) | Modulus of Elasticity"
+            },
+            {
+              "score": 0.0508,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "$$ y _ {3} = 8 3. 3 + 1 6. 9 \\times x _ {3} - 6. 6 7 \\times x _ {1} ^ {2} - 5. 4"
+            },
+            {
+              "score": 0.0344,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "$$ y _ {2} = 5 5. 7 - 0. 5 8 1 \\times x _ {1} - 0, 8 0 5 \\times x _ {2} - 4. 0 7"
+            },
+            {
+              "score": 0.0315,
+              "doc_id": "doc_9a08890caa2a",
+              "family": "MULTI",
+              "snippet": "$$ \\operatorname{Err} (U ^ {*}) = \\sqrt {\\frac {\\sum_ {(x , y)} [ U _ {\\mathrm{n"
+            }
+          ]
+        }
+      ]
+    },
+    "qwen3-rerank": {
+      "pos_top1": {
+        "count": 19.0,
+        "min": 0.833,
+        "p25": 0.9282,
+        "median": 0.9571,
+        "p75": 0.9758,
+        "max": 1.0,
+        "mean": 0.9497
+      },
+      "neg_top1": {
+        "count": 10.0,
+        "min": 0.3996,
+        "p25": 0.4123,
+        "median": 0.4878,
+        "p75": 0.5255,
+        "max": 0.6472,
+        "mean": 0.4931
+      },
+      "pos_top2_5": {
+        "count": 76.0,
+        "min": 0.7422,
+        "p25": 0.851,
+        "median": 0.9218,
+        "p75": 0.9509,
+        "max": 0.9814,
+        "mean": 0.9049
+      },
+      "pos_top6_10": {
+        "count": 95.0,
+        "min": 0.5622,
+        "p25": 0.7805,
+        "median": 0.8974,
+        "p75": 0.9245,
+        "max": 0.9686,
+        "mean": 0.8474
+      },
+      "f1_sweep": {
+        "best": {
+          "tau": 0.83,
+          "f1": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "tp": 19,
+          "fp": 0,
+          "fn": 0,
+          "tn": 10
+        },
+        "optimal_band": [
+          0.65,
+          0.83
+        ]
+      },
+      "recommended_thresholds": {
+        "tau_low": 0.74,
+        "tau_high": 0.9,
+        "tau_floor": 0.64
+      },
+      "queries": [
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "退役消防防护服回收芳纶纤维增强PA6复合材料的界面结合机理是什么？",
+          "branch_queries": [
+            "退役消防防护服回收芳纶纤维增强PA6复合材料的界面结合机理是什么？",
+            "PA6 end-of-life firefighter protective clothing recycled aramid fiber rAF interfacial adhesion mechanism"
+          ],
+          "num_candidates": 30,
+          "top_scores": [
+            0.915,
+            0.8865,
+            0.8766,
+            0.8386,
+            0.822,
+            0.816,
+            0.8051,
+            0.8011,
+            0.7837,
+            0.7262
+          ],
+          "top5": [
+            {
+              "score": 0.915,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "The Alicante Provincial Firefighters Consortium provided recycled textile waste "
+            },
+            {
+              "score": 0.8865,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "A commercial Polyamide 6 (PA6) grade GP1100A(W) was selected as the polymer matr"
+            },
+            {
+              "score": 0.8766,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "Melt compounding was performed using a micro-compounder XPLORE MC 15 (Xplore Ins"
+            },
+            {
+              "score": 0.8386,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "The recycling of technical textile waste represents a major challenge due to the"
+            },
+            {
+              "score": 0.822,
+              "doc_id": "doc_366c0edd881c",
+              "family": "PA6",
+              "snippet": "The silane-compatibilized composite containing 30 wt.% rAF exhibited a particula"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "主链型苯并噁嗪含DOPO阻燃剂在环氧树脂中的阻燃机理是什么？",
+          "branch_queries": [
+            "主链型苯并噁嗪含DOPO阻燃剂在环氧树脂中的阻燃机理是什么？",
+            "DOPO main-chain benzoxazine PBOZ flame retardant epoxy resin EP flame retardant mechanism"
+          ],
+          "num_candidates": 49,
+          "top_scores": [
+            0.946,
+            0.9269,
+            0.915,
+            0.914,
+            0.9115,
+            0.9092,
+            0.9001,
+            0.8994,
+            0.889,
+            0.8617
+          ],
+          "top5": [
+            {
+              "score": 0.946,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "The application of reactive macromolecular flame retardants in polymers is gaini"
+            },
+            {
+              "score": 0.9269,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "Received 12th September 2025 Accepted 20th October 2025"
+            },
+            {
+              "score": 0.915,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "The nucleophilic addition of DOPO to heterocyclic benzoxazines, <sup></sup>rst "
+            },
+            {
+              "score": 0.914,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "Epoxy resin is an important thermosetting polymer widely used in coatings, adhes"
+            },
+            {
+              "score": 0.9115,
+              "doc_id": "doc_9aa0d2d91a1f",
+              "family": "EPOXY",
+              "snippet": "The <sup></sup>ame retardancy of epoxy thermosets was evaluated by UL-94 and LO"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "氨基化多壁碳纳米管如何改善聚合物复合材料的性能？",
+          "branch_queries": [
+            "氨基化多壁碳纳米管如何改善聚合物复合材料的性能？",
+            "aminated multi-walled carbon nanotubes a-MWCNTs"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.833,
+            0.8247,
+            0.8121,
+            0.8012,
+            0.7422,
+            0.6635,
+            0.6527,
+            0.6446,
+            0.636,
+            0.6319
+          ],
+          "top5": [
+            {
+              "score": 0.833,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "The epoxy formulations were prepared using diglycidyl ether of bisphenol A (DGEB"
+            },
+            {
+              "score": 0.8247,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "The present study demonstrates that amino-functionalized double-walled carbon na"
+            },
+            {
+              "score": 0.8121,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "Based on these considerations, the present work investigates the influence of am"
+            },
+            {
+              "score": 0.8012,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "The integration of nanostructured fillers into polymer matrices has emerged as a"
+            },
+            {
+              "score": 0.7422,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "The influence of amino-functionalized double-walled carbon nanotubes (DWCNTNH ) "
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "无卤阻燃聚碳酸酯的凝聚相与气相阻燃作用机理是什么？",
+          "branch_queries": [
+            "无卤阻燃聚碳酸酯的凝聚相与气相阻燃作用机理是什么？",
+            "halogen-free flame retardant polycarbonate PC condensed-phase gas-phase flame retardancy mechanism"
+          ],
+          "num_candidates": 30,
+          "top_scores": [
+            0.9559,
+            0.8646,
+            0.851,
+            0.8473,
+            0.8345,
+            0.8329,
+            0.7873,
+            0.7793,
+            0.7565,
+            0.7313
+          ],
+          "top5": [
+            {
+              "score": 0.9559,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "通常,阻燃剂在聚合物材料中的阻燃作用主要通过气相和凝聚相两种机制实现。在气相阻燃机制中,阻燃剂与聚合物作用释放大量不可燃气体或抑制可燃气体的分解以实现阻燃效果。"
+            },
+            {
+              "score": 0.8646,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "磺酸盐是一种含有磺酸基团( $—SO_{3}$ )的碱土金属盐类化合物,通常由有机化合物烷基、芳香基等与磺酸根结合而形成。因其具有添加量少、热稳定性好等优势被广"
+            },
+            {
+              "score": 0.851,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "为了改善 TPP 对材料热性能的影响,在其基础上继续开发了 BDP 与 RDP 两种液体阻燃剂。BDP 含有与 PC 相同的双酚 A 部分,与 PC 材料相容性"
+            },
+            {
+              "score": 0.8473,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "有机硅阻燃剂因其高效阻燃与良好的相容性被广泛使用，然而单一的有机硅阻燃剂只作用于凝聚相阻燃，往往需要更高的添加量才能够实现理想的阻燃需求。通过与其他阻燃剂复配构"
+            },
+            {
+              "score": 0.8345,
+              "doc_id": "doc_63f4226c821e",
+              "family": "PC",
+              "snippet": "本文系统总结了有机磷系、有机硅系及磺酸盐类等无卤阻燃剂在PC中的阻燃机理与研究进展，阐明了各类阻燃剂的作用特点、协同机理及功能化改性策略。总体而言，无卤阻燃PC"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "二乙基次磷酸铝形貌调控对环氧树脂阻燃与增韧性能的影响？",
+          "branch_queries": [
+            "二乙基次磷酸铝形貌调控对环氧树脂阻燃与增韧性能的影响？",
+            "aluminum diethylphosphinate ADP epoxy resin EP flame retardant toughening"
+          ],
+          "num_candidates": 43,
+          "top_scores": [
+            0.9814,
+            0.9703,
+            0.9703,
+            0.9677,
+            0.9537,
+            0.9491,
+            0.9384,
+            0.9358,
+            0.9344,
+            0.9339
+          ],
+          "top5": [
+            {
+              "score": 0.9814,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "ADP的主要生产工艺为自由基加成法,该工艺分为两步:首先乙烯和次磷酸钠在溶剂和引发剂的作用下通过自由基加成反应生成二乙基次磷酸钠溶液,之后二乙基次磷酸钠溶液和可"
+            },
+            {
+              "score": 0.9703,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "摘 要: 探讨了不同表面活性剂对二乙基次磷酸铝纳米颗粒形貌、热稳定性及其在环氧树脂(EP)中的应用性能的影响。通过扫描电子显微镜、X射线衍射仪、红外光谱表征和热"
+            },
+            {
+              "score": 0.9703,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "称取15.0 g(0.038 mol)制备的二乙基次磷酸铝固体，超声分散在200 mL丙酮中，加入75.86 g的双酚A型环氧树脂，混合搅拌1 h后在60 ℃下"
+            },
+            {
+              "score": 0.9677,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "在图1中可以观察到二乙基次磷酸铝纳米颗粒的形貌变化明显。在没有添加表面活性剂的情况下，ADP形成了100～200 nm的纳米颗粒，这些颗粒显示出明显的团聚现象["
+            },
+            {
+              "score": 0.9537,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "(2) CTAB 辅助制备的二乙基次磷酸铝纳米棒 (ADP-NRs) 在结晶化度明显提高, 并且表面几乎不含 -OH 基团, 表现出显著的憎水性和良好的树脂相容"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "碳纤维增强聚醚醚酮复合材料上浆剂的界面增强作用？",
+          "branch_queries": [
+            "碳纤维增强聚醚醚酮复合材料上浆剂的界面增强作用？",
+            "carbon fiber CF PEEK"
+          ],
+          "num_candidates": 49,
+          "top_scores": [
+            0.9859,
+            0.9814,
+            0.9801,
+            0.9752,
+            0.9703,
+            0.9686,
+            0.9679,
+            0.966,
+            0.9642,
+            0.964
+          ],
+          "top5": [
+            {
+              "score": 0.9859,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "MA等[34]设计合成了一种含邻苯二酚侧基的活性阳离子聚(酰胺-酰亚胺)(PAI-D)可溶性上浆剂,其分子结构中引入可电离季铵盐基团,无需表面活性剂即可形成稳定"
+            },
+            {
+              "score": 0.9814,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "过芳基重氮反应引入苯胺基团使CF和S-PEEK-WC之间能够建立阳离子 $\\pi-\\pi$ 相互作用。研究表明，上述上浆剂在纤维和基体之间的多种物理化学相互作用"
+            },
+            {
+              "score": 0.9801,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "无浆 CF 和基体之间弱黏合强度往往导致界面黏合失效，化学改性型上浆剂通过在树脂分子主链或侧链引入—SO₃H、—NH₂、—COOH 等活性官能团，经过化学改性上"
+            },
+            {
+              "score": 0.9752,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "V 等 $^{[18]}$ 将 PEEK 微粒分散在聚酰胺酸铵盐溶液 (PAAS) 的自稳定水溶液中, 制备多尺度水分散体上浆剂。PAAS 通过聚酰胺酸 (PA"
+            },
+            {
+              "score": 0.9703,
+              "doc_id": "doc_ba6bfb59293d",
+              "family": "PEEK",
+              "snippet": "由上表可以看出,物理附着型上浆剂(如PEEK乳液、PAI复合体系)将耐高温热塑性树脂附着在碳纤维表面,通过分子链物理缠绕和表面粗糙度调控实现机械互锁增强界面,其"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "聚乳酸水热全量解聚的特性与影响因素是什么？",
+          "branch_queries": [
+            "聚乳酸水热全量解聚的特性与影响因素是什么？",
+            "polylactic acid PLA depolymerization"
+          ],
+          "num_candidates": 48,
+          "top_scores": [
+            0.966,
+            0.9576,
+            0.9332,
+            0.9214,
+            0.9201,
+            0.916,
+            0.9154,
+            0.9133,
+            0.9105,
+            0.9088
+          ],
+          "top5": [
+            {
+              "score": 0.966,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "摘 要：研究了聚乳酸(PLA)塑料餐具和纯PLA材料在特定条件下(190℃高温水热环境)的降解行为，通过质量变化、扫描电子显微镜(SEM)、高效液相色谱(HPL"
+            },
+            {
+              "score": 0.9576,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "(1)在 $190^{\\circ}$ C的水热条件下,纯PLA随着水解时间的延长,体积逐渐减小,这表明反应机理本质上是表面侵蚀的,即聚合物中的低水扩散率和高水解"
+            },
+            {
+              "score": 0.9332,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "以聚烯烃为代表的石油基废塑料给生态环境带来了严重的危害[1]，因此利用可降解聚合物替代难降解材料成为当前的研究热点[2-3]。其中，PLA因其出色的生物相容性、"
+            },
+            {
+              "score": 0.9214,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "浓度乳酸水溶液中,水热过程的降解曲线和质量保留率。在水热反应的第10 min,10 %LA溶液和20 %LA溶液的PLA降解比例最多，超过 $50\\%$ ，说明"
+            },
+            {
+              "score": 0.9201,
+              "doc_id": "doc_450ee8bdda1b",
+              "family": "PLA",
+              "snippet": "(4)PLA样品在反应过程中存在酯键断裂现象,生成了一OH和一COOH端基;水解产生的降解聚合物中一OH基团的整体增加,而C=O键的数量变化可以忽略不计;添加乳"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "氮磷超支化阻燃剂在环氧树脂中的阻燃机理是什么？",
+          "branch_queries": [
+            "氮磷超支化阻燃剂在环氧树脂中的阻燃机理是什么？",
+            "hyperbranched flame retardant epoxy resin EP flame retardant mechanism"
+          ],
+          "num_candidates": 44,
+          "top_scores": [
+            0.9653,
+            0.9456,
+            0.9397,
+            0.9259,
+            0.9222,
+            0.9219,
+            0.9117,
+            0.8945,
+            0.8925,
+            0.8907
+          ],
+          "top5": [
+            {
+              "score": 0.9653,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "36.8%，表明TEOPP是一种高效的阻燃抑烟剂。阻燃机理研究表明，TEOPP同时通过气相和凝聚相作用，使环氧树脂复合材料达到良好的阻燃效果。"
+            },
+            {
+              "score": 0.9456,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "解产生的含磷自由基(如PO·和 $PO_{2}$ ·等)能够在气相中捕获EP基体热解链式反应所必需的H·和HO·自由基,中断了燃烧链式反应;(2)TEOPP中的"
+            },
+            {
+              "score": 0.9397,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "摘 要: 采用二官能度的二氯磷酸苯酯和三官能度的三乙醇胺为原料,通过亲核取代反应合成了兼具氮磷协同阻燃和超支化增韧双重功效的阻燃剂,并将其作为添加剂制备了环氧树"
+            },
+            {
+              "score": 0.9259,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "纯EP和EP/7.5TEOPP复合材料的残炭形貌如图5所示。锥形量热测试后，纯EP充分燃烧，只有少部分残渣得以保留，没能形成完整的炭层结构，SEM照片[图5(c"
+            },
+            {
+              "score": 0.9222,
+              "doc_id": "doc_6ac241e86034",
+              "family": "EPOXY",
+              "snippet": "Abstract: A novel hyperbranched flame retardant featuring dual functionality, ni"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "双螺杆挤出机出口熔压预测模型及其影响因素？",
+          "branch_queries": [
+            "双螺杆挤出机出口熔压预测模型及其影响因素？",
+            "twin-screw extrusion"
+          ],
+          "num_candidates": 35,
+          "top_scores": [
+            0.9565,
+            0.9528,
+            0.94,
+            0.9368,
+            0.9354,
+            0.9329,
+            0.9145,
+            0.9144,
+            0.9107,
+            0.9102
+          ],
+          "top5": [
+            {
+              "score": 0.9565,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "根据互信息法计算得到的各特征变量与熔压的相关性如图4所示。量化结果显示，在影响熔压的特征变量中，柱塞泵A、B的加料温度相关性最强，其次是主挤熔温、主挤运行电流和"
+            },
+            {
+              "score": 0.9528,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "凭借优异的共混塑化和输送建压能力,同向双螺杆挤出机在高性能薄膜连续产线上得到广泛应用[1]。在连续挤出过程中，出口熔压是影响薄膜质量的重要工艺参数。熔压波动会引"
+            },
+            {
+              "score": 0.94,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "(4)综上所述,针对双螺杆出口熔压预测问题,在LSTM模型基础上引入双向信息流和自注意力机制均能提高模型的预测能力。在计算资源允许的情况下，本文推荐直接使用Bi"
+            },
+            {
+              "score": 0.9368,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "化 $^{[2]}$ 。因此及时预测熔体压力波动，并根据预测结果对生产工艺进行实时调整就显得愈发重要。传统流体力学模型虽能描述熔压动态特性 $^{[3-4]}$"
+            },
+            {
+              "score": 0.9354,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "$$ m = \\frac {M - k}{s} + 1\\tag{2} $$"
+            }
+          ]
+        },
+        {
+          "category": "zh2en",
+          "label": "pos",
+          "query": "含磷POSS交联剂对硅橡胶热稳定性和阻燃性的影响？",
+          "branch_queries": [
+            "含磷POSS交联剂对硅橡胶热稳定性和阻燃性的影响？",
+            "POSS thermal stability flame retardancy"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.9618,
+            0.9509,
+            0.9469,
+            0.9231,
+            0.91,
+            0.9097,
+            0.9075,
+            0.9062,
+            0.9061,
+            0.9002
+          ],
+          "top5": [
+            {
+              "score": 0.9618,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "摘 要: 通过一步法合成得到了两种同时含有 DOPO 阻燃基团和硅氧烷交联基团的多面体低聚硅倍半氧烷交联剂 (CD-POSS), 并通过 NMR、FTIR 与 "
+            },
+            {
+              "score": 0.9509,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "$CH_{3}$ ) 的氧化分解。SR 的最大分解峰 ( $T_{max}$ ) 温度在 479℃，这是由于碳硅键断裂和主链无规分解重排成小分子环状硅氧烷导致 "
+            },
+            {
+              "score": 0.9469,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "(2)通过气相和凝聚相分析得知,CD-POSS能够完全抑制硅橡胶中端羟基的分解,在高温下生成的POSS自由基能催化主链交联成炭,DOPO基团在凝聚相中起到协同阻"
+            },
+            {
+              "score": 0.9231,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "低了25.0%和48.4%，TSP分别升高了17.9%和降低了10.7%。从图9可以看出，SR-CDPOSS的残炭比SR更加破碎，且SR-6C2DPOSS比SR"
+            },
+            {
+              "score": 0.91,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "目前关于使用POSS与DOPO作为本征型阻燃交联剂的相关研究与机理分析较少。本研究选择以OV-POSS为原料，一步反应连接上交联官能团3-巯丙基三乙氧基硅烷和阻"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "microcapsule self-healing carbon fiber reinforced epoxy composite molding properties",
+          "branch_queries": [
+            "microcapsule self-healing carbon fiber reinforced epoxy composite molding properties",
+            "微胶囊 自修复 碳纤维 环氧树脂"
+          ],
+          "num_candidates": 45,
+          "top_scores": [
+            0.9765,
+            0.9672,
+            0.9493,
+            0.9481,
+            0.9347,
+            0.9344,
+            0.9313,
+            0.9262,
+            0.9245,
+            0.9239
+          ],
+          "top5": [
+            {
+              "score": 0.9765,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "Abstract: This study employed a novel layup method to fabricate self-healing car"
+            },
+            {
+              "score": 0.9672,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "摘 要: 采用新铺层方式制备了含环氧微胶囊与胺类微胶囊的自修复碳纤维增强环氧基复合材料,重点研究了该自修复复合材料的结构参数、微胶囊的分散分布及其存活性能。结果"
+            },
+            {
+              "score": 0.9493,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "该自修复复合材料的制备过程如下: 将 30 g 含 X% (X=1.0、3.0、6.0) 微胶囊的环氧树脂均匀倾倒于一层纤维布表面, 通过倾斜控制使环氧树脂充分"
+            },
+            {
+              "score": 0.9481,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "图7(d)展示了不同成型压强下以式(4)计算的环氧微胶囊存活率。当成型压强较小( $\\leqslant$ 13.6 kPa)时，环氧微胶囊的存活率为100%；当"
+            },
+            {
+              "score": 0.9347,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "(1)通过倾斜法沉积预混有微胶囊的环氧树脂于纤维布,然后逐层堆叠,最后施压控制复合材料的厚度,可以制备纤维含量高(约50%)、微胶囊分散分布较为均匀、微胶囊存活"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "twin-screw extrusion melt pressure prediction BiLSTM attention model",
+          "branch_queries": [
+            "twin-screw extrusion melt pressure prediction BiLSTM attention model",
+            "双螺杆 挤出"
+          ],
+          "num_candidates": 38,
+          "top_scores": [
+            0.9758,
+            0.9686,
+            0.9679,
+            0.9645,
+            0.9618,
+            0.9604,
+            0.96,
+            0.9558,
+            0.95,
+            0.9487
+          ],
+          "top5": [
+            {
+              "score": 0.9758,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "Abstract: Building upon the BiLSTM - Attention neural network model, this study "
+            },
+            {
+              "score": 0.9686,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "ZHAO Chong $^{1}$ , BI Chao $^{1*}$ , ZUO Shibo $^{1}$ , YIN Deju $^{1}$ , FANG "
+            },
+            {
+              "score": 0.9679,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "化 $^{[2]}$ 。因此及时预测熔体压力波动，并根据预测结果对生产工艺进行实时调整就显得愈发重要。传统流体力学模型虽能描述熔压动态特性 $^{[3-4]}$"
+            },
+            {
+              "score": 0.9645,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "(4)综上所述,针对双螺杆出口熔压预测问题,在LSTM模型基础上引入双向信息流和自注意力机制均能提高模型的预测能力。在计算资源允许的情况下，本文推荐直接使用Bi"
+            },
+            {
+              "score": 0.9618,
+              "doc_id": "doc_ad9467be9d28",
+              "family": "MULTI",
+              "snippet": "BiLSTM-attention是一种改进型的LSTM网络,其通过引入双向信息流(Bi)和自注意力机制(Attention层),加强了模型的特征提取与泛化能力 "
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "arylamide nucleating agent effect on rPET crystallization and thermal aging",
+          "branch_queries": [
+            "arylamide nucleating agent effect on rPET crystallization and thermal aging",
+            "结晶"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            1.0,
+            0.9724,
+            0.97,
+            0.9679,
+            0.9666,
+            0.9643,
+            0.9597,
+            0.9578,
+            0.9498,
+            0.9491
+          ],
+          "top5": [
+            {
+              "score": 1.0,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "Abstract: To mitigate the challenges of thermal degradation and deteriorating cr"
+            },
+            {
+              "score": 0.9724,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "(2) Am-CBAB 和 Al-CBAB 主要通过提供异相成核位点促进 rPET 结晶，在热老化过程中能更好地维持 rPET 分子链的完整性，从而减缓性能衰减"
+            },
+            {
+              "score": 0.97,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "针对于此，添加成核剂是改善聚合物结晶性能、进而提升其力学与热性能的有效手段[5]。成核剂通过提供异相成核位点，显著提高聚合物的结晶温度与结晶速率，细化晶粒，从而"
+            },
+            {
+              "score": 0.9679,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "(3)热老化后，rPET/Am-CBAB共混物的特性黏度与冲击强度均高于纯rPET，表明其能有效抑制分子链断裂并保持韧性；而rPET/Na-CBAB体系则因分子"
+            },
+            {
+              "score": 0.9666,
+              "doc_id": "doc_a7e78f1ce8d8",
+              "family": "PET",
+              "snippet": "rPET/成核剂共混物样品的结晶曲线如图4所示，数据记录在表1中。热老化前后，成核剂的加入均使rPET的结晶峰向高温方向偏移，且结晶峰变窄。这一现象表明，成核剂"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "LLDPE blown cast film thickness effect on structure and mechanical properties",
+          "branch_queries": [
+            "LLDPE blown cast film thickness effect on structure and mechanical properties",
+            "力学性能 LLDPE"
+          ],
+          "num_candidates": 40,
+          "top_scores": [
+            0.979,
+            0.9237,
+            0.9189,
+            0.9134,
+            0.9092,
+            0.9078,
+            0.9009,
+            0.8974,
+            0.8922,
+            0.8777
+          ],
+          "top5": [
+            {
+              "score": 0.979,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "Abstract: Linear low-density polyethylene cast films with thicknesses ranging fr"
+            },
+            {
+              "score": 0.9237,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "PLASTICS TESTING TECHNOLOGY"
+            },
+            {
+              "score": 0.9189,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "YAO Xuerong, REN Minqiao, SU Cui, JIA Xuefei, ZHENG Cui, ZHANG Yanfang, WANG She"
+            },
+            {
+              "score": 0.9134,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "摘 要: 通过改变进料螺杆转速得到厚度范围在9\\~135 μm的线形低密度聚乙烯(LLDPE)流延膜, 分别采用DSC, WAXD, SAXS, LS和WLI等"
+            },
+            {
+              "score": 0.9092,
+              "doc_id": "doc_7d8865e55ebf",
+              "family": "PE",
+              "snippet": "(SINOPEC (Beijing) Research Institute of Chemical Industry Co, Ltd, Beijing 1000"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "hot-melt welding mechanical properties of thick-wall polyethylene pipe",
+          "branch_queries": [
+            "hot-melt welding mechanical properties of thick-wall polyethylene pipe",
+            "力学性能 聚乙烯"
+          ],
+          "num_candidates": 31,
+          "top_scores": [
+            0.9282,
+            0.9275,
+            0.9153,
+            0.8726,
+            0.8291,
+            0.7847,
+            0.7802,
+            0.7763,
+            0.77,
+            0.7657
+          ],
+          "top5": [
+            {
+              "score": 0.9282,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "聚乙烯(polyethylene, PE)是当今应用最为广泛的高分子材料之一[1]。金属催化剂控制的聚合过程决定了聚乙烯的关键结构参数 $^{[2]}$ 。双峰"
+            },
+            {
+              "score": 0.9275,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "(1)基于分子结晶动力学及分子链蠕动理论,揭示了聚乙烯管热熔焊接界面力学性能的形成机制。提出焊接界面温度场时空演变规律是决定分子链构象和扩散深度的关键因素,进而"
+            },
+            {
+              "score": 0.9153,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "Abstract: Based on the theories of polymer crystallization kinetics and molecula"
+            },
+            {
+              "score": 0.8726,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "WANG Zhenchao $^{1,2}$ , XIANG Aimin $^{3}$ , LIU Le $^{4}$ , XU Lu $^{2}$ , YOU"
+            },
+            {
+              "score": 0.8291,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "综上,温度是调控聚乙烯结晶速率的关键因素,直接影响晶体微观结构与最终力学性能。通过优化焊接界面温度场,可有效提升聚乙烯管热熔焊接接头的力学性能。"
+            }
+          ]
+        },
+        {
+          "category": "en2zh",
+          "label": "pos",
+          "query": "addition-cure two-component liquid silicone rubber crosslinking vulcanization",
+          "branch_queries": [
+            "addition-cure two-component liquid silicone rubber crosslinking vulcanization"
+          ],
+          "num_candidates": 22,
+          "top_scores": [
+            0.8987,
+            0.8345,
+            0.8183,
+            0.816,
+            0.7995,
+            0.7982,
+            0.7952,
+            0.7905,
+            0.7825,
+            0.7805
+          ],
+          "top5": [
+            {
+              "score": 0.8987,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "Abstract: This study systematically investigated the crosslinking kinetics of ad"
+            },
+            {
+              "score": 0.8345,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "(1)研究了乙烯基与硅氢基反应官能团摩尔比、硫化温度、PHMS活性氢含量及预剪切等因素的影响"
+            },
+            {
+              "score": 0.8183,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "(4)随着双组分硅油加成反应的进行,反应体系中的交联点密度逐渐增加,交联程度逐渐加深,体系的状态由液态向固态转变。"
+            },
+            {
+              "score": 0.816,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "1:1.2 的反应体系凝胶时间的对应关系, 结果如图 5 所示。"
+            },
+            {
+              "score": 0.7995,
+              "doc_id": "doc_84d7b05077e1",
+              "family": "PDMS",
+              "snippet": "自20世纪70年代以来，人们探讨了加成型双组分液体硅橡胶的交联硫化过程，多数体现在交联剂用量、交联剂类型、硅橡胶硫化机理等方面[7-9]。然而，关于加成型双组分"
+            }
+          ]
+        },
+        {
+          "category": "grade",
+          "label": "pos",
+          "query": "Zytel 70G33L PA66 tensile strength modulus",
+          "branch_queries": [
+            "Zytel 70G33L PA66 tensile strength modulus",
+            "聚酰胺66 拉伸强度 70G33L PA66"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.9571,
+            0.9326,
+            0.8512,
+            0.8415,
+            0.8394,
+            0.8281,
+            0.7929,
+            0.7892,
+            0.7682,
+            0.7344
+          ],
+          "top5": [
+            {
+              "score": 0.9571,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "Property | Test Standard | Condition | Zytel 70G33L | Zytel 70G30HSL | Unit Tens"
+            },
+            {
+              "score": 0.9326,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "density: 1.39 g/cm $^{3}$ (SI: 1.39 g/cm3) | role=typical | std=ISO 1183 (family"
+            },
+            {
+              "score": 0.8512,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "1) Dry as molded, 23 °C"
+            },
+            {
+              "score": 0.8415,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "Property | Test Standard | Condition | Zytel 70G33L | Zytel 70G30HSL | Unit HDT;"
+            },
+            {
+              "score": 0.8394,
+              "doc_id": "doc_ad97454d247b",
+              "family": "PA66",
+              "snippet": "2) Conditioned, 23 °C, 50% RH"
+            }
+          ]
+        },
+        {
+          "category": "grade",
+          "label": "pos",
+          "query": "Makrolon 2405 polycarbonate properties",
+          "branch_queries": [
+            "Makrolon 2405 polycarbonate properties",
+            "聚碳酸酯"
+          ],
+          "num_candidates": 49,
+          "top_scores": [
+            0.9416,
+            0.9343,
+            0.8856,
+            0.8855,
+            0.8802,
+            0.7842,
+            0.7825,
+            0.7785,
+            0.6788,
+            0.6212
+          ],
+          "top5": [
+            {
+              "score": 0.9416,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "Property | Test Standard | Condition | Makrolon 2405 | Makrolon 2805 | Unit Tens"
+            },
+            {
+              "score": 0.9343,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "density: 1.20 $g/cm^3$ (SI: 1.2 g/cm3) | role=typical | std=ISO 1183 (family=ISO"
+            },
+            {
+              "score": 0.8856,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "density: 1.20 g/cm $^{3}$ (SI: 1.2 g/cm3) | role=typical | std=ISO 1183 (family="
+            },
+            {
+              "score": 0.8855,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "Property | Test Standard | Makrolon 2405 NC010 | Unit Density; ISO 1183; Dry; 23"
+            },
+            {
+              "score": 0.8802,
+              "doc_id": "doc_ea85f30fed7c",
+              "family": "PC",
+              "snippet": "Polycarbonate injection-molding grades for the open benchmark. Makrolon 2405 is "
+            }
+          ]
+        },
+        {
+          "category": "grade",
+          "label": "pos",
+          "query": "Ultramid A3WG6 PA66 glass fiber",
+          "branch_queries": [
+            "Ultramid A3WG6 PA66 glass fiber",
+            "聚酰胺66 玻璃纤维 A3WG6 PA66"
+          ],
+          "num_candidates": 36,
+          "top_scores": [
+            0.9213,
+            0.8797,
+            0.8286,
+            0.8274,
+            0.7667,
+            0.76,
+            0.7219,
+            0.6211,
+            0.571,
+            0.5622
+          ],
+          "top5": [
+            {
+              "score": 0.9213,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "density: 1.36 g/cm $^{3}$ (SI: 1.36 g/cm3) | role=typical | std=ISO 1183 (family"
+            },
+            {
+              "score": 0.8797,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "Property | Test Standard | Condition | Ultramid A3WG6 | Ultramid A3EG6 | Unit Te"
+            },
+            {
+              "score": 0.8286,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "Tensile Strength | ISO 527 | 185 | MPa Tensile Modulus | ISO 527 | 10000 | MPa D"
+            },
+            {
+              "score": 0.8274,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "Glass-fiber PA66 for the open benchmark. Ultramid A3WG6 is the primary grade. Ul"
+            },
+            {
+              "score": 0.7667,
+              "doc_id": "doc_f58a43e2c572",
+              "family": "PA66",
+              "snippet": "density: 1.36 g/cm $^{3}$ (SI: 1.36 g/cm3) | role=typical | std=ISO 1183 (family"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "PVC 增塑剂迁移到食品包装中的法规限量标准是多少？",
+          "branch_queries": [
+            "PVC 增塑剂迁移到食品包装中的法规限量标准是多少？",
+            "PVC migration"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.5997,
+            0.5853,
+            0.4357,
+            0.4291,
+            0.4119,
+            0.4059,
+            0.3976,
+            0.3969,
+            0.3936,
+            0.3936
+          ],
+          "top5": [
+            {
+              "score": 0.5997,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "Anti-migration claims in this field rest on a heterogeneous set of tests, which "
+            },
+            {
+              "score": 0.5853,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "The most extensively documented manifestation of physical loss is the migration "
+            },
+            {
+              "score": 0.4357,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "1. 制作标准及发行: 国际标准大 16 开 (210 mm × 285 mm), 图文并茂; 国内外公开发行, 每月 26 日出版。"
+            },
+            {
+              "score": 0.4291,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "It should be stressed that the matrix itself remains part of the mechanism: crys"
+            },
+            {
+              "score": 0.4119,
+              "doc_id": "doc_540bdae9aadd",
+              "family": "MULTI",
+              "snippet": "The crosslinking density of vulcanizate samples was determined in accordance wit"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "石墨烯超导临界温度Tc与扭角的关系机理是什么？",
+          "branch_queries": [
+            "石墨烯超导临界温度Tc与扭角的关系机理是什么？",
+            "Tc mechanism"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.5078,
+            0.4876,
+            0.4688,
+            0.4386,
+            0.426,
+            0.4169,
+            0.4166,
+            0.4121,
+            0.4066,
+            0.4055
+          ],
+          "top5": [
+            {
+              "score": 0.5078,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "$$ T _ {g} = \\frac {d C _ {p}}{d Q}\\tag{11} $$"
+            },
+            {
+              "score": 0.4876,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "$$ T _ {d} = \\text { Temperature   at } \\max \\left(\\frac {d m}{d t}\\right)\\tag{1"
+            },
+            {
+              "score": 0.4688,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "$$ T _ {m} = \\text { Temperature   at   peak } \\left(\\frac {d Q}{d t}\\right)\\tag"
+            },
+            {
+              "score": 0.4386,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "$$ \\alpha (T, \\beta) = \\frac {\\Delta H _ {\\beta} (T)}{\\Delta H _ {t o t}}\\tag{9}"
+            },
+            {
+              "score": 0.426,
+              "doc_id": "doc_31647cd52db4",
+              "family": "EPOXY",
+              "snippet": "$$ J [ E _ {\\alpha}, T _ {i} (t _ {\\alpha}) ] \\equiv \\int_ {t _ {\\alpha - \\Delta"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "硅橡胶长期医疗植入ISO 10993生物相容性灭菌降解标准？",
+          "branch_queries": [
+            "硅橡胶长期医疗植入ISO 10993生物相容性灭菌降解标准？",
+            "ISO degradation"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.5332,
+            0.5263,
+            0.5064,
+            0.5034,
+            0.4873,
+            0.4555,
+            0.4538,
+            0.4536,
+            0.4516,
+            0.451
+          ],
+          "top5": [
+            {
+              "score": 0.5332,
+              "doc_id": "doc_421ab8aa837a",
+              "family": "MULTI",
+              "snippet": "通过聚合物降解到某一时刻的质量或降解到某一时刻的损失质量与初始质量的对比,可以计算出聚合物在降解过程中的质量残留率或失重,从而直观表征其降解程度。"
+            },
+            {
+              "score": 0.5263,
+              "doc_id": "doc_421ab8aa837a",
+              "family": "MULTI",
+              "snippet": "100天后仅有8.4%和6.0%。研究表明,升温可加速土壤降解测试,但需确保材料无相变,而低温(25℃)更适合长期淡水测试。"
+            },
+            {
+              "score": 0.5064,
+              "doc_id": "doc_421ab8aa837a",
+              "family": "MULTI",
+              "snippet": "例[1]全国文献工作标准化技术委员会第七分委员会．GB/T5795—1986中国标准书号[S].北京：中国标准出版社，1986."
+            },
+            {
+              "score": 0.5034,
+              "doc_id": "doc_a4ae9ec8ae52",
+              "family": "MULTI",
+              "snippet": "Solvent selection is also constrained by the conditions of biological contact. G"
+            },
+            {
+              "score": 0.4873,
+              "doc_id": "doc_cb9504c118e8",
+              "family": "PDMS",
+              "snippet": "(1. 北京理工大学材料科学与工程学院, 国家阻燃材料工程技术研究中心, 北京 100081; 2. 航天材料及工艺研究所, 北京 100080)"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "lithium-ion battery solid-state sulfide electrolyte ionic conductivity mechanism",
+          "branch_queries": [
+            "lithium-ion battery solid-state sulfide electrolyte ionic conductivity mechanism",
+            "机理"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.6472,
+            0.6166,
+            0.5972,
+            0.5912,
+            0.5867,
+            0.5754,
+            0.5297,
+            0.5246,
+            0.5065,
+            0.5029
+          ],
+          "top5": [
+            {
+              "score": 0.6472,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "Lithium-ion batteries (LIBs) underpin portable electronics, electric transportat"
+            },
+            {
+              "score": 0.6166,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "High total ionic conductivity alone is therefore an incomplete descriptor of GPE"
+            },
+            {
+              "score": 0.5972,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "HESIGPE further integrates chemical protection into a high-entropy single-ioncon"
+            },
+            {
+              "score": 0.5912,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "Acetylated nanofibrils were processed into films by solvent casting and subseque"
+            },
+            {
+              "score": 0.5867,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "The development of high-performance GPEs requires more than the physical immobil"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "perovskite solar cell halide segregation photostability mechanism",
+          "branch_queries": [
+            "perovskite solar cell halide segregation photostability mechanism",
+            "机理"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.4123,
+            0.3808,
+            0.3793,
+            0.3712,
+            0.3666,
+            0.3651,
+            0.3546,
+            0.3415,
+            0.339,
+            0.3349
+          ],
+          "top5": [
+            {
+              "score": 0.4123,
+              "doc_id": "doc_b49097923ff8",
+              "family": "MULTI",
+              "snippet": "(1) Feasibility screen: Structure validity, synthesis route, stability and proce"
+            },
+            {
+              "score": 0.3808,
+              "doc_id": "doc_3ad7013f7c23",
+              "family": "PSU",
+              "snippet": "$$ J ^ {- 1 / 2} = J _ {0} ^ {- 1 / 2} + k _ {\\mathrm{d}} t\\tag{15} $$"
+            },
+            {
+              "score": 0.3793,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "$$ \\sigma_ {v} = \\sqrt {\\frac {\\left(\\sigma_ {1} - \\sigma_ {2}\\right) ^ {2} + \\l"
+            },
+            {
+              "score": 0.3712,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Rheological metrics are used to characterize the flow characteristics of polymer"
+            },
+            {
+              "score": 0.3666,
+              "doc_id": "doc_e7dd4aa82c56",
+              "family": "MULTI",
+              "snippet": "doctoral Fellow at the National Institutefor Materials Science. He has published"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "PTFE 聚四氟乙烯核反应堆辐射耐受剂量极限是多少？",
+          "branch_queries": [
+            "PTFE 聚四氟乙烯核反应堆辐射耐受剂量极限是多少？",
+            "PTFE polytetrafluoroethylene"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.4678,
+            0.4317,
+            0.4266,
+            0.3893,
+            0.3867,
+            0.3802,
+            0.3783,
+            0.3719,
+            0.3702,
+            0.3698
+          ],
+          "top5": [
+            {
+              "score": 0.4678,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Response Parameter | Unit | Mean Value | Standard Deviation | Standard Error | 9"
+            },
+            {
+              "score": 0.4317,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Parameter | Symbol | Numerical Value | Unit Reference temperature | Tref | 25 | "
+            },
+            {
+              "score": 0.4266,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Validation Response | Simulation Prediction | Experimental Measurement | Absolut"
+            },
+            {
+              "score": 0.3893,
+              "doc_id": "doc_3a5ad346dccb",
+              "family": "EPOXY",
+              "snippet": "该自修复复合材料的制备过程如下: 将 30 g 含 X% (X=1.0、3.0、6.0) 微胶囊的环氧树脂均匀倾倒于一层纤维布表面, 通过倾斜控制使环氧树脂充分"
+            },
+            {
+              "score": 0.3867,
+              "doc_id": "doc_d682c59ee6b2",
+              "family": "MULTI",
+              "snippet": "The L/D ratio of 17.3 and barrel temperature profile of $2 0 0 { - } 2 2 0 \\ ^ {"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "航空航天钛合金Ti-6Al-4V激光选区熔化残余应力调控机理？",
+          "branch_queries": [
+            "航空航天钛合金Ti-6Al-4V激光选区熔化残余应力调控机理？",
+            "Ti-6Al-4V mechanism"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.4099,
+            0.4097,
+            0.395,
+            0.3945,
+            0.3887,
+            0.3813,
+            0.3802,
+            0.3797,
+            0.3746,
+            0.3688
+          ],
+          "top5": [
+            {
+              "score": 0.4099,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "$$ \\rho \\left(\\frac {\\partial \\mathrm{v}}{\\partial t} + \\mathrm{v} \\cdot \\nabla "
+            },
+            {
+              "score": 0.4097,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "h——对流换热系数,与风速 $V_{wind}$ 相关"
+            },
+            {
+              "score": 0.395,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "$$ T _ {\\max, \\text { final }} = T _ {0} + \\frac {1}{\\alpha} \\cdot \\ln \\left(\\fr"
+            },
+            {
+              "score": 0.3945,
+              "doc_id": "doc_e232b3e20c5f",
+              "family": "MULTI",
+              "snippet": "(4) 可以预见的, 将冷压原位成纤技术引入聚合物发泡领域, 具有很好的研究前景; 取向性纤维不仅可提升材料的整体性能, 实现泡沫材料强度与韧性的同步飞跃, 还"
+            },
+            {
+              "score": 0.3887,
+              "doc_id": "doc_44f9075302d6",
+              "family": "EPOXY",
+              "snippet": "微信公众号:CHINAPLASTICS-ZGSL"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "sodium-ion battery hard carbon anode SEI film formation mechanism",
+          "branch_queries": [
+            "sodium-ion battery hard carbon anode SEI film formation mechanism",
+            "机理 SEI"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.5255,
+            0.4477,
+            0.4402,
+            0.4324,
+            0.4288,
+            0.4197,
+            0.4189,
+            0.4127,
+            0.412,
+            0.4067
+          ],
+          "top5": [
+            {
+              "score": 0.5255,
+              "doc_id": "doc_2a451e0566b4",
+              "family": "MULTI",
+              "snippet": "Bulk conductivity cannot predict cell lifetime when interfacial reactions domina"
+            },
+            {
+              "score": 0.4477,
+              "doc_id": "doc_535870a926b0",
+              "family": "MULTI",
+              "snippet": "Artificial Intelligence Integration: Introduce AI/ML-based predictive models (us"
+            },
+            {
+              "score": 0.4402,
+              "doc_id": "doc_058f10e58f81",
+              "family": "MULTI",
+              "snippet": "$$ S R I _ {\\sigma} (n) = \\frac {\\sigma_ {5 0 , \\mathrm{n}}}{\\sigma_ {5 0 , 0}}\\"
+            },
+            {
+              "score": 0.4324,
+              "doc_id": "doc_058f10e58f81",
+              "family": "MULTI",
+              "snippet": "$$ S R I _ {\\sigma} (n) = \\frac {\\sigma_ {5 0 , n}}{\\sigma_ {5 0 , 0}}\\tag{2} $$"
+            },
+            {
+              "score": 0.4288,
+              "doc_id": "doc_c7c76519f665",
+              "family": "PC",
+              "snippet": "elongation_at_break: 3.1 ± 0.1 % (SI: [3, 3.2] %) | role=typical | std=N/A (fami"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "混凝土钢筋锈蚀氯离子扩散寿命预测模型是什么？",
+          "branch_queries": [
+            "混凝土钢筋锈蚀氯离子扩散寿命预测模型是什么？"
+          ],
+          "num_candidates": 44,
+          "top_scores": [
+            0.4282,
+            0.3746,
+            0.3687,
+            0.3631,
+            0.3596,
+            0.3542,
+            0.3525,
+            0.3317,
+            0.3291,
+            0.3272
+          ],
+          "top5": [
+            {
+              "score": 0.4282,
+              "doc_id": "doc_d01ed1765226",
+              "family": "MULTI",
+              "snippet": "Outside packaging, extraction by water and other service fluids is the dominant "
+            },
+            {
+              "score": 0.3746,
+              "doc_id": "doc_729b1a897863",
+              "family": "MULTI",
+              "snippet": "The predicted lifetime varied from about 3.1 years (E5) to 6.2 years (E3) under "
+            },
+            {
+              "score": 0.3687,
+              "doc_id": "doc_c1a70506b4de",
+              "family": "MULTI",
+              "snippet": "Scanning electron microscopy and mechanical testing (not shown) of the structure"
+            },
+            {
+              "score": 0.3631,
+              "doc_id": "doc_e2877bbb3972",
+              "family": "PE",
+              "snippet": "然后,可以基于等效扩散系数计算等效的蠕动时间,以及在愈合时间 $t_{m,max}$ 处最大强度的百分比。随着温度的变化,聚合物链的扩散速率也在变化,这必然会影"
+            },
+            {
+              "score": 0.3596,
+              "doc_id": "doc_b177c3383456",
+              "family": "MULTI",
+              "snippet": "拉伸模量如式(2)所示:"
+            }
+          ]
+        },
+        {
+          "category": "oos",
+          "label": "neg",
+          "query": "高温超导钇钡铜氧YBCO薄膜磁通钉扎机制是什么？",
+          "branch_queries": [
+            "高温超导钇钡铜氧YBCO薄膜磁通钉扎机制是什么？",
+            "YBCO"
+          ],
+          "num_candidates": 50,
+          "top_scores": [
+            0.3996,
+            0.3957,
+            0.3914,
+            0.3904,
+            0.3693,
+            0.36,
+            0.3577,
+            0.3571,
+            0.3567,
+            0.3538
+          ],
+          "top5": [
+            {
+              "score": 0.3996,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "$$ y _ {1} = 5 7. 8 + 1 0. 1 \\times x _ {3} $$"
+            },
+            {
+              "score": 0.3957,
+              "doc_id": "doc_9a08890caa2a",
+              "family": "MULTI",
+              "snippet": "$$ \\operatorname{Err} (U ^ {*}) = \\sqrt {\\frac {\\sum_ {(x , y)} [ U _ {\\mathrm{n"
+            },
+            {
+              "score": 0.3914,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "• $y _ { 3 }$ – viscosity-visual-utility analysis $( \\% _ { \\mathrm { V V U } } "
+            },
+            {
+              "score": 0.3904,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "$$ y _ {2} = 5 5. 7 - 0. 5 8 1 \\times x _ {1} - 0, 8 0 5 \\times x _ {2} - 4. 0 7"
+            },
+            {
+              "score": 0.3693,
+              "doc_id": "doc_d363c9a5c2c3",
+              "family": "MULTI",
+              "snippet": "$$ y _ {3} = 8 3. 3 + 1 6. 9 \\times x _ {3} - 6. 6 7 \\times x _ {1} ^ {2} - 5. 4"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -96,8 +96,8 @@ def test_config_w9_01_defaults_resolution_and_validation(
     assert defaults.dashscope_rerank_url == DEFAULT_RERANK_URL
     assert defaults.rerank_api_format == "dashscope"
     assert defaults.embedding_model == "text-embedding-v3"
-    assert defaults.rerank_model == "gte-rerank-v2"
-    assert defaults.rewrite_model == "qwen-flash"
+    assert defaults.rerank_model == "qwen3.7-text-rerank"
+    assert defaults.rewrite_model == "deepseek-v4.1-flash"
     assert defaults.answer_model == "qwen-plus"
     assert defaults.verifier_base_url == ""
     assert defaults.verifier_api_key == ""

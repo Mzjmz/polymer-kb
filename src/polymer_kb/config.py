@@ -56,8 +56,8 @@ class Settings(BaseSettings):
     )
     rerank_api_format: Literal["dashscope", "openai_compat"] = "dashscope"
     embedding_model: str = "text-embedding-v3"
-    rerank_model: str = "gte-rerank-v2"
-    rewrite_model: str = "qwen-flash"
+    rerank_model: str = "qwen3.7-text-rerank"
+    rewrite_model: str = "deepseek-v4.1-flash"
     answer_model: str = "qwen-plus"
     verifier_base_url: str = ""
     verifier_api_key: str = Field(default="", repr=False)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import re
 import threading
 import time
@@ -24,19 +25,32 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
+from polymer_kb.clients.dashscope import (
+    CacheMissInOfflineModeError,
+    NonZeroTemperatureError,
+)
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.bilingual import (
     BilingualRewriteFn,
+    QueryPlan,
+    QueryPlanFn,
     build_glossary_fallback_en_query,
+    build_glossary_fallback_zh_query,
     is_chinese_dominant,
 )
 from polymer_kb.domain.families import infer_polymer_family
+from polymer_kb.domain.text_clean import clean_mineru_text
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 from polymer_kb.query.pg_gate import execute_pg_gate
-from polymer_kb.query.reranker import RerankFn, rerank_hits
+from polymer_kb.query.reranker import (
+    RerankFn,
+    recommended_rerank_thresholds,
+    rerank_hits,
+)
 from polymer_kb.query.router import (
     RouteDecision,
     StructuredParseError,
+    detect_query_intent_signals,
     parse_structured_query,
     route_query,
 )
@@ -318,6 +332,7 @@ class EvidenceItem:
     retrieval_score: float
     rerank_score: float | None
     channels: tuple[str, ...]
+    surrounding_context: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,6 +355,17 @@ class RetrievalConfig:
     max_chunks_per_doc: int | None = 2
     diversity_min_score_ratio: float = 0.55
     enable_bilingual_retrieval: bool = True
+    pre_rerank_limit: int = 50
+    pre_rerank_doc_cap: int = 5
+    crag_high_threshold: float | None = None
+    per_item_min_score_floor: float | None = None
+    per_item_min_ratio: float = 0.45
+    enforce_per_item_floor: bool = False
+    enable_crag_retry: bool = False
+    mmr_jaccard_threshold: float = 0.78
+    enable_adjacent_context: bool = False
+    soft_family_boost: float = 0.08
+    cross_lingual_secondary_weight: float = 0.15
 
     @classmethod
     def for_experiment(cls, experiment_id: ExperimentId) -> RetrievalConfig:
@@ -819,6 +845,484 @@ def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> boo
     return len(body) <= 450 and _ORCID_META_RE.search(body) is not None
 
 
+_MMR_ASCII_RE = re.compile(r"[A-Za-z0-9]+")
+_MMR_CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+
+
+def _channel_weights(query_text: str) -> dict[str, float]:
+    """Return dynamic intra-language channel weights based on exact-code signals."""
+
+    signals = detect_query_intent_signals(query_text)
+    if signals.has_exact_code:
+        return {"dense": 0.35, "bm25": 0.30, "exact": 0.35}
+    return {"dense": 0.55, "bm25": 0.35, "exact": 0.10}
+
+
+def fuse_channel_hits(
+    channel_hits: Mapping[str, Sequence[SearchHit]],
+    *,
+    weights: Mapping[str, float],
+    rrf_k: int = 25,
+    dbsf_min_hits: int = 8,
+    soft_families: Sequence[str] = (),
+    soft_family_boost: float = 0.08,
+    limit: int = 50,
+) -> list[SearchHit]:
+    """Intra-language single-layer fusion using DBSF (3σ) with small-channel RRF fallback.
+
+    For each active non-empty channel:
+    - When ``len(hits) >= dbsf_min_hits`` and sample ``std > 1e-9``, applies
+      distribution-based score fusion:
+      ``clip((s - (mu - 3*sigma)) / (6*sigma), 0.0, 1.0)``.
+    - Otherwise smoothly falls back to normalized single-layer RRF:
+      ``(1 / (rrf_k + rank)) / (1 / (rrf_k + 1))`` in ``(0, 1]``.
+
+    Active weights are renormalized to sum to ``1.0``. ``channels`` provenance
+    contains only the channels that actually returned each ``chunk_id``.
+    ``soft_families`` adds ``+soft_family_boost`` without ever hard-filtering.
+    """
+
+    if limit <= 0:
+        return []
+
+    active: list[tuple[str, float, Sequence[SearchHit]]] = []
+    for name, hits in channel_hits.items():
+        if not hits:
+            continue
+        w = float(weights.get(name, 0.0))
+        if w <= 0.0:
+            continue
+        active.append((name, w, hits))
+
+    if not active:
+        return []
+
+    total_w = sum(w for _name, w, _hits in active)
+    norm_families = {str(f).strip().upper() for f in soft_families if str(f).strip()}
+
+    scores: dict[str, float] = {}
+    first_seen: dict[str, tuple[int, SearchHit]] = {}
+    provenance: dict[str, list[str]] = {}
+    order_idx = 0
+
+    for ch_name, raw_w, hits in active:
+        w = raw_w / total_w
+        # Deduplicate chunk_id within each channel keeping the HIGHEST score
+        # BEFORE computing len, mean, std, and ranks (P2-3).
+        best_by_cid: dict[str, tuple[int, SearchHit]] = {}
+        for pos, hit in enumerate(hits):
+            cid = hit.chunk_id
+            prev = best_by_cid.get(cid)
+            if prev is None or float(hit.score) > float(prev[1].score):
+                best_by_cid[cid] = (prev[0] if prev is not None else pos, hit)
+        deduped_hits = [
+            hit
+            for _pos, hit in sorted(
+                best_by_cid.values(),
+                key=lambda item: (-float(item[1].score), item[0]),
+            )
+        ]
+
+        raw_scores = [float(h.score) for h in deduped_hits]
+        use_dbsf = False
+        mu = 0.0
+        sigma = 0.0
+        if len(deduped_hits) >= dbsf_min_hits:
+            mu = sum(raw_scores) / len(raw_scores)
+            var = sum((s - mu) ** 2 for s in raw_scores) / max(1, len(raw_scores) - 1)
+            sigma = math.sqrt(var)
+            if sigma > 1e-9:
+                use_dbsf = True
+
+        rrf_top = 1.0 / (rrf_k + 1.0)
+        for rank_1based, hit in enumerate(deduped_hits, start=1):
+            cid = hit.chunk_id
+            if use_dbsf:
+                low = mu - 3.0 * sigma
+                norm_score = (float(hit.score) - low) / (6.0 * sigma)
+                if norm_score < 0.0:
+                    norm_score = 0.0
+                elif norm_score > 1.0:
+                    norm_score = 1.0
+            else:
+                norm_score = (1.0 / (rrf_k + rank_1based)) / rrf_top
+
+            scores[cid] = scores.get(cid, 0.0) + w * norm_score
+            if cid not in first_seen:
+                first_seen[cid] = (order_idx, hit)
+                order_idx += 1
+                provenance[cid] = []
+            # Record strictly ch_name as channel provenance (not stale hit.channels).
+            ch_list = provenance[cid]
+            if ch_name not in ch_list:
+                ch_list.append(ch_name)
+
+    if norm_families and soft_family_boost > 0.0:
+        for cid, (_idx, hit) in first_seen.items():
+            fam = (hit.polymer_family or "").strip().upper()
+            if fam and fam != "MULTI" and fam in norm_families:
+                scores[cid] += soft_family_boost
+
+    ordered_ids = sorted(
+        scores,
+        key=lambda cid: (-scores[cid], first_seen[cid][0]),
+    )[:limit]
+    return [
+        replace(
+            first_seen[cid][1],
+            score=scores[cid],
+            channels=tuple(provenance[cid]),
+        )
+        for cid in ordered_ids
+    ]
+
+
+def merge_cross_lingual_hits(
+    branch_lists: Sequence[Sequence[SearchHit]],
+    *,
+    secondary_weight: float = 0.15,
+    sparse_branch_min_hits: int = 3,
+    pre_rerank_doc_cap: int = 5,
+    limit: int = 50,
+) -> list[SearchHit]:
+    """Cross-language Max-Dominant fusion with pre-rerank diversity cap.
+
+    Normalizes each non-empty branch onto ``[0, 1]`` (anchored so rank-1 =
+    ``1.0``). For each ``chunk_id`` with sorted branch scores
+    ``s_1 >= s_2 >= ...``:
+
+    ``S(d) = s_1 + secondary_weight * sum(damp_i * s_i for i >= 2)``
+
+    where sparse-branch damping ``min(1.0, len(branch) / sparse_branch_min_hits)``
+    applies strictly to secondary contributions so a sole-branch rank-1 hit
+    (``1.0``) always beats a multi-branch rank-20 noise hit (``~0.1725``).
+    """
+
+    if limit <= 0:
+        return []
+
+    branch_entries: dict[str, list[tuple[float, float]]] = {}
+    first_seen: dict[str, tuple[int, SearchHit]] = {}
+    provenance: dict[str, list[str]] = {}
+    order_idx = 0
+
+    num_non_empty_branches = 0
+    for branch in branch_lists:
+        if not branch:
+            continue
+        num_non_empty_branches += 1
+        damp = (
+            min(1.0, len(branch) / sparse_branch_min_hits)
+            if sparse_branch_min_hits > 0
+            else 1.0
+        )
+        raw_scores = [float(h.score) for h in branch]
+        hi = max(raw_scores)
+        lo = min(raw_scores)
+        seen_in_branch: set[str] = set()
+        for rank_1based, hit in enumerate(branch, start=1):
+            cid = hit.chunk_id
+            if cid in seen_in_branch:
+                continue
+            seen_in_branch.add(cid)
+            if hi - lo > 1e-9:
+                norm_score = (float(hit.score) - lo) / (hi - lo)
+            elif len(branch) == 1:
+                norm_score = 1.0
+            else:
+                # Steep decay so tied-score rank-20 (~0.26) stays far below rank-1 (1.0)
+                # even across many branches.
+                norm_score = 1.0 / (1.0 + 0.15 * (rank_1based - 1))
+
+            branch_entries.setdefault(cid, []).append((norm_score, damp))
+            if cid not in first_seen:
+                first_seen[cid] = (order_idx, hit)
+                order_idx += 1
+                provenance[cid] = list(dict.fromkeys(hit.channels))
+            else:
+                ch_list = provenance[cid]
+                for ch in hit.channels:
+                    if ch not in ch_list:
+                        ch_list.append(ch)
+
+    if not branch_entries:
+        return []
+
+    secondary_denom = max(1, num_non_empty_branches - 1)
+    combined_scores: dict[str, float] = {}
+    for cid, entries in branch_entries.items():
+        # Primary contribution is NEVER damped by branch sparsity.
+        entries_sorted = sorted(entries, key=lambda item: -item[0])
+        primary = entries_sorted[0][0]
+        raw_secondary = sum(score * damp for score, damp in entries_sorted[1:])
+        secondary_bonus = min(
+            secondary_weight,
+            secondary_weight * raw_secondary / secondary_denom,
+        )
+        combined_scores[cid] = primary + secondary_bonus
+
+    ordered_ids = sorted(
+        combined_scores,
+        key=lambda cid: (-combined_scores[cid], first_seen[cid][0]),
+    )
+    merged_all = [
+        replace(
+            first_seen[cid][1],
+            score=combined_scores[cid],
+            channels=tuple(provenance[cid]),
+        )
+        for cid in ordered_ids
+    ]
+
+    if pre_rerank_doc_cap <= 0:
+        return merged_all[:limit]
+
+    doc_counts: dict[str, int] = {}
+    selected: list[SearchHit] = []
+    deferred: list[SearchHit] = []
+    for hit in merged_all:
+        count = doc_counts.get(hit.doc_id, 0)
+        if count < pre_rerank_doc_cap:
+            selected.append(hit)
+            doc_counts[hit.doc_id] = count + 1
+            if len(selected) >= limit:
+                return selected
+        else:
+            deferred.append(hit)
+
+    if len(selected) < limit:
+        for hit in deferred:
+            selected.append(hit)
+            if len(selected) >= limit:
+                break
+    return selected
+
+
+def _mmr_tokens(text: str) -> frozenset[str]:
+    if not text:
+        return frozenset()
+    tokens: set[str] = set()
+    for match in _MMR_ASCII_RE.findall(text.casefold()):
+        if len(match) >= 2:
+            tokens.add(match)
+    for run in _MMR_CJK_RE.findall(text):
+        for idx in range(len(run) - 1):
+            tokens.add(run[idx : idx + 2])
+    return frozenset(tokens)
+
+
+def _token_jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0
+    return inter / len(a | b)
+
+
+_MMR_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _numeric_signature(text: str) -> frozenset[str]:
+    if not text:
+        return frozenset()
+    return frozenset(_MMR_NUM_RE.findall(text))
+
+
+def _mmr_deduplicate_ranked(
+    ranked: Sequence[tuple[SearchHit, float]],
+    *,
+    jaccard_threshold: float = 0.78,
+    top_k: int = 5,
+) -> list[tuple[SearchHit, float]]:
+    """Suppress near-duplicate chunks while keeping Top-1 and differing numeric sets."""
+
+    if not ranked or top_k <= 0:
+        return []
+    kept: list[tuple[SearchHit, float]] = []
+    kept_meta: list[tuple[frozenset[str], frozenset[str]]] = []
+    for idx, (hit, score) in enumerate(ranked):
+        body = hit.body_text or hit.searchable_text
+        toks = _mmr_tokens(body)
+        nums = _numeric_signature(body)
+        if idx == 0:
+            kept.append((hit, score))
+            kept_meta.append((toks, nums))
+        else:
+            is_dup = False
+            if toks:
+                for prev_toks, prev_nums in kept_meta:
+                    if _token_jaccard(toks, prev_toks) < jaccard_threshold:
+                        continue
+                    # Protect condition-variant chunks (e.g., 10 wt% vs 30 wt%).
+                    if nums and prev_nums and nums != prev_nums:
+                        continue
+                    is_dup = True
+                    break
+            if is_dup:
+                continue
+            kept.append((hit, score))
+            kept_meta.append((toks, nums))
+        if len(kept) >= top_k:
+            break
+    return kept
+
+
+def _neighbor_is_noise(
+    *,
+    doc_id: str,
+    block_id: str,
+    doc_type: str,
+    block_type: str,
+    section_path: str,
+    content_text: str,
+    scope_tag: str,
+) -> bool:
+    dummy = SearchHit(
+        chunk_id=block_id,
+        score=0.0,
+        chunk_kind="parsed_chunk",
+        block_type=block_type,
+        doc_id=doc_id,
+        block_id=block_id,
+        doc_type=doc_type,
+        polymer_family="",
+        canonical_grade="",
+        page_no=1,
+        bbox_json="[]",
+        trust_level="model_extracted",
+        is_searchable=True,
+        scope_tag=scope_tag,
+        header_context=section_path,
+        body_text=content_text,
+        footnote_text="",
+        searchable_text=content_text,
+        exact_tokens="",
+        channels=(),
+    )
+    return is_literature_noise_hit(dummy)
+
+
+def _expand_adjacent_context(
+    items: Sequence[EvidenceItem],
+    *,
+    conn: Any = None,
+    database_url: str | None = None,
+    scope_tag: str = "public",
+    max_chars: int = 600,
+) -> list[EvidenceItem]:
+    """Attach compact ``reading_order_idx ± 1`` neighbor snippets in ONE batched SQL query.
+
+    Uses a ``SAVEPOINT`` on caller-managed connections so a SQL error never
+    poisons the outer transaction. Excludes ``heading`` and ``table`` blocks,
+    runs ``is_literature_noise_hit`` on every neighbor, and budgets ``[Prev]``
+    and ``[Next]`` independently so a long ``[Prev]`` cannot truncate ``[Next]``.
+    """
+
+    if not items or (conn is None and not database_url):
+        return list(items)
+    block_ids = list(
+        dict.fromkeys(
+            item.block_id
+            for item in items
+            if item.chunk_kind == "parsed_chunk" and item.block_id
+        )
+    )
+    if not block_ids:
+        return list(items)
+
+    sql = """
+    WITH anchors AS (
+        SELECT pb.block_id, pb.doc_id, pb.reading_order_idx
+        FROM parsed_blocks pb
+        JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+        WHERE pb.block_id = ANY(%s)
+          AND pb.is_active_parse = TRUE
+          AND rd.scope_tag = %s
+    )
+    SELECT a.block_id AS anchor_block_id,
+           n.reading_order_idx - a.reading_order_idx AS rel_pos,
+           n.content_text,
+           n.block_id AS neighbor_block_id,
+           n.block_type AS neighbor_block_type,
+           COALESCE(n.section_path, '') AS neighbor_section_path,
+           a.doc_id AS doc_id,
+           COALESCE(rd_n.doc_type, 'PAPER') AS doc_type
+    FROM anchors a
+    JOIN parsed_blocks n
+      ON n.doc_id = a.doc_id
+     AND n.is_active_parse = TRUE
+     AND n.reading_order_idx IN (a.reading_order_idx - 1, a.reading_order_idx + 1)
+     AND n.block_type NOT IN ('heading', 'table')
+    JOIN raw_documents rd_n ON rd_n.doc_id = n.doc_id
+    WHERE rd_n.scope_tag = %s
+      AND n.content_text IS NOT NULL
+      AND BTRIM(n.content_text) <> ''
+    ORDER BY a.block_id, n.reading_order_idx
+    """
+    max_each = max(1, max_chars // 2)
+    neighbors_by_anchor: dict[str, list[str]] = {}
+    try:
+        if conn is not None:
+            tx_factory = getattr(conn, "transaction", None)
+            if callable(tx_factory):
+                with tx_factory():
+                    rows = conn.execute(sql, (block_ids, scope_tag, scope_tag)).fetchall()
+            else:
+                rows = conn.execute(sql, (block_ids, scope_tag, scope_tag)).fetchall()
+        else:
+            with connect(database_url) as managed_conn:
+                rows = managed_conn.execute(sql, (block_ids, scope_tag, scope_tag)).fetchall()
+        for row in rows:
+            anchor_id = str(row[0])
+            rel_pos = int(row[1])
+            raw_text = str(row[2] or "").strip()
+            if not raw_text:
+                continue
+            n_block_id = str(row[3]) if len(row) > 3 and row[3] is not None else ""
+            n_block_type = str(row[4]) if len(row) > 4 and row[4] is not None else "text"
+            n_section_path = str(row[5]) if len(row) > 5 and row[5] is not None else ""
+            n_doc_id = str(row[6]) if len(row) > 6 and row[6] is not None else ""
+            n_doc_type = str(row[7]) if len(row) > 7 and row[7] is not None else "PAPER"
+            if n_block_type in ("heading", "table"):
+                continue
+            cleaned = clean_mineru_text(raw_text, mode="storage").strip()
+            if not cleaned:
+                continue
+            if _neighbor_is_noise(
+                doc_id=n_doc_id,
+                block_id=n_block_id,
+                doc_type=n_doc_type,
+                block_type=n_block_type,
+                section_path=n_section_path,
+                content_text=cleaned,
+                scope_tag=scope_tag,
+            ):
+                continue
+            label = "Prev" if rel_pos < 0 else "Next"
+            prefix = f"[{label}] "
+            avail = max(1, max_each - len(prefix))
+            snippet = cleaned if len(cleaned) <= avail else (cleaned[: avail - 1].rstrip() + "…")
+            neighbors_by_anchor.setdefault(anchor_id, []).append(f"{prefix}{snippet}")
+    except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - neighbor expansion must never break retrieval
+        logger.debug("adjacent context expansion skipped: %s", exc)
+        return list(items)
+
+    if not neighbors_by_anchor:
+        return list(items)
+
+    out: list[EvidenceItem] = []
+    for item in items:
+        snippets = neighbors_by_anchor.get(item.block_id)
+        if not snippets or item.chunk_kind != "parsed_chunk":
+            out.append(item)
+            continue
+        out.append(replace(item, surrounding_context="\n".join(snippets)))
+    return out
+
+
 def select_diverse_ranked_hits(
     ranked: Sequence[tuple[SearchHit, float]],
     *,
@@ -826,6 +1330,9 @@ def select_diverse_ranked_hits(
     max_chunks_per_doc: int | None,
     min_relevance_score: float = 0.25,
     min_score_ratio: float = 0.55,
+    per_item_min_score_floor: float | None = None,
+    per_item_min_ratio: float = 0.45,
+    enforce_per_item_floor: bool = False,
 ) -> list[tuple[SearchHit, float]]:
     """Select up to ``top_k`` reranked hits with a per-document diversity cap.
 
@@ -833,17 +1340,37 @@ def select_diverse_ranked_hits(
     meets ``diversity_floor = max(min_relevance_score, best_score * min_score_ratio)``
     (always allowing the top-ranked hit so downstream abstention sees ``best``).
     Pass 2 gracefully backfills remaining slots from deferred hits in original
-    descending rerank order so strong extra chunks from the lead paper beat
-    low-relevance noise from unrelated papers. The final list is ordered by
-    descending score with original rank index as stable tie-breaker.
+    descending rerank order. When ``enforce_per_item_floor`` is true (or
+    ``per_item_min_score_floor`` is provided), EVERY Top-2..K hit (including
+    Pass-2 backfill) must satisfy
+    ``score >= max(per_item_floor, per_item_min_ratio * best_score)``.
     """
 
     if not ranked or top_k <= 0:
         return []
-    if max_chunks_per_doc is None or max_chunks_per_doc <= 0 or top_k <= max_chunks_per_doc:
-        return list(ranked[:top_k])
 
     best_score = ranked[0][1]
+    apply_item_floor = enforce_per_item_floor or (per_item_min_score_floor is not None)
+    item_floor = 0.0
+    if apply_item_floor:
+        base_floor = (
+            float(per_item_min_score_floor)
+            if per_item_min_score_floor is not None
+            else float(min_relevance_score)
+        )
+        item_floor = max(base_floor, per_item_min_ratio * best_score) if best_score > 0 else base_floor
+
+    if max_chunks_per_doc is None or max_chunks_per_doc <= 0 or top_k <= max_chunks_per_doc:
+        if not apply_item_floor:
+            return list(ranked[:top_k])
+        filtered: list[tuple[SearchHit, float]] = [ranked[0]]
+        for hit, score in ranked[1:]:
+            if len(filtered) >= top_k:
+                break
+            if score >= item_floor:
+                filtered.append((hit, score))
+        return filtered
+
     diversity_floor = (
         max(min_relevance_score, best_score * min_score_ratio)
         if best_score > 0
@@ -861,6 +1388,8 @@ def select_diverse_ranked_hits(
             selected.append((idx, hit, score))
             doc_counts[hit.doc_id] = doc_counts.get(hit.doc_id, 0) + 1
             continue
+        if apply_item_floor and score < item_floor:
+            continue
         count = doc_counts.get(hit.doc_id, 0)
         if count < max_chunks_per_doc and score >= diversity_floor:
             selected.append((idx, hit, score))
@@ -870,6 +1399,8 @@ def select_diverse_ranked_hits(
 
     if len(selected) < top_k:
         for item in deferred:
+            if apply_item_floor and item[2] < item_floor:
+                continue
             selected.append(item)
             if len(selected) >= top_k:
                 break
@@ -926,6 +1457,7 @@ class HybridRetriever:
     config: RetrievalConfig | None = None
     llm_parser: LLMParser | None = None
     bilingual_rewriter: BilingualRewriteFn | None = None
+    query_planner: QueryPlanFn | None = None
     alias_cache_ttl_s: float = 30.0
     _alias_lock: threading.Lock = field(
         default_factory=threading.Lock,
@@ -1047,9 +1579,13 @@ class HybridRetriever:
         def _run_mode_c_literature(
             stage_cb: StageCallback | None,
         ) -> tuple[LiteratureSearchResult, str]:
+            use_planner = (
+                self.query_planner is not None and mech_cfg.enable_bilingual_retrieval
+            )
             primary_en_query: str | None = None
             if (
-                mech_cfg.enable_bilingual_retrieval
+                not use_planner
+                and mech_cfg.enable_bilingual_retrieval
                 and self.bilingual_rewriter is not None
                 and candidates
                 and is_chinese_dominant(candidates[0])
@@ -1257,6 +1793,8 @@ class HybridRetriever:
             return None
         try:
             raw = self.bilingual_rewriter(query_text)
+        except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+            raise
         except Exception:  # noqa: BLE001 - degrade gracefully to glossary fallback
             raw = build_glossary_fallback_en_query(query_text)
         if not isinstance(raw, str):
@@ -1308,6 +1846,414 @@ class HybridRetriever:
             for cid in ordered_ids
         ]
 
+    def _supports_unified_rerank(self) -> bool:
+        return bool(getattr(self.rerank_fn, "_supports_unified_cross_lingual", False))
+
+    def _resolve_thresholds(self, cfg: RetrievalConfig) -> tuple[float, float, float]:
+        model_id = getattr(self.rerank_fn, "_rerank_model_id", None)
+        _rec_low, rec_high, rec_floor = recommended_rerank_thresholds(model_id)
+        tau_low = cfg.min_relevance_score
+        tau_high = cfg.crag_high_threshold if cfg.crag_high_threshold is not None else rec_high
+        if tau_high < tau_low:
+            tau_high = max(tau_low, rec_high)
+        tau_floor = (
+            cfg.per_item_min_score_floor
+            if cfg.per_item_min_score_floor is not None
+            else (rec_floor if self._supports_unified_rerank() else cfg.min_relevance_score)
+        )
+        return tau_low, tau_high, tau_floor
+
+    def _resolve_plan(self, query_text: str) -> QueryPlan | None:
+        if self.query_planner is None:
+            return None
+        try:
+            plan = self.query_planner(query_text)
+        except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - degrade safely to legacy path
+            logger.warning("query_planner failed: %s", exc)
+            return None
+        return plan if isinstance(plan, QueryPlan) else None
+
+    @staticmethod
+    def _build_crag_rescue_query(
+        query_text: str,
+        *,
+        plan: QueryPlan | None,
+        en_query: str | None,
+    ) -> str | None:
+        parts: list[str] = []
+        seen: set[str] = set()
+        orig_norm = " ".join(query_text.split()).casefold()
+
+        def _add(raw: str | None) -> None:
+            if not raw:
+                return
+            cleaned = " ".join(raw.split())
+            if not cleaned:
+                return
+            key = cleaned.casefold()
+            if key in seen:
+                return
+            seen.add(key)
+            parts.append(cleaned)
+
+        if plan is not None and plan.lexical_synonyms:
+            for syn in plan.lexical_synonyms[:6]:
+                _add(syn)
+        if plan is not None and plan.soft_entities:
+            for ent in plan.soft_entities[:4]:
+                _add(ent)
+        if en_query:
+            _add(en_query)
+        else:
+            if is_chinese_dominant(query_text):
+                _add(build_glossary_fallback_en_query(query_text))
+            else:
+                _add(build_glossary_fallback_zh_query(query_text))
+        if not parts:
+            return None
+        candidate = " ".join(parts)
+        if candidate.casefold() == orig_norm:
+            return None
+        return candidate
+
+    def _finalize_ranked(
+        self,
+        ranked: list[tuple[SearchHit, float]],
+        *,
+        cfg: RetrievalConfig,
+        canonical_grade: str | None,
+        en_query: str | None,
+        caller_scope_filter: str,
+    ) -> LiteratureSearchResult:
+        if not ranked:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="no_evidence",
+                bilingual_en_query=en_query,
+            )
+        tau_low, _tau_high, tau_floor = self._resolve_thresholds(cfg)
+        is_unified = self._supports_unified_rerank()
+        use_item_floor = (
+            cfg.enforce_per_item_floor
+            or cfg.per_item_min_score_floor is not None
+            or (is_unified and cfg.experiment_id is None)
+        )
+        diversity_active = (
+            cfg.max_chunks_per_doc is not None
+            and cfg.max_chunks_per_doc > 0
+            and cfg.top_k > cfg.max_chunks_per_doc
+            and canonical_grade is None
+        )
+        best = ranked[0][1]
+        if best < tau_low:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="low_relevance",
+                bilingual_en_query=en_query,
+            )
+        use_mmr = (
+            is_unified
+            or cfg.enable_crag_retry
+            or cfg.enforce_per_item_floor
+            or cfg.per_item_min_score_floor is not None
+        )
+        if diversity_active or use_item_floor:
+            # Oversample slightly before MMR so near-duplicate suppression can fill top_k.
+            select_k = cfg.top_k + (4 if use_mmr else 0)
+            selected = select_diverse_ranked_hits(
+                ranked,
+                top_k=select_k,
+                max_chunks_per_doc=cfg.max_chunks_per_doc if diversity_active else None,
+                min_relevance_score=tau_low,
+                min_score_ratio=cfg.diversity_min_score_ratio,
+                per_item_min_score_floor=tau_floor if use_item_floor else None,
+                per_item_min_ratio=cfg.per_item_min_ratio,
+                enforce_per_item_floor=use_item_floor,
+            )
+        else:
+            selected = list(ranked[: cfg.top_k + (4 if use_mmr else 0)])
+        if use_mmr:
+            selected = _mmr_deduplicate_ranked(
+                selected,
+                jaccard_threshold=cfg.mmr_jaccard_threshold,
+                top_k=cfg.top_k,
+            )
+        else:
+            selected = selected[: cfg.top_k]
+
+        items = [_evidence(hit, rerank_score=score) for hit, score in selected]
+        if cfg.enable_adjacent_context and (self.conn is not None or self.database_url):
+            items = _expand_adjacent_context(
+                items,
+                conn=self.conn,
+                database_url=self.database_url,
+                scope_tag=caller_scope_filter,
+            )
+        return LiteratureSearchResult(
+            items=items,
+            abstained=False,
+            abstention_reason=None,
+            bilingual_en_query=en_query,
+        )
+
+    def _maybe_crag_rescue(
+        self,
+        query_text: str,
+        merged: list[SearchHit],
+        ranked: list[tuple[SearchHit, float]],
+        *,
+        retrieval_filter: RetrievalFilter,
+        cfg: RetrievalConfig,
+        aliases: Mapping[str, Any] | None,
+        plan: QueryPlan | None,
+        en_query: str | None,
+        on_stage: StageCallback | None,
+    ) -> list[tuple[SearchHit, float]]:
+        if not cfg.enable_crag_retry or not ranked or self.rerank_fn is None:
+            return ranked
+        tau_low, tau_high, _tau_floor = self._resolve_thresholds(cfg)
+        best = ranked[0][1]
+        # Fast path: confident hit (>= tau_high) or clearly out-of-scope (< tau_low).
+        if best >= tau_high or best < tau_low:
+            return ranked
+        rescue_query = self._build_crag_rescue_query(
+            query_text,
+            plan=plan,
+            en_query=en_query,
+        )
+        if not rescue_query:
+            return ranked
+        _emit_stage(on_stage, "crag_retry", {"best_score": round(best, 4)})
+        try:
+            rescue_vec = self._embed_query(rescue_query) if cfg.use_dense else None
+            rescue_raw = self._search(
+                rescue_query,
+                retrieval_filter,
+                cfg,
+                aliases,
+                top_k=cfg.pre_rerank_limit,
+                query_vector=rescue_vec,
+                soft_families=plan.soft_families if plan is not None else (),
+            )
+        except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - rescue is best-effort
+            logger.warning("CRAG rescue search failed: %s", exc)
+            return ranked
+        if rescue_raw and cfg.filter_literature_noise:
+            rescue_clean = [h for h in rescue_raw if not is_literature_noise_hit(h)]
+        else:
+            rescue_clean = rescue_raw
+        existing_ids = {h.chunk_id for h in merged}
+        new_hits = [h for h in rescue_clean if h.chunk_id not in existing_ids]
+        if not new_hits:
+            return ranked
+        combined_pool = merged + new_hits
+        try:
+            rescued_ranked = rerank_hits(
+                query_text,
+                combined_pool,
+                rerank_fn=self.rerank_fn,
+                top_k=len(combined_pool),
+            )
+        except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep original ranking on rescue rerank error
+            logger.warning("CRAG rescue rerank failed: %s", exc)
+            return ranked
+        if rescued_ranked and rescued_ranked[0][1] > best:
+            return rescued_ranked
+        return ranked
+
+    def _search_planned_literature(
+        self,
+        query_text: str,
+        plan: QueryPlan,
+        *,
+        retrieval_filter: RetrievalFilter,
+        cfg: RetrievalConfig,
+        aliases: Mapping[str, Any] | None,
+        canonical_grade: str | None,
+        on_stage: StageCallback | None,
+        precomputed_vector: Sequence[float] | None = None,
+    ) -> LiteratureSearchResult:
+        """Bidirectional ZH<->EN and comparison sub-query retrieval via QueryPlan."""
+
+        branch_queries = [
+            q
+            for q in dict.fromkeys(
+                (query_text, plan.zh_query, plan.en_query, *plan.sub_queries[:3])
+            )
+            if q and q.strip()
+        ]
+        if not branch_queries:
+            branch_queries = [query_text]
+        en_query_out = (
+            plan.en_query
+            if plan.en_query and not is_chinese_dominant(plan.en_query)
+            else None
+        )
+        vecs: dict[str, Sequence[float]] = {}
+        if cfg.use_dense:
+            to_embed: list[str] = []
+            for bq in branch_queries:
+                if bq == query_text and precomputed_vector is not None:
+                    vecs[bq] = precomputed_vector
+                else:
+                    to_embed.append(bq)
+            if to_embed:
+                vecs.update(self._embed_batch(to_embed))
+
+        soft_fams = plan.soft_families
+        per_branch_limit = max(cfg.recall_k, cfg.pre_rerank_limit)
+
+        def _recall_branch(bq: str) -> tuple[list[SearchHit], list[SearchHit]]:
+            raw_hits = self._search(
+                bq,
+                retrieval_filter,
+                cfg,
+                aliases,
+                top_k=per_branch_limit,
+                query_vector=vecs.get(bq),
+                soft_families=soft_fams,
+            )
+            if raw_hits and cfg.filter_literature_noise:
+                clean_hits = [hit for hit in raw_hits if not is_literature_noise_hit(hit)]
+            else:
+                clean_hits = raw_hits
+            return clean_hits, raw_hits
+
+        branch_clean: list[list[SearchHit]] = []
+        branch_raw: list[list[SearchHit]] = []
+        errors: list[Exception] = []
+        use_threads = (
+            len(branch_queries) > 1 and getattr(self.index_store, "_conn", None) is None
+        )
+        if use_threads:
+            futures = [
+                _BILINGUAL_POOL.submit(_recall_branch, bq) for bq in branch_queries
+            ]
+            for fut in futures:
+                fut.add_done_callback(_swallow_detached)
+            for bq, fut in zip(branch_queries, futures, strict=True):
+                try:
+                    c_hits, r_hits = fut.result()
+                    branch_clean.append(c_hits)
+                    branch_raw.append(r_hits)
+                except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                    raise
+                except Exception as exc:  # noqa: BLE001 - degrade to surviving branches
+                    errors.append(exc)
+                    logger.warning("planned recall branch %r failed: %s", bq[:40], exc)
+        else:
+            for bq in branch_queries:
+                try:
+                    c_hits, r_hits = _recall_branch(bq)
+                    branch_clean.append(c_hits)
+                    branch_raw.append(r_hits)
+                except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                    raise
+                except Exception as exc:  # noqa: BLE001 - degrade to surviving branches
+                    errors.append(exc)
+                    logger.warning("planned recall branch %r failed: %s", bq[:40], exc)
+
+        if errors and not any(branch_clean) and not any(branch_raw):
+            raise errors[0]
+
+        has_any_clean = any(branch_clean)
+        effective_branches = branch_clean if has_any_clean else branch_raw
+        merged = merge_cross_lingual_hits(
+            effective_branches,
+            secondary_weight=cfg.cross_lingual_secondary_weight,
+            pre_rerank_doc_cap=cfg.pre_rerank_doc_cap,
+            limit=cfg.pre_rerank_limit,
+        )
+        if not merged:
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="no_evidence",
+                bilingual_en_query=en_query_out,
+            )
+        if not cfg.use_rerank:
+            items = [_evidence(hit) for hit in merged[: cfg.top_k]]
+            if cfg.enable_adjacent_context and (self.conn is not None or self.database_url):
+                items = _expand_adjacent_context(
+                    items,
+                    conn=self.conn,
+                    database_url=self.database_url,
+                    scope_tag=retrieval_filter.caller_scope_filter,
+                )
+            return LiteratureSearchResult(
+                items=items,
+                abstained=False,
+                abstention_reason=None,
+                bilingual_en_query=en_query_out,
+            )
+        if self.rerank_fn is None:
+            raise RuntimeError(_RERANK_REQUIRED)
+        _emit_stage(on_stage, "reranking", {"candidates": len(merged)})
+
+        if self._supports_unified_rerank() or en_query_out is None:
+            ranked = rerank_hits(
+                query_text,
+                merged,
+                rerank_fn=self.rerank_fn,
+                top_k=len(merged),
+            )
+        else:
+            zh_indexed: list[tuple[int, SearchHit]] = []
+            en_indexed: list[tuple[int, SearchHit]] = []
+            for idx, hit in enumerate(merged):
+                if is_chinese_dominant(hit.body_text or hit.searchable_text):
+                    zh_indexed.append((idx, hit))
+                else:
+                    en_indexed.append((idx, hit))
+            zh_q = plan.zh_query or query_text
+            en_q = en_query_out
+            combined_scored: list[tuple[int, SearchHit, float]] = []
+            for q_text, indexed in ((zh_q, zh_indexed), (en_q, en_indexed)):
+                if not indexed:
+                    continue
+                bucket_hits = [h for _i, h in indexed]
+                idx_by_cid = {h.chunk_id: i for i, h in indexed}
+                scored = rerank_hits(
+                    q_text,
+                    bucket_hits,
+                    rerank_fn=self.rerank_fn,
+                    top_k=len(bucket_hits),
+                )
+                combined_scored.extend(
+                    (idx_by_cid[h.chunk_id], h, s)
+                    for h, s in scored
+                    if h.chunk_id in idx_by_cid
+                )
+            combined_scored.sort(key=lambda item: (-item[2], item[0]))
+            ranked = [(h, s) for _i, h, s in combined_scored]
+
+        ranked = self._maybe_crag_rescue(
+            query_text,
+            merged,
+            ranked,
+            retrieval_filter=retrieval_filter,
+            cfg=cfg,
+            aliases=aliases,
+            plan=plan,
+            en_query=en_query_out,
+            on_stage=on_stage,
+        )
+        return self._finalize_ranked(
+            ranked,
+            cfg=cfg,
+            canonical_grade=canonical_grade,
+            en_query=en_query_out,
+            caller_scope_filter=retrieval_filter.caller_scope_filter,
+        )
+
     def _search_bilingual_literature(
         self,
         query_text: str,
@@ -1340,23 +2286,28 @@ class HybridRetriever:
             q_text: str,
             q_vec: Sequence[float] | None,
         ) -> tuple[list[SearchHit], list[SearchHit]]:
+            is_unified = self._supports_unified_rerank()
             raw_hits = self._search(
                 q_text,
                 retrieval_filter,
                 cfg,
                 aliases,
+                top_k=cfg.pre_rerank_limit if is_unified else None,
                 query_vector=q_vec,
             )
             if raw_hits and cfg.filter_literature_noise:
-                clean_hits = self._filter_literature_noise(
-                    q_text,
-                    retrieval_filter,
-                    cfg,
-                    aliases,
-                    raw_hits,
-                    query_vector=q_vec,
-                    allow_unfiltered_fallback=False,
-                )
+                if is_unified:
+                    clean_hits = [hit for hit in raw_hits if not is_literature_noise_hit(hit)]
+                else:
+                    clean_hits = self._filter_literature_noise(
+                        q_text,
+                        retrieval_filter,
+                        cfg,
+                        aliases,
+                        raw_hits,
+                        query_vector=q_vec,
+                        allow_unfiltered_fallback=False,
+                    )
             else:
                 clean_hits = raw_hits
             return clean_hits, raw_hits
@@ -1376,28 +2327,42 @@ class HybridRetriever:
             en_future.add_done_callback(_swallow_detached)
             try:
                 zh_clean, zh_raw = zh_future.result()
+            except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 zh_err = exc
                 logger.warning("bilingual ZH recall branch failed: %s", exc)
             try:
                 en_clean, en_raw = en_future.result()
+            except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 en_err = exc
                 logger.warning("bilingual EN recall branch failed: %s", exc)
         else:
             try:
                 zh_clean, zh_raw = _recall_one(query_text, zh_vec)
+            except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 zh_err = exc
                 logger.warning("bilingual ZH recall branch failed: %s", exc)
             try:
                 en_clean, en_raw = _recall_one(en_query, en_vec)
+            except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 en_err = exc
                 logger.warning("bilingual EN recall branch failed: %s", exc)
 
-        if zh_err is not None and en_err is not None:
-            raise zh_err
+        if (
+            (zh_err is not None or en_err is not None)
+            and not zh_clean
+            and not en_clean
+            and not zh_raw
+            and not en_raw
+        ):
+            raise zh_err or en_err  # type: ignore[misc]
 
         if not zh_clean and not en_clean:
             zh_hits = zh_raw[: cfg.recall_k]
@@ -1406,12 +2371,21 @@ class HybridRetriever:
             zh_hits = zh_clean
             en_hits = en_clean
 
-        merged = self._rrf_merge_hits(
-            zh_hits,
-            en_hits,
-            rrf_k=cfg.rrf_k,
-            limit=max(cfg.recall_k, 24),
-        )
+        is_unified = self._supports_unified_rerank()
+        if is_unified:
+            merged = merge_cross_lingual_hits(
+                [zh_hits, en_hits],
+                secondary_weight=cfg.cross_lingual_secondary_weight,
+                pre_rerank_doc_cap=cfg.pre_rerank_doc_cap,
+                limit=cfg.pre_rerank_limit,
+            )
+        else:
+            merged = self._rrf_merge_hits(
+                zh_hits,
+                en_hits,
+                rrf_k=cfg.rrf_k,
+                limit=max(cfg.recall_k, 24),
+            )
         if not merged:
             return LiteratureSearchResult(
                 items=[],
@@ -1420,8 +2394,16 @@ class HybridRetriever:
                 bilingual_en_query=en_query,
             )
         if not cfg.use_rerank:
+            items = [_evidence(hit) for hit in merged[: cfg.top_k]]
+            if cfg.enable_adjacent_context and (self.conn is not None or self.database_url):
+                items = _expand_adjacent_context(
+                    items,
+                    conn=self.conn,
+                    database_url=self.database_url,
+                    scope_tag=retrieval_filter.caller_scope_filter,
+                )
             return LiteratureSearchResult(
-                items=[_evidence(hit) for hit in merged[: cfg.top_k]],
+                items=items,
                 abstained=False,
                 abstention_reason=None,
                 bilingual_en_query=en_query,
@@ -1429,6 +2411,33 @@ class HybridRetriever:
         if self.rerank_fn is None:
             raise RuntimeError(_RERANK_REQUIRED)
         _emit_stage(on_stage, "reranking", {"candidates": len(merged)})
+
+        if is_unified:
+            # Single unified cross-lingual rerank call across the mixed ZH/EN Top-50 pool.
+            ranked = rerank_hits(
+                query_text,
+                merged,
+                rerank_fn=self.rerank_fn,
+                top_k=len(merged),
+            )
+            ranked = self._maybe_crag_rescue(
+                query_text,
+                merged,
+                ranked,
+                retrieval_filter=retrieval_filter,
+                cfg=cfg,
+                aliases=aliases,
+                plan=None,
+                en_query=en_query,
+                on_stage=on_stage,
+            )
+            return self._finalize_ranked(
+                ranked,
+                cfg=cfg,
+                canonical_grade=canonical_grade,
+                en_query=en_query,
+                caller_scope_filter=retrieval_filter.caller_scope_filter,
+            )
 
         zh_indexed: list[tuple[int, SearchHit]] = []
         en_indexed: list[tuple[int, SearchHit]] = []
@@ -1469,11 +2478,15 @@ class HybridRetriever:
             en_rerank_err: Exception | None = None
             try:
                 zh_scored = zh_rerank_future.result()
+            except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving rerank bucket
                 zh_rerank_err = exc
                 logger.warning("bilingual ZH rerank bucket failed: %s", exc)
             try:
                 en_scored = en_rerank_future.result()
+            except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving rerank bucket
                 en_rerank_err = exc
                 logger.warning("bilingual EN rerank bucket failed: %s", exc)
@@ -1557,6 +2570,19 @@ class HybridRetriever:
             doc_type=doc_type,
             canonical_grade=canonical_grade,
         )
+        if cfg.enable_bilingual_retrieval and self.query_planner is not None:
+            plan = self._resolve_plan(query_text)
+            if plan is not None:
+                return self._search_planned_literature(
+                    query_text,
+                    plan,
+                    retrieval_filter=retrieval_filter,
+                    cfg=cfg,
+                    aliases=aliases,
+                    canonical_grade=canonical_grade,
+                    on_stage=on_stage,
+                    precomputed_vector=precomputed_vector,
+                )
         if (
             cfg.enable_bilingual_retrieval
             and self.bilingual_rewriter is not None
@@ -1614,8 +2640,16 @@ class HybridRetriever:
                 abstention_reason="no_evidence",
             )
         if not cfg.use_rerank:
+            items = [_evidence(hit) for hit in hits[: cfg.top_k]]
+            if cfg.enable_adjacent_context and (self.conn is not None or self.database_url):
+                items = _expand_adjacent_context(
+                    items,
+                    conn=self.conn,
+                    database_url=self.database_url,
+                    scope_tag=caller_scope_filter,
+                )
             return LiteratureSearchResult(
-                items=[_evidence(hit) for hit in hits[: cfg.top_k]],
+                items=items,
                 abstained=False,
                 abstention_reason=None,
             )
@@ -1628,33 +2662,33 @@ class HybridRetriever:
             and cfg.top_k > cfg.max_chunks_per_doc
             and canonical_grade is None
         )
-        rerank_top_k = len(hits) if diversity_active else cfg.top_k
-        ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=rerank_top_k)
+        if diversity_active or self._supports_unified_rerank() or cfg.enforce_per_item_floor:
+            ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=len(hits))
+        else:
+            ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=cfg.top_k)
         if not ranked:
             return LiteratureSearchResult(
                 items=[],
                 abstained=True,
                 abstention_reason="no_evidence",
             )
-        if diversity_active:
-            ranked = select_diverse_ranked_hits(
-                ranked,
-                top_k=cfg.top_k,
-                max_chunks_per_doc=cfg.max_chunks_per_doc,
-                min_relevance_score=cfg.min_relevance_score,
-                min_score_ratio=cfg.diversity_min_score_ratio,
-            )
-        best = ranked[0][1]
-        if best < cfg.min_relevance_score:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="low_relevance",
-            )
-        return LiteratureSearchResult(
-            items=[_evidence(hit, rerank_score=score) for hit, score in ranked],
-            abstained=False,
-            abstention_reason=None,
+        ranked = self._maybe_crag_rescue(
+            query_text,
+            hits,
+            ranked,
+            retrieval_filter=retrieval_filter,
+            cfg=cfg,
+            aliases=aliases,
+            plan=None,
+            en_query=None,
+            on_stage=on_stage,
+        )
+        return self._finalize_ranked(
+            ranked,
+            cfg=cfg,
+            canonical_grade=canonical_grade,
+            en_query=None,
+            caller_scope_filter=caller_scope_filter,
         )
 
     def _resolve_aliases(
@@ -1755,16 +2789,44 @@ class HybridRetriever:
         alias_registry: Mapping[str, Any] | None,
         top_k: int | None = None,
         query_vector: Sequence[float] | None = None,
+        soft_families: Sequence[str] = (),
     ) -> list[SearchHit]:
         vector = None
         if cfg.use_dense:
             vector = query_vector if query_vector is not None else self._embed_query(query_text)
+        eff_top_k = cfg.recall_k if top_k is None else top_k
+        channel_fn = getattr(self.index_store, "channel_search", None)
+        if (
+            callable(channel_fn)
+            and cfg.experiment_id not in ("E0", "E1")
+        ):
+            ch_results = channel_fn(
+                query_text,
+                query_vector=vector,
+                retrieval_filter=retrieval_filter,
+                dense_limit=max(40, cfg.pre_rerank_limit, eff_top_k),
+                bm25_limit=max(40, cfg.pre_rerank_limit, eff_top_k),
+                exact_limit=20,
+                use_dense=cfg.use_dense,
+                use_bm25=cfg.use_bm25,
+                use_exact=cfg.use_exact,
+                alias_registry=alias_registry,
+            )
+            return fuse_channel_hits(
+                ch_results,
+                weights=_channel_weights(query_text),
+                rrf_k=25,
+                dbsf_min_hits=8,
+                soft_families=soft_families,
+                soft_family_boost=cfg.soft_family_boost,
+                limit=eff_top_k,
+            )
         return list(
             self.index_store.hybrid_search(
                 query_text,
                 query_vector=vector,
                 retrieval_filter=retrieval_filter,
-                top_k=cfg.recall_k if top_k is None else top_k,
+                top_k=eff_top_k,
                 use_dense=cfg.use_dense,
                 use_bm25=cfg.use_bm25,
                 use_exact=cfg.use_exact,
@@ -2044,6 +3106,8 @@ __all__ = [
     "StructuredCallback",
     "classify_evidence_role",
     "extract_mechanism_subquery",
+    "fuse_channel_hits",
     "is_literature_noise_hit",
+    "merge_cross_lingual_hits",
     "select_diverse_ranked_hits",
 ]
