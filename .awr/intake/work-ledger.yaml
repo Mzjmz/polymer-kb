@@ -1445,23 +1445,20 @@ work_items:
   - security
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W9-01
   title: Wave 9A.3：二阶段核验门控堵漏、deepseek-v4.1-flash 真异构核验、单位元组预检与防注入
   summary: |-
-    补齐 Mode B/C 生成核验门控漏洞并落地实测冠军真异构核验（Stage 2 并发轨 1，等待 W9-01 enable_thinking）：
-    (1) query/answerer.py 彻底堵死 L1299 零引用答案放行与 L1346 一真带N假放行漏洞，实行实质句引用覆盖与全引用白名单门控；
-    (2) 取消 Stage-2 max_tokens=1024 截断静默 fail-open（扩容至 2048，不可解析/截断时显式告警并执行严格安全门控而非静默透传未核验草稿）；
-    (3) 默认核验切换为实测 6/6 满分且快 2.6× 的真异构模型 deepseek-v4.1-flash（enable_thinking=False），并内置异常自动回退 qwen-plus 兜底与 Settings.verifier_model 覆盖；
-    (4) 符号预检升级为 (value, unit_si) 元组核对（严分 wt% 与 vol%，容忍合规 SI 换算）；证据区用 <untrusted_evidence> XML 边界隔离防间接 Prompt 注入；补上冲突文献并列呈现指令；
-    (5) api/streaming.py 在流式草稿与 Stage-2 核验完成后推送明确的修订/拒答校正事件，不把未核验草稿冒充终态。
+    Stage 2 verified and ready to close
   acceptance:
   - 零引用答案、1真带N假答案、wt%<->vol% 串单位与间接提示词注入 100% 被拦截或纠偏；
   - 默认异构核验调用 deepseek-v4.1-flash (enable_thinking=False) 并支持失败回退 qwen-plus；
   - Stage-2 截断/非法 JSON 绝不静默 fail-open；SSE 完整推送核验后最终校正事件；
   - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
-  next_action: "Implement W9-03 in Stage 2 parallel batch after W9-01 completes."
+  next_action: "Close with verified report and start W9-06"
+  "evidence": [".awr/artifacts/w9-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 # ==================== Wave 9B：本地核心召回、双向改写、融合、统一精排与 V2 索引换代 ====================
 - id: W9-04
@@ -1501,22 +1498,20 @@ work_items:
   - router
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W9-01
   title: Wave 9B.2：Single-Pass 双向结构化 Query Planner、对比拆解与词表分层去毒
   summary: |-
-    将单向硬注入词表翻译升级为双向意图感知结构化改写器（Stage 2 并发轨 2，等待 W9-01 enable_thinking）：
-    (1) domain/bilingual.py 升级 Single-Pass Structured Query Planner（默认 deepseek-v4.1-flash enable_thinking=False，独立短超时 3.0s，异常/超时秒退 qwen-flash/确定性词典），一次输出 query_lang、intent、standalone_query、bilingual_queries.{zh,en}、sub_queries(<=3)、soft_entities、lexical_synonyms；
-    (2) 实现 ZH<->EN 完全双向对称（英文问句同样产出中文检索句，打通 29 篇中文期刊检索盲区），同时兼容旧版 BilingualRewriteFn 回调签名；
-    (3) 词表严格分为 Level-1 Strict Mapping 与 Level-2 Soft Expansion，彻底删除有毒 must_use_terms 强注入（含磷阻燃剂->DOPO、相容剂->maleic anhydride、气相->gas-phase 等），补全 PVDF/PDMS/PBAT/PSU/PPSU 等主流高分子；
-    (4) query/router.py 协同暴露对比/多跳与软元数据信号，不破坏 Mode A 硬门控触发规则。
+    Stage 2 verified and ready to close
   acceptance:
   - EN->ZH 与 ZH->EN 均准确产出对应语种检索句且绝不臆造强注入 DOPO/MA；
   - 对比问句拆出 <=3 个原子子查询，软实体信号仅作 Boost 不硬过滤；
   - 改写独立短超时 <=3.5s 可控降级；兼容旧单测；
   - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
-  next_action: "Implement W9-05 in Stage 2 parallel batch after W9-01 completes."
+  next_action: "Close with verified report and start W9-06"
+  "evidence": [".awr/artifacts/w9-05-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W9-06
   goal: evolution-goal
