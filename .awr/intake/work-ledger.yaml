@@ -1625,21 +1625,20 @@ work_items:
   - gp-bo
   priority: P0
   required: true
-  status: ready
+  status: completed
   depends_on:
   - W10-01
   title: Wave 10.2：Mode C 门控只读桥接、Mode D 硬阻断自修复护栏与纯 CPU GP-MOBO / Scheffé 混料 DoE
   summary: |-
-    打通 Mode C 上下半段联合推理、将 Mode D 护栏升级为硬阻断闭环，并用纯 CPU numpy 打造科研级统计优化引擎（Stage 10-B 串行收敛）：
-    (1) Mode C 门控只读桥接（query/answerer.py + api/service.py）：将 Mode A 放行牌号的紧凑结构化摘要（牌号+物性+条件，严禁篡改数值）以只读上下文喂给机理合成器，让机理段落围绕放行牌号展开推理；Mode A 空门控（含 Near-Miss）不再连坐杀死 Mode B 文献机理参考；
-    (2) Mode D 硬阻断护栏与自修复（experiments/advisor.py）：命中 blocker 级违规（wt% 不守恒、超温窗、触红线、伪造 [Run-XX] 实测值）严禁直接透出，带精确违规清单自动触发最多 1 次纠偏重生成，仍违规即 fail-closed 拦截/脱敏并标明阻断原因；修补无基体词/避免/Run-1 前缀等正则逃逸；外部文献改喂完整邻接段落并双核 [外部文献|...] 与 [Run-XX]；
-    (3) 纯 CPU 科研级 DoE 引擎（experiments/doe.py + experiments/models.py）：纯 numpy+stdlib（零 scipy 依赖）：n < 6 小样本诚实标 heuristic_screening + confidence='low'（严禁 2-8 样本 7 因子虚标 rsm_ccd/high）；中样本落地高斯过程回归（Matérn 5/2 + nugget + Cholesky）+ 约束多目标贝叶斯优化（Constrained Expected Improvement / 帕累托可行概率）+ Scheffé 单纯形混料设计（严格 sum(wt%)=100%）+ UL94 有序分类建模（HB<V-2<V-1<V-0<5VB<5VA，禁线性回归）+ LOOCV 交叉验证误差与不确定度分级（严守禁向 LLM 虚构精确预测数值红线）。
+    Claimed W10-02 for Mode C gated bridge, Mode D hard-blocking guardrails + self-repair, and pure-numpy GP-MOBO / Scheffe / ordinal UL94 DoE
   acceptance:
   - Mode C 下半段机理可见上半段放行牌号摘要且空门控不再连坐杀死文献答案；
   - Mode D 构造超红线/组分不守恒/伪造 Run 实测值 100% 触发硬阻断或单次自修复；
   - doe.py 纯 numpy GP-BO/Scheffé 在合成基准函数上显著优于随机网格、UL94 走有序模型、n < 6 绝不虚标 high/rsm_ccd；
   - 通过全量 ruff + pytest 与 Helium XHigh 毒舌复审清零 P0/P1。
-  next_action: "Implement W10-02 serially in Stage 10-B after Stage 10-A completes."
+  next_action: "Implement W10-02 with Helium High worker and pass Helium XHigh adversarial review"
+  "evidence": [".awr/artifacts/w10-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 - id: W10-04
   goal: evolution-goal
