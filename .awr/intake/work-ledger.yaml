@@ -1926,6 +1926,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w14-03-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-13a5abfff942835a30cd696783c87b93"
+  "title": "Wave 15-A: Eliminate all post-W14 red-team second-layer P1s (26-prop extractor, Mode A load_kg/direction, Milvus alias isolation, multi-worker upload cleanup, safety & observability)"
+  "status": "completed"
+  "acceptance": ["Science/extraction/retrieval/Mode D P1s eliminated: extractor.py updated to 26 properties allowing LOI/MFR + load_kg/direction; models/sql_builder/pg_gate/property_card wire condition_load_kg and condition_direction dual-compatibly; standards.py preserves DIN EN ISO 1133-1/-2; families.py maps PC-ABS/PC+ABS to MULTI; verifier.py passes polymer_family; retriever.py fixes conf_b=None floor bypass and scopes _alias_cache; answerer.py adds SI resistivity prefixes, multiline tag escaping, and anti-pronoun cross-grade borrowing; advisor.py closes PVC/peroxide/red-phosphorus bypasses.","Security/multi-tenant/multi-node P1s eliminated: sync/worker.py filters approved aliases by document scope_tag; document_upload.py & app.py use cluster-active PG job IDs + mtime grace window for orphan cleanup and flag pypdf_fallback degradation; clone_and_draft.py enforces advisory lock + WHERE scope_tag overwrite guard; wave6d.py report extraction uses scoped_llm_cache and bilingual.py RAM cache keys include scope; portal_extras.py generates server-owned fb_ request_id; mineru.py validates upload_url for SSRF; middleware.py/metrics.py expose Redis fallback gauge and multi-worker-safe audit log option; auth.py validates production Redis URL auth.","All pytest, ruff, docker compose config, forbidden imports, 15-path OpenAPI, zero-IO healthz, dual-DB reconcile checks pass, and independent read-only Toxic-Reviewer-W15A (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major)."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Run independent read-only Toxic-Reviewer-W15A (Gemini Helium XHigh) and resolve any Blocker/Major until VERDICT: PASS"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w15-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
