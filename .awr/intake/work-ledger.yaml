@@ -1886,6 +1886,16 @@ work_items:
   "next_action": "Complete Toxic-Reviewer-W1302 review and fix any Blocker/Major until VERDICT: PASS."
   "evidence": [".awr/artifacts/w13-02-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-ca02906fe045c9428506193f519c770e"
+  "title": "Wave 13-C: Multi-node PG upload jobs table, Redis packaging/compose alignment, 17-family/9-property commercial TDS benchmark, and live-gateway Playwright E2E"
+  "status": "completed"
+  "acceptance": ["New idempotent sql/008_document_upload_jobs.sql (sql/001..007 untouched) persists upload jobs in PostgreSQL for multi-worker visibility, strict scope_tag isolation, stale-job recovery, and graceful in-memory fallback.","redis>=5.0 is installed in .venv (D: cache), pinned in requirements.lock, and wired into docker-compose.gateway.yml with an opt-in redis profile and explicit /app/data cache env alignment while all deploy artifact tests pass.","New additive data/eval/w13_commercial_ontology_benchmark.jsonl, scripts/eval_w13_ontology.py, and tests/test_w13_03_ontology_corpus.py verify 100% end-to-end coverage of all 17 new commercial families, all 9 new properties (incl. MVR rejection), and ISO/ASTM/GB-T/JIS/DIN/EN standards without mutating frozen data/eval/* or polymer_kb v1.","New web/e2e/live-gateway.spec.ts adds env-gated live-Docker-gateway Playwright E2E while keeping offline Playwright E2E green, and docs/W13_ONTOLOGY_COVERAGE_AND_BLIND_REVIEW_GUIDE.md documents coverage & 30-Q blind review protocol.","Independent Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major)."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Complete Toxic-Reviewer-W1303 review and fix any Blocker/Major until VERDICT: PASS."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w13-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
