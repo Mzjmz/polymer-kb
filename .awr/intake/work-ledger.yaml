@@ -1866,6 +1866,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w12-04-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-d215ae16699bdf053bee7e889255d87c"
+  "title": "Wave 13-A: Fix Mode D guardrail false-positives/truncation and streaming PDF upload/proxy limits"
+  "status": "completed"
+  "acceptance": ["Mode D _audit_wt_sum fixes non_recipe_level narrowing, indented rationale sub-bullets, historical parentheticals, heading/additive-only false-positives, and 100 wt% accumulator leaks without breaking any real violation catches.","Mode D prompt enforces compact structured output (avoiding 2048-token truncation and Pass-2 latency blowup) with enable_thinking=False when supported.","POST /api/v1/documents/upload reserves queue capacity before reading body, streams chunks directly to disk without full-file RAM buffering, cleans up on error, and removes cross-tenant SHA-256 existence disclosure; Caddyfile and nginx.conf allow 35MB/35m.","Independent Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS with 0 Blocker and 0 Major, and all relevant tests pass."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Complete Toxic-Reviewer-W1301 review and fix any Blocker/Major until VERDICT: PASS."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w13-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
