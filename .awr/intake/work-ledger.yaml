@@ -1826,6 +1826,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w115-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-07cd2bd34f4df84503940e5ab5945125"
+  "title": "Wave 12.1 (W12-01): Commercial Polymer Ontology (sql/007, 32+ Families, 26+ Properties, GB/T-JIS-DIN-EN) & Dual-Target/TRGM Retrieval"
+  "status": "completed"
+  "acceptance": ["New idempotent migration sql/007_expand_commercial_ontology.sql (zero edits to sql/001..006 or frozen v1) expands polymer_family CHECK constraint from 17 to 34+ commercial families (adding PPA, PPS, LCP, PEI, ABS, POM, PBT, PA12, PA11, PA46, PA612, PA9T, PA10T, PES, PPSU, PMMA, PTFE) and standard_property_name to 26+ properties (adding MFR, LOI, CTI, GWIT, GWFI, vicat_softening_temp, flexural_strain, compressive_strength, dissipation_factor).","domain/families.py, domain/properties.py, domain/units.py, domain/standards.py, domain/bilingual.py, and query/router.py fully support all 34+ families, 26+ properties, and GB/T, JIS, DIN, EN test standards without regressing existing 17-family/17-property/PRD tests.","query/retriever.py and query/grade_resolver.py/api/service.py fix comparison dual-target recall gaps (with dual_target_hit enforced in eval/eval_v2_suite.py all_required) and safely integrate pg_trgm fuzzy grade recall into natural-language retrieval paths without corrupting numeric grade codes.","Independent Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major) and ruff + full offline pytest pass with zero regressions and frozen v1 untouched."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Resolve any Blocker/Major from Toxic-Reviewer-W1201 (Gemini Helium XHigh) until VERDICT: PASS, verify full offline pytest, and close W12-01."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w12-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
