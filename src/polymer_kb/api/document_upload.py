@@ -75,7 +75,7 @@ _PYPDF_FALLBACK_WARNING = (
 _NO_DASHSCOPE_WARNING = "未配置 DashScope API Key，已跳过 LLM 属性抽取（仅入库原文文本块供检索）"
 _TERMINAL_STATES: frozenset[str] = frozenset({"completed", "failed"})
 _CROSS_TENANT_CONFLICT_MSG = (
-    "Document conflict: a file with the same content already exists in another workspace scope."
+    "Document upload rejected due to a storage or workspace scope conflict."
 )
 
 
@@ -376,6 +376,7 @@ class DocumentUploadJobManager:
 
         self._lock = threading.RLock()
         self._jobs: OrderedDict[str, _JobRecord] = OrderedDict()
+        self._reserved_slots = 0
         self._seq = 0
         self._executor: ThreadPoolExecutor | None = None
         self._closed = False
@@ -390,13 +391,15 @@ class DocumentUploadJobManager:
             )
         return self._executor
 
-    def _evict_if_needed_locked(self) -> None:
-        active_count = sum(
+    def _active_count_locked(self) -> int:
+        return sum(
             1
             for record in self._jobs.values()
             if record.status.status not in _TERMINAL_STATES
         )
-        if active_count >= self._max_active_jobs:
+
+    def _evict_if_needed_locked(self) -> None:
+        if self._active_count_locked() + self._reserved_slots >= self._max_active_jobs:
             raise UploadQueueFullError(
                 "Document upload queue is full. Please retry shortly."
             )
@@ -411,6 +414,70 @@ class DocumentUploadJobManager:
                     "Document upload queue is full. Please retry shortly."
                 )
             del self._jobs[evict_key]
+
+    def reserve_slot(self, *, job_id: str | None = None) -> str:
+        """Reserve an active queue slot without exposing an unvalidated job record."""
+
+        resolved_id = job_id or f"job_{uuid.uuid4().hex}"
+        with self._lock:
+            if self._closed:
+                raise UploadManagerClosedError("DocumentUploadJobManager has been shut down.")
+            capacity = min(self._max_active_jobs, self._max_jobs)
+            if self._active_count_locked() + self._reserved_slots >= capacity:
+                raise UploadQueueFullError(
+                    "Document upload queue is full. Please retry shortly."
+                )
+            self._reserved_slots += 1
+        return resolved_id
+
+    def release_slot(self) -> None:
+        """Release a previously reserved upload slot."""
+
+        with self._lock:
+            if self._reserved_slots > 0:
+                self._reserved_slots -= 1
+
+    def commit_reserved_job(
+        self,
+        job_id: str,
+        *,
+        file_name: str,
+        doc_type: DocumentUploadDocType,
+        polymer_family: str,
+        scope_tag: str,
+    ) -> DocumentUploadJobStatus:
+        """Atomically convert a reserved slot into a visible queued job record."""
+
+        now = _utc_now_iso()
+        status = DocumentUploadJobStatus(
+            job_id=job_id,
+            status="queued",
+            file_name=file_name,
+            doc_type=doc_type,
+            polymer_family=polymer_family,
+            scope_tag=scope_tag,
+            created_at=now,
+            updated_at=now,
+        )
+        with self._lock:
+            if self._closed:
+                raise UploadManagerClosedError("DocumentUploadJobManager has been shut down.")
+            if self._reserved_slots <= 0:
+                raise RuntimeError("No reserved upload slot available to commit.")
+            self._reserved_slots -= 1
+            try:
+                self._evict_if_needed_locked()
+                self._seq += 1
+                self._jobs[job_id] = _JobRecord(
+                    status=status,
+                    seq=self._seq,
+                    done=threading.Event(),
+                )
+                self._jobs.move_to_end(job_id)
+            except BaseException:
+                self._reserved_slots += 1
+                raise
+        return status.model_copy(deep=True)
 
     def create_job(
         self,
@@ -643,13 +710,22 @@ def _assert_no_cross_tenant_conflict(
             raise _CrossTenantDocumentConflictError(_CROSS_TENANT_CONFLICT_MSG)
 
 
-def _stage_upload_file(
+def _close_quietly(handle: Any) -> None:
+    with suppress(OSError, ValueError):
+        handle.close()
+
+
+def _write_chunks(handle: Any, chunks: list[bytes]) -> None:
+    for part in chunks:
+        handle.write(part)
+
+
+def _open_upload_file(
     cache_root: Path,
     *,
     job_id: str,
-    raw_bytes: bytes,
-) -> tuple[Path, Path]:
-    """Write validated PDF bytes to a bounded per-job temp path under ``cache_root``."""
+) -> tuple[Path, Path, Any]:
+    """Create a bounded per-job upload directory under ``cache_root`` and open temp file."""
 
     resolved_root = cache_root.resolve()
     upload_dir = (resolved_root / "_uploads" / job_id).resolve()
@@ -659,8 +735,12 @@ def _stage_upload_file(
     if not upload_path.is_relative_to(upload_dir):
         raise ValueError("Upload file path escapes upload directory.")
     upload_dir.mkdir(parents=True, exist_ok=True)
-    upload_path.write_bytes(raw_bytes)
-    return upload_dir, upload_path
+    try:
+        handle = upload_path.open("wb")
+    except BaseException:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise
+    return upload_dir, upload_path, handle
 
 
 def _run_upload_pipeline(
@@ -1031,7 +1111,7 @@ def create_document_upload_router(
                     )
                 cleaned_manufacturer = stripped_mfg or None
 
-            # 4. Sanitize filename & enforce .pdf extension
+            # Sanitize filename & enforce .pdf extension
             safe_file_name = _sanitize_pdf_filename(file.filename)
             if safe_file_name is None:
                 return error_envelope(
@@ -1041,43 +1121,7 @@ def create_document_upload_router(
                     request_id=get_current_request_id(),
                 )
 
-            # 5. Stream-read with hard 30 MiB ceiling and reject empty file
-            chunks: list[bytes] = []
-            total_bytes = 0
-            while True:
-                chunk = await file.read(_UPLOAD_CHUNK_BYTES)
-                if not chunk:
-                    break
-                total_bytes += len(chunk)
-                if total_bytes > MAX_PDF_UPLOAD_BYTES:
-                    return error_envelope(
-                        status_code=413,
-                        code="PAYLOAD_TOO_LARGE",
-                        message=(
-                            f"PDF upload exceeds maximum size of {MAX_PDF_UPLOAD_BYTES} bytes."
-                        ),
-                        request_id=get_current_request_id(),
-                    )
-                chunks.append(chunk)
-            raw_bytes = b"".join(chunks)
-            if not raw_bytes:
-                return error_envelope(
-                    status_code=422,
-                    code="EMPTY_FILE",
-                    message="Uploaded PDF file is empty.",
-                    request_id=get_current_request_id(),
-                )
-
-            # 6. Strict PDF magic byte check
-            if not _is_valid_pdf_magic(raw_bytes):
-                return error_envelope(
-                    status_code=422,
-                    code="INVALID_PDF",
-                    message="Uploaded file does not have a valid %PDF- header.",
-                    request_id=get_current_request_id(),
-                )
-
-            # 7. Static + live frozen-v1 DB write guard BEFORE disk write or enqueue
+            # 4. Static + live frozen-v1 DB write guard BEFORE reading bytes or enqueueing
             from starlette.concurrency import run_in_threadpool
 
             if not allow_v1_write:
@@ -1089,14 +1133,9 @@ def create_document_upload_router(
                 if blocked is not None:
                     return blocked
 
-            # 8. Enforce queue capacity & register job BEFORE staging PDF on disk
+            # 5. Reserve an active slot BEFORE reading any uploaded file bytes
             try:
-                job = manager.create_job(
-                    file_name=safe_file_name,
-                    doc_type=doc_type,
-                    polymer_family=polymer_family,
-                    scope_tag=effective_scope,
-                )
+                job_id = manager.reserve_slot()
             except UploadManagerClosedError:
                 return error_envelope(
                     status_code=503,
@@ -1114,27 +1153,133 @@ def create_document_upload_router(
                 resp.headers["Retry-After"] = "1"
                 return resp
 
-            # 9. Stage PDF to bounded temp path; pass only file paths into executor closure
-            cache_root = Path(get_settings().parsed_cache_dir).resolve()
+            # 6. Early %PDF- magic validation + streaming direct-to-disk write
             upload_dir: Path | None = None
+            upload_path: Path | None = None
+            handle: Any = None
+            slot_reserved = True
+            job_committed = False
+            submitted = False
+            header_buf = bytearray()
+            pending_chunks: list[bytes] = []
+            magic_confirmed = False
+            total_bytes = 0
+
+            async def _abort_upload() -> None:
+                nonlocal handle, upload_dir, slot_reserved, job_committed
+                if handle is not None:
+                    h = handle
+                    handle = None
+                    await run_in_threadpool(_close_quietly, h)
+                if upload_dir is not None:
+                    d = upload_dir
+                    upload_dir = None
+                    await run_in_threadpool(shutil.rmtree, d, True)
+                if job_committed:
+                    manager.discard_job(job_id)
+                    job_committed = False
+                elif slot_reserved:
+                    manager.release_slot()
+                    slot_reserved = False
+
             try:
-                upload_dir, upload_path = await run_in_threadpool(
-                    _stage_upload_file,
-                    cache_root,
-                    job_id=job.job_id,
-                    raw_bytes=raw_bytes,
+                cache_root = Path(get_settings().parsed_cache_dir).resolve()
+                while True:
+                    chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_PDF_UPLOAD_BYTES:
+                        await _abort_upload()
+                        return error_envelope(
+                            status_code=413,
+                            code="PAYLOAD_TOO_LARGE",
+                            message=(
+                                f"PDF upload exceeds maximum size of {MAX_PDF_UPLOAD_BYTES} bytes."
+                            ),
+                            request_id=get_current_request_id(),
+                        )
+                    if not magic_confirmed:
+                        if len(header_buf) < _PDF_MAGIC_SEARCH_BYTES:
+                            need = _PDF_MAGIC_SEARCH_BYTES - len(header_buf)
+                            header_buf.extend(chunk[:need])
+                        stripped = bytes(header_buf).lstrip()
+                        if stripped.startswith(b"%PDF-"):
+                            # Only touch disk once %PDF- header is confirmed.
+                            magic_confirmed = True
+                            pending_chunks.append(chunk)
+                            upload_dir, upload_path, handle = await run_in_threadpool(
+                                _open_upload_file,
+                                cache_root,
+                                job_id=job_id,
+                            )
+                            await run_in_threadpool(_write_chunks, handle, pending_chunks)
+                            pending_chunks.clear()
+                        elif (
+                            (stripped and not b"%PDF-".startswith(stripped))
+                            or len(header_buf) >= _PDF_MAGIC_SEARCH_BYTES
+                        ):
+                            await _abort_upload()
+                            return error_envelope(
+                                status_code=422,
+                                code="INVALID_PDF",
+                                message="Uploaded file does not have a valid %PDF- header.",
+                                request_id=get_current_request_id(),
+                            )
+                        else:
+                            pending_chunks.append(chunk)
+                    else:
+                        await run_in_threadpool(handle.write, chunk)
+
+                # 7. Reject empty upload
+                if total_bytes == 0:
+                    await _abort_upload()
+                    return error_envelope(
+                        status_code=422,
+                        code="EMPTY_FILE",
+                        message="Uploaded PDF file is empty.",
+                        request_id=get_current_request_id(),
+                    )
+
+                # 8. Reject truncated/whitespace-only payloads lacking %PDF- header
+                if not magic_confirmed or upload_dir is None or upload_path is None:
+                    await _abort_upload()
+                    return error_envelope(
+                        status_code=422,
+                        code="INVALID_PDF",
+                        message="Uploaded file does not have a valid %PDF- header.",
+                        request_id=get_current_request_id(),
+                    )
+
+                # Flush and close staged file handle before committing & handing to worker pool
+                if handle is not None:
+                    h = handle
+                    handle = None
+                    await run_in_threadpool(h.close)
+
+                staged_dir = upload_dir
+                staged_path = upload_path
+
+                # Commit reserved slot into visible job only after full validation succeeds
+                job = manager.commit_reserved_job(
+                    job_id,
+                    file_name=safe_file_name,
+                    doc_type=doc_type,
+                    polymer_family=polymer_family,
+                    scope_tag=effective_scope,
                 )
-                # Drop request-scoped reference before submitting to worker pool.
-                del raw_bytes
-                chunks.clear()
+                slot_reserved = False
+                job_committed = True
+
+                # 10. Submit background task passing only file paths (zero-byte closure)
                 manager.submit(
                     job.job_id,
                     lambda: _run_upload_pipeline(
                         manager=manager,
                         service=service,
                         job_id=job.job_id,
-                        upload_dir=upload_dir,
-                        upload_path=upload_path,
+                        upload_dir=staged_dir,
+                        upload_path=staged_path,
                         cache_root=cache_root,
                         file_name=safe_file_name,
                         doc_type=doc_type,
@@ -1145,10 +1290,9 @@ def create_document_upload_router(
                         sync=sync,
                     ),
                 )
+                submitted = True
             except UploadManagerClosedError:
-                manager.discard_job(job.job_id)
-                if upload_dir is not None:
-                    shutil.rmtree(upload_dir, ignore_errors=True)
+                await _abort_upload()
                 return error_envelope(
                     status_code=503,
                     code="SERVICE_UNAVAILABLE",
@@ -1156,9 +1300,20 @@ def create_document_upload_router(
                     request_id=get_current_request_id(),
                 )
             except BaseException:
-                manager.discard_job(job.job_id)
-                if upload_dir is not None:
-                    shutil.rmtree(upload_dir, ignore_errors=True)
+                # 9. Always close handle, delete temp dir, and release slot on error/cancel
+                if not submitted:
+                    if handle is not None:
+                        _close_quietly(handle)
+                        handle = None
+                    if upload_dir is not None:
+                        shutil.rmtree(upload_dir, ignore_errors=True)
+                        upload_dir = None
+                    if job_committed:
+                        manager.discard_job(job_id)
+                        job_committed = False
+                    elif slot_reserved:
+                        manager.release_slot()
+                        slot_reserved = False
                 raise
             return job
         finally:

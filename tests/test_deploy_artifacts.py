@@ -132,7 +132,7 @@ def test_caddyfile_supports_unbuffered_streaming_and_security_headers() -> None:
     for path in ("/mcp", "/mcp/*", "/v1/chat/completions", "/api/v1/answer/stream"):
         assert path in text
     assert "flush_interval -1" in text
-    assert "max_size 12MB" in text
+    assert "max_size 35MB" in text
     assert "response_header_timeout 300s" in text
     assert "encode zstd gzip" in text
     assert "X-Request-ID" in text
@@ -155,7 +155,7 @@ def test_nginx_conf_supports_unbuffered_streaming_and_security_headers() -> None
     assert "server 127.0.0.1:8000;" in text
     assert "return 301 https://$host$request_uri;" in text
     assert "TLSv1.2 TLSv1.3" in text
-    assert "client_max_body_size 12m;" in text
+    assert "client_max_body_size 35m;" in text
 
     for path in (
         "location = /mcp",

@@ -78,7 +78,7 @@ _WT_TERM_EXPR = (
     rf"(?:\s*\+\s*\d+(?:\.\d+)?\s*{_WT_UNIT_OPT})+)"
 )
 _TOTAL_EXPLICIT_KW = (
-    r"(?:总质量分数|质量分数(?:合计|总计|之和)?|配方总计|wt\.?\s*%\s*(?:总和|合计|总计))"
+    r"(?:总质量分数|质量分数(?:合计|总计|总和|之和)|配方(?:总计|合计|总和)|wt\.?\s*%\s*(?:总和|合计|总计|之和))"
 )
 _TOTAL_GENERIC_KW = r"(?:合计|总计|总和|总量|sum|total)"
 _TOTAL_ANY_KW = rf"(?:{_TOTAL_EXPLICIT_KW}|{_TOTAL_GENERIC_KW})"
@@ -102,7 +102,7 @@ _RATIONALE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _RECIPE_LABEL_LINE_RE = re.compile(
-    r"^(?:[-*+•]\s*)?(?:\*{1,2})?(?:配方|Recipe|Formulation)(?:\*{1,2})?\s*[:：]",
+    r"^(?:[-*+•]\s*|\d+[.)]\s*)?(?:\*{1,2})?(?:(?:新|候选|推荐|拟议|调整后|调整|基础|最终|优化|Proposed|Candidate|New|Updated)\s*)?(?:配方|Recipe|Formulation)(?:\*{1,2})?\s*[:：]",
     re.IGNORECASE,
 )
 _RETAINED_SUBSYSTEM_NOTE_RE = re.compile(
@@ -114,11 +114,15 @@ _TOTAL_LABEL_CELL_RE = re.compile(
     re.IGNORECASE,
 )
 _CONSERVATION_WT_PREFIX_RE = re.compile(
-    r"(?:等于|满足|保持|总计|合计|总和|之和|sum|total|equals?|=)\s*$",
+    r"(?:等于|满足|保持|总计|合计|总和|之和|总质量分数|质量分数(?:合计|总计|总和|之和)|守恒|配方(?:总计|合计|总和)|sum|total|equals?|=)\s*(?:为|是|约|≈|:|：)?\s*$",
     re.IGNORECASE,
 )
 _CONSERVATION_WT_SUFFIX_RE = re.compile(
     r"^\s*(?:守恒|总和|总计|合计|conservation|mass\s+balance)",
+    re.IGNORECASE,
+)
+_TOTAL_SUMMARY_TEXT_RE = re.compile(
+    r"(?:总质量分数|质量分数(?:合计|总计|总和|之和)|总和|总计|合计|守恒|配方(?:总计|合计|总和)|之和|\bsum\b|\btotal\b)",
     re.IGNORECASE,
 )
 _INLINE_ARROW_RE = re.compile(r"\d\s*(?:->|→)\s*\d|Run[-\s]?\d+\s*(?:->|→)\s*Run[-\s]?\d+", re.IGNORECASE)
@@ -142,8 +146,8 @@ _HISTORICAL_REF_RE = re.compile(
 )
 _PAREN_SPAN_RE = re.compile(r"[（(][^（）()]*[）)]")
 _PAREN_RATIONALE_RE = re.compile(
-    r"(?:(?:较|相比|对比|对照|原|历史|基于)\s*Run[-\s]?\d+"
-    r"|Run[-\s]?\d+\s*(?:中|为|采用|配方|实测|失败|曾|使用)"
+    r"(?:(?:较|相比于?|对比|对照|原|历史|基于|高于|低于|大于|小于|较之|维持|持平|沿用|锚定|基准)\s*\[?Run[-\s]?\d+\]?"
+    r"|\[?Run[-\s]?\d+\]?\s*(?:中|为|采用|配方|实测|失败|曾|使用|的|之)"
     r"|红线|避坑|避免|防止|起霜|warning|blocker|redline|avoid|blooming)",
     re.IGNORECASE,
 )
@@ -196,7 +200,7 @@ _NON_RECIPE_SECTION_RE = re.compile(
     r"^(?:"
     r"(?:(?:\d+\.\s*)?(?:当前课题进度|课题历史变量规律|外部公开文献(?:参考)?|优先验证测试项|约束条件)"
     r"|关键历史规律|历史规律|历史变量规律|谱系变化|归因分析|变量规律"
-    r"|联合达标状态|单项指标差距|父子实验变化|失败与避坑红线|避坑红线|历史实验|风险提示|验证测试)"
+    r"|联合达标状态|单项指标差距|父子实验变化|(?:明确|关键)?(?:失败与)?避坑红线|失败红线|红线(?:清单|汇总)?(?:$|[\s（(:：])|历史实验|风险提示|验证测试)"
     r"|(?:(?:lineage\s+deltas?|joint\s+feasibility|target\s+gaps?|redlines?|verification|constraints?)(?:$|[\s（(:：]))"
     r")",
     re.IGNORECASE,
@@ -244,7 +248,7 @@ _TEMP_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 _NON_RECIPE_HEADING_RE = re.compile(
-    r"^(?:(?:\d+\.\s*)?(?:当前课题进度|课题历史变量规律|外部公开文献(?:参考)?|优先验证测试项|约束条件)|联合达标状态|单项指标差距|父子实验变化|失败与避坑红线|避坑红线|历史规律|历史实验|风险提示|验证测试|lineage\s+deltas?|joint\s+feasibility|target\s+gaps?|redlines?|verification|constraints?)",
+    r"^(?:(?:\d+\.\s*)?(?:当前课题进度|课题历史变量规律|外部公开文献(?:参考)?|优先验证测试项|约束条件)|关键历史规律|联合达标状态|单项指标差距|父子实验变化|(?:明确|关键)?(?:失败与)?避坑红线|失败红线|红线(?:清单|汇总)?(?:$|[\s（(:：])|历史规律|历史实验|风险提示|验证测试|lineage\s+deltas?|joint\s+feasibility|target\s+gaps?|redlines?|verification|constraints?)",
     re.IGNORECASE,
 )
 _SEPARATOR_LINE_RE = re.compile(r"^[-*_]{3,}$")
@@ -334,22 +338,23 @@ _COMMON_MATRIX_TOKENS: tuple[str, ...] = (
 
 _MODE_D_SYSTEM_PROMPT = """\
 你是聚合物配方与工艺实验顾问（Mode D 双源指导引擎）。
-你必须严格基于提供的【课题内部实验快照】与【公开文献检索片段】作答，输出以下四个独立章节，标题不得更改：
+你必须严格基于提供的【课题内部实验快照】与【公开文献检索片段】作答，输出以下四个独立章节，标题不得更改。
+【篇幅与排版铁律】请采用高密度精简工程表达，**全文严格控制在 900~1300 字以内**，严禁冗长复述或展开背景套话，确保一次性完整收尾绝不截断。
 
 ## 1. 当前课题进度与目标差距
-- 仅引用快照中的真实 `[Run-XX]` 实测值与目标差距，不得编造数据。
+- 仅引用快照中的真实 `[Run-XX]` 实测值与目标差距，不得编造数据；不超过 4~6 条简短要点。
 
 ## 2. 课题历史变量规律与避坑红线
-- 引用 `[Run-XX -> Run-YY]` 的配方/工艺/性能变化规律，明确列出所有 `blocker` 与 `warning` 避坑红线。
+- 引用 `[Run-XX -> Run-YY]` 的配方/工艺/性能变化规律，明确列出所有 `blocker` 与 `warning` 避坑红线；不超过 4~6 条简短要点。
 
 ## 3. 下一轮对照实验建议方案（2~4 组）
+- 优先使用**紧凑 Markdown 表格**或**单行完整配方**列出每组方案，单行给出全部组分 `wt%` 且自检总和严格等于 `100.0 wt%`；每组设计理由不超过 2 行。
 - 每条建议理由必须显式标注来源标签：`[课题内推]` 或 `[外部文献|doc_id|block_id|p.N]`。
-- 若给出完整 `wt%` 配方，各组分质量分数之和必须严格等于 `100%`。
 - 严格遵守所有课题约束（如加工温度上限等），并显式规避 `blocker` 失败组合。
 - 严禁编造未来实验的精确预测数值（如“预计拉伸强度将精确达到 142.5 MPa”），只允许给出定性趋势方向以及历史/文献区间。
 
 ## 4. 优先验证测试项与风险提示
-- 列出优先复测的性能指标、建议对照表征项及关键风险点。
+- 不超过 4 条精简验证要点：列出优先复测的性能指标、建议对照表征项及关键风险点。
 """
 
 
@@ -358,6 +363,8 @@ def dashscope_experiment_advisor(
     *,
     model_id: str = "qwen-plus",
     prompt_version: str = "exp-advisor-v1",
+    max_tokens: int = 2048,
+    enable_thinking: bool | None = False,
 ) -> AdvisorSynthesizeFn:
     """Build a temperature-0 cached DashScope synthesis callable for Mode D."""
 
@@ -372,6 +379,11 @@ def dashscope_experiment_advisor(
             separators=(",", ":"),
         )
         content_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        extra_kwargs: dict[str, Any] = {}
+        if enable_thinking is not None and _accepts_kwarg(
+            client.extract_structured, "enable_thinking"
+        ):
+            extra_kwargs["enable_thinking"] = enable_thinking
         response = client.extract_structured(
             content_hash,
             messages,
@@ -379,7 +391,8 @@ def dashscope_experiment_advisor(
             prompt_version,
             prompt_version,
             temperature=0.0,
-            max_tokens=2048,
+            max_tokens=max_tokens,
+            **extra_kwargs,
         )
         return response.content
 
@@ -401,6 +414,8 @@ def dashscope_experiment_stream_advisor(
     *,
     model_id: str = "qwen-plus",
     prompt_version: str = "exp-advisor-v1",
+    max_tokens: int = 2048,
+    enable_thinking: bool | None = False,
 ) -> Callable[..., str]:
     """Build a streaming temperature-0 cached DashScope synthesis callable for Mode D.
 
@@ -427,6 +442,11 @@ def dashscope_experiment_stream_advisor(
         content_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         stream_chat_fn = getattr(client, "stream_chat", None)
         if callable(stream_chat_fn):
+            extra_kwargs: dict[str, Any] = {}
+            if enable_thinking is not None and _accepts_kwarg(
+                stream_chat_fn, "enable_thinking"
+            ):
+                extra_kwargs["enable_thinking"] = enable_thinking
             response = stream_chat_fn(
                 content_hash,
                 messages,
@@ -434,13 +454,19 @@ def dashscope_experiment_stream_advisor(
                 prompt_version,
                 prompt_version,
                 temperature=0.0,
-                max_tokens=2048,
+                max_tokens=max_tokens,
                 on_token=on_token,
                 cancel_event=cancel_event,
+                **extra_kwargs,
             )
             if isinstance(response, str):
                 return response
             return response.content
+        extra_kwargs = {}
+        if enable_thinking is not None and _accepts_kwarg(
+            client.extract_structured, "enable_thinking"
+        ):
+            extra_kwargs["enable_thinking"] = enable_thinking
         response = client.extract_structured(
             content_hash,
             messages,
@@ -448,7 +474,8 @@ def dashscope_experiment_stream_advisor(
             prompt_version,
             prompt_version,
             temperature=0.0,
-            max_tokens=2048,
+            max_tokens=max_tokens,
+            **extra_kwargs,
         )
         content = response.content
         if on_token is not None and content and (cancel_event is None or not cancel_event.is_set()):
@@ -898,6 +925,45 @@ def _strip_historical_parentheticals(text: str) -> str:
     def _replace(match: re.Match[str]) -> str:
         span = match.group(0)
         if _PAREN_RATIONALE_RE.search(span):
+            inner = span[1:-1].strip()
+            wt_matches = list(_WT_PCT_RE.finditer(inner))
+            if (
+                _RECIPE_PLUS_JOIN_RE.search(inner)
+                and len(wt_matches) >= 2
+                and not _INLINE_ARROW_RE.search(inner)
+            ):
+                # Do not swallow parentheticals embedding a proposed multi-component `+` recipe,
+                # while still dropping explicit redline/avoidance notes and quoted historical runs.
+                first_wt_pos = wt_matches[0].start()
+                if _NON_RECIPE_LINE_RE.search(inner[:first_wt_pos]):
+                    return ""
+                if re.match(
+                    r"^(?:原|历史|维持|持平|沿用|锚定|基准)\s*\[?Run[-\s]?\d+\]?",
+                    inner,
+                    re.IGNORECASE,
+                ) or (
+                    re.match(
+                        r"^(?:较|相比于?|对比|对照)\s*\[?Run[-\s]?\d+\]?",
+                        inner,
+                        re.IGNORECASE,
+                    )
+                    and not re.search(
+                        r"(?:调整|改为|修改|变更|微调|优化|设为|设定为|拟议|新配方)",
+                        inner[:first_wt_pos],
+                        re.IGNORECASE,
+                    )
+                ):
+                    return ""
+                cleaned_inner = inner
+                if _RECIPE_ADJUST_LEADIN_RE.match(cleaned_inner):
+                    cleaned_inner = _RECIPE_ADJUST_LEADIN_RE.sub("", cleaned_inner, count=1).strip()
+                elif _HISTORICAL_LEADIN_COLON_RE.match(cleaned_inner):
+                    cleaned_inner = _HISTORICAL_LEADIN_COLON_RE.sub("", cleaned_inner, count=1).strip()
+                elif _HISTORICAL_LEADIN_COMMA_RE.match(cleaned_inner):
+                    cleaned_inner = _HISTORICAL_LEADIN_COMMA_RE.sub("", cleaned_inner, count=1).strip()
+                cleaned_inner = _TRAILING_COMPARISON_RE.sub("", cleaned_inner).strip()
+                if cleaned_inner and not _is_historical_comparison(cleaned_inner):
+                    return f"({cleaned_inner})"
             return ""
         prefix = text[max(0, match.start() - 16) : match.start()]
         if _PRECEDED_BY_RUN_RE.search(prefix):
@@ -965,12 +1031,13 @@ def _iter_auditable_proposal_blocks(proposal_text: str) -> list[tuple[str, list[
             level = len(md_heading.group(1))
             heading_text = md_heading.group(2).strip()
             _flush()
-            current_lines = [line]
+            current_lines = [raw_line]
             current_label = heading_text.strip("* ").strip()[:64] or "scheme"
             if non_recipe_level is not None and level <= non_recipe_level:
                 non_recipe_level = None
             if _is_non_recipe_section_heading(heading_text):
-                non_recipe_level = level
+                if non_recipe_level is None:
+                    non_recipe_level = level
                 current_auditable = False
             elif non_recipe_level is None and _PROPOSED_SCHEME_LABEL_RE.search(heading_text):
                 current_auditable = True
@@ -985,15 +1052,15 @@ def _iter_auditable_proposal_blocks(proposal_text: str) -> list[tuple[str, list[
         if _SCHEME_HEADING_RE.match(line):
             # Ignore scheme-like lines inside protected top-level non-recipe sections (e.g. quoted papers).
             if non_recipe_level is not None and not re.match(r"^(?:\*{0,2})?(?:方案|候选方案|实验方案)\s*[A-Za-z0-9一二三四五六七八九十]+", line):
-                current_lines.append(line)
+                current_lines.append(raw_line)
                 continue
             _flush()
             current_label = line.lstrip("#").strip("* ").strip()[:64] or "scheme"
-            current_lines = [line]
+            current_lines = [raw_line]
             current_auditable = True
             continue
 
-        current_lines.append(line)
+        current_lines.append(raw_line)
 
     _flush()
     return auditable
@@ -1047,6 +1114,16 @@ def _cell_has_standalone_matrix(text: str, matrix_tokens: set[str]) -> bool:
     return False
 
 
+def _is_conservation_total_singleton(val: float, text: str) -> bool:
+    if abs(val - 100.0) > 0.5:
+        return False
+    if _TOTAL_SUMMARY_TEXT_RE.search(text):
+        return True
+    residue = _WT_PCT_RE.sub("", text)
+    residue = re.sub(r"[\s:：=\-+*`()（）•|，,。；;、]+", "", residue)
+    return not residue
+
+
 def _audit_wt_sum(
     proposal_text: str,
     matrix_tokens: set[str],
@@ -1061,9 +1138,12 @@ def _audit_wt_sum(
         *,
         from_table: bool = False,
         from_multiline: bool = False,
+        is_recipe_labeled: bool = False,
+        has_declared_totals: bool = False,
     ) -> None:
         if len(amounts) < 2:
             return
+        total = round(sum(amounts), 2)
         if not from_table and not from_multiline:
             # Distinguish real recipes (joined by '+', '、', or matrix mention) from bare option/gradient lists.
             has_join = bool(_RECIPE_JOIN_RE.search(text))
@@ -1071,9 +1151,20 @@ def _audit_wt_sum(
             has_contrast = bool(_INLINE_CONTRAST_WT_RE.search(text))
             if has_contrast and not has_plus_join and _is_bare_option_wt_list(text):
                 return
-            if not has_join and not _has_matrix_mention(text, matrix_tokens):
+            has_matrix = _has_matrix_mention(text, matrix_tokens) or bool(
+                _GENERIC_MATRIX_RE.search(text)
+            )
+            if not has_join and not has_matrix:
                 return
-        total = round(sum(amounts), 2)
+            # Avoid false positives on partial additive/filler prose mentions (e.g. "GF 30 wt% + ADP 12 wt%",
+            # "SMA 1.0 wt% + POE-g-MAH 4.0 wt%") lacking matrix, recipe label, table, or declared total.
+            if (
+                not has_matrix
+                and not is_recipe_labeled
+                and not has_declared_totals
+                and total < 60.0
+            ):
+                return
         if abs(total - 100.0) <= 0.5:
             return
         sig = ("wt%", label, total)
@@ -1207,12 +1298,40 @@ def _audit_wt_sum(
             single_phr_count = 0
 
         in_table = False
-        for line in lines:
+        rationale_indent: int | None = None
+        for raw_line in lines:
+            expanded = raw_line.expandtabs(4)
+            indent = len(expanded) - len(expanded.lstrip(" "))
+            line = raw_line.strip()
             if not line or _SEPARATOR_LINE_RE.match(line):
                 in_table = False
+                rationale_indent = None
                 if label == "proposal" or _SEPARATOR_LINE_RE.match(line):
                     _flush_accumulators()
                 continue
+
+            if rationale_indent is not None:
+                if line.startswith(("#", "|")) or indent <= rationale_indent:
+                    rationale_indent = None
+                elif _RECIPE_LABEL_LINE_RE.match(line):
+                    # Reset rationale_indent so nested multi-line components under `  - 配方：`
+                    # flow through the normal accumulator too.
+                    rationale_indent = None
+                else:
+                    auditable_sub = _extract_auditable_recipe_text(line)
+                    if not auditable_sub or _is_historical_comparison(auditable_sub):
+                        continue
+                    _stripped_sub, sub_declared = _extract_and_strip_total_checks(auditable_sub)
+                    sub_amounts = _extract_wt_amounts(auditable_sub)
+                    has_sub_matrix = _has_matrix_mention(auditable_sub, matrix_tokens) or bool(
+                        _GENERIC_MATRIX_RE.search(auditable_sub)
+                    )
+                    has_sub_wt_recipe = len(sub_amounts) >= 2 and (
+                        has_sub_matrix or sum(sub_amounts) >= 60.0
+                    )
+                    has_sub_phr = bool(_extract_phr_matrix_amounts(auditable_sub, matrix_tokens))
+                    if not (sub_declared or has_sub_wt_recipe or has_sub_phr):
+                        continue
 
             if line.startswith(">"):
                 line = re.sub(r"^(?:>\s*)+", "", line).strip()
@@ -1232,6 +1351,7 @@ def _audit_wt_sum(
                     continue
 
             if _RATIONALE_LINE_RE.match(line):
+                rationale_indent = indent
                 stripped_rat = _strip_valid_total_checks(line)
                 has_full_recipe = (
                     _has_matrix_mention(stripped_rat, matrix_tokens)
@@ -1239,6 +1359,17 @@ def _audit_wt_sum(
                     and bool(_RECIPE_JOIN_RE.search(stripped_rat))
                 )
                 if not has_full_recipe:
+                    continue
+
+            if line.startswith("#"):
+                _flush_accumulators()
+                stripped_hd = _strip_valid_total_checks(line)
+                cleaned_hd = _extract_auditable_recipe_text(stripped_hd)
+                hd_amounts = _extract_wt_amounts(cleaned_hd)
+                has_hd_matrix = _has_matrix_mention(cleaned_hd, matrix_tokens) or bool(
+                    _GENERIC_MATRIX_RE.search(cleaned_hd)
+                )
+                if not (has_hd_matrix and len(hd_amounts) >= 2):
                     continue
 
             if line.startswith("|"):
@@ -1334,9 +1465,12 @@ def _audit_wt_sum(
                         _check_phr_amounts(line_label, row_phr_singles)
                 else:
                     if len(row_wt_singles) == 1:
-                        single_component_amounts.append(row_wt_singles[0][0])
-                        single_component_text.append(" ".join(non_skipped_cells))
-                        single_from_table = True
+                        wt_val = row_wt_singles[0][0]
+                        row_text = " ".join(non_skipped_cells)
+                        if not _is_conservation_total_singleton(wt_val, row_text):
+                            single_component_amounts.append(wt_val)
+                            single_component_text.append(row_text)
+                            single_from_table = True
                     if row_phr_single_count == 1:
                         single_phr_count += 1
                         single_phr_matrix_amounts.extend(row_phr_singles)
@@ -1349,11 +1483,17 @@ def _audit_wt_sum(
             sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(line) if s.strip()]
             if not sentences:
                 continue
+            is_recipe_line = bool(_RECIPE_LABEL_LINE_RE.match(line))
+            recipe_label_active = is_recipe_line
             allow_single = bool(_SCHEME_LINE_RE.match(line) or ":" in line or "：" in line)
             line_label = label if label != "proposal" else line[:40].strip()
-            for sent in sentences:
+            for sent_idx, sent in enumerate(sentences):
+                if sent_idx > 0 and _RATIONALE_LINE_RE.match(sent):
+                    recipe_label_active = False
+                    continue
                 cleaned_frag = _extract_auditable_recipe_text(sent)
                 if not cleaned_frag or _is_historical_comparison(cleaned_frag):
+                    recipe_label_active = False
                     continue
                 if _RETAINED_SUBSYSTEM_NOTE_RE.search(cleaned_frag) and not _has_matrix_mention(
                     cleaned_frag, matrix_tokens
@@ -1361,13 +1501,23 @@ def _audit_wt_sum(
                     continue
                 _stripped_frag, declared_totals = _extract_and_strip_total_checks(cleaned_frag)
                 amounts = _extract_wt_amounts(cleaned_frag)
+                is_recipe_sent = bool(_RECIPE_LABEL_LINE_RE.match(sent)) or recipe_label_active
+                if amounts:
+                    recipe_label_active = False
                 if len(amounts) >= 2:
                     _flush_accumulators()
-                    _check_amounts(line_label, cleaned_frag, amounts)
+                    _check_amounts(
+                        line_label,
+                        cleaned_frag,
+                        amounts,
+                        is_recipe_labeled=is_recipe_sent,
+                        has_declared_totals=bool(declared_totals),
+                    )
                 elif (
                     len(amounts) == 1
                     and allow_single
                     and not _INLINE_ARROW_RE.search(cleaned_frag)
+                    and not _is_conservation_total_singleton(amounts[0], cleaned_frag)
                 ):
                     single_component_amounts.append(amounts[0])
                     single_component_text.append(cleaned_frag)
@@ -1758,7 +1908,7 @@ def _audit_redline_overlap(
     blocks = _iter_auditable_proposal_blocks(proposal_text)
     for _label, lines in blocks:
         for line in lines:
-            if not line:
+            if not line.strip():
                 continue
             for run_code, mat_name, blocker_amt, unit, aliases, reason in blocker_specs:
                 hit_key = (run_code, mat_name.lower(), unit.lower())

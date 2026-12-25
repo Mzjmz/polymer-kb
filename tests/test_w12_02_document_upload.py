@@ -909,7 +909,12 @@ def test_b1_cross_tenant_same_sha256_conflict_rejected_without_leak(tmp_path: Pa
         assert done.status == "failed"
         assert ingest_called is False
         assert done.error is not None
-        assert "another workspace scope" in done.error
+        assert (
+            done.error
+            == "Document upload rejected due to a storage or workspace scope conflict."
+        )
+        assert "same content" not in done.error.lower()
+        assert "another workspace" not in done.error.lower()
         assert "project:alpha" not in done.error
         assert alpha_doc_id not in done.error
         # Original tenant doc intact, no origin PDF or temp upload dir written

@@ -4,9 +4,9 @@
 # For internal/self-signed LAN TLS, add `tls internal` inside the site block.
 
 kb.example.com {
-	# Match gateway upload ceiling (10 MiB workbook/report uploads + framing).
+	# Match gateway upload ceiling (30 MiB PDF / 10 MiB Excel uploads + multipart framing).
 	request_body {
-		max_size 12MB
+		max_size 35MB
 	}
 
 	# Security headers applied to all responses.
