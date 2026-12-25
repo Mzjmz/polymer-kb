@@ -1906,6 +1906,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w14-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-002c3b2714d28a6c9a1fd2c6c3094ffc"
+  "title": "Wave 14-B: Mode D column-aware audit, GP-MOBO & safety hardening, retrieval/cache/outbox decoupling, and workbench UX"
+  "status": "completed"
+  "acceptance": ["Mode D advisor parses Markdown table header column roles to eliminate rationale-column false positives while hardening PVC >210C, peroxide+amine/cobalt cross-line, epoxy-amine 0.85-1.15, MDI/TDI+water, and red phosphorus+water safety redlines; Matern52 GP adds observation noise variance, ARD/interactions, true constrained acquisition without pof**(1/n) distortion, and leak-free CV","Bilingual LLM timeout pushes down to httpx with deterministic semaphore release and split HRR/PHRR mapping; retrieval cross-lingual merge enforces confidence floor, fixes exact-channel RRF collapse, aligns noise rules, warns on unknown rerank model, lifts multi-family filter rejection, and adds missing unit patterns; answer cache key tracks resolved physical Milvus collection, versions, parsed_blocks/entity_relations; Outbox worker decouples DashScope/Milvus RPC from PG transactions and document retirement avoids pre-commit Milvus deletion","Workbench UI wires ReviewQueueTab filters/payload_json/prop_id gating/standard-condition edit/bulk decision, CloneRunTab PATCH delete warning + replace_test_results confirmation + 26-property selector, AbortController + scope epoch guards, PdfUploadPanel error banner, missing status ZH labels, ErrorBoundary, ModeDTab Top-K/CatalogPage/WorkbenchPage fixes, rebuilt web/dist, and deploy comment sync","All pytest, ruff, tsc, vitest, vite build, quiet dual-DB reconcile checks pass, independent read-only Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major), and frozen polymer_kb remains untouched"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Update OPTIMIZATION_CHANGELOG.md, run independent read-only Toxic-Reviewer-W14B (Gemini Helium XHigh), iterate fixes until PASS, then run full test/build/reconcile verification."
+  "priority": "P1"
+  "evidence": [".awr/artifacts/w14-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
