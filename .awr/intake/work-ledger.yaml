@@ -1896,6 +1896,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w13-03-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-3361b91f863006e1f86eb1fa5f5465cf"
+  "title": "Wave 14-A: Clear all 10 red-team P0 blockers and Mode D markdown table rendering"
+  "status": "completed"
+  "acceptance": ["P0-1/P0-5: Split Milvus V2 BM25 sub-executor to eliminate 2-concurrency deadlock; enforce deterministic Linter on Stage-2 fallback/pass/replace/fast_no_verify and harden prompt-injection escaping","P0-2: Preserve scientific exponents and unit powers in table_grid HTML sup parser; include header footnotes in V2 table slices; mark VLM figure summaries model_extracted; preserve safe_deferral on partial table failures","P0-3/P0-4/P0-6: Enforce production bind policy even on loopback; define explicit frozen_v1_db_names without locking custom PG_DATABASE; add sql/009_condition_and_tenant_hardening.sql (stress100 only) and enforce MFR load_kg, Df frequency, MD/TD direction, open-interval endpoints, resistivity prefixes, abs_eps, and PA 6/6 + PC/ABS family rules","P0-7..P0-10: Allow authorized full-document PDF paging within scope; fix exportCompare exact dedup; allow predicate-less single-grade filtering; fix client.ts 403/413/429 mapping; add pure-React GFM table and 4-segment Mode D citation rendering in safeMarkdown"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Align cross-slice test assertions, apply sql/009 to stress100 only, sync changelog, and dispatch Toxic-Reviewer-W14A"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w14-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
