@@ -8,19 +8,20 @@ import type {
   StructuredError,
 } from "../api/types";
 import { CloneRunTab } from "../components/workbench/CloneRunTab";
+import { FeedbackAuditTab } from "../components/workbench/FeedbackAuditTab";
 import { ImportDraftTab } from "../components/workbench/ImportDraftTab";
 import { ModeDTab } from "../components/workbench/ModeDTab";
 import { ReviewQueueTab } from "../components/workbench/ReviewQueueTab";
 import { usePortal } from "../state/PortalContext";
 
-export type WorkbenchTabId = "advise" | "clone" | "import" | "review";
+export type WorkbenchTabId = "advise" | "clone" | "import" | "review" | "feedback";
 
 export interface ClonePrefill {
   parentRunCode?: string;
   candidate?: DoeCandidateRun;
 }
 
-const VALID_TABS: readonly WorkbenchTabId[] = ["advise", "clone", "import", "review"];
+const VALID_TABS: readonly WorkbenchTabId[] = ["advise", "clone", "import", "review", "feedback"];
 
 function parseTabParam(raw: string | null): WorkbenchTabId {
   if (raw && (VALID_TABS as readonly string[]).includes(raw)) {
@@ -287,6 +288,16 @@ export const WorkbenchPage: React.FC = () => {
             </span>
           ) : null}
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "feedback"}
+          className={`wb-subtab${activeTab === "feedback" ? " is-active" : ""}`}
+          onClick={() => setActiveTab("feedback")}
+        >
+          <span>问答反馈审计</span>
+        </button>
       </div>
 
       {activeTab === "advise" ? (
@@ -330,6 +341,8 @@ export const WorkbenchPage: React.FC = () => {
       ) : null}
 
       {activeTab === "review" ? <ReviewQueueTab /> : null}
+
+      {activeTab === "feedback" ? <FeedbackAuditTab /> : null}
     </main>
   );
 };

@@ -70,14 +70,18 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
+        "/api/v1/documents/upload",
+        "/api/v1/documents/jobs",
     }
 )
 
 _EVIDENCE_PAGE_IMAGE_RE = re.compile(r"^/api/v1/evidence/[^/]+/page-image$")
 _PROJECT_SUBPATH_RE = re.compile(r"^/api/v1/projects/[^/]+/(.+)$")
 _PROJECT_CONFIRM_RE = re.compile(r"^report-drafts/[^/]+/confirm$")
+_PROJECT_RUN_RE = re.compile(r"^runs/[^/]+$")
 _REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
 _DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
+_DOCUMENT_JOB_RE = re.compile(r"^/api/v1/documents/jobs/[^/]+$")
 _CJK_CHAR_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]")
 _SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9._:/-]+")
 _CIRCUIT_BREAKER_STATES: tuple[str, ...] = ("closed", "open", "half_open")
@@ -131,6 +135,8 @@ def _normalize_path_group(path: str) -> str:
         return "/api/v1/evidence/{id}"
     if _DOCUMENT_REVISIONS_RE.match(cleaned):
         return "/api/v1/documents/{id}/revisions"
+    if _DOCUMENT_JOB_RE.match(cleaned):
+        return "/api/v1/documents/jobs/{job_id}"
     if _REVIEW_DECISION_RE.match(cleaned):
         return "/api/v1/review/{id}/decision"
     project_match = _PROJECT_SUBPATH_RE.match(cleaned)
@@ -138,6 +144,8 @@ def _normalize_path_group(path: str) -> str:
         sub = project_match.group(1)
         if sub in {"snapshot", "doe", "advise", "advise/stream", "runs/clone", "report-drafts/extract"}:
             return f"/api/v1/projects/{{code}}/{sub}"
+        if _PROJECT_RUN_RE.match(sub):
+            return "/api/v1/projects/{project_code}/runs/{run_code}"
         if _PROJECT_CONFIRM_RE.match(sub):
             return "/api/v1/projects/{code}/report-drafts/{id}/confirm"
         return "/api/v1/projects/{code}/other"

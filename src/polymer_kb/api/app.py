@@ -28,6 +28,10 @@ from polymer_kb.api.auth import (
     get_current_principal,
     get_current_request_id,
 )
+from polymer_kb.api.document_upload import (
+    DocumentUploadJobManager,
+    create_document_upload_router,
+)
 from polymer_kb.api.metrics import (
     PROMETHEUS_CONTENT_TYPE,
     GatewayMetricsRegistry,
@@ -164,6 +168,8 @@ def create_app(
             stateless_http=mcp_stateless_http,
         )
 
+    upload_manager = DocumentUploadJobManager()
+
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
@@ -172,11 +178,13 @@ def create_app(
             try:
                 yield
             finally:
+                upload_manager.shutdown(wait=False, cancel_futures=True)
                 if owns_service:
                     resolved.close()
 
     app = FastAPI(title="polymer-kb", version="0.1.0", lifespan=lifespan)
     app.state.service = resolved
+    app.state.document_upload_manager = upload_manager
     app.state.auth_policy_provider = policy_provider
     if auth_policy is not None:
         app.state.auth_policy = auth_policy
@@ -612,6 +620,15 @@ def create_app(
             require_authenticated=_require_authenticated,
             enforce_scope=_enforce_scope,
             ui_db_name=ui_db_name,
+        )
+    )
+    app.include_router(
+        create_document_upload_router(
+            resolved,
+            policy_provider=policy_provider,
+            require_authenticated=_require_authenticated,
+            enforce_scope=_enforce_scope,
+            job_manager=upload_manager,
         )
     )
 

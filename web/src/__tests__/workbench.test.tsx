@@ -696,25 +696,56 @@ describe("WorkbenchPage (/workbench) all 4 sub-tabs", () => {
     fireEvent.click(screen.getByRole("button", { name: "预检导入" }));
     expect(await screen.findByText(/结构化导入预检完成/)).toBeInTheDocument();
 
-    // 3. Extract report draft -> live JSON validation -> edit -> confirm
+    // 3. Extract report draft -> defaults to structured form view -> bidirectional sync with JSON view -> confirm
     const mdFile = new File(["# R03\n拉伸 88 MPa"], "week12.md", { type: "text/markdown" });
     fireEvent.change(screen.getByLabelText(/非标周报文档/), {
       target: { files: [mdFile] },
     });
     fireEvent.click(screen.getByRole("button", { name: "上传抽取草案" }));
 
-    const jsonEditor = (await screen.findByLabelText("草案 JSON 编辑区")) as HTMLTextAreaElement;
-    expect(screen.getByText("review_id #501")).toBeInTheDocument();
+    expect(await screen.findByText("review_id #501")).toBeInTheDocument();
     expect(screen.getByText("JSON 格式有效 ✓")).toBeInTheDocument();
+    // Structured form view is default
+    const runCodeInput = screen.getByLabelText("批次编号 (run_code)") as HTMLInputElement;
+    expect(runCodeInput.value).toBe("R03");
+    expect(screen.getByText(/质量分数守恒：100\.00 wt% ✓/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("实验假设 / 摘要备注 (hypothesis_text)"), {
+      target: { value: "本周拉伸提升至 88 MPa" },
+    });
+
+    // Switch to advanced JSON view -> reflects hypothesis_text with zero phantom summary_notes
+    fireEvent.click(screen.getByRole("tab", { name: "高级 JSON 视图" }));
+    const jsonEditor = (await screen.findByLabelText("草案 JSON 编辑区")) as HTMLTextAreaElement;
+    expect(jsonEditor.value).toContain("本周拉伸提升至 88 MPa");
+    expect(jsonEditor.value).not.toContain("summary_notes");
+
+    // Edit hypothesis_text in JSON -> switch back to form -> immediately synced (M4 regression)
+    fireEvent.change(jsonEditor, {
+      target: {
+        value: JSON.stringify(
+          { run_code: "R03", overall_status: "passed", hypothesis_text: "JSON 回填假设说明" },
+          null,
+          2,
+        ),
+      },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "结构化表单" }));
+    expect(
+      (screen.getByLabelText("实验假设 / 摘要备注 (hypothesis_text)") as HTMLInputElement).value,
+    ).toBe("JSON 回填假设说明");
+
+    // Switch back to JSON view to verify broken JSON disables confirm & valid confirm omits summary_notes
+    fireEvent.click(screen.getByRole("tab", { name: "高级 JSON 视图" }));
+    const jsonEditor2 = (await screen.findByLabelText("草案 JSON 编辑区")) as HTMLTextAreaElement;
 
     // Break JSON -> confirm disabled
-    fireEvent.change(jsonEditor, { target: { value: "{invalid json" } });
+    fireEvent.change(jsonEditor2, { target: { value: "{invalid json" } });
     expect(screen.getByText(/JSON 语法错误/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "人工确认并写入 L5" })).toBeDisabled();
 
     // Valid edited JSON -> confirm succeeds
-    fireEvent.change(jsonEditor, {
-      target: { value: JSON.stringify({ run_code: "R03", overall_status: "passed" }, null, 2) },
+    fireEvent.change(jsonEditor2, {
+      target: { value: JSON.stringify({ run_code: "R03", overall_status: "passed", hypothesis_text: "最终确认说明" }, null, 2) },
     });
     fireEvent.change(screen.getByLabelText("审核确认备注"), {
       target: { value: "实验室台账已核对" },
@@ -724,8 +755,9 @@ describe("WorkbenchPage (/workbench) all 4 sub-tabs", () => {
     expect(await screen.findByText(/草案已确认并写入课题 epoxy_fr/)).toBeInTheDocument();
     expect(confirmedBody).toMatchObject({
       reviewer_note: "实验室台账已核对",
-      draft: { run_code: "R03", overall_status: "passed" },
+      draft: { run_code: "R03", overall_status: "passed", hypothesis_text: "最终确认说明" },
     });
+    expect((confirmedBody as unknown as { draft?: Record<string, unknown> })?.draft).not.toHaveProperty("summary_notes");
     } finally {
       URL.createObjectURL = origCreateUrl;
       URL.revokeObjectURL = origRevokeUrl;
@@ -922,5 +954,306 @@ describe("WorkbenchPage (/workbench) all 4 sub-tabs", () => {
       expect(queueUrls.some((u) => u.includes("status=dismissed"))).toBe(true);
     });
     expect(queueUrls.every((u) => !u.includes("status=all"))).toBe(true);
+  });
+
+  it("Tab 2 (CloneRunTab PATCH mode) & Tab 5 (FeedbackAuditTab) work end-to-end", async () => {
+    let patchMethodSeen = "";
+    let patchBodySeen: Record<string, unknown> | null = null;
+    const feedbackUrls: string[] = [];
+
+    const pendingSnapshot = {
+      ...SNAPSHOT_PAYLOAD,
+      runs: [
+        ...SNAPSHOT_PAYLOAD.runs,
+        {
+          run_id: "run_03",
+          run_code: "R03",
+          parent_run_code: "R02",
+          run_date: "2026-05-15",
+          operator: "李工",
+          hypothesis_text: "待实测配方",
+          overall_status: "pending_test",
+          changed_variables: ["DOPO-HQ"],
+          formulation: [],
+          process_params: [],
+          properties: [],
+          outcomes: [],
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/projects/epoxy_fr/snapshot")) return jsonRes(pendingSnapshot);
+      if (url.includes("/api/v1/projects/epoxy_fr/runs/R03") && init?.method === "PATCH") {
+        patchMethodSeen = init.method;
+        patchBodySeen = JSON.parse(String(init.body));
+        return jsonRes({
+          valid: true,
+          dry_run: Boolean(patchBodySeen?.dry_run),
+          project_code: "epoxy_fr",
+          run_code: "R03",
+          scope_tag: "project:epoxy_fr",
+          overall_status: "passed",
+          updated_properties: 0,
+          inserted_properties: 1,
+          inserted_outcomes: 1,
+          changed_fields: ["overall_status", "tensile_strength"],
+          outbox_enqueued: 1,
+          errors: [],
+          warnings: [],
+          sync_summary: null,
+        });
+      }
+      if (url.includes("/api/v1/projects")) return jsonRes(PROJECT_LIST_PAYLOAD);
+      if (url.includes("/api/v1/feedback")) {
+        feedbackUrls.push(url);
+        return jsonRes({
+          scope_tag: "public",
+          total: 1,
+          limit: 20,
+          offset: 0,
+          items: [
+            {
+              feedback_id: 77,
+              created_at: "2026-12-24T10:00:00Z",
+              scope_tag: "public",
+              request_id: "req_fb_77",
+              query: "PA66 熔体流动速率是多少？",
+              resolved_query: "PA66 MFR g/10min",
+              route_mode: "A",
+              rating: "flag",
+              category: "unit_issue",
+              note: "请核对 275°C / 5kg 负荷",
+              answer_excerpt: "PA66 典型 MFR...",
+              citations: [
+                {
+                  doc_id: "doc_tds_pa66",
+                  block_id: "blk_mfr_1",
+                  page_no: 2,
+                  file_name: "PA66_TDS.pdf",
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderWorkbench("/workbench?tab=clone");
+    // Switch to PATCH mode
+    fireEvent.click(await screen.findByRole("tab", { name: "实测结果回填 (PATCH)" }));
+    const runSelect = (await screen.findByLabelText(/目标实验批次/)) as HTMLSelectElement;
+    // pending_test run R03 is prioritized first!
+    expect(runSelect.value).toBe("R03");
+
+    fireEvent.click(screen.getByRole("button", { name: "添加实测物性" }));
+    fireEvent.change(screen.getByLabelText("回填第 1 行实测值"), { target: { value: "91.2" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加现象备注" }));
+    fireEvent.change(screen.getByLabelText("回填第 1 行现象描述"), {
+      target: { value: "断口平整无气泡" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "提交回填 (PATCH)" }));
+
+    expect(await screen.findByText(/实测结果已原位回填/)).toBeInTheDocument();
+    expect(patchMethodSeen).toBe("PATCH");
+    expect(patchBodySeen).toMatchObject({
+      overall_status: "passed",
+      test_results: [{ property_name_std: "tensile_strength", raw_value_str: "91.2" }],
+      outcomes: [{ summary_text: "断口平整无气泡" }],
+    });
+
+    // Switch to Tab 5: Feedback Audit
+    fireEvent.click(screen.getByRole("tab", { name: "问答反馈审计" }));
+    expect(await screen.findByText("PA66 熔体流动速率是多少？")).toBeInTheDocument();
+    expect(screen.getByText("请核对 275°C / 5kg 负荷")).toBeInTheDocument();
+    expect(screen.getByText("PA66 MFR g/10min")).toBeInTheDocument();
+
+    // Filter by flag (纠错)
+    fireEvent.click(screen.getByRole("button", { name: "纠错" }));
+    await waitFor(() => {
+      expect(feedbackUrls.some((u) => u.includes("rating=flag"))).toBe(true);
+    });
+  });
+
+  it("M2 & M3 regression: PATCH preserves all 7 condition metadata fields, sends [] when unchanged, and resets across projects sharing R01", async () => {
+    const patchBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    const projAList = {
+      caller_scope_filter: "public",
+      projects: [
+        {
+          project_id: "prj_a",
+          project_code: "proj_a",
+          scope_tag: "project:proj_a",
+          title: "课题 A",
+          polymer_family: "PA66",
+          status: "active",
+          run_count: 1,
+        },
+        {
+          project_id: "prj_b",
+          project_code: "proj_b",
+          scope_tag: "project:proj_b",
+          title: "课题 B",
+          polymer_family: "PC",
+          status: "active",
+          run_count: 1,
+        },
+      ],
+    };
+
+    const snapA = {
+      ...SNAPSHOT_PAYLOAD,
+      project_id: "prj_a",
+      project_code: "proj_a",
+      scope_tag: "project:proj_a",
+      title: "课题 A",
+      runs: [
+        {
+          ...SNAPSHOT_PAYLOAD.runs[0],
+          run_id: "a_r01",
+          run_code: "R01",
+          overall_status: "partial",
+          properties: [
+            {
+              prop_id: "prop_a1",
+              property_name_std: "dissipation_factor",
+              raw_value_str: "0.015",
+              raw_unit: "1",
+              si_lower: 0.015,
+              si_upper: 0.015,
+              si_unit: "1",
+              enum_value_std: null,
+              value_role: "nominal",
+              condition_state: "conditioned",
+              test_standard_raw: "IEC 60250",
+              specimen_code: "1A",
+              condition_temp_c: 23,
+              condition_humidity_pct: 50,
+              condition_load_mpa: 1.8,
+              condition_thickness_mm: 1.6,
+              condition_frequency_hz: 1000000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const snapB = {
+      ...SNAPSHOT_PAYLOAD,
+      project_id: "prj_b",
+      project_code: "proj_b",
+      scope_tag: "project:proj_b",
+      title: "课题 B",
+      runs: [
+        {
+          ...SNAPSHOT_PAYLOAD.runs[0],
+          run_id: "b_r01",
+          run_code: "R01",
+          overall_status: "pending_test",
+          properties: [
+            {
+              prop_id: "prop_b1",
+              property_name_std: "hdt",
+              raw_value_str: "145",
+              raw_unit: "degC",
+              si_lower: 145,
+              si_upper: 145,
+              si_unit: "degC",
+              enum_value_std: null,
+              value_role: "typical",
+              condition_state: "dry",
+              test_standard_raw: "ISO 75",
+              specimen_code: null,
+              condition_temp_c: null,
+              condition_humidity_pct: null,
+              condition_load_mpa: 1.8,
+              condition_thickness_mm: null,
+              condition_frequency_hz: null,
+            },
+          ],
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/readyz")) return jsonRes(READY_PAYLOAD);
+      if (url.includes("/api/v1/catalog/overview")) return jsonRes(OVERVIEW_PAYLOAD);
+      if (url.includes("/api/v1/projects/proj_a/snapshot")) return jsonRes(snapA);
+      if (url.includes("/api/v1/projects/proj_b/snapshot")) return jsonRes(snapB);
+      if (url.includes("/runs/R01") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        patchBodies.push({ url, body });
+        return jsonRes({
+          valid: true,
+          dry_run: Boolean(body.dry_run),
+          project_code: url.includes("proj_a") ? "proj_a" : "proj_b",
+          run_code: "R01",
+          scope_tag: url.includes("proj_a") ? "project:proj_a" : "project:proj_b",
+          overall_status: body.overall_status,
+          updated_properties: 1,
+          inserted_properties: 0,
+          inserted_outcomes: 0,
+          changed_fields: ["overall_status"],
+          outbox_enqueued: 0,
+          errors: [],
+          warnings: [],
+          sync_summary: null,
+        });
+      }
+      if (url.includes("/api/v1/projects")) return jsonRes(projAList);
+      return jsonRes({}, 404);
+    });
+
+    renderWorkbench("/workbench?tab=clone");
+    fireEvent.click(await screen.findByRole("tab", { name: "实测结果回填 (PATCH)" }));
+    expect(await screen.findByDisplayValue("0.015")).toBeInTheDocument();
+
+    // 1. Change only summary_notes (no property edited, replace unchecked) -> test_results MUST be []
+    fireEvent.change(screen.getByLabelText("回填说明与结论摘要 (summary_notes)"), {
+      target: { value: "仅更新状态说明" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "提交回填 (PATCH)" }));
+    await waitFor(() => expect(patchBodies).toHaveLength(1));
+    expect(patchBodies[0].body.test_results).toEqual([]);
+
+    // 2. Edit existing property value -> all 7 metadata fields preserved
+    fireEvent.change(screen.getByLabelText("回填第 1 行实测值"), { target: { value: "0.018" } });
+    fireEvent.click(screen.getByRole("button", { name: "提交回填 (PATCH)" }));
+    await waitFor(() => expect(patchBodies).toHaveLength(2));
+    expect(patchBodies[1].body.test_results).toEqual([
+      {
+        property_name_std: "dissipation_factor",
+        raw_value_str: "0.018",
+        raw_unit: "1",
+        value_role: "nominal",
+        condition_state: "conditioned",
+        test_standard_raw: "IEC 60250",
+        specimen_code: "1A",
+        condition_temp_c: 23,
+        condition_humidity_pct: 50,
+        condition_load_mpa: 1.8,
+        condition_thickness_mm: 1.6,
+        condition_frequency_hz: 1000000,
+      },
+    ]);
+
+    // 3. Check replace_test_results, then switch proj_a(R01) -> proj_b(R01)
+    const replaceCheckbox = screen.getByLabelText("整体替换已有测试结果") as HTMLInputElement;
+    fireEvent.click(replaceCheckbox);
+    expect(replaceCheckbox.checked).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("实验课题"), { target: { value: "proj_b" } });
+    // Form refreshes to proj_b's property (145 degC), summary_notes cleared, replaceCheckbox reset to false
+    expect(await screen.findByDisplayValue("145")).toBeInTheDocument();
+    expect(
+      (screen.getByLabelText("回填说明与结论摘要 (summary_notes)") as HTMLInputElement).value,
+    ).toBe("");
+    expect((screen.getByLabelText("整体替换已有测试结果") as HTMLInputElement).checked).toBe(false);
   });
 });

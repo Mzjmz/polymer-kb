@@ -737,6 +737,7 @@ def validate_workbook(workbook: ExperimentWorkbook) -> ValidationReport:
 class RunPropertySummary(BaseModel):
     prop_id: str
     property_name_std: str
+    value_role: str = "typical"
     raw_value_str: str | None = None
     raw_unit: str | None = None
     si_lower: float | None = None
@@ -745,6 +746,12 @@ class RunPropertySummary(BaseModel):
     enum_value_std: str | None = None
     condition_state: str = "unspecified"
     test_standard_raw: str | None = None
+    specimen_code: str | None = None
+    condition_temp_c: float | None = None
+    condition_humidity_pct: float | None = None
+    condition_frequency_hz: float | None = None
+    condition_thickness_mm: float | None = None
+    condition_load_mpa: float | None = None
 
 
 class RunSummary(BaseModel):

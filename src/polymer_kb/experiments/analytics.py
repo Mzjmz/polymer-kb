@@ -1057,6 +1057,7 @@ def load_project_snapshot(
             mp.prop_id,
             mp.doc_id,
             mp.property_name_std,
+            mp.value_role,
             mp.raw_value_str,
             mp.raw_unit,
             mp.si_lower,
@@ -1064,7 +1065,13 @@ def load_project_snapshot(
             mp.si_unit,
             mp.enum_value_std,
             mp.condition_state,
-            mp.test_standard_raw
+            mp.test_standard_raw,
+            mp.specimen_code,
+            mp.condition_temp_c,
+            mp.condition_humidity_pct,
+            mp.condition_frequency_hz,
+            mp.condition_thickness_mm,
+            mp.condition_load_mpa
         FROM material_properties mp
         WHERE mp.doc_id = ANY(%(doc_ids)s)
           AND mp.review_status IN ('auto_approved', 'approved')
@@ -1081,6 +1088,7 @@ def load_project_snapshot(
             RunPropertySummary(
                 prop_id=str(row["prop_id"]),
                 property_name_std=str(row["property_name_std"]),
+                value_role=str(row.get("value_role") or "typical"),
                 raw_value_str=row.get("raw_value_str"),
                 raw_unit=row.get("raw_unit"),
                 si_lower=float(row["si_lower"]) if row.get("si_lower") is not None else None,
@@ -1089,6 +1097,32 @@ def load_project_snapshot(
                 enum_value_std=row.get("enum_value_std"),
                 condition_state=str(row.get("condition_state") or "unspecified"),
                 test_standard_raw=row.get("test_standard_raw"),
+                specimen_code=row.get("specimen_code"),
+                condition_temp_c=(
+                    float(row["condition_temp_c"])
+                    if row.get("condition_temp_c") is not None
+                    else None
+                ),
+                condition_humidity_pct=(
+                    float(row["condition_humidity_pct"])
+                    if row.get("condition_humidity_pct") is not None
+                    else None
+                ),
+                condition_frequency_hz=(
+                    float(row["condition_frequency_hz"])
+                    if row.get("condition_frequency_hz") is not None
+                    else None
+                ),
+                condition_thickness_mm=(
+                    float(row["condition_thickness_mm"])
+                    if row.get("condition_thickness_mm") is not None
+                    else None
+                ),
+                condition_load_mpa=(
+                    float(row["condition_load_mpa"])
+                    if row.get("condition_load_mpa") is not None
+                    else None
+                ),
             )
         )
 

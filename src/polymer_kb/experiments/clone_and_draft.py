@@ -28,7 +28,14 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
 from polymer_kb.clients.dashscope import DashScopeClient
-from polymer_kb.domain.properties import PROPERTY_VOCABULARY, canonicalize_ul94_rating
+from polymer_kb.domain.properties import (
+    PROPERTY_VOCABULARY,
+    UnknownPropertyError,
+    UnsupportedUnitError,
+    canonicalize_ul94_rating,
+    normalize_property_value,
+)
+from polymer_kb.domain.standards import normalize_test_standard
 from polymer_kb.experiments.analytics import load_project_snapshot
 from polymer_kb.experiments.importer import _execute_import
 from polymer_kb.experiments.models import (
@@ -50,6 +57,7 @@ from polymer_kb.experiments.models import (
     ValidationIssue,
     ValidationReport,
     deterministic_exp_block_id,
+    deterministic_exp_prop_id,
     deterministic_project_id,
     deterministic_run_id,
     normalize_project_code,
@@ -62,6 +70,7 @@ from polymer_kb.experiments.spreadsheet import (
     safe_iterparse_xml,
     validate_safe_zip_archive,
 )
+from polymer_kb.ingestion.conflicts import property_card_chunk_id
 
 # ---------------------------------------------------------------------------
 # Security & Staging Constants
@@ -75,12 +84,19 @@ MAX_REPORT_CHARS = 80_000
 REPORT_DRAFT_REASON_CODE = "experiment_report_draft"
 
 _REPORT_PARSER_FINGERPRINT = "exp_report_draft_v1"
+_PATCH_PARSER_RUN_ID = "exp_patch_v1"
 _REPORT_CHUNK_BYTES = 64 * 1024
 _RAW_EXCERPT_CHARS = 1200
 _EPS = 1e-6
 _ALLOWED_REPORT_EXTENSIONS: frozenset[str] = frozenset({".docx", ".pdf", ".txt", ".md"})
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _MARKDOWN_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+_NON_FINITE_VALUE_RE = re.compile(r"^[+-]?(?:nan|inf(?:inity)?)$", re.IGNORECASE)
+_OUTCOME_BLOCK_IDX_RE = re.compile(r"_outcome_(\d+)$")
+
+RunOverallStatus = Literal[
+    "passed", "partial", "failed", "aborted", "pending_test", "completed"
+]
 
 # ---------------------------------------------------------------------------
 # Frozen Pydantic Contracts
@@ -93,9 +109,7 @@ class CloneRunRequest(BaseModel):
     run_date: str | None = None
     operator: str | None = None
     hypothesis_text: str | None = None
-    overall_status: Literal[
-        "passed", "partial", "failed", "aborted", "pending_test", "completed"
-    ] = "pending_test"
+    overall_status: RunOverallStatus = "pending_test"
     formulation: list[FormulationComponentInput] = Field(default_factory=list)
     process_params: list[ProcessParamInput] = Field(default_factory=list)
     test_results: list[TestResultInput] = Field(default_factory=list)
@@ -148,6 +162,35 @@ class ConfirmDraftRequest(BaseModel):
     sync: bool = False
     allow_v1_write: bool = False
     allow_overwrite: bool = False
+
+
+class PatchRunResultsRequest(BaseModel):
+    overall_status: RunOverallStatus | None = None
+    summary_notes: str | None = Field(default=None, max_length=4000)
+    test_results: list[TestResultInput] = Field(default_factory=list, max_length=100)
+    replace_test_results: bool = False
+    outcomes: list[OutcomeNoteInput] = Field(default_factory=list, max_length=50)
+    dry_run: bool = False
+    sync: bool = False
+    enqueue_outbox: bool = True
+    allow_v1_write: bool = False
+
+
+class PatchRunResultsResponse(BaseModel):
+    valid: bool
+    dry_run: bool
+    project_code: str
+    run_code: str
+    scope_tag: str
+    overall_status: str
+    updated_properties: int = 0
+    inserted_properties: int = 0
+    inserted_outcomes: int = 0
+    changed_fields: list[str] = Field(default_factory=list)
+    outbox_enqueued: int = 0
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    sync_summary: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1949,6 +1992,1032 @@ def confirm_staged_report_draft(
     )
 
 
+# ---------------------------------------------------------------------------
+# Engine C: In-Place Wet-Lab Run Results Patch
+# ---------------------------------------------------------------------------
+
+
+def _fetchall_dict(conn: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(sql, params)
+        rows = cursor.fetchall()
+        return [dict(r) for r in rows] if rows else []
+
+
+def _fetchone_dict(conn: Any, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    rows = _fetchall_dict(conn, sql, params)
+    return rows[0] if rows else None
+
+
+_PropMatchKey = tuple[
+    str,
+    str,
+    str,
+    str,
+    str,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+]
+
+
+def _norm_cond_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    fval = float(value)
+    if not math.isfinite(fval):
+        return None
+    rounded = round(fval, 6)
+    return 0.0 if rounded == 0.0 else rounded
+
+
+def _escape_like_literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _prop_match_key(
+    property_name_std: str,
+    value_role: str | None,
+    condition_state: str,
+    test_standard_family: str | None,
+    specimen_code: str | None,
+    condition_temp_c: Any,
+    condition_humidity_pct: Any,
+    condition_frequency_hz: Any,
+    condition_thickness_mm: Any,
+    condition_load_mpa: Any,
+) -> _PropMatchKey:
+    return (
+        property_name_std.strip(),
+        (value_role or "typical").strip().lower(),
+        (condition_state or "unspecified").strip().lower(),
+        (test_standard_family or "").strip().lower(),
+        (specimen_code or "").strip().lower(),
+        _norm_cond_float(condition_temp_c),
+        _norm_cond_float(condition_humidity_pct),
+        _norm_cond_float(condition_frequency_hz),
+        _norm_cond_float(condition_thickness_mm),
+        _norm_cond_float(condition_load_mpa),
+    )
+
+
+def _prop_match_key_from_dict(row: dict[str, Any]) -> _PropMatchKey:
+    return _prop_match_key(
+        str(row.get("property_name_std") or ""),
+        row.get("value_role"),
+        str(row.get("condition_state") or "unspecified"),
+        row.get("test_standard_family"),
+        row.get("specimen_code"),
+        row.get("condition_temp_c"),
+        row.get("condition_humidity_pct"),
+        row.get("condition_frequency_hz"),
+        row.get("condition_thickness_mm"),
+        row.get("condition_load_mpa"),
+    )
+
+
+def _format_active_result_summary(row: dict[str, Any]) -> str:
+    prop_name = str(row.get("property_name_std") or "").strip()
+    raw_val = str(row.get("raw_value_str") or "").strip()
+    raw_unit = str(row.get("raw_unit") or "").strip()
+    cond_state = str(row.get("condition_state") or "unspecified").strip()
+    std_raw = str(row.get("test_standard_raw") or "").strip()
+    val_part = f"{raw_val} {raw_unit}".strip() if raw_unit else raw_val
+    meta = [cond_state]
+    if std_raw:
+        meta.append(std_raw)
+    return f"{prop_name}={val_part} ({', '.join(meta)})"
+
+
+def _normalize_summary_notes(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return normalized or None
+
+
+def _split_summary_lines_and_notes(existing_text: str | None) -> tuple[list[str], str | None]:
+    """Split summary block into body lines and terminal ``Notes:`` section verbatim."""
+    if not existing_text:
+        return [], None
+    raw_lines = existing_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    body_lines: list[str] = []
+    for idx, line in enumerate(raw_lines):
+        lstrip = line.lstrip()
+        if lstrip.startswith("Notes:"):
+            first = lstrip[len("Notes:") :].removeprefix(" ")
+            prior_notes = _normalize_summary_notes("\n".join([first, *raw_lines[idx + 1 :]]))
+            return body_lines, prior_notes
+        body_lines.append(line)
+    return body_lines, None
+
+
+def _rebuild_summary_block_text(
+    *,
+    existing_text: str | None,
+    project_code: str,
+    run_code: str,
+    overall_status: str,
+    parent_run_code: str | None,
+    run_date: Any,
+    hypothesis_text: str | None,
+    changed_variables: Sequence[str],
+    active_results: Sequence[dict[str, Any]],
+    outcomes: Sequence[dict[str, Any]],
+    summary_notes: str | None,
+    replace_notes: bool,
+) -> str:
+    """Refresh summary block text while preserving formulation/process/hypothesis context."""
+
+    header_parts = [f"Project {project_code}", run_code, f"status={overall_status}"]
+    if parent_run_code:
+        header_parts.append(f"parent={parent_run_code}")
+    if run_date is not None and str(run_date).strip():
+        header_parts.append(f"date={str(run_date).strip()}")
+    lines = ["[" + " | ".join(header_parts) + "]"]
+
+    body_lines, prior_notes = _split_summary_lines_and_notes(existing_text)
+    preserved_lines: list[str] = []
+    for line in body_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("[Project "):
+            continue
+        if stripped.startswith(("Results:", "Outcomes:")):
+            continue
+        preserved_lines.append(stripped)
+
+    if preserved_lines:
+        lines.extend(preserved_lines)
+    else:
+        if hypothesis_text and hypothesis_text.strip():
+            lines.append(f"Hypothesis: {hypothesis_text.strip()}")
+        if changed_variables:
+            lines.append(f"Changed variables: {'; '.join(str(v) for v in changed_variables)}")
+
+    if active_results:
+        lines.append(
+            "Results: " + "; ".join(_format_active_result_summary(r) for r in active_results)
+        )
+
+    if outcomes:
+        out_parts = [
+            f"[{o.get('severity')}/{o.get('failure_category') or o.get('outcome_type')}] "
+            f"{str(o.get('summary_text') or '').strip()}"
+            for o in outcomes
+            if str(o.get('summary_text') or '').strip()
+        ]
+        if out_parts:
+            lines.append("Outcomes: " + "; ".join(out_parts))
+
+    effective_notes = (
+        _normalize_summary_notes(summary_notes)
+        if replace_notes
+        else prior_notes
+    )
+    if effective_notes:
+        lines.append(f"Notes: {effective_notes}")
+
+    return "\n".join(lines)
+
+
+def _extract_prior_summary_notes(existing_text: str | None) -> str | None:
+    _body_lines, prior_notes = _split_summary_lines_and_notes(existing_text)
+    return prior_notes
+
+
+def _validate_patch_test_result(
+    idx: int,
+    tr: TestResultInput,
+    errors: list[str],
+) -> dict[str, Any] | None:
+    prefix = f"test_results[{idx}]"
+    prop_name = tr.property_name_std.strip()
+    if not prop_name or prop_name not in PROPERTY_VOCABULARY:
+        errors.append(f"{prefix}.property_name_std: 未知物性 {tr.property_name_std!r}")
+        return None
+    if len(prop_name) > 64:
+        errors.append(f"{prefix}.property_name_std: 长度超过 64")
+        return None
+
+    raw_val = tr.raw_value_str.strip()
+    if not raw_val:
+        errors.append(f"{prefix}.raw_value_str: 实测值不能为空")
+        return None
+    if len(raw_val) > 255:
+        errors.append(f"{prefix}.raw_value_str: 长度超过 255")
+        return None
+    if _NON_FINITE_VALUE_RE.fullmatch(raw_val):
+        errors.append(f"{prefix}.raw_value_str: 不允许非有限数值 {tr.raw_value_str!r}")
+        return None
+
+    raw_unit = tr.raw_unit.strip() if tr.raw_unit is not None and tr.raw_unit.strip() else None
+    if raw_unit is not None and len(raw_unit) > 64:
+        errors.append(f"{prefix}.raw_unit: 长度超过 64")
+        return None
+    if tr.property_name_raw is not None and len(tr.property_name_raw) > 255:
+        errors.append(f"{prefix}.property_name_raw: 长度超过 255")
+        return None
+    if tr.test_standard_raw is not None and len(tr.test_standard_raw) > 128:
+        errors.append(f"{prefix}.test_standard_raw: 长度超过 128")
+        return None
+    if tr.specimen_code is not None and len(tr.specimen_code) > 32:
+        errors.append(f"{prefix}.specimen_code: 长度超过 32")
+        return None
+    if tr.value_role not in ("typical", "nominal", "min", "max"):
+        errors.append(f"{prefix}.value_role: 非法值角色 {tr.value_role!r}")
+        return None
+    if tr.condition_state not in ("dry", "conditioned", "unspecified"):
+        errors.append(f"{prefix}.condition_state: 非法状态 {tr.condition_state!r}")
+        return None
+
+    for cond_field in _CONDITION_FLOAT_FIELDS:
+        cval = getattr(tr, cond_field)
+        if cval is not None and not math.isfinite(cval):
+            errors.append(f"{prefix}.{cond_field}: 必须为有限数值，收到 {cval!r}")
+            return None
+
+    spec = PROPERTY_VOCABULARY[prop_name]
+    try:
+        norm = normalize_property_value(prop_name, raw_val, raw_unit)
+    except (UnknownPropertyError, UnsupportedUnitError, ValueError) as exc:
+        errors.append(f"{prefix}: {exc}")
+        return None
+
+    if spec.is_enum:
+        enum_val = canonicalize_ul94_rating(raw_val)
+        if enum_val is None or not norm.ok:
+            errors.append(
+                f"{prefix}.raw_value_str: {norm.failure_reason or f'非法枚举值 {raw_val!r}'}"
+            )
+            return None
+        value_relation = "enum"
+        si_lower: float | None = None
+        si_upper: float | None = None
+        si_lower_inclusive = False
+        si_upper_inclusive = False
+        is_approximate = False
+        si_unit: str | None = spec.si_unit
+        enum_value_std: str | None = enum_val
+    else:
+        if not norm.ok:
+            errors.append(
+                f"{prefix}: {norm.failure_reason or norm.failure_code or '归一化失败'}"
+            )
+            return None
+        if norm.si_lower is not None and not math.isfinite(norm.si_lower):
+            errors.append(f"{prefix}: si_lower 非有限数值 {norm.si_lower!r}")
+            return None
+        if norm.si_upper is not None and not math.isfinite(norm.si_upper):
+            errors.append(f"{prefix}: si_upper 非有限数值 {norm.si_upper!r}")
+            return None
+        value_relation = norm.value_relation
+        si_lower = norm.si_lower
+        si_upper = norm.si_upper
+        si_lower_inclusive = norm.si_lower_inclusive
+        si_upper_inclusive = norm.si_upper_inclusive
+        is_approximate = norm.is_approximate
+        si_unit = norm.si_unit
+        enum_value_std = None
+
+    if si_unit is not None and len(si_unit) > 32:
+        errors.append(f"{prefix}.si_unit: 长度超过 32")
+        return None
+    if enum_value_std is not None and len(enum_value_std) > 32:
+        errors.append(f"{prefix}.enum_value_std: 长度超过 32")
+        return None
+
+    if tr.test_standard_raw and tr.test_standard_raw.strip():
+        std = normalize_test_standard(tr.test_standard_raw)
+        test_standard_raw = std.raw
+        test_standard_family = std.family
+        specimen_code = tr.specimen_code or std.specimen_code
+    else:
+        test_standard_raw = None
+        test_standard_family = None
+        specimen_code = tr.specimen_code
+
+    if test_standard_raw is not None and len(test_standard_raw) > 128:
+        errors.append(f"{prefix}.test_standard_raw: 标准化后长度超过 128")
+        return None
+    if test_standard_family is not None and len(test_standard_family) > 64:
+        errors.append(f"{prefix}.test_standard_family: 标准化后长度超过 64")
+        return None
+    if specimen_code is not None and len(specimen_code) > 32:
+        errors.append(f"{prefix}.specimen_code: 长度超过 32")
+        return None
+
+    return {
+        "property_category": spec.category,
+        "property_name_std": prop_name,
+        "property_name_raw": tr.property_name_raw,
+        "value_role": tr.value_role,
+        "raw_value_str": raw_val,
+        "raw_unit": raw_unit,
+        "value_relation": value_relation,
+        "si_lower": si_lower,
+        "si_lower_inclusive": si_lower_inclusive,
+        "si_upper": si_upper,
+        "si_upper_inclusive": si_upper_inclusive,
+        "is_approximate": is_approximate,
+        "si_unit": si_unit,
+        "enum_value_std": enum_value_std,
+        "test_standard_raw": test_standard_raw,
+        "test_standard_family": test_standard_family,
+        "specimen_code": specimen_code,
+        "condition_state": tr.condition_state,
+        "condition_temp_c": tr.condition_temp_c,
+        "condition_humidity_pct": tr.condition_humidity_pct,
+        "condition_frequency_hz": tr.condition_frequency_hz,
+        "condition_thickness_mm": tr.condition_thickness_mm,
+        "condition_load_mpa": tr.condition_load_mpa,
+    }
+
+
+def _validate_patch_outcome(
+    idx: int,
+    out: OutcomeNoteInput,
+    errors: list[str],
+) -> dict[str, Any] | None:
+    prefix = f"outcomes[{idx}]"
+    outcome_type = out.outcome_type.strip()
+    if outcome_type not in OUTCOME_TYPES or len(outcome_type) > 32:
+        errors.append(f"{prefix}.outcome_type: 非法类型 {out.outcome_type!r}")
+        return None
+    if out.severity not in OUTCOME_SEVERITIES or len(out.severity) > 16:
+        errors.append(f"{prefix}.severity: 非法严重级别 {out.severity!r}")
+        return None
+    failure_cat = out.failure_category.strip() if out.failure_category is not None and out.failure_category.strip() else None
+    if failure_cat is not None and (failure_cat not in FAILURE_CATEGORIES or len(failure_cat) > 32):
+        errors.append(f"{prefix}.failure_category: 非法失效类别 {out.failure_category!r}")
+        return None
+    summary = out.summary_text.strip()
+    if not summary:
+        errors.append(f"{prefix}.summary_text: 备注内容不能为空")
+        return None
+    return {
+        "outcome_type": outcome_type,
+        "severity": out.severity,
+        "failure_category": failure_cat,
+        "summary_text": summary,
+    }
+
+
+def patch_run_results(
+    conn: Any,
+    project_code: str,
+    run_code: str,
+    request: PatchRunResultsRequest,
+    *,
+    caller_scope_filter: str,
+) -> PatchRunResultsResponse | None:
+    """In-place patch wet-lab test results, status, notes, and outcomes for one run.
+
+    Note on L1 CHECK constraint ``chk_mp_state_trust_matrix`` (sql/001_init_schema.sql):
+    rows written with ``trust_level='raw_fact'`` use ``review_status='auto_approved'``
+    (matching ``experiments/importer.py``) so they satisfy the DB CHECK constraint
+    and are immediately visible in ``v_searchable_properties`` and Mode D snapshots.
+
+    Note on L5 schema ``experiment_runs`` (sql/003_project_experiment_schema.sql):
+    ``experiment_runs`` has no ``summary_notes`` column, so ``request.summary_notes``
+    is persisted cleanly in the run's summary ``parsed_blocks`` row (``Notes: ...``)
+    and enqueued into ``milvus_sync_outbox`` while ``experiment_runs.updated_at`` is touched.
+    """
+
+    try:
+        norm_code = normalize_project_code(project_code)
+    except ValueError:
+        return None
+    expected_scope = project_scope_tag(norm_code)
+    if caller_scope_filter != expected_scope:
+        return None
+
+    clean_run_code = (run_code or "").strip()
+    if not clean_run_code:
+        return None
+
+    project_row = _fetchone_dict(
+        conn,
+        """
+        SELECT project_id, project_code, scope_tag
+        FROM research_projects
+        WHERE project_code = %(code)s
+          AND scope_tag = %(scope)s
+        LIMIT 1
+        """,
+        {"code": norm_code, "scope": expected_scope},
+    )
+    if project_row is None:
+        return None
+
+    project_id = str(project_row["project_id"])
+    run_row = _fetchone_dict(
+        conn,
+        """
+        SELECT
+            run_id,
+            project_id,
+            run_code,
+            parent_run_id,
+            doc_id,
+            grade_id,
+            run_date,
+            operator,
+            hypothesis_text,
+            overall_status,
+            changed_variables_json
+        FROM experiment_runs
+        WHERE project_id = %(project_id)s
+          AND run_code = %(run_code)s
+        LIMIT 1
+        """,
+        {"project_id": project_id, "run_code": clean_run_code},
+    )
+    if run_row is None:
+        return None
+
+    run_id = str(run_row["run_id"])
+    doc_id = str(run_row["doc_id"])
+    grade_id = str(run_row["grade_id"])
+    current_status = str(run_row.get("overall_status") or "completed")
+    effective_status = request.overall_status if request.overall_status is not None else current_status
+
+    if _contains_nul(request.model_dump()):
+        return PatchRunResultsResponse(
+            valid=False,
+            dry_run=request.dry_run,
+            project_code=norm_code,
+            run_code=clean_run_code,
+            scope_tag=expected_scope,
+            overall_status=current_status,
+            errors=["请求内容不得包含 NUL 空字符"],
+        )
+
+    if (
+        request.overall_status is None
+        and request.summary_notes is None
+        and not request.test_results
+        and not request.outcomes
+        and not request.replace_test_results
+    ):
+        return PatchRunResultsResponse(
+            valid=False,
+            dry_run=request.dry_run,
+            project_code=norm_code,
+            run_code=clean_run_code,
+            scope_tag=expected_scope,
+            overall_status=current_status,
+            errors=["至少需要提供 overall_status、summary_notes、test_results 或 outcomes 中的一项更新"],
+        )
+
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if request.overall_status is not None and request.overall_status not in RUN_STATUSES:
+        errors.append(f"overall_status: 非法状态 {request.overall_status!r}")
+
+    prepared_results: list[dict[str, Any]] = []
+    for idx, tr in enumerate(request.test_results):
+        item = _validate_patch_test_result(idx, tr, errors)
+        if item is not None:
+            prepared_results.append(item)
+
+    prepared_outcomes: list[dict[str, Any]] = []
+    for idx, out in enumerate(request.outcomes):
+        item = _validate_patch_outcome(idx, out, errors)
+        if item is not None:
+            prepared_outcomes.append(item)
+
+    if errors:
+        return PatchRunResultsResponse(
+            valid=False,
+            dry_run=request.dry_run,
+            project_code=norm_code,
+            run_code=clean_run_code,
+            scope_tag=expected_scope,
+            overall_status=current_status,
+            errors=errors,
+            warnings=warnings,
+        )
+
+    existing_props = _fetchall_dict(
+        conn,
+        """
+        SELECT
+            prop_id,
+            property_name_std,
+            raw_value_str,
+            raw_unit,
+            value_role,
+            value_relation,
+            si_lower,
+            si_upper,
+            si_unit,
+            enum_value_std,
+            test_standard_raw,
+            test_standard_family,
+            specimen_code,
+            condition_state,
+            condition_temp_c,
+            condition_humidity_pct,
+            condition_frequency_hz,
+            condition_thickness_mm,
+            condition_load_mpa,
+            is_latest_revision
+        FROM material_properties
+        WHERE doc_id = %(doc_id)s
+          AND is_latest_revision = TRUE
+        ORDER BY created_at ASC, prop_id ASC
+        """,
+        {"doc_id": doc_id},
+    )
+
+    summary_block_id = deterministic_exp_block_id(doc_id, "summary")
+    summary_block_row = _fetchone_dict(
+        conn,
+        "SELECT block_id, content_text FROM parsed_blocks WHERE block_id = %(block_id)s",
+        {"block_id": summary_block_id},
+    )
+    existing_summary_text = (
+        str(summary_block_row["content_text"])
+        if summary_block_row is not None and summary_block_row.get("content_text") is not None
+        else None
+    )
+    prior_notes = _extract_prior_summary_notes(existing_summary_text)
+
+    # Plan changed_fields and property upsert/replace counts without mutating DB yet.
+    changed_fields: list[str] = []
+    if request.overall_status is not None and request.overall_status != current_status:
+        changed_fields.append("overall_status")
+    if request.summary_notes is not None:
+        cleaned_notes = _normalize_summary_notes(request.summary_notes)
+        if cleaned_notes != prior_notes:
+            changed_fields.append("summary_notes")
+
+    updated_properties = 0
+    inserted_properties = 0
+    inserted_outcomes = len(prepared_outcomes)
+
+    existing_by_key: dict[_PropMatchKey, dict[str, Any]] = {}
+    all_existing_prop_ids: set[str] = set()
+    for row in existing_props:
+        pid = str(row["prop_id"])
+        all_existing_prop_ids.add(pid)
+        key = _prop_match_key_from_dict(row)
+        existing_by_key.setdefault(key, row)
+
+    planned_ops: list[tuple[str, str, dict[str, Any]]] = []  # (op, prop_id, data)
+    if request.replace_test_results:
+        if existing_props and not prepared_results:
+            warnings.append("replace_test_results=true 且 test_results 为空，将清空该实验批次现有物性结果")
+        for idx, item in enumerate(prepared_results, start=1):
+            key = _prop_match_key_from_dict(item)
+            prop_key = f"patch:{idx}:{key}:{item['raw_value_str']}"
+            prop_id = deterministic_exp_prop_id(run_id, prop_key)
+            planned_ops.append(("insert", prop_id, item))
+            inserted_properties += 1
+        if existing_props or prepared_results:
+            changed_fields.append("test_results")
+    else:
+        seen_patch_keys: dict[_PropMatchKey, str] = {}
+        for item in prepared_results:
+            key = _prop_match_key_from_dict(item)
+            if key in seen_patch_keys:
+                warnings.append(
+                    f"重复物性键 {key[0]} (role={key[1]}, state={key[2]}, std={key[3] or 'no-std'})，已以后续条目覆盖"
+                )
+                target_pid = seen_patch_keys[key]
+                planned_ops.append(("update", target_pid, item))
+                continue
+            existing_match = existing_by_key.get(key)
+            if existing_match is not None:
+                target_pid = str(existing_match["prop_id"])
+                planned_ops.append(("update", target_pid, item))
+                seen_patch_keys[key] = target_pid
+                updated_properties += 1
+            else:
+                prop_key = f"patch:{key}:{item['raw_value_str']}:{item['raw_unit'] or ''}"
+                prop_id = deterministic_exp_prop_id(run_id, prop_key)
+                salt = 1
+                while prop_id in all_existing_prop_ids:
+                    prop_id = deterministic_exp_prop_id(run_id, f"{prop_key}:r{salt}")
+                    salt += 1
+                all_existing_prop_ids.add(prop_id)
+                planned_ops.append(("insert", prop_id, item))
+                seen_patch_keys[key] = prop_id
+                inserted_properties += 1
+        if updated_properties > 0 or inserted_properties > 0:
+            changed_fields.append("test_results")
+
+    if inserted_outcomes > 0:
+        changed_fields.append("outcomes")
+
+    if request.dry_run:
+        return PatchRunResultsResponse(
+            valid=True,
+            dry_run=True,
+            project_code=norm_code,
+            run_code=clean_run_code,
+            scope_tag=expected_scope,
+            overall_status=effective_status,
+            updated_properties=updated_properties,
+            inserted_properties=inserted_properties,
+            inserted_outcomes=inserted_outcomes,
+            changed_fields=changed_fields,
+            outbox_enqueued=0,
+            errors=[],
+            warnings=warnings,
+        )
+
+    # ---- Atomic DB Mutations (within caller transaction) ----
+    # 1. Update experiment_runs status + updated_at
+    conn.execute(
+        """
+        UPDATE experiment_runs
+        SET overall_status = %(overall_status)s,
+            updated_at = NOW()
+        WHERE run_id = %(run_id)s
+          AND project_id = %(project_id)s
+        """,
+        {
+            "run_id": run_id,
+            "project_id": project_id,
+            "overall_status": effective_status,
+        },
+    )
+
+    # 2. Apply material_properties replace or incremental upsert
+    if request.replace_test_results and existing_props:
+        conn.execute(
+            """
+            UPDATE material_properties
+            SET is_latest_revision = FALSE,
+                review_status = 'superseded',
+                conflict_group_id = NULL,
+                updated_at = NOW()
+            WHERE doc_id = %(doc_id)s
+              AND is_latest_revision = TRUE
+            """,
+            {"doc_id": doc_id},
+        )
+
+    extraction_meta_json = json.dumps(
+        {
+            "source": "wetlab_patch",
+            "project_code": norm_code,
+            "run_code": clean_run_code,
+        },
+        ensure_ascii=False,
+    )
+
+    for op, prop_id, item in planned_ops:
+        evidence_quote = (
+            f"{clean_run_code}: {item['property_name_std']} = "
+            f"{item['raw_value_str']} {item['raw_unit'] or ''}"
+        ).strip()
+        params = {
+            "prop_id": prop_id,
+            "doc_id": doc_id,
+            "block_id": summary_block_id,
+            "grade_id": grade_id,
+            **item,
+            "evidence_quote": evidence_quote,
+            "extraction_meta_json": extraction_meta_json,
+        }
+        if op == "update":
+            conn.execute(
+                """
+                UPDATE material_properties
+                SET property_category = %(property_category)s,
+                    property_name_std = %(property_name_std)s,
+                    property_name_raw = %(property_name_raw)s,
+                    value_role = %(value_role)s,
+                    raw_value_str = %(raw_value_str)s,
+                    raw_unit = %(raw_unit)s,
+                    value_relation = %(value_relation)s,
+                    si_lower = %(si_lower)s,
+                    si_lower_inclusive = %(si_lower_inclusive)s,
+                    si_upper = %(si_upper)s,
+                    si_upper_inclusive = %(si_upper_inclusive)s,
+                    is_approximate = %(is_approximate)s,
+                    si_unit = %(si_unit)s,
+                    enum_value_std = %(enum_value_std)s,
+                    test_standard_raw = %(test_standard_raw)s,
+                    test_standard_family = %(test_standard_family)s,
+                    specimen_code = %(specimen_code)s,
+                    condition_state = %(condition_state)s,
+                    condition_temp_c = %(condition_temp_c)s,
+                    condition_humidity_pct = %(condition_humidity_pct)s,
+                    condition_frequency_hz = %(condition_frequency_hz)s,
+                    condition_thickness_mm = %(condition_thickness_mm)s,
+                    condition_load_mpa = %(condition_load_mpa)s,
+                    evidence_quote = %(evidence_quote)s,
+                    trust_level = 'raw_fact',
+                    review_status = 'auto_approved',
+                    conflict_group_id = NULL,
+                    is_latest_revision = TRUE,
+                    extraction_meta_json = %(extraction_meta_json)s::jsonb,
+                    updated_at = NOW()
+                WHERE prop_id = %(prop_id)s
+                  AND doc_id = %(doc_id)s
+                """,
+                params,
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO material_properties (
+                    prop_id, doc_id, block_id, grade_id,
+                    property_category, property_name_std, property_name_raw,
+                    value_role, raw_value_str, raw_unit, value_relation,
+                    si_lower, si_lower_inclusive, si_upper, si_upper_inclusive,
+                    is_approximate, si_unit, enum_value_std,
+                    test_standard_raw, test_standard_family, specimen_code,
+                    condition_state, condition_temp_c, condition_humidity_pct,
+                    condition_frequency_hz, condition_thickness_mm, condition_load_mpa,
+                    evidence_quote, evidence_page,
+                    trust_level, review_status, conflict_group_id, is_latest_revision,
+                    extraction_meta_json
+                ) VALUES (
+                    %(prop_id)s, %(doc_id)s, %(block_id)s, %(grade_id)s,
+                    %(property_category)s, %(property_name_std)s, %(property_name_raw)s,
+                    %(value_role)s, %(raw_value_str)s, %(raw_unit)s, %(value_relation)s,
+                    %(si_lower)s, %(si_lower_inclusive)s, %(si_upper)s, %(si_upper_inclusive)s,
+                    %(is_approximate)s, %(si_unit)s, %(enum_value_std)s,
+                    %(test_standard_raw)s, %(test_standard_family)s, %(specimen_code)s,
+                    %(condition_state)s, %(condition_temp_c)s, %(condition_humidity_pct)s,
+                    %(condition_frequency_hz)s, %(condition_thickness_mm)s, %(condition_load_mpa)s,
+                    %(evidence_quote)s, 1,
+                    'raw_fact', 'auto_approved', NULL, TRUE,
+                    %(extraction_meta_json)s::jsonb
+                )
+                ON CONFLICT (prop_id) DO UPDATE SET
+                    block_id = EXCLUDED.block_id,
+                    grade_id = EXCLUDED.grade_id,
+                    property_category = EXCLUDED.property_category,
+                    property_name_std = EXCLUDED.property_name_std,
+                    property_name_raw = EXCLUDED.property_name_raw,
+                    value_role = EXCLUDED.value_role,
+                    raw_value_str = EXCLUDED.raw_value_str,
+                    raw_unit = EXCLUDED.raw_unit,
+                    value_relation = EXCLUDED.value_relation,
+                    si_lower = EXCLUDED.si_lower,
+                    si_lower_inclusive = EXCLUDED.si_lower_inclusive,
+                    si_upper = EXCLUDED.si_upper,
+                    si_upper_inclusive = EXCLUDED.si_upper_inclusive,
+                    is_approximate = EXCLUDED.is_approximate,
+                    si_unit = EXCLUDED.si_unit,
+                    enum_value_std = EXCLUDED.enum_value_std,
+                    test_standard_raw = EXCLUDED.test_standard_raw,
+                    test_standard_family = EXCLUDED.test_standard_family,
+                    specimen_code = EXCLUDED.specimen_code,
+                    condition_state = EXCLUDED.condition_state,
+                    condition_temp_c = EXCLUDED.condition_temp_c,
+                    condition_humidity_pct = EXCLUDED.condition_humidity_pct,
+                    condition_frequency_hz = EXCLUDED.condition_frequency_hz,
+                    condition_thickness_mm = EXCLUDED.condition_thickness_mm,
+                    condition_load_mpa = EXCLUDED.condition_load_mpa,
+                    evidence_quote = EXCLUDED.evidence_quote,
+                    trust_level = 'raw_fact',
+                    review_status = 'auto_approved',
+                    conflict_group_id = NULL,
+                    is_latest_revision = TRUE,
+                    extraction_meta_json = EXCLUDED.extraction_meta_json,
+                    updated_at = NOW()
+                """,
+                params,
+            )
+
+    # 3. Append new experiment_outcomes and corresponding parsed_blocks
+    new_outcome_block_ids: list[str] = []
+    if prepared_outcomes:
+        outcome_prefix = f"{doc_id}_outcome_"
+        outcome_pattern = f"{_escape_like_literal(outcome_prefix)}%"
+        existing_outcome_blocks = _fetchall_dict(
+            conn,
+            "SELECT block_id FROM parsed_blocks "
+            "WHERE doc_id = %(doc_id)s AND block_id LIKE %(pattern)s ESCAPE '\\'",
+            {"doc_id": doc_id, "pattern": outcome_pattern},
+        )
+        used_outcome_ids = {
+            str(r["block_id"])
+            for r in existing_outcome_blocks
+            if r.get("block_id") and str(r["block_id"]).startswith(outcome_prefix)
+        }
+        next_idx = 1
+        for bid in used_outcome_ids:
+            m = _OUTCOME_BLOCK_IDX_RE.search(bid)
+            if m:
+                next_idx = max(next_idx, int(m.group(1)) + 1)
+
+        for out in prepared_outcomes:
+            outcome_block_id = deterministic_exp_block_id(doc_id, f"outcome_{next_idx}")
+            while outcome_block_id in used_outcome_ids:
+                next_idx += 1
+                outcome_block_id = deterministic_exp_block_id(doc_id, f"outcome_{next_idx}")
+            used_outcome_ids.add(outcome_block_id)
+            reading_idx = next_idx
+            next_idx += 1
+
+            label = out["failure_category"] or out["outcome_type"]
+            content_text = f"[{norm_code}|{clean_run_code}|{out['severity']}|{label}] {out['summary_text']}"
+            conn.execute(
+                """
+                INSERT INTO parsed_blocks (
+                    block_id, doc_id, parser_run_id, is_active_parse, page_no,
+                    reading_order_idx, block_type, section_path, content_text, content_hash
+                ) VALUES (
+                    %(block_id)s, %(doc_id)s, %(parser_run_id)s, TRUE, 1,
+                    %(reading_order_idx)s, 'text', %(section_path)s, %(content_text)s, %(content_hash)s
+                )
+                ON CONFLICT (block_id) DO UPDATE SET
+                    parser_run_id = EXCLUDED.parser_run_id,
+                    is_active_parse = TRUE,
+                    reading_order_idx = EXCLUDED.reading_order_idx,
+                    section_path = EXCLUDED.section_path,
+                    content_text = EXCLUDED.content_text,
+                    content_hash = EXCLUDED.content_hash
+                """,
+                {
+                    "block_id": outcome_block_id,
+                    "doc_id": doc_id,
+                    "parser_run_id": _PATCH_PARSER_RUN_ID,
+                    "reading_order_idx": reading_idx,
+                    "section_path": f"{norm_code}/{clean_run_code}/{out['outcome_type']}",
+                    "content_text": content_text,
+                    "content_hash": _sha256_hex(content_text),
+                },
+            )
+            conn.execute(
+                """
+                INSERT INTO experiment_outcomes (
+                    run_id, block_id, outcome_type, severity, failure_category, summary_text
+                ) VALUES (
+                    %(run_id)s, %(block_id)s, %(outcome_type)s, %(severity)s,
+                    %(failure_category)s, %(summary_text)s
+                )
+                """,
+                {
+                    "run_id": run_id,
+                    "block_id": outcome_block_id,
+                    "outcome_type": out["outcome_type"],
+                    "severity": out["severity"],
+                    "failure_category": out["failure_category"],
+                    "summary_text": out["summary_text"],
+                },
+            )
+            new_outcome_block_ids.append(outcome_block_id)
+
+    # 4. Refresh summary parsed_blocks row with latest active properties, outcomes, and notes
+    parent_run_code: str | None = None
+    parent_run_id = run_row.get("parent_run_id")
+    if parent_run_id:
+        p_row = _fetchone_dict(
+            conn,
+            "SELECT run_code FROM experiment_runs WHERE run_id = %(run_id)s",
+            {"run_id": str(parent_run_id)},
+        )
+        if p_row and p_row.get("run_code"):
+            parent_run_code = str(p_row["run_code"])
+
+    latest_active_props = _fetchall_dict(
+        conn,
+        """
+        SELECT property_name_std, raw_value_str, raw_unit, condition_state, test_standard_raw
+        FROM material_properties
+        WHERE doc_id = %(doc_id)s
+          AND is_latest_revision = TRUE
+        ORDER BY prop_id ASC
+        """,
+        {"doc_id": doc_id},
+    )
+    all_outcomes = _fetchall_dict(
+        conn,
+        """
+        SELECT outcome_type, severity, failure_category, summary_text
+        FROM experiment_outcomes
+        WHERE run_id = %(run_id)s
+        ORDER BY outcome_id ASC
+        """,
+        {"run_id": run_id},
+    )
+
+    raw_changed_vars = run_row.get("changed_variables_json")
+    if isinstance(raw_changed_vars, str):
+        try:
+            changed_vars_list = json.loads(raw_changed_vars)
+        except json.JSONDecodeError:
+            changed_vars_list = []
+    elif isinstance(raw_changed_vars, list):
+        changed_vars_list = list(raw_changed_vars)
+    else:
+        changed_vars_list = []
+
+    refreshed_summary = _rebuild_summary_block_text(
+        existing_text=existing_summary_text,
+        project_code=norm_code,
+        run_code=clean_run_code,
+        overall_status=effective_status,
+        parent_run_code=parent_run_code,
+        run_date=run_row.get("run_date"),
+        hypothesis_text=str(run_row["hypothesis_text"]) if run_row.get("hypothesis_text") else None,
+        changed_variables=changed_vars_list,
+        active_results=latest_active_props,
+        outcomes=all_outcomes,
+        summary_notes=request.summary_notes,
+        replace_notes=request.summary_notes is not None,
+    )
+    conn.execute(
+        """
+        INSERT INTO parsed_blocks (
+            block_id, doc_id, parser_run_id, is_active_parse, page_no,
+            reading_order_idx, block_type, section_path, content_text, content_hash
+        ) VALUES (
+            %(block_id)s, %(doc_id)s, %(parser_run_id)s, TRUE, 1,
+            0, 'text', %(section_path)s, %(content_text)s, %(content_hash)s
+        )
+        ON CONFLICT (block_id) DO UPDATE SET
+            parser_run_id = EXCLUDED.parser_run_id,
+            is_active_parse = TRUE,
+            section_path = EXCLUDED.section_path,
+            content_text = EXCLUDED.content_text,
+            content_hash = EXCLUDED.content_hash
+        """,
+        {
+            "block_id": summary_block_id,
+            "doc_id": doc_id,
+            "parser_run_id": _PATCH_PARSER_RUN_ID,
+            "section_path": f"{norm_code}/{clean_run_code}/summary",
+            "content_text": refreshed_summary,
+            "content_hash": _sha256_hex(refreshed_summary),
+        },
+    )
+
+    # 5. Enqueue Milvus sync outbox entries (summary block, new outcome blocks, property card)
+    outbox_enqueued = 0
+    if request.enqueue_outbox:
+        for block_id in [summary_block_id, *new_outcome_block_ids]:
+            conn.execute(
+                """
+                INSERT INTO milvus_sync_outbox (
+                    chunk_id, chunk_kind, doc_id, grade_id, op_type, status
+                ) VALUES (
+                    %(chunk_id)s, 'parsed_chunk', %(doc_id)s, %(grade_id)s, 'UPSERT', 'pending'
+                )
+                """,
+                {
+                    "chunk_id": block_id,
+                    "doc_id": doc_id,
+                    "grade_id": grade_id,
+                },
+            )
+            outbox_enqueued += 1
+
+        props_touched = (
+            updated_properties > 0
+            or inserted_properties > 0
+            or (request.replace_test_results and bool(existing_props))
+        )
+        if props_touched:
+            card_id = property_card_chunk_id(grade_id, doc_id)
+            card_op = "UPSERT" if latest_active_props else "DELETE"
+            conn.execute(
+                """
+                INSERT INTO milvus_sync_outbox (
+                    chunk_id, chunk_kind, doc_id, grade_id, op_type, status
+                ) VALUES (
+                    %(chunk_id)s, 'property_card', %(doc_id)s, %(grade_id)s, %(op_type)s, 'pending'
+                )
+                """,
+                {
+                    "chunk_id": card_id,
+                    "doc_id": doc_id,
+                    "grade_id": grade_id,
+                    "op_type": card_op,
+                },
+            )
+            outbox_enqueued += 1
+
+    return PatchRunResultsResponse(
+        valid=True,
+        dry_run=False,
+        project_code=norm_code,
+        run_code=clean_run_code,
+        scope_tag=expected_scope,
+        overall_status=effective_status,
+        updated_properties=updated_properties,
+        inserted_properties=inserted_properties,
+        inserted_outcomes=inserted_outcomes,
+        changed_fields=changed_fields,
+        outbox_enqueued=outbox_enqueued,
+        errors=[],
+        warnings=warnings,
+    )
+
+
 __all__ = [
     "MAX_DOCX_MEMBERS",
     "MAX_DOCX_UNCOMPRESSED_BYTES",
@@ -1959,12 +3028,16 @@ __all__ = [
     "CloneRunRequest",
     "CloneRunResponse",
     "ConfirmDraftRequest",
+    "PatchRunResultsRequest",
+    "PatchRunResultsResponse",
     "ReportDraftExtractResponse",
+    "RunOverallStatus",
     "clone_and_commit_run",
     "compute_run_changed_variables",
     "confirm_staged_report_draft",
     "dashscope_report_draft_extractor",
     "extract_report_text",
     "extract_run_draft_from_text",
+    "patch_run_results",
     "stage_report_draft_for_review",
 ]

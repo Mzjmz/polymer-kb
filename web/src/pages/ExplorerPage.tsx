@@ -32,8 +32,6 @@ import {
 import {
   COMPARATORS,
   CONDITION_STATES,
-  POLYMER_FAMILY_LABELS,
-  PROPERTY_CATEGORY_ORDER,
   RANGE_MATCH_POLICIES,
   TRIGGER_REASON_LABELS,
   UL94_RATINGS,
@@ -41,12 +39,14 @@ import {
   VALUE_ROLE_LABELS,
 } from "../utils/constants";
 import {
+  EXTENDED_PROPERTY_CATEGORY_ORDER,
   formatDisplayUnit,
   formatMatchKind,
+  formatPolymerFamilyLabel,
   formatPropertyLabel,
   formatPropertyOptionLabel,
 } from "../utils/format";
-import { downloadComparisonCsv, downloadComparisonExcelXml } from "../utils/exportCompare";
+import { downloadComparisonCsv, downloadComparisonXlsx } from "../utils/exportCompare";
 
 interface PredicateDraft {
   id: string;
@@ -193,7 +193,7 @@ export const ExplorerPage: React.FC = () => {
       items: typeof propertyVocabulary;
     }> = [];
 
-    for (const cat of PROPERTY_CATEGORY_ORDER) {
+    for (const cat of EXTENDED_PROPERTY_CATEGORY_ORDER) {
       const items: typeof propertyVocabulary = [];
       for (const propName of cat.propertyOrder) {
         const found = vocabMap.get(propName);
@@ -640,7 +640,7 @@ export const ExplorerPage: React.FC = () => {
               <option value="">全部家族</option>
               {polymerFamilies.map((f) => (
                 <option key={f} value={f}>
-                  {f} · {POLYMER_FAMILY_LABELS[f] ?? f}
+                  {f} · {formatPolymerFamilyLabel(f)}
                 </option>
               ))}
             </select>
@@ -809,7 +809,7 @@ export const ExplorerPage: React.FC = () => {
                 <option value="">全部家族</option>
                 {polymerFamilies.map((f) => (
                   <option key={f} value={f}>
-                    {f} · {POLYMER_FAMILY_LABELS[f] ?? f}
+                    {f} · {formatPolymerFamilyLabel(f)}
                   </option>
                 ))}
               </select>
@@ -1464,10 +1464,10 @@ export const ExplorerPage: React.FC = () => {
                           type="button"
                           className="btn btn-sm btn-ghost"
                           onClick={() =>
-                            downloadComparisonExcelXml(visibleRows, filterResult.pareto_grade_ids)
+                            downloadComparisonXlsx(visibleRows, filterResult.pareto_grade_ids)
                           }
                         >
-                          导出 Excel 表格
+                          导出 Excel (.xlsx)
                         </button>
                       </>
                     ) : null}

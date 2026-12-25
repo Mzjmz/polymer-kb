@@ -24,7 +24,8 @@ import type {
   ReadinessResponse,
   StructuredError,
 } from "../api/types";
-import { POLYMER_FAMILIES_FALLBACK, PROPERTY_VOCABULARY_FALLBACK, STORAGE_KEYS } from "../utils/constants";
+import { STORAGE_KEYS } from "../utils/constants";
+import { EXTENDED_POLYMER_FAMILIES, EXTENDED_PROPERTY_VOCABULARY } from "../utils/format";
 
 const MAX_HISTORY_ITEMS = 20;
 const VALID_PALETTES = new Set<PaletteId>(["titanium-kapton", "carbon-copper", "dichroic-quartz"]);
@@ -97,7 +98,7 @@ export interface PortalContextValue {
   catalogOverviewError: StructuredError | null;
   refreshCatalogOverview: () => Promise<void>;
   polymerFamilies: string[];
-  propertyVocabulary: typeof PROPERTY_VOCABULARY_FALLBACK;
+  propertyVocabulary: typeof EXTENDED_PROPERTY_VOCABULARY;
 
   evidenceTarget: EvidenceTarget | null;
   openEvidence: (target: EvidenceTarget) => void;
@@ -280,7 +281,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             kind: "network",
             step: "资产概览加载失败",
             reason: "无法读取知识库目录概览接口",
-            impact: "筛选表单已回退至内置 17 族与 17 物性词表，其余页面可继续操作",
+            impact: `筛选表单已回退至内置 ${EXTENDED_POLYMER_FAMILIES.length} 族与 ${EXTENDED_PROPERTY_VOCABULARY.length} 物性词表，其余页面可继续操作`,
             nextStep: "请检查服务就绪状态或凭证后重试。",
             retryable: true,
           });
@@ -714,14 +715,14 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (catalogOverview?.polymer_families && catalogOverview.polymer_families.length > 0) {
       return catalogOverview.polymer_families;
     }
-    return POLYMER_FAMILIES_FALLBACK;
+    return EXTENDED_POLYMER_FAMILIES;
   }, [catalogOverview]);
 
   const propertyVocabulary = useMemo(() => {
     if (catalogOverview?.property_vocabulary && catalogOverview.property_vocabulary.length > 0) {
       return catalogOverview.property_vocabulary;
     }
-    return PROPERTY_VOCABULARY_FALLBACK;
+    return EXTENDED_PROPERTY_VOCABULARY;
   }, [catalogOverview]);
 
   const value = useMemo<PortalContextValue>(

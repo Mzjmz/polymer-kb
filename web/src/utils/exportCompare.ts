@@ -287,6 +287,308 @@ function defaultExportStamp(): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
 }
 
+/* --------------------------------------------------------------------------
+ * Pure Zero-Dependency OOXML (.xlsx) Builder (Stored ZIP + IEEE CRC32)
+ * -------------------------------------------------------------------------- */
+
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let j = 0; j < 8; j += 1) {
+      c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+export function crc32(data: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i += 1) {
+    crc = CRC32_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function writeUint16LE(view: DataView, offset: number, val: number): void {
+  view.setUint16(offset, val & 0xffff, true);
+}
+
+function writeUint32LE(view: DataView, offset: number, val: number): void {
+  view.setUint32(offset, val >>> 0, true);
+}
+
+interface ZipEntry {
+  name: string;
+  data: Uint8Array;
+}
+
+function buildStoredZip(entries: ZipEntry[]): Uint8Array {
+  const encoder = new TextEncoder();
+  const prepared = entries.map((e) => {
+    const nameBytes = encoder.encode(e.name);
+    const checksum = crc32(e.data);
+    return { nameBytes, data: e.data, checksum };
+  });
+
+  // DOS timestamp: 2026-01-01 00:00:00
+  const dosTime = 0x0000;
+  const dosDate = ((2026 - 1980) << 9) | (1 << 5) | 1;
+
+  let localTotal = 0;
+  let centralTotal = 0;
+  for (const item of prepared) {
+    localTotal += 30 + item.nameBytes.length + item.data.length;
+    centralTotal += 46 + item.nameBytes.length;
+  }
+  const eocdSize = 22;
+  const totalSize = localTotal + centralTotal + eocdSize;
+
+  const out = new Uint8Array(totalSize);
+  const view = new DataView(out.buffer);
+  const offsets: number[] = [];
+
+  let cursor = 0;
+  for (const item of prepared) {
+    offsets.push(cursor);
+    writeUint32LE(view, cursor, 0x04034b50); // Local file header signature
+    writeUint16LE(view, cursor + 4, 20); // Version needed
+    writeUint16LE(view, cursor + 6, 0x0800); // UTF-8 flag
+    writeUint16LE(view, cursor + 8, 0); // Stored (no compression)
+    writeUint16LE(view, cursor + 10, dosTime);
+    writeUint16LE(view, cursor + 12, dosDate);
+    writeUint32LE(view, cursor + 14, item.checksum);
+    writeUint32LE(view, cursor + 18, item.data.length);
+    writeUint32LE(view, cursor + 22, item.data.length);
+    writeUint16LE(view, cursor + 26, item.nameBytes.length);
+    writeUint16LE(view, cursor + 28, 0); // Extra field length
+    out.set(item.nameBytes, cursor + 30);
+    out.set(item.data, cursor + 30 + item.nameBytes.length);
+    cursor += 30 + item.nameBytes.length + item.data.length;
+  }
+
+  const centralStart = cursor;
+  for (let i = 0; i < prepared.length; i += 1) {
+    const item = prepared[i];
+    writeUint32LE(view, cursor, 0x02014b50); // Central directory signature
+    writeUint16LE(view, cursor + 4, 20); // Version made by
+    writeUint16LE(view, cursor + 6, 20); // Version needed
+    writeUint16LE(view, cursor + 8, 0x0800); // UTF-8 flag
+    writeUint16LE(view, cursor + 10, 0); // Stored
+    writeUint16LE(view, cursor + 12, dosTime);
+    writeUint16LE(view, cursor + 14, dosDate);
+    writeUint32LE(view, cursor + 16, item.checksum);
+    writeUint32LE(view, cursor + 20, item.data.length);
+    writeUint32LE(view, cursor + 24, item.data.length);
+    writeUint16LE(view, cursor + 28, item.nameBytes.length);
+    writeUint16LE(view, cursor + 30, 0); // Extra length
+    writeUint16LE(view, cursor + 32, 0); // Comment length
+    writeUint16LE(view, cursor + 34, 0); // Disk start
+    writeUint16LE(view, cursor + 36, 0); // Internal attrs
+    writeUint32LE(view, cursor + 38, 0); // External attrs
+    writeUint32LE(view, cursor + 42, offsets[i]);
+    out.set(item.nameBytes, cursor + 46);
+    cursor += 46 + item.nameBytes.length;
+  }
+
+  const centralSize = cursor - centralStart;
+  writeUint32LE(view, cursor, 0x06054b50); // EOCD signature
+  writeUint16LE(view, cursor + 4, 0);
+  writeUint16LE(view, cursor + 6, 0);
+  writeUint16LE(view, cursor + 8, prepared.length);
+  writeUint16LE(view, cursor + 10, prepared.length);
+  writeUint32LE(view, cursor + 12, centralSize);
+  writeUint32LE(view, cursor + 16, centralStart);
+  writeUint16LE(view, cursor + 20, 0);
+
+  return out;
+}
+
+function colIndexToLetter(idx: number): string {
+  let n = idx + 1;
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function buildWorksheetXml(
+  rows: Array<Array<{ value: string; styleId?: number }>>,
+): string {
+  const rowXml = rows
+    .map((cells, rowIdx) => {
+      const rNum = rowIdx + 1;
+      const cellXml = cells
+        .map((cell, colIdx) => {
+          const ref = `${colIndexToLetter(colIdx)}${rNum}`;
+          const safe = escapeXml(sanitizeSpreadsheetCell(cell.value));
+          const styleAttr = cell.styleId !== undefined ? ` s="${cell.styleId}"` : "";
+          return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${safe}</t></is></c>`;
+        })
+        .join("");
+      return `<row r="${rNum}">${cellXml}</row>`;
+    })
+    .join("");
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+    `<sheetData>${rowXml}</sheetData>`,
+    "</worksheet>",
+  ].join("");
+}
+
+export function buildComparisonXlsxBytes(
+  facts: GatedPropertyFact[],
+  paretoGradeIds?: string[] | null,
+): Uint8Array {
+  const encoder = new TextEncoder();
+  const matrix = buildGradeComparisonMatrix(facts, paretoGradeIds);
+  const deduped = dedupeGatedFacts(facts);
+
+  const matrixHeaders = [
+    "牌号",
+    "厂商",
+    "材料家族",
+    "Pareto 最优",
+    ...matrix.properties.map((p) => `${p.label} (${p.propertyNameStd})`),
+    "溯源文档",
+  ];
+
+  const sheet1Rows: Array<Array<{ value: string; styleId?: number }>> = [
+    matrixHeaders.map((h) => ({ value: h, styleId: 1 })),
+    ...matrix.rows.map((row) => [
+      { value: row.canonicalGrade },
+      { value: row.manufacturer || "—" },
+      { value: row.polymerFamily },
+      { value: row.isPareto ? "Pareto 最优" : "", styleId: row.isPareto ? 2 : 0 },
+      ...matrix.properties.map((p) => ({ value: row.cells[p.propertyNameStd]?.display ?? "" })),
+      { value: row.citations.join("; ") },
+    ]),
+  ];
+
+  const detailHeaders = [
+    "牌号",
+    "厂商",
+    "材料家族",
+    "标准物性",
+    "放行数值",
+    "单位",
+    "数值角色",
+    "测试条件",
+    "确定性",
+    "信任等级",
+    "文档编号",
+    "证据块编号",
+    "页码",
+  ];
+
+  const sheet2Rows: Array<Array<{ value: string; styleId?: number }>> = [
+    detailHeaders.map((h) => ({ value: h, styleId: 1 })),
+    ...deduped.map((fact) => {
+      const formatted = formatFactValue(fact);
+      const condStr = formatConditionTagItems(fact.conditions)
+        .map((t) => t.label)
+        .join("; ");
+      return [
+        { value: fact.canonical_grade },
+        { value: fact.manufacturer ?? "" },
+        { value: fact.polymer_family },
+        { value: `${formatPropertyLabel(fact.property_name_std)} (${fact.property_name_std})` },
+        { value: formatted.display },
+        { value: formatted.unit },
+        { value: fact.value_role },
+        { value: condStr },
+        { value: fact.match_certainty },
+        { value: fact.trust_level },
+        { value: fact.doc_id },
+        { value: fact.block_id },
+        { value: fact.citation.evidence_page !== null ? String(fact.citation.evidence_page) : "" },
+      ];
+    }),
+  ];
+
+  const contentTypesXml = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+    '<Default Extension="xml" ContentType="application/xml"/>',
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+    '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>',
+    '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>',
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+    "</Types>",
+  ].join("");
+
+  const rootRelsXml = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>',
+    "</Relationships>",
+  ].join("");
+
+  const workbookXml = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">',
+    "<sheets>",
+    '<sheet name="牌号对比矩阵" sheetId="1" r:id="rId1"/>',
+    '<sheet name="放行物性明细" sheetId="2" r:id="rId2"/>',
+    "</sheets>",
+    "</workbook>",
+  ].join("");
+
+  const workbookRelsXml = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>',
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>',
+    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+    "</Relationships>",
+  ].join("");
+
+  const stylesXml = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+    '<fonts count="3">',
+    '<font><sz val="11"/><name val="Calibri"/></font>',
+    '<font><b/><sz val="11"/><color rgb="FF121214"/><name val="Calibri"/></font>',
+    '<font><b/><sz val="11"/><color rgb="FF0A7452"/><name val="Calibri"/></font>',
+    "</fonts>",
+    '<fills count="3">',
+    '<fill><patternFill patternType="none"/></fill>',
+    '<fill><patternFill patternType="gray125"/></fill>',
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFF2F1EE"/><bgColor indexed="64"/></patternFill></fill>',
+    "</fills>",
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>',
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>',
+    '<cellXfs count="3">',
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>',
+    '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>',
+    '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>',
+    "</cellXfs>",
+    "</styleSheet>",
+  ].join("");
+
+  const sheet1Xml = buildWorksheetXml(sheet1Rows);
+  const sheet2Xml = buildWorksheetXml(sheet2Rows);
+
+  return buildStoredZip([
+    { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml) },
+    { name: "_rels/.rels", data: encoder.encode(rootRelsXml) },
+    { name: "xl/workbook.xml", data: encoder.encode(workbookXml) },
+    { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml) },
+    { name: "xl/styles.xml", data: encoder.encode(stylesXml) },
+    { name: "xl/worksheets/sheet1.xml", data: encoder.encode(sheet1Xml) },
+    { name: "xl/worksheets/sheet2.xml", data: encoder.encode(sheet2Xml) },
+  ]);
+}
+
 export function downloadComparisonCsv(
   facts: GatedPropertyFact[],
   paretoGradeIds?: string[] | null,
@@ -297,12 +599,23 @@ export function downloadComparisonCsv(
   triggerBlobDownload(blob, filename || `polymer_kb_compare_${defaultExportStamp()}.csv`);
 }
 
+export function downloadComparisonXlsx(
+  facts: GatedPropertyFact[],
+  paretoGradeIds?: string[] | null,
+  filename?: string,
+): void {
+  const bytes = buildComparisonXlsxBytes(facts, paretoGradeIds);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: XLSX_MIME });
+  triggerBlobDownload(blob, filename || `polymer_kb_compare_${defaultExportStamp()}.xlsx`);
+}
+
 export function downloadComparisonExcelXml(
   facts: GatedPropertyFact[],
   paretoGradeIds?: string[] | null,
   filename?: string,
 ): void {
-  const xml = serializeComparisonExcelXml(facts, paretoGradeIds);
-  const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8" });
-  triggerBlobDownload(blob, filename || `polymer_kb_compare_${defaultExportStamp()}.xls`);
+  const nextName = filename ? filename.replace(/\.xls$/i, ".xlsx") : undefined;
+  downloadComparisonXlsx(facts, paretoGradeIds, nextName);
 }

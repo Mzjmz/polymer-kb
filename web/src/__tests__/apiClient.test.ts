@@ -10,11 +10,18 @@ import {
 } from "../api/client";
 import type { GatedPropertyFact } from "../api/types";
 import {
+  buildComparisonXlsxBytes,
   buildGradeComparisonMatrix,
   sanitizeSpreadsheetCell,
   serializeComparisonCsv,
   serializeComparisonExcelXml,
 } from "../utils/exportCompare";
+import {
+  EXTENDED_POLYMER_FAMILIES,
+  EXTENDED_PROPERTY_VOCABULARY,
+  formatDisplayUnit,
+  formatPropertyLabel,
+} from "../utils/format";
 import { extractBboxesForPage } from "../components/EvidenceDrawer";
 
 function mockJsonResponse(
@@ -1309,5 +1316,144 @@ describe("exportCompare", () => {
       2,
     );
     expect(mineruBoxes).toEqual([{ x0: 120, y0: 240, x1: 880, y1: 910 }]);
+  });
+
+  it("generates genuine OOXML .xlsx ZIP bytes with PK signature, required XML entries, and sanitized cells", () => {
+    const bytes = buildComparisonXlsxBytes(sampleFacts, ["grd_b"]);
+    // ZIP Local File Header magic: PK\x03\x04
+    expect(bytes[0]).toBe(0x50);
+    expect(bytes[1]).toBe(0x4b);
+    expect(bytes[2]).toBe(0x03);
+    expect(bytes[3]).toBe(0x04);
+
+    // EOCD magic must exist near end of stored archive: PK\x05\x06
+    const eocdOffset = bytes.length - 22;
+    expect(bytes[eocdOffset]).toBe(0x50);
+    expect(bytes[eocdOffset + 1]).toBe(0x4b);
+    expect(bytes[eocdOffset + 2]).toBe(0x05);
+    expect(bytes[eocdOffset + 3]).toBe(0x06);
+
+    const decoded = new TextDecoder("utf-8").decode(bytes);
+    expect(decoded).toContain("[Content_Types].xml");
+    expect(decoded).toContain("_rels/.rels");
+    expect(decoded).toContain("xl/workbook.xml");
+    expect(decoded).toContain("xl/_rels/workbook.xml.rels");
+    expect(decoded).toContain("xl/styles.xml");
+    expect(decoded).toContain("xl/worksheets/sheet1.xml");
+    expect(decoded).toContain("xl/worksheets/sheet2.xml");
+    expect(decoded).toContain("牌号对比矩阵");
+    expect(decoded).toContain("放行物性明细");
+    // OWASP CWE-1236 formula injection neutralized in OOXML inlineStr
+    expect(decoded).toContain("&apos;=CMD|&apos; /C calc&apos;!A0");
+    expect(decoded).toContain("&apos;+DuPont");
+  });
+
+  it("exposes 34 polymer families and 26 standard properties with W12-01 Chinese labels", () => {
+    expect(EXTENDED_POLYMER_FAMILIES).toHaveLength(34);
+    expect(EXTENDED_PROPERTY_VOCABULARY).toHaveLength(26);
+    expect(formatPropertyLabel("melt_flow_rate")).toContain("熔体流动速率");
+    expect(formatPropertyLabel("limiting_oxygen_index")).toContain("极限氧指数");
+    expect(formatPropertyLabel("comparative_tracking_index")).toContain("相比漏电起痕指数");
+    expect(formatPropertyLabel("glow_wire_ignition_temp")).toContain("灼热丝起燃温度");
+    expect(formatPropertyLabel("glow_wire_flammability_index")).toContain("灼热丝可燃性指数");
+    expect(formatPropertyLabel("vicat_softening_temp")).toContain("维卡软化温度");
+    expect(formatPropertyLabel("flexural_strain")).toContain("弯曲应变");
+    expect(formatPropertyLabel("compressive_strength")).toContain("压缩强度");
+    expect(formatPropertyLabel("dissipation_factor")).toContain("介电损耗因数");
+    expect(formatDisplayUnit("1")).toBe("");
+    expect(formatDisplayUnit("g/10min")).toBe("g/10min");
+  });
+
+  it("supports Wave 12.2 PDF upload/job polling and wet-lab PATCH endpoints", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse(
+        {
+          job_id: "job_123",
+          status: "queued",
+          file_name: "sample.pdf",
+          doc_type: "TDS",
+          polymer_family: "PEEK",
+          scope_tag: "public",
+          parser_backend: null,
+          doc_id: null,
+          blocks_count: 0,
+          properties_count: 0,
+          outbox_enqueued: 0,
+          synced_chunks: 0,
+          warnings: [],
+          error: null,
+          created_at: "2026-12-25T00:00:00Z",
+          updated_at: "2026-12-25T00:00:00Z",
+        },
+        202,
+      ),
+    );
+    const pdfFile = new File(["%PDF-1.4"], "sample.pdf", { type: "application/pdf" });
+    const uploadRes = await apiClient.uploadDocumentPdf(pdfFile, {
+      doc_type: "TDS",
+      polymer_family: "PEEK",
+      caller_scope_filter: "public",
+      title: "PEEK TDS",
+      sync: true,
+    });
+    expect(uploadRes.status).toBe(202);
+    expect(uploadRes.data.job_id).toBe("job_123");
+    expect(fetchSpy.mock.calls[0][0]).toBe("/api/v1/documents/upload");
+    expect(fetchSpy.mock.calls[0][1]?.body).toBeInstanceOf(FormData);
+
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse({
+        job_id: "job_123",
+        status: "completed",
+        file_name: "sample.pdf",
+        doc_type: "TDS",
+        polymer_family: "PEEK",
+        scope_tag: "public",
+        parser_backend: "pypdf_fallback",
+        doc_id: "doc_peek_1",
+        blocks_count: 14,
+        properties_count: 5,
+        outbox_enqueued: 1,
+        synced_chunks: 14,
+        warnings: ["MinerU unavailable"],
+        error: null,
+        created_at: "2026-12-25T00:00:00Z",
+        updated_at: "2026-12-25T00:00:05Z",
+      }),
+    );
+    const jobRes = await apiClient.getDocumentUploadJob("job_123", "public");
+    expect(jobRes.data.status).toBe("completed");
+    expect(jobRes.data.parser_backend).toBe("pypdf_fallback");
+
+    fetchSpy.mockResolvedValueOnce(
+      mockJsonResponse({
+        valid: true,
+        dry_run: false,
+        project_code: "epoxy_fr",
+        run_code: "R03",
+        scope_tag: "project:epoxy_fr",
+        overall_status: "passed",
+        updated_properties: 1,
+        inserted_properties: 1,
+        inserted_outcomes: 1,
+        changed_fields: ["overall_status", "tensile_strength"],
+        outbox_enqueued: 1,
+        errors: [],
+        warnings: [],
+        sync_summary: null,
+      }),
+    );
+    const patchRes = await apiClient.patchRunResults("epoxy_fr", "R03", {
+      overall_status: "passed",
+      test_results: [
+        { property_name_std: "tensile_strength", raw_value_str: "92", raw_unit: "MPa", condition_state: "dry" },
+      ],
+      outcomes: [{ outcome_type: "observation", severity: "info", summary_text: "测试完成" }],
+      dry_run: false,
+    });
+    expect(fetchSpy.mock.calls[2][0]).toBe("/api/v1/projects/epoxy_fr/runs/R03");
+    expect(fetchSpy.mock.calls[2][1]?.method).toBe("PATCH");
+    expect(patchRes.data.inserted_properties).toBe(1);
   });
 });

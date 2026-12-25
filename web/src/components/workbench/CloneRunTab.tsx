@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, apiClient } from "../../api/client";
 import type {
   CloneRunRequest,
@@ -6,16 +6,25 @@ import type {
   ConditionState,
   FormulationComponentInput,
   OutcomeNoteInput,
+  PatchRunResultsRequest,
+  PatchRunResultsResponse,
   ProcessParamInput,
   ProjectAnalysisSnapshot,
   ProjectListEntry,
   RunOverallStatus,
+  RunPropertySummary,
   RunSummary,
   StructuredError,
   TestResultInput,
 } from "../../api/types";
 import type { ClonePrefill } from "../../pages/WorkbenchPage";
 import { usePortal } from "../../state/PortalContext";
+import {
+  EXTENDED_PROPERTY_VOCABULARY,
+  formatDisplayUnit,
+  formatPropertyLabel,
+  formatPropertyOptionLabel,
+} from "../../utils/format";
 import { FourElementCallout } from "../FourElementCallout";
 import { IconAlert, IconCheck, IconPlus, IconX } from "../Icons";
 
@@ -85,6 +94,56 @@ function suggestNextRunCode(parentCode: string, existingCodes: string[]): string
   return `${parentCode}-v${suffix}`;
 }
 
+function normalizeValueRole(
+  raw: string | null | undefined,
+): TestResultInput["value_role"] {
+  if (raw === "typical" || raw === "nominal" || raw === "min" || raw === "max") {
+    return raw;
+  }
+  return undefined;
+}
+
+function mapPropertyToTestResult(prop: RunPropertySummary): TestResultInput {
+  const result: TestResultInput = {
+    property_name_std: prop.property_name_std,
+    raw_value_str: prop.raw_value_str ?? prop.enum_value_std ?? "",
+    raw_unit: prop.raw_unit ?? prop.si_unit ?? null,
+    condition_state: (prop.condition_state as ConditionState) || "dry",
+    test_standard_raw: prop.test_standard_raw ?? null,
+  };
+  const role = normalizeValueRole(prop.value_role);
+  if (role !== undefined) result.value_role = role;
+  if (prop.specimen_code !== undefined) result.specimen_code = prop.specimen_code;
+  if (prop.condition_temp_c !== undefined) result.condition_temp_c = prop.condition_temp_c;
+  if (prop.condition_humidity_pct !== undefined) {
+    result.condition_humidity_pct = prop.condition_humidity_pct;
+  }
+  if (prop.condition_load_mpa !== undefined) result.condition_load_mpa = prop.condition_load_mpa;
+  if (prop.condition_thickness_mm !== undefined) {
+    result.condition_thickness_mm = prop.condition_thickness_mm;
+  }
+  if (prop.condition_frequency_hz !== undefined) {
+    result.condition_frequency_hz = prop.condition_frequency_hz;
+  }
+  return result;
+}
+
+interface PatchTestResultRow {
+  rowKey: string;
+  isNew: boolean;
+  dirty: boolean;
+  data: TestResultInput;
+}
+
+function makePatchRowFromProp(prop: RunPropertySummary, idx: number): PatchTestResultRow {
+  return {
+    rowKey: `existing-${prop.prop_id || idx}`,
+    isNew: false,
+    dirty: false,
+    data: mapPropertyToTestResult(prop),
+  };
+}
+
 function mapRunToForm(run: RunSummary): {
   formulation: FormulationComponentInput[];
   processParams: ProcessParamInput[];
@@ -108,13 +167,7 @@ function mapRunToForm(run: RunSummary): {
       si_value: p.si_value ?? null,
       si_unit: p.si_unit ?? null,
     })),
-    testResults: run.properties.map((prop) => ({
-      property_name_std: prop.property_name_std,
-      raw_value_str: prop.raw_value_str ?? prop.enum_value_std ?? "",
-      raw_unit: prop.raw_unit ?? prop.si_unit ?? null,
-      condition_state: (prop.condition_state as ConditionState) || "dry",
-      test_standard_raw: prop.test_standard_raw ?? null,
-    })),
+    testResults: run.properties.map((prop) => mapPropertyToTestResult(prop)),
     outcomes: run.outcomes.map((o) => ({
       outcome_type: o.outcome_type || "observation",
       severity: o.severity || "info",
@@ -191,9 +244,31 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   onProjectMutated,
   onJumpToImport,
 }) => {
-  const { scope, credVersion, openCredentialModal } = usePortal();
+  const { scope, credVersion, propertyVocabulary, openCredentialModal } = usePortal();
 
-  const runs = useMemo(() => snapshot?.runs ?? [], [snapshot]);
+  const effectivePropVocab = useMemo(() => {
+    const byName = new Map(EXTENDED_PROPERTY_VOCABULARY.map((item) => [item.property_name_std, item]));
+    for (const item of propertyVocabulary) {
+      byName.set(item.property_name_std, item);
+    }
+    return Array.from(byName.values());
+  }, [propertyVocabulary]);
+
+  const [panelMode, setPanelMode] = useState<"clone" | "patch">("clone");
+
+  const runs = useMemo(
+    () => (snapshot && (!selectedProjectCode || snapshot.project_code === selectedProjectCode) ? snapshot.runs : []),
+    [snapshot, selectedProjectCode],
+  );
+  const sortedRunsForPatch = useMemo(() => {
+    return [...runs].sort((a, b) => {
+      const aPending = a.overall_status === "pending_test" ? 0 : 1;
+      const bPending = b.overall_status === "pending_test" ? 0 : 1;
+      if (aPending !== bPending) return aPending - bPending;
+      return a.run_code.localeCompare(b.run_code);
+    });
+  }, [runs]);
+
   const [parentRunCode, setParentRunCode] = useState<string>("");
   const [newRunCode, setNewRunCode] = useState<string>("");
   const [runDate, setRunDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
@@ -211,8 +286,45 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   const [result, setResult] = useState<CloneRunResponse | null>(null);
   const [error, setError] = useState<StructuredError | null>(null);
 
+  // PATCH mode (wet-lab in-place backfill) state
+  const [patchRunCode, setPatchRunCode] = useState<string>("");
+  const [patchStatus, setPatchStatus] = useState<RunOverallStatus>("passed");
+  const [patchSummaryNotes, setPatchSummaryNotes] = useState<string>("");
+  const [patchReplaceResults, setPatchReplaceResults] = useState<boolean>(false);
+  const [patchSync, setPatchSync] = useState<boolean>(false);
+  const [patchTestResults, setPatchTestResults] = useState<PatchTestResultRow[]>([]);
+  const [patchOutcomes, setPatchOutcomes] = useState<OutcomeNoteInput[]>([]);
+  const [patchSubmitting, setPatchSubmitting] = useState<boolean>(false);
+  const [patchResult, setPatchResult] = useState<PatchRunResultsResponse | null>(null);
+  const [patchError, setPatchError] = useState<StructuredError | null>(null);
+
+  const loadedPatchKeyRef = useRef<string>("");
+  const cloneAbortRef = useRef<AbortController | null>(null);
+  const cloneEpochRef = useRef(0);
+  const patchAbortRef = useRef<AbortController | null>(null);
+  const patchEpochRef = useRef(0);
+
+  const abortInFlight = () => {
+    cloneEpochRef.current += 1;
+    cloneAbortRef.current?.abort();
+    cloneAbortRef.current = null;
+    patchEpochRef.current += 1;
+    patchAbortRef.current?.abort();
+    patchAbortRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      abortInFlight();
+    };
+  }, []);
+
   // Reset form state synchronously when scope or credentials change
   useEffect(() => {
+    abortInFlight();
+    loadedPatchKeyRef.current = "";
+    setSubmitting(false);
+    setPatchSubmitting(false);
     setParentRunCode("");
     setNewRunCode("");
     setFormulation([]);
@@ -223,7 +335,77 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
     setOperator("");
     setResult(null);
     setError(null);
+    setPatchRunCode("");
+    setPatchSummaryNotes("");
+    setPatchReplaceResults(false);
+    setPatchTestResults([]);
+    setPatchOutcomes([]);
+    setPatchResult(null);
+    setPatchError(null);
   }, [scope, credVersion]);
+
+  useEffect(() => {
+    if (clonePrefill?.candidate) {
+      setPanelMode("clone");
+    }
+  }, [clonePrefill]);
+
+  // Populate PATCH target run keyed by `${selectedProjectCode}::${runCode}`
+  // so switching across projects with identical run_codes (e.g. both having R01)
+  // always resets every PATCH field including patchReplaceResults.
+  useEffect(() => {
+    if (!selectedProjectCode || sortedRunsForPatch.length === 0) {
+      if (loadedPatchKeyRef.current !== "") {
+        patchEpochRef.current += 1;
+        patchAbortRef.current?.abort();
+        patchAbortRef.current = null;
+        loadedPatchKeyRef.current = "";
+        setPatchSubmitting(false);
+        setPatchRunCode("");
+        setPatchTestResults([]);
+        setPatchOutcomes([]);
+        setPatchSummaryNotes("");
+        setPatchReplaceResults(false);
+        setPatchResult(null);
+        setPatchError(null);
+      }
+      return;
+    }
+
+    const sameProjectRun =
+      loadedPatchKeyRef.current.startsWith(`${selectedProjectCode}::`)
+        ? sortedRunsForPatch.find((r) => r.run_code === patchRunCode)
+        : undefined;
+    const chosen = sameProjectRun ?? sortedRunsForPatch[0];
+    const nextKey = `${selectedProjectCode}::${chosen.run_code}`;
+
+    if (nextKey !== loadedPatchKeyRef.current) {
+      patchEpochRef.current += 1;
+      patchAbortRef.current?.abort();
+      patchAbortRef.current = null;
+      loadedPatchKeyRef.current = nextKey;
+      setPatchSubmitting(false);
+      setPatchRunCode(chosen.run_code);
+      const validStatuses: RunOverallStatus[] = [
+        "pending_test",
+        "passed",
+        "partial",
+        "failed",
+        "aborted",
+        "completed",
+      ];
+      const nextSt = validStatuses.includes(chosen.overall_status as RunOverallStatus)
+        ? (chosen.overall_status as RunOverallStatus)
+        : "completed";
+      setPatchStatus(nextSt === "pending_test" ? "passed" : nextSt);
+      setPatchTestResults(chosen.properties.map((prop, idx) => makePatchRowFromProp(prop, idx)));
+      setPatchOutcomes([]);
+      setPatchSummaryNotes("");
+      setPatchReplaceResults(false);
+      setPatchResult(null);
+      setPatchError(null);
+    }
+  }, [selectedProjectCode, sortedRunsForPatch, patchRunCode]);
 
   // Sync parentRunCode & populate rows when snapshot or clonePrefill updates
   useEffect(() => {
@@ -277,6 +459,123 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
     setResult(null);
     setError(null);
   }, [snapshot, clonePrefill, runs]);
+
+  const handlePatchRunSelect = (nextCode: string) => {
+    patchEpochRef.current += 1;
+    patchAbortRef.current?.abort();
+    patchAbortRef.current = null;
+    setPatchSubmitting(false);
+    setPatchRunCode(nextCode);
+    const chosen = sortedRunsForPatch.find((r) => r.run_code === nextCode);
+    if (!chosen) {
+      loadedPatchKeyRef.current = "";
+      return;
+    }
+    loadedPatchKeyRef.current = `${selectedProjectCode}::${chosen.run_code}`;
+    const validStatuses: RunOverallStatus[] = [
+      "pending_test",
+      "passed",
+      "partial",
+      "failed",
+      "aborted",
+      "completed",
+    ];
+    const nextSt = validStatuses.includes(chosen.overall_status as RunOverallStatus)
+      ? (chosen.overall_status as RunOverallStatus)
+      : "completed";
+    setPatchStatus(nextSt === "pending_test" ? "passed" : nextSt);
+    setPatchTestResults(chosen.properties.map((prop, idx) => makePatchRowFromProp(prop, idx)));
+    setPatchOutcomes([]);
+    setPatchSummaryNotes("");
+    setPatchReplaceResults(false);
+    setPatchResult(null);
+    setPatchError(null);
+  };
+
+  const dirtyPatchCount = useMemo(
+    () => patchTestResults.filter((row) => row.isNew || row.dirty).length,
+    [patchTestResults],
+  );
+
+  const runPatchAction = async (dryRun: boolean) => {
+    if (!selectedProjectCode || !patchRunCode || patchSubmitting) return;
+    const rowsToSubmit = patchReplaceResults
+      ? patchTestResults
+      : patchTestResults.filter((row) => row.isNew || row.dirty);
+    const cleanResults = rowsToSubmit
+      .map((row) => row.data)
+      .filter((t) => t.property_name_std.trim() !== "" && t.raw_value_str.trim() !== "")
+      .map((t) => ({
+        ...t,
+        property_name_std: t.property_name_std.trim(),
+        raw_value_str: t.raw_value_str.trim(),
+        raw_unit: t.raw_unit?.trim() || null,
+        condition_state: t.condition_state || "dry",
+      }));
+    const cleanOutcomes = patchOutcomes
+      .filter((o) => o.summary_text.trim() !== "")
+      .map((o) => ({
+        ...o,
+        outcome_type: o.outcome_type || "observation",
+        severity: o.severity || "info",
+        summary_text: o.summary_text.trim(),
+      }));
+
+    const payload: PatchRunResultsRequest = {
+      overall_status: patchStatus,
+      summary_notes: patchSummaryNotes.trim() || null,
+      test_results: cleanResults,
+      replace_test_results: patchReplaceResults,
+      outcomes: cleanOutcomes,
+      dry_run: dryRun,
+      sync: !dryRun && patchSync,
+      enqueue_outbox: true,
+      allow_v1_write: false,
+    };
+
+    patchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    patchAbortRef.current = ctrl;
+    const epoch = ++patchEpochRef.current;
+
+    setPatchSubmitting(true);
+    setPatchError(null);
+    try {
+      const res = await apiClient.patchRunResults(
+        selectedProjectCode,
+        patchRunCode,
+        payload,
+        ctrl.signal,
+      );
+      if (epoch !== patchEpochRef.current || ctrl.signal.aborted) return;
+      setPatchResult(res.data);
+      if (!dryRun && res.data.valid) {
+        setPatchTestResults((prev) =>
+          prev.map((row) => ({ ...row, isNew: false, dirty: false })),
+        );
+        onProjectMutated(selectedProjectCode);
+      }
+    } catch (err) {
+      if (epoch !== patchEpochRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
+      if (err instanceof ApiClientError) {
+        setPatchError(err.structured);
+      } else {
+        setPatchError({
+          kind: "network",
+          step: dryRun ? "回填预检失败" : "实测回填失败",
+          reason: "无法连接网关提交湿实验结果 PATCH 请求",
+          impact: "页面内录入的实测数据已保留",
+          nextStep: "请检查服务状态后重试。",
+          retryable: true,
+        });
+      }
+    } finally {
+      if (epoch === patchEpochRef.current && !ctrl.signal.aborted) {
+        setPatchSubmitting(false);
+      }
+    }
+  };
 
   const handleParentChange = (nextParentCode: string) => {
     setParentRunCode(nextParentCode);
@@ -358,15 +657,23 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
       sync: !dryRun && syncAfterWrite,
     };
 
+    cloneAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    cloneAbortRef.current = ctrl;
+    const epoch = ++cloneEpochRef.current;
+
     setSubmitting(true);
     setError(null);
     try {
-      const res = await apiClient.postCloneRun(selectedProjectCode, payload);
+      const res = await apiClient.postCloneRun(selectedProjectCode, payload, ctrl.signal);
+      if (epoch !== cloneEpochRef.current || ctrl.signal.aborted) return;
       setResult(res.data);
       if (!dryRun && res.data.valid) {
         onProjectMutated(selectedProjectCode);
       }
     } catch (err) {
+      if (epoch !== cloneEpochRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
       if (err instanceof ApiClientError) {
         setError(err.structured);
       } else {
@@ -380,7 +687,9 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
         });
       }
     } finally {
-      setSubmitting(false);
+      if (epoch === cloneEpochRef.current && !ctrl.signal.aborted) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -402,16 +711,490 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
 
   return (
     <div className="wb-stack">
-      <section className="surface-panel" aria-label="批次克隆微调表单">
+      <section className="surface-panel" aria-label={panelMode === "clone" ? "批次克隆微调表单" : "湿实验实测结果回填"}>
         <div className="section-head">
           <div className="section-title">
-            <span className="dot dot-ok" aria-hidden="true" />
-            <span>从已有批次克隆微调 (Clone Run)</span>
+            <span className={`dot ${panelMode === "clone" ? "dot-ok" : "dot-hybrid"}`} aria-hidden="true" />
+            <span>
+              {panelMode === "clone"
+                ? "从已有批次克隆微调 (Clone Run)"
+                : "湿实验实测结果回填 (PATCH)"}
+            </span>
             <span className="section-note mono">
-              POST /api/v1/projects/{selectedProjectCode || "{project}"}/runs/clone
+              {panelMode === "clone"
+                ? `POST /api/v1/projects/${selectedProjectCode || "{project}"}/runs/clone`
+                : `PATCH /api/v1/projects/${selectedProjectCode || "{project}"}/runs/${patchRunCode || "{run}"}`}
             </span>
           </div>
+          <div className="filter-pill-group" role="tablist" aria-label="批次操作模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={panelMode === "clone"}
+              className={`filter-pill${panelMode === "clone" ? " is-active" : ""}`}
+              onClick={() => setPanelMode("clone")}
+            >
+              克隆新批次
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={panelMode === "patch"}
+              className={`filter-pill${panelMode === "patch" ? " is-active" : ""}`}
+              onClick={() => setPanelMode("patch")}
+            >
+              实测结果回填 (PATCH)
+            </button>
+          </div>
         </div>
+
+        {panelMode === "patch" ? (
+          <div>
+            <div className="form-grid-top">
+              <div className="form-inline-field" style={{ flex: "1 1 220px" }}>
+                <label htmlFor="patch-project-select">实验课题</label>
+                <select
+                  id="patch-project-select"
+                  className="select"
+                  value={selectedProjectCode}
+                  onChange={(e) => onSelectProject(e.target.value)}
+                >
+                  {projects.map((p) => (
+                    <option key={p.project_code} value={p.project_code}>
+                      {p.project_code} · {p.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-inline-field" style={{ flex: "1 1 220px" }}>
+                <label htmlFor="patch-run-select">目标实验批次（pending_test 置顶）</label>
+                <select
+                  id="patch-run-select"
+                  className="select mono"
+                  disabled={snapshotLoading || sortedRunsForPatch.length === 0}
+                  value={patchRunCode}
+                  onChange={(e) => handlePatchRunSelect(e.target.value)}
+                >
+                  {sortedRunsForPatch.length === 0 ? (
+                    <option value="">{snapshotLoading ? "加载批次中…" : "暂无可回填批次"}</option>
+                  ) : (
+                    sortedRunsForPatch.map((r) => (
+                      <option key={r.run_id} value={r.run_code}>
+                        {r.overall_status === "pending_test" ? `[待测试] ${r.run_code}` : `${r.run_code} (${r.overall_status})`}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="form-inline-field">
+                <label htmlFor="patch-status-select">更新批次状态</label>
+                <select
+                  id="patch-status-select"
+                  className="select"
+                  value={patchStatus}
+                  onChange={(e) => setPatchStatus(e.target.value as RunOverallStatus)}
+                >
+                  {STATUS_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="form-inline-field" style={{ marginBottom: 14 }}>
+              <label htmlFor="patch-summary-notes">回填说明与结论摘要 (summary_notes)</label>
+              <input
+                id="patch-summary-notes"
+                className="input"
+                placeholder="例如：本周完成 ISO 527 拉伸与 UL94 1.6mm 垂直燃烧实测…"
+                value={patchSummaryNotes}
+                onChange={(e) => setPatchSummaryNotes(e.target.value)}
+              />
+            </div>
+
+            <div className="wb-editor-section">
+              <div className="section-head" style={{ marginBottom: 8 }}>
+                <div className="section-title">
+                  <span>实测物性结果 (test_results · {effectivePropVocab.length} 项标准词表)</span>
+                  <span className="pill pill-subtle mono">
+                    {patchReplaceResults
+                      ? `整体替换：${patchTestResults.length} 条`
+                      : `待提交变更：${dirtyPatchCount} / ${patchTestResults.length} 条`}
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                  <label className="switch-inline">
+                    <input
+                      type="checkbox"
+                      checked={patchReplaceResults}
+                      onChange={(e) => setPatchReplaceResults(e.target.checked)}
+                    />
+                    <span>整体替换已有测试结果</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      setPatchTestResults((prev) => [
+                        ...prev,
+                        {
+                          rowKey: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          isNew: true,
+                          dirty: true,
+                          data: {
+                            property_name_std: "tensile_strength",
+                            raw_value_str: "",
+                            raw_unit: "MPa",
+                            condition_state: "dry",
+                          },
+                        },
+                      ])
+                    }
+                  >
+                    <IconPlus size={12} />
+                    <span>添加实测物性</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="table-frame">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>标准物性</th>
+                      <th style={{ width: 140 }}>实测值</th>
+                      <th style={{ width: 110 }}>单位</th>
+                      <th style={{ width: 130 }}>测试状态</th>
+                      <th style={{ width: 150 }}>测试标准（可选）</th>
+                      <th className="num" style={{ width: 64 }}>
+                        移除
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {patchTestResults.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="section-note" style={{ textAlign: "center" }}>
+                          暂无待回填的实测物性，点击「添加实测物性」新增。
+                        </td>
+                      </tr>
+                    ) : (
+                      patchTestResults.map((row, idx) => {
+                        const tr = row.data;
+                        return (
+                        <tr key={row.rowKey}>
+                          <td>
+                            <select
+                              className="select select-sm"
+                              aria-label={`回填第 ${idx + 1} 行标准物性`}
+                              value={tr.property_name_std}
+                              onChange={(e) => {
+                                const nextProp = e.target.value;
+                                const spec = effectivePropVocab.find(
+                                  (v) => v.property_name_std === nextProp,
+                                );
+                                const defaultUnit = spec && !spec.is_enum
+                                  ? formatDisplayUnit(spec.si_unit) || spec.si_unit
+                                  : "";
+                                setPatchTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          dirty: true,
+                                          data: {
+                                            ...item.data,
+                                            property_name_std: nextProp,
+                                            raw_unit: defaultUnit || null,
+                                          },
+                                        }
+                                      : item,
+                                  ),
+                                );
+                              }}
+                            >
+                              {effectivePropVocab.map((spec) => (
+                                <option key={spec.property_name_std} value={spec.property_name_std}>
+                                  {formatPropertyOptionLabel(spec)}
+                                </option>
+                              ))}
+                              {!effectivePropVocab.some(
+                                (v) => v.property_name_std === tr.property_name_std,
+                              ) ? (
+                                <option value={tr.property_name_std}>
+                                  {formatPropertyLabel(tr.property_name_std)}
+                                </option>
+                              ) : null}
+                            </select>
+                          </td>
+                          <td>
+                            <input
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`回填第 ${idx + 1} 行实测值`}
+                              placeholder="如 88.5 / V-0"
+                              value={tr.raw_value_str}
+                              onChange={(e) =>
+                                setPatchTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, dirty: true, data: { ...item.data, raw_value_str: e.target.value } }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </td>
+                          <td>
+                            <input
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`回填第 ${idx + 1} 行单位`}
+                              placeholder="MPa / %"
+                              value={tr.raw_unit ?? ""}
+                              onChange={(e) =>
+                                setPatchTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, dirty: true, data: { ...item.data, raw_unit: e.target.value || null } }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </td>
+                          <td>
+                            <select
+                              className="select select-sm"
+                              aria-label={`回填第 ${idx + 1} 行测试状态`}
+                              value={tr.condition_state ?? "dry"}
+                              onChange={(e) =>
+                                setPatchTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          dirty: true,
+                                          data: {
+                                            ...item.data,
+                                            condition_state: e.target.value as ConditionState,
+                                          },
+                                        }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            >
+                              <option value="dry">干态 (dry)</option>
+                              <option value="conditioned">调湿态</option>
+                              <option value="unspecified">未指定</option>
+                            </select>
+                          </td>
+                          <td>
+                            <input
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`回填第 ${idx + 1} 行测试标准`}
+                              placeholder="ISO 527"
+                              value={tr.test_standard_raw ?? ""}
+                              onChange={(e) =>
+                                setPatchTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          dirty: true,
+                                          data: { ...item.data, test_standard_raw: e.target.value || null },
+                                        }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </td>
+                          <td className="num">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              aria-label={`删除回填第 ${idx + 1} 行物性`}
+                              onClick={() =>
+                                setPatchTestResults((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                            >
+                              <IconX size={12} />
+                            </button>
+                          </td>
+                        </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="wb-editor-section" style={{ marginTop: 14 }}>
+              <div className="section-head" style={{ marginBottom: 8 }}>
+                <span className="section-micro">追加实验现象与结论 (outcomes)</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    setPatchOutcomes((prev) => [
+                      ...prev,
+                      { outcome_type: "observation", severity: "info", summary_text: "" },
+                    ])
+                  }
+                >
+                  <IconPlus size={12} />
+                  <span>添加现象备注</span>
+                </button>
+              </div>
+              {patchOutcomes.map((o, idx) => (
+                <div key={`pout-${idx}`} className="wb-inline-row">
+                  <select
+                    className="select select-sm"
+                    aria-label={`回填第 ${idx + 1} 行结论级别`}
+                    value={o.severity ?? "info"}
+                    onChange={(e) =>
+                      setPatchOutcomes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx
+                            ? { ...item, severity: e.target.value as "info" | "warning" | "blocker" }
+                            : item,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="info">info</option>
+                    <option value="warning">warning</option>
+                    <option value="blocker">blocker</option>
+                  </select>
+                  <input
+                    className="input input-sm"
+                    style={{ flex: 1 }}
+                    aria-label={`回填第 ${idx + 1} 行现象描述`}
+                    placeholder="填写实验现象、失效模式或结论…"
+                    value={o.summary_text}
+                    onChange={(e) =>
+                      setPatchOutcomes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, summary_text: e.target.value } : item,
+                        ),
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    aria-label={`删除回填第 ${idx + 1} 行现象`}
+                    onClick={() => setPatchOutcomes((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <IconX size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="wb-action-bar">
+              <label className="switch-inline">
+                <input
+                  type="checkbox"
+                  checked={patchSync}
+                  onChange={(e) => setPatchSync(e.target.checked)}
+                />
+                <span>回填写入后同步向量库 (sync)</span>
+              </label>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={patchSubmitting || !patchRunCode}
+                  onClick={() => void runPatchAction(true)}
+                >
+                  {patchSubmitting ? "预检中…" : "预检回填 (Dry-Run)"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={patchSubmitting || !patchRunCode}
+                  onClick={() => void runPatchAction(false)}
+                >
+                  {patchSubmitting ? "提交中…" : "提交回填 (PATCH)"}
+                </button>
+              </div>
+            </div>
+
+            {patchError ? (
+              <div style={{ marginTop: 12 }}>
+                <FourElementCallout
+                  error={patchError}
+                  retryLabel="重试预检"
+                  onRetry={() => void runPatchAction(true)}
+                  onOpenCredentials={openCredentialModal}
+                />
+              </div>
+            ) : null}
+
+            {patchResult ? (
+              <div
+                className={`callout ${patchResult.valid ? "callout-ok" : "callout-warn"}`}
+                role="status"
+                style={{ marginTop: 12 }}
+              >
+                <div className="callout-head">
+                  <div className="callout-title">
+                    {patchResult.valid ? <IconCheck size={14} /> : <IconAlert size={14} />}
+                    <span>
+                      {patchResult.dry_run ? "实测回填预检完成 (Dry-Run)" : "实测结果已原位回填"}：
+                      <strong className="mono">{patchResult.run_code}</strong>
+                    </span>
+                    <span className={`pill ${patchResult.valid ? "pill-ok" : "pill-err"}`}>
+                      {patchResult.valid ? "校验通过" : "存在校验错误"}
+                    </span>
+                  </div>
+                </div>
+                <div className="callout-body">
+                  <div className="section-note mono">
+                    更新物性: {patchResult.updated_properties} · 新增物性:{" "}
+                    {patchResult.inserted_properties} · 新增现象:{" "}
+                    {patchResult.inserted_outcomes} · Outbox: {patchResult.outbox_enqueued}
+                  </div>
+                  {patchResult.changed_fields.length > 0 ? (
+                    <div className="cond-line" style={{ marginTop: 6 }}>
+                      <span className="section-note">变更字段：</span>
+                      {patchResult.changed_fields.map((f) => (
+                        <span key={f} className="cond-tag mono">
+                          {f}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {patchResult.errors.length > 0 ? (
+                    <div className="warnings-strip" style={{ marginTop: 8 }}>
+                      {patchResult.errors.map((msg, idx) => (
+                        <div key={idx} className="warning-item">
+                          <IconAlert size={14} />
+                          <span>{msg}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {patchResult.warnings.length > 0 ? (
+                    <div className="section-note" style={{ marginTop: 6 }}>
+                      提示：{patchResult.warnings.join("；")}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <>
 
         {clonePrefill?.candidate ? (
           <div className="callout callout-accent" style={{ marginTop: 0, marginBottom: 14 }} role="status">
@@ -1036,6 +1819,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
         {error ? (
           <FourElementCallout
             error={error}
+            retryLabel="重试预检"
             onRetry={() => void runCloneAction(true)}
             onOpenCredentials={openCredentialModal}
           />
@@ -1115,6 +1899,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
             </div>
           </div>
         ) : null}
+          </>
+        )}
       </section>
     </div>
   );

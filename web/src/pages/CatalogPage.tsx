@@ -7,9 +7,15 @@ import type {
   StructuredError,
 } from "../api/types";
 import { FourElementCallout } from "../components/FourElementCallout";
+import { PdfUploadPanel } from "../components/workbench/PdfUploadPanel";
 import { usePortal } from "../state/PortalContext";
-import { DOC_TYPES, POLYMER_FAMILY_LABELS } from "../utils/constants";
-import { formatDateTime, formatParseStatus, shortenFileName } from "../utils/format";
+import { DOC_TYPES } from "../utils/constants";
+import {
+  formatDateTime,
+  formatParseStatus,
+  formatPolymerFamilyLabel,
+  shortenFileName,
+} from "../utils/format";
 
 const PAGE_LIMIT = 20;
 
@@ -242,7 +248,7 @@ export const CatalogPage: React.FC = () => {
       <div className="page-lead">
         <div className="lead-kicker mono">
           <span className="dot dot-ref" aria-hidden="true" />
-          <span>CORPUS TELEMETRY // 17 POLYMER FAMILIES</span>
+          <span>CORPUS TELEMETRY // {polymerFamilies.length} POLYMER FAMILIES</span>
         </div>
         <h2 className="page-h1">知识库资产目录</h2>
         <p className="page-desc">
@@ -347,11 +353,11 @@ export const CatalogPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 17-Family Distribution */}
-      <section className="surface-panel" aria-label="17 材料家族覆盖分布">
+      {/* Dynamic-Family Distribution */}
+      <section className="surface-panel" aria-label={`${polymerFamilies.length} 材料家族覆盖分布`}>
         <div className="section-head">
           <div className="section-title">
-            <span>17 材料家族覆盖分布</span>
+            <span>{polymerFamilies.length} 材料家族覆盖分布</span>
             <span className="section-note">
               {selectedFamily
                 ? `已选家族：${selectedFamily}（再次点击取消）`
@@ -376,7 +382,7 @@ export const CatalogPage: React.FC = () => {
                       setSelectedFamily(active ? "" : fam.polymer_family);
                       setOffset(0);
                     }}
-                    title={`${fam.polymer_family} · ${POLYMER_FAMILY_LABELS[fam.polymer_family] ?? ""}`}
+                    title={`${fam.polymer_family} · ${formatPolymerFamilyLabel(fam.polymer_family)}`}
                   >
                     <div className="fam-top">
                       <span className="fam-code mono">{fam.polymer_family}</span>
@@ -411,7 +417,7 @@ export const CatalogPage: React.FC = () => {
                           setSelectedFamily(active ? "" : fam.polymer_family);
                           setOffset(0);
                         }}
-                        title={`${fam.polymer_family} · ${POLYMER_FAMILY_LABELS[fam.polymer_family] ?? ""}（0 篇）`}
+                        title={`${fam.polymer_family} · ${formatPolymerFamilyLabel(fam.polymer_family)}（0 篇）`}
                       >
                         {fam.polymer_family} · 0
                       </button>
@@ -439,7 +445,7 @@ export const CatalogPage: React.FC = () => {
                     setSelectedFamily(active ? "" : fam.polymer_family);
                     setOffset(0);
                   }}
-                  title={`${fam.polymer_family} · ${POLYMER_FAMILY_LABELS[fam.polymer_family] ?? ""}`}
+                  title={`${fam.polymer_family} · ${formatPolymerFamilyLabel(fam.polymer_family)}`}
                 >
                   <div className="fam-top">
                     <span className="fam-code mono">{fam.polymer_family}</span>
@@ -463,6 +469,17 @@ export const CatalogPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* Online TDS / Literature PDF Upload Panel */}
+      <div style={{ marginTop: 18 }}>
+        <PdfUploadPanel
+          title="在线上传 TDS / 文献 PDF 解析入库"
+          onCompleted={() => {
+            void refreshCatalogOverview();
+            void fetchList();
+          }}
+        />
+      </div>
 
       {/* Catalog List */}
       <section className="surface-panel" aria-label="目录列表">

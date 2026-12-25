@@ -73,7 +73,9 @@ _HEAVY_EXACT_POST_PATHS: frozenset[str] = frozenset(
         "/v1/chat/completions",
     }
 )
-_RATE_LIMITED_EXACT_POST_PATHS: frozenset[str] = frozenset({"/api/v1/feedback"})
+_RATE_LIMITED_EXACT_POST_PATHS: frozenset[str] = frozenset(
+    {"/api/v1/feedback", "/api/v1/documents/upload"}
+)
 _HEAVY_PROJECT_SUFFIXES: tuple[str, ...] = (
     "/advise",
     "/advise/stream",
@@ -85,12 +87,14 @@ _HEAVY_REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
 _PROJECT_CODE_RE = re.compile(r"^/api/v1/projects/([^/]+)(?:/|$)")
 _RESERVED_PROJECT_SEGMENTS: frozenset[str] = frozenset({"import", "template.xlsx"})
 _DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
+_DOCUMENT_JOB_RE = re.compile(r"^/api/v1/documents/jobs/[^/]+$")
 _EVIDENCE_PAGE_IMAGE_RE = re.compile(r"^/api/v1/evidence/[^/]+/page-image$")
 _PROJECT_SNAPSHOT_RE = re.compile(r"^/api/v1/projects/[^/]+/snapshot$")
 _PROJECT_DOE_RE = re.compile(r"^/api/v1/projects/[^/]+/doe$")
 _PROJECT_ADVISE_RE = re.compile(r"^/api/v1/projects/[^/]+/advise$")
 _PROJECT_ADVISE_STREAM_RE = re.compile(r"^/api/v1/projects/[^/]+/advise/stream$")
 _PROJECT_CLONE_RE = re.compile(r"^/api/v1/projects/[^/]+/runs/clone$")
+_PROJECT_RUN_RE = re.compile(r"^/api/v1/projects/[^/]+/runs/[^/]+$")
 _PROJECT_EXTRACT_RE = re.compile(r"^/api/v1/projects/[^/]+/report-drafts/extract$")
 
 _DOCS_PATHS: frozenset[str] = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
@@ -161,7 +165,7 @@ _POST_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
     }
 )
 _TRUTHY_QUERY_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
-_CORS_ALLOW_METHODS = "GET, POST, OPTIONS"
+_CORS_ALLOW_METHODS = "GET, POST, PATCH, OPTIONS"
 _CORS_ALLOW_HEADERS = "Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id"
 _CORS_BASE_EXPOSE_HEADERS = "X-Request-ID, Mcp-Session-Id"
 _CORS_EXPOSE_HEADERS = (
@@ -271,9 +275,12 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
 
 
 def _is_rate_limited_path(path: str, method: str) -> bool:
-    """Return True for POST endpoints guarded by the token-bucket rate limiter."""
+    """Return True for mutating endpoints guarded by the token-bucket rate limiter."""
 
-    if method.upper() != "POST":
+    m = method.upper()
+    if m == "PATCH" and _PROJECT_RUN_RE.match(path):
+        return True
+    if m != "POST":
         return False
     return path in _RATE_LIMITED_EXACT_POST_PATHS or is_heavy_llm_path(path, method)
 
@@ -397,6 +404,12 @@ def _classify_action(method: str, path: str) -> str:
         return "get_evidence"
     if path == "/api/v1/feedback":
         return "submit_feedback" if m == "POST" else "list_feedback"
+    if path == "/api/v1/documents/upload":
+        return "upload_document"
+    if path == "/api/v1/documents/jobs":
+        return "list_document_jobs"
+    if _DOCUMENT_JOB_RE.match(path):
+        return "get_document_job"
     if _DOCUMENT_REVISIONS_RE.match(path):
         return "document_revisions"
     if path == "/api/v1/projects":
@@ -415,6 +428,8 @@ def _classify_action(method: str, path: str) -> str:
         return "advise"
     if _PROJECT_CLONE_RE.match(path):
         return "clone_run"
+    if _PROJECT_RUN_RE.match(path):
+        return "patch_run" if m == "PATCH" else "get_run"
     if _PROJECT_EXTRACT_RE.match(path):
         return "extract_report_draft"
     if _HEAVY_REPORT_CONFIRM_RE.match(path):
@@ -441,6 +456,7 @@ _GET_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
         "/api/v1/catalog/grades",
         "/api/v1/review/queue",
         "/api/v1/feedback",
+        "/api/v1/documents/jobs",
     }
 )
 

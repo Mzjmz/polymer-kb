@@ -56,10 +56,13 @@ from polymer_kb.experiments.clone_and_draft import (
     CloneRunRequest,
     CloneRunResponse,
     ConfirmDraftRequest,
+    PatchRunResultsRequest,
+    PatchRunResultsResponse,
     ReportDraftExtractResponse,
     clone_and_commit_run,
     confirm_staged_report_draft,
     dashscope_report_draft_extractor,
+    patch_run_results,
     stage_report_draft_for_review,
 )
 from polymer_kb.experiments.doe import generate_doe_recommendation
@@ -116,12 +119,12 @@ def _check_frozen_v1_write(service: Any, *, allow_v1_write: bool) -> JSONRespons
     return None
 
 
-def _drain_scoped_sync(
+def _drain_scoped_sync[SyncRespT: (CloneRunResponse, PatchRunResultsResponse)](
     service: Any,
     project_code: str,
-    result: CloneRunResponse,
-) -> CloneRunResponse:
-    """Drain MilvusSyncWorker scoped strictly to the newly committed run doc_id."""
+    result: SyncRespT,
+) -> SyncRespT:
+    """Drain MilvusSyncWorker scoped strictly to the mutated run doc_id."""
     retriever = getattr(service, "_retriever", None)
     index_store = getattr(retriever, "index_store", None) if retriever is not None else None
     embed_fn = getattr(retriever, "embed_fn", None) if retriever is not None else None
@@ -132,7 +135,10 @@ def _drain_scoped_sync(
     sync_summary: dict[str, Any] | None = None
     extra_warnings: list[str] = []
     if index_store is not None and callable(embed_fn) and isinstance(db_url, str) and db_url:
-        doc_id = deterministic_exp_doc_id(project_code, result.new_run_code)
+        target_run_code = (
+            result.new_run_code if isinstance(result, CloneRunResponse) else result.run_code
+        )
+        doc_id = deterministic_exp_doc_id(project_code, target_run_code)
         try:
             from polymer_kb.sync.worker import MilvusSyncWorker
 
@@ -373,6 +379,90 @@ def create_wave6d_router(
                     return error_envelope(
                         status_code=422,
                         code="INVALID_CLONE_REQUEST",
+                        message=_safe_redact(str(exc)),
+                        request_id=get_current_request_id(),
+                    )
+
+        if res is None:
+            return JSONResponse(status_code=404, content={"detail": _NOT_FOUND})
+
+        if body.sync and not body.dry_run and res.valid and body.enqueue_outbox and res.outbox_enqueued > 0:
+            res = _drain_scoped_sync(service, project_code, res)
+        return res
+
+    @router.patch(
+        "/api/v1/projects/{project_code}/runs/{run_code}",
+        response_model=PatchRunResultsResponse,
+        include_in_schema=False,
+    )
+    def patch_project_run_results(
+        project_code: str,
+        run_code: str,
+        body: PatchRunResultsRequest,
+    ) -> PatchRunResultsResponse | JSONResponse:
+        require_authenticated()
+        policy = _resolve_policy(policy_provider)
+        try:
+            expected_scope = project_scope_tag(project_code)
+        except ValueError:
+            return JSONResponse(status_code=404, content={"detail": _NOT_FOUND})
+
+        clean_run_code = run_code.strip()
+        if not clean_run_code or "\x00" in run_code or len(clean_run_code) > 64:
+            return error_envelope(
+                status_code=422,
+                code="INVALID_RUN_CODE",
+                message="run_code must be non-empty, <= 64 chars, and contain no NUL bytes.",
+                request_id=get_current_request_id(),
+            )
+
+        if policy.mode == "api_key":
+            enforce_scope(expected_scope)
+            if not body.dry_run:
+                _require_writer_role(policy)
+                if body.allow_v1_write:
+                    _require_admin_role(policy)
+
+        if _contains_nul(body.model_dump()):
+            return error_envelope(
+                status_code=422,
+                code="INVALID_PATCH_REQUEST",
+                message="Patch request must not contain NUL bytes.",
+                request_id=get_current_request_id(),
+            )
+
+        if not body.dry_run:
+            blocked = _check_frozen_v1_write(service, allow_v1_write=body.allow_v1_write)
+            if blocked is not None:
+                return blocked
+
+        with _service_connection(service) as conn:
+            if not body.dry_run:
+                blocked_live = _check_conn_frozen_v1_write(
+                    conn,
+                    allow_v1_write=body.allow_v1_write,
+                )
+                if blocked_live is not None:
+                    return blocked_live
+            use_tx = (
+                not body.dry_run
+                and getattr(service, "_conn", None) is None
+                and callable(getattr(conn, "transaction", None))
+            )
+            tx_ctx = conn.transaction() if use_tx else nullcontext()
+            with tx_ctx:
+                try:
+                    res = patch_run_results(
+                        conn,
+                        project_code,
+                        clean_run_code,
+                        body,
+                        caller_scope_filter=expected_scope,
+                    )
+                except ValueError as exc:
+                    return error_envelope(
+                        status_code=422,
+                        code="INVALID_PATCH_REQUEST",
                         message=_safe_redact(str(exc)),
                         request_id=get_current_request_id(),
                     )

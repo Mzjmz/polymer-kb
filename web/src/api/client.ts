@@ -21,6 +21,9 @@ import type {
   CloneRunResponse,
   ConfirmDraftRequest,
   DocumentRevisionsResponse,
+  DocumentUploadDocType,
+  DocumentUploadJobListResponse,
+  DocumentUploadJobStatus,
   DoeRecommendation,
   EvidenceSourceResponse,
   ExperimentAdviseRequest,
@@ -28,6 +31,8 @@ import type {
   FeedbackRating,
   GatedQueryResult,
   MultiPropertyFilterQuery,
+  PatchRunResultsRequest,
+  PatchRunResultsResponse,
   PdfPageImageResult,
   ProjectAnalysisSnapshot,
   ProjectImportResponse,
@@ -378,7 +383,7 @@ export function buildHttpStructuredError(params: {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PATCH";
   body?: unknown;
   formData?: FormData;
   signal?: AbortSignal;
@@ -1840,6 +1845,96 @@ export const apiClient = {
         body,
         signal,
         scope: body.caller_scope_filter ?? getStoredScope(),
+      },
+    );
+  },
+
+  /* ------------------------------------------------------------------------
+   * Wave 12.2 Endpoints: Online PDF Upload & Wet-Lab Run PATCH
+   * ------------------------------------------------------------------------ */
+
+  uploadDocumentPdf(
+    file: File,
+    opts: {
+      doc_type: DocumentUploadDocType | string;
+      polymer_family: string;
+      caller_scope_filter?: string;
+      title?: string | null;
+      manufacturer?: string | null;
+      sync?: boolean;
+      allow_v1_write?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<DocumentUploadJobStatus>> {
+    const scope = opts.caller_scope_filter ?? getStoredScope();
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("doc_type", opts.doc_type);
+    formData.append("polymer_family", opts.polymer_family);
+    formData.append("caller_scope_filter", scope);
+    if (opts.title?.trim()) {
+      formData.append("title", opts.title.trim());
+    }
+    if (opts.manufacturer?.trim()) {
+      formData.append("manufacturer", opts.manufacturer.trim());
+    }
+    formData.append("sync", String(opts.sync ?? false));
+    formData.append("allow_v1_write", String(opts.allow_v1_write ?? false));
+    return apiRequest<DocumentUploadJobStatus>("/api/v1/documents/upload", {
+      method: "POST",
+      formData,
+      signal,
+      scope,
+    });
+  },
+
+  getDocumentUploadJob(
+    jobId: string,
+    callerScopeFilter?: string,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<DocumentUploadJobStatus>> {
+    const scope = callerScopeFilter ?? getStoredScope();
+    const qs = buildQueryString({ caller_scope_filter: scope });
+    return apiRequest<DocumentUploadJobStatus>(
+      `/api/v1/documents/jobs/${encodeURIComponent(jobId)}${qs}`,
+      {
+        signal,
+        scope,
+      },
+    );
+  },
+
+  listDocumentUploadJobs(
+    params?: {
+      caller_scope_filter?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ApiResult<DocumentUploadJobListResponse>> {
+    const scope = params?.caller_scope_filter ?? getStoredScope();
+    const qs = buildQueryString({
+      caller_scope_filter: scope,
+      limit: params?.limit ?? 20,
+    });
+    return apiRequest<DocumentUploadJobListResponse>(`/api/v1/documents/jobs${qs}`, {
+      signal,
+      scope,
+    });
+  },
+
+  patchRunResults(
+    projectCode: string,
+    runCode: string,
+    body: PatchRunResultsRequest,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<PatchRunResultsResponse>> {
+    return apiRequest<PatchRunResultsResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectCode)}/runs/${encodeURIComponent(runCode)}`,
+      {
+        method: "PATCH",
+        body,
+        signal,
+        scope: `project:${projectCode}`,
       },
     );
   },

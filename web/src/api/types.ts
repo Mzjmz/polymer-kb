@@ -726,8 +726,15 @@ export interface RunPropertySummary {
   si_upper: number | null;
   si_unit: string | null;
   enum_value_std: string | null;
+  value_role?: string | null;
   condition_state: string;
   test_standard_raw: string | null;
+  specimen_code?: string | null;
+  condition_temp_c?: number | null;
+  condition_humidity_pct?: number | null;
+  condition_load_mpa?: number | null;
+  condition_thickness_mm?: number | null;
+  condition_frequency_hz?: number | null;
 }
 
 export interface RunSummary {
@@ -1085,4 +1092,71 @@ export interface ReviewDecisionResponse {
   restored_auto_approved_ids: string[];
   demoted_pending_ids: string[];
   secondary_conflict_groups: Array<Record<string, unknown>>;
+}
+
+/* --------------------------------------------------------------------------
+ * Wave 12.2 Contracts: Online PDF Upload Jobs & Wet-Lab Run PATCH
+ * -------------------------------------------------------------------------- */
+
+export type DocumentUploadDocType = "TDS" | "PAPER" | "PATENT" | "PROJECT_REPORT";
+
+export type DocumentUploadJobStatusValue =
+  | "queued"
+  | "parsing"
+  | "ingesting"
+  | "syncing"
+  | "completed"
+  | "failed";
+
+export interface DocumentUploadJobStatus {
+  job_id: string;
+  status: DocumentUploadJobStatusValue;
+  file_name: string;
+  doc_type: DocumentUploadDocType | string;
+  polymer_family: string;
+  scope_tag: string;
+  parser_backend: "mineru" | "pypdf_fallback" | null;
+  doc_id: string | null;
+  blocks_count: number;
+  properties_count: number;
+  outbox_enqueued: number;
+  synced_chunks: number;
+  warnings: string[];
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DocumentUploadJobListResponse {
+  scope_tag: string;
+  jobs: DocumentUploadJobStatus[];
+}
+
+export interface PatchRunResultsRequest {
+  overall_status?: RunOverallStatus | null;
+  summary_notes?: string | null;
+  test_results: TestResultInput[];
+  replace_test_results?: boolean;
+  outcomes: OutcomeNoteInput[];
+  dry_run?: boolean;
+  sync?: boolean;
+  enqueue_outbox?: boolean;
+  allow_v1_write?: boolean;
+}
+
+export interface PatchRunResultsResponse {
+  valid: boolean;
+  dry_run: boolean;
+  project_code: string;
+  run_code: string;
+  scope_tag: string;
+  overall_status: string | null;
+  updated_properties: number;
+  inserted_properties: number;
+  inserted_outcomes: number;
+  changed_fields: string[];
+  outbox_enqueued: number;
+  errors: string[];
+  warnings: string[];
+  sync_summary: Record<string, unknown> | null;
 }

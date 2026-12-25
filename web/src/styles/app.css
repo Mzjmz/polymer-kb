@@ -3851,3 +3851,89 @@ span.math-display {
     border-right: 0;
   }
 }
+
+/* ==========================================================================
+   Wave 12.2: Online PDF Upload Progress Rail & Feedback Audit Note Box
+   ========================================================================== */
+.pdf-upload-panel.is-compact {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.pdf-job-progress {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.pdf-job-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 500;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.pdf-job-step-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.pdf-job-step.is-done {
+  color: var(--ink-1);
+  border-color: color-mix(in srgb, var(--sem-ok) 35%, var(--border));
+  background: color-mix(in srgb, var(--sem-ok) 8%, var(--surface));
+}
+
+.pdf-job-step.is-done .pdf-job-step-dot {
+  background: var(--sem-ok);
+  border-color: var(--sem-ok);
+  color: var(--primary-fg);
+}
+
+.pdf-job-step.is-current {
+  color: var(--accent-text);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.pdf-job-step.is-current .pdf-job-step-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.fb-note-box {
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+@media (max-width: 780px) {
+  .pdf-job-progress {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
