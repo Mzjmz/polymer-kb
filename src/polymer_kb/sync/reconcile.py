@@ -31,6 +31,7 @@ from polymer_kb.sync.property_card import (
 from polymer_kb.sync.worker import (
     Embedder,
     _explicit_env_embedding_model,
+    _is_v2_store,
     attach_dense_vectors,
     dashscope_embedder,
     document_scope_clause,
@@ -83,10 +84,6 @@ class ReconcileReport:
             "repaired_deletes": self.repaired_deletes,
             "total_diff": self.total_diff,
         }
-
-
-def _is_v2_store(index_store: Any) -> bool:
-    return bool(getattr(index_store, "is_v2_schema", False))
 
 
 def check_reconcile(

@@ -82,10 +82,19 @@ def resolve_embedding_model_for_store(
         else None
     )
     env_model = _explicit_env_embedding_model(settings)
+    if (
+        hasattr(store, "is_v2_schema")
+        and getattr(store, "collection_embedding_model", None) is None
+        and not bool(getattr(store, "_ready", False))
+    ):
+        ensure_ready = getattr(store, "ensure_ready", None)
+        if callable(ensure_ready):
+            ensure_ready()
+    is_v2_schema = _is_v2_store(store)
     stored_raw = getattr(store, "collection_embedding_model", None)
     stored_model = stored_raw.strip() or None if isinstance(stored_raw, str) else None
     effective_name = getattr(store, "collection_name", None) or collection_name_hint or ""
-    is_v2_target = _is_v2_store(store) or _looks_like_v2_collection_name(effective_name)
+    is_v2_target = is_v2_schema or _looks_like_v2_collection_name(effective_name)
 
     if cli_model is not None:
         if stored_model is not None and stored_model.casefold() != cli_model.casefold():
@@ -364,8 +373,16 @@ def attach_dense_vectors(
 
 
 def _is_v2_store(index_store: Any) -> bool:
-    """Return True when ``index_store`` declares the V2 dual-column schema."""
+    """Ensure stores exposing ``is_v2_schema`` are initialized before reading it."""
 
+    if not hasattr(index_store, "is_v2_schema"):
+        return False
+    if not bool(getattr(index_store, "is_v2_schema", False)) and not bool(
+        getattr(index_store, "_ready", False)
+    ):
+        ensure_ready = getattr(index_store, "ensure_ready", None)
+        if callable(ensure_ready):
+            ensure_ready()
     return bool(getattr(index_store, "is_v2_schema", False))
 
 
@@ -683,6 +700,12 @@ class MilvusSyncWorker:
         self.embed_batch_size = embed_batch_size
         self.doc_ids = ids
         self.doc_id_prefix = prefix
+        self._cached_is_v2: bool | None = None
+
+    def _is_v2_cached(self) -> bool:
+        if self._cached_is_v2 is None:
+            self._cached_is_v2 = _is_v2_store(self.index_store)
+        return self._cached_is_v2
 
     def run_once(self, *, max_chunks: int = 100) -> SyncBatchSummary:
         """Lock and fold up to ``max_chunks`` pending chunk ids."""
@@ -803,44 +826,50 @@ class MilvusSyncWorker:
         applied_ids: list[str] | None = None,
     ) -> list[_Outcome]:
         plans: list[_ChunkPlan] = []
-        for chunk_id in sorted(chunk_ids):
-            rows = self._lock_pending(conn, chunk_id)
-            if rows is None:
-                continue
-            plans.append(self._plan_from_rows(conn, rows, registry))
-        is_v2 = _is_v2_store(self.index_store)
-        upserts = [chunk for plan in plans for chunk in _plan_chunks(plan)]
-        delete_ids = [plan.chunk_id for plan in plans if plan.action.startswith("delete")]
-        if upserts:
-            embedded = attach_dense_vectors(
-                self.embed_fn,
-                upserts,
-                batch_size=self.embed_batch_size,
-            )
-            self.index_store.upsert_chunks(embedded)
-            if applied_ids is not None:
-                applied_ids.extend(chunk.chunk_id for chunk in embedded)
-        if is_v2:
-            if delete_ids:
-                deleted = _delete_v2_parents_and_children(self.index_store, delete_ids)
+        self._cached_is_v2 = None
+        try:
+            for chunk_id in sorted(chunk_ids):
+                rows = self._lock_pending(conn, chunk_id)
+                if rows is None:
+                    continue
+                plans.append(self._plan_from_rows(conn, rows, registry))
+            upserts = [chunk for plan in plans for chunk in _plan_chunks(plan)]
+            delete_ids = [plan.chunk_id for plan in plans if plan.action.startswith("delete")]
+            is_v2 = self._cached_is_v2
+            if is_v2 is None and (upserts or delete_ids):
+                is_v2 = self._is_v2_cached()
+            if upserts:
+                embedded = attach_dense_vectors(
+                    self.embed_fn,
+                    upserts,
+                    batch_size=self.embed_batch_size,
+                )
+                self.index_store.upsert_chunks(embedded)
                 if applied_ids is not None:
-                    applied_ids.extend(deleted)
+                    applied_ids.extend(chunk.chunk_id for chunk in embedded)
+            if is_v2:
+                if delete_ids:
+                    deleted = _delete_v2_parents_and_children(self.index_store, delete_ids)
+                    if applied_ids is not None:
+                        applied_ids.extend(deleted)
+                for plan in plans:
+                    plan_chunks = _plan_chunks(plan)
+                    if plan_chunks:
+                        keep = frozenset(ch.chunk_id for ch in plan_chunks)
+                        stale = _delete_v2_parents_and_children(
+                            self.index_store, [plan.chunk_id], keep_ids=keep
+                        )
+                        if applied_ids is not None and stale:
+                            applied_ids.extend(stale)
+            elif delete_ids:
+                self.index_store.delete_chunks(delete_ids)
+                if applied_ids is not None:
+                    applied_ids.extend(delete_ids)
             for plan in plans:
-                plan_chunks = _plan_chunks(plan)
-                if plan_chunks:
-                    keep = frozenset(ch.chunk_id for ch in plan_chunks)
-                    stale = _delete_v2_parents_and_children(
-                        self.index_store, [plan.chunk_id], keep_ids=keep
-                    )
-                    if applied_ids is not None and stale:
-                        applied_ids.extend(stale)
-        elif delete_ids:
-            self.index_store.delete_chunks(delete_ids)
-            if applied_ids is not None:
-                applied_ids.extend(delete_ids)
-        for plan in plans:
-            _finish_plan(conn, plan)
-        return [_Outcome(plan.action, plan.folded) for plan in plans]
+                _finish_plan(conn, plan)
+            return [_Outcome(plan.action, plan.folded) for plan in plans]
+        finally:
+            self._cached_is_v2 = None
 
     def _apply_each(
         self,
@@ -891,9 +920,13 @@ class MilvusSyncWorker:
         if rows is None:
             return _Outcome("skip", 0)
         seq_ids.extend(int(row["seq_id"]) for row in rows)
-        plan = self._plan_from_rows(conn, rows, registry)
-        self._commit_plan(conn, plan, applied_ids=applied_ids)
-        return _Outcome(plan.action, plan.folded)
+        self._cached_is_v2 = None
+        try:
+            plan = self._plan_from_rows(conn, rows, registry)
+            self._commit_plan(conn, plan, applied_ids=applied_ids)
+            return _Outcome(plan.action, plan.folded)
+        finally:
+            self._cached_is_v2 = None
 
     def _lock_pending(self, conn: Connection[Any], chunk_id: str) -> list[dict[str, Any]] | None:
         locked = _fetchone(
@@ -963,7 +996,7 @@ class MilvusSyncWorker:
         }
         if doc is not None and str(doc["parse_status"]) in _NOT_READY:
             return _ChunkPlan(action="defer", chunk=None, **base)
-        is_v2 = _is_v2_store(self.index_store)
+        is_v2 = self._is_v2_cached()
         if kind == "parsed_chunk":
             if is_v2:
                 v2_chunks = load_admissible_parsed_chunks_v2(conn, chunk_id, registry)
@@ -1025,7 +1058,7 @@ class MilvusSyncWorker:
     ) -> None:
         if plan.action == "defer":
             return
-        is_v2 = _is_v2_store(self.index_store)
+        is_v2 = self._is_v2_cached()
         plan_chunks = _plan_chunks(plan)
         if not plan_chunks:
             if is_v2:
@@ -1123,6 +1156,9 @@ def retire_document_for_deletion(
         reconcile_conflict_groups_and_partition,
     )
 
+    # Resolve V2 schema before acquiring PostgreSQL FOR UPDATE row locks so
+    # an external index probe cannot prolong database lock hold time.
+    is_v2_store = index_store is not None and _is_v2_store(index_store)
     doc = _fetchone(
         conn,
         """
@@ -1259,7 +1295,7 @@ def retire_document_for_deletion(
         for grade_id, card_doc_id in peer_cards:
             enqueue_property_card_outbox(conn, grade_id, card_doc_id, "UPSERT")
     immediate_deleted_v2_chunks = 0
-    if index_store is not None and _is_v2_store(index_store):
+    if is_v2_store and index_store is not None:
         by_doc = getattr(index_store, "delete_chunks_by_doc_id", None)
         if callable(by_doc):
             deleted_count = by_doc(doc_id)

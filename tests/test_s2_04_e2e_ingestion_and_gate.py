@@ -145,7 +145,40 @@ def test_system_prompt_lists_vocabulary_units_and_candidate_fields() -> None:
     assert "notched_impact_kj_m2" in _SYSTEM_PROMPT
     assert "notched_impact_j_m" in _SYSTEM_PROMPT
     assert "ppm/K" in _SYSTEM_PROMPT
-    assert len(PROPERTY_VOCABULARY) == 17
+    core_17 = {
+        "density",
+        "water_absorption_24h",
+        "mold_shrinkage",
+        "tensile_strength",
+        "tensile_modulus",
+        "elongation_at_break",
+        "flexural_strength",
+        "flexural_modulus",
+        "notched_impact_kj_m2",
+        "notched_impact_j_m",
+        "hdt",
+        "glass_transition_temp",
+        "melting_temp",
+        "cte",
+        "volume_resistivity",
+        "dielectric_constant",
+        "ul94_rating",
+    }
+    added_9 = {
+        "melt_flow_rate",
+        "limiting_oxygen_index",
+        "comparative_tracking_index",
+        "glow_wire_ignition_temp",
+        "glow_wire_flammability_index",
+        "vicat_softening_temp",
+        "flexural_strain",
+        "compressive_strength",
+        "dissipation_factor",
+    }
+    assert set(PROPERTY_VOCABULARY) == core_17 | added_9
+    for name in core_17 | added_9:
+        assert name in _SYSTEM_PROMPT
+    assert len(PROPERTY_VOCABULARY) == 26
     assert len(_CANDIDATE_FIELDS) == 19
 
 

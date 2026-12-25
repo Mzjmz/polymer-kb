@@ -3741,6 +3741,14 @@ class HybridRetriever:
             and cfg.experiment_id not in ("E0", "E1")
         ):
             extra_kwargs: dict[str, Any] = {}
+            if cfg.filter_literature_noise and hasattr(self.index_store, "is_v2_schema"):
+                ensure_ready = getattr(self.index_store, "ensure_ready", None)
+                if (
+                    callable(ensure_ready)
+                    and not bool(getattr(self.index_store, "is_v2_schema", False))
+                    and not bool(getattr(self.index_store, "_ready", False))
+                ):
+                    ensure_ready()
             if bool(getattr(self.index_store, "is_v2_schema", False)):
                 extra_kwargs["exclude_noise"] = cfg.filter_literature_noise
             ch_results = channel_fn(

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -131,14 +132,20 @@ class PgLocalFallbackStore:
         self.dense_dim = dense_dim
         self._database_url = database_url
         self._ready = False
+        self._ready_lock = threading.Lock()
 
     def ensure_ready(self) -> None:
-        with connect(self._database_url) as conn:
-            conn.execute(_CREATE_TABLE)
-            conn.execute(_WIDEN_SCOPE_TAG)
-            conn.execute(_CREATE_INDEX)
-            conn.commit()
-        self._ready = True
+        if self._ready:
+            return
+        with self._ready_lock:
+            if self._ready:
+                return
+            with connect(self._database_url) as conn:
+                conn.execute(_CREATE_TABLE)
+                conn.execute(_WIDEN_SCOPE_TAG)
+                conn.execute(_CREATE_INDEX)
+                conn.commit()
+            self._ready = True
 
     def upsert_chunks(self, chunks: Sequence[ChunkDocument]) -> None:
         if not chunks:

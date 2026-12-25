@@ -6,7 +6,7 @@ import importlib.util
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from unittest.mock import patch
 
 import pytest
@@ -880,3 +880,416 @@ def test_worker_milvus_like_prefix_no_underscore_escape_and_post_filter() -> Non
     assert "cardXgrade_1#cat_mech" not in matched
     assert fake_iter.closed is True
     assert all(r"\_" not in f and r"\%" not in f for f in seen_filters)
+
+
+# ---------------------------------------------------------------------------
+# 7. W12-04 regression: lazy index store must call ensure_ready() before V2 check
+# ---------------------------------------------------------------------------
+
+
+class _LazyV2IndexStore:
+    """Mimics MilvusIndexStore: is_v2_schema starts False until ensure_ready()."""
+
+    def __init__(
+        self,
+        chunks: dict[str, ChunkDocument] | None = None,
+        *,
+        collection_name: str = "generic_alias",
+        resolved_model: str = "qwen3.7-text-embedding",
+    ) -> None:
+        self.collection_name = collection_name
+        self._ready = False
+        self._is_v2_schema = False
+        self._resolved_model = resolved_model
+        self.collection_embedding_model: str | None = None
+        self.ensure_ready_calls = 0
+        self.chunks: dict[str, ChunkDocument] = dict(chunks or {})
+        self.upsert_calls: list[list[str]] = []
+        self.delete_calls: list[list[str]] = []
+
+    @property
+    def is_v2_schema(self) -> bool:
+        return self._is_v2_schema
+
+    def ensure_ready(self) -> None:
+        self.ensure_ready_calls += 1
+        if not self._ready:
+            self._ready = True
+            self._is_v2_schema = True
+            self.collection_embedding_model = self._resolved_model
+
+    def upsert_chunks(self, chunks: list[ChunkDocument]) -> None:
+        self.ensure_ready()
+        self.upsert_calls.append([c.chunk_id for c in chunks])
+        for c in chunks:
+            self.chunks[c.chunk_id] = c
+
+    def delete_chunks(self, chunk_ids: list[str]) -> None:
+        self.ensure_ready()
+        self.delete_calls.append(list(chunk_ids))
+        for cid in chunk_ids:
+            self.chunks.pop(cid, None)
+
+    def get_chunks(self, chunk_ids: list[str]) -> list[ChunkDocument]:
+        self.ensure_ready()
+        return [self.chunks[cid] for cid in chunk_ids if cid in self.chunks]
+
+    def list_chunk_ids(
+        self,
+        retrieval_filter: Any = None,
+        *,
+        chunk_kind: str | None = None,
+    ) -> list[str]:
+        del retrieval_filter
+        self.ensure_ready()
+        return sorted(
+            cid
+            for cid, ch in self.chunks.items()
+            if chunk_kind is None or ch.chunk_kind == chunk_kind
+        )
+
+
+def test_reconcile_check_and_repair_initialize_lazy_v2_store_before_branching() -> None:
+    doc = _make_doc()
+    long_block = _make_long_text_block()
+    prop_rows = _make_prop_rows()
+    expected_parsed = build_v2_parsed_chunks(long_block, doc)
+    expected_cards = build_v2_property_card_chunks(
+        prop_rows,
+        grade_id="grade_1234",
+        doc_id="doc_p",
+        canonical_grade="PA66-G",
+        polymer_family="PA66",
+    )
+    seeded = {ch.chunk_id: ch for ch in [*expected_parsed, *expected_cards]}
+    assert any(cid.endswith("#c0") for cid in seeded)
+    assert any("#cat_" in cid for cid in seeded)
+
+    def _fake_fetchall(_conn: Any, sql: str, _params: Any = None) -> list[dict[str, Any]]:
+        if "FROM parsed_blocks" in sql:
+            return [{**long_block, **doc}]
+        if "FROM v_searchable_properties" in sql:
+            return [
+                {
+                    **r,
+                    "_rd_doc_type": "PAPER",
+                    "_rd_scope_tag": "public",
+                    "_mg_canonical_grade": "PA66-G",
+                    "_mg_polymer_family": "PA66",
+                    "_mg_manufacturer": None,
+                }
+                for r in prop_rows
+            ]
+        return []
+
+    check_store = _LazyV2IndexStore(seeded)
+    assert check_store.is_v2_schema is False
+    repair_store = _LazyV2IndexStore(seeded)
+    assert repair_store.is_v2_schema is False
+
+    with (
+        patch("polymer_kb.sync.reconcile.load_approved_alias_registry", return_value={}),
+        patch("polymer_kb.sync.reconcile._fetchall", side_effect=_fake_fetchall),
+    ):
+        report = check_reconcile(None, check_store)  # type: ignore[arg-type]
+        assert check_store.ensure_ready_calls >= 1
+        assert check_store.is_v2_schema is True
+        assert report.total_diff == 0
+        assert report.expected_parsed_chunks == len(expected_parsed)
+        assert report.expected_property_cards == len(expected_cards)
+
+        repaired = repair_reconcile(None, repair_store, _dummy_embedder)  # type: ignore[arg-type]
+        assert repair_store.ensure_ready_calls >= 1
+        assert repair_store.is_v2_schema is True
+        assert repaired.total_diff == 0
+        assert repaired.repaired_deletes == 0
+        assert repaired.repaired_upserts == 0
+        assert repair_store.delete_calls == []
+        assert repair_store.upsert_calls == []
+        assert set(repair_store.chunks) == set(seeded)
+
+
+def test_worker_and_resolve_model_initialize_lazy_v2_store_before_branching() -> None:
+    from types import SimpleNamespace
+
+    from polymer_kb.sync.worker import resolve_embedding_model_for_store
+
+    # 1. resolve_embedding_model_for_store must call ensure_ready() before reading
+    # is_v2_schema and collection_embedding_model.
+    meta_store = _LazyV2IndexStore(
+        collection_name="generic_alias",
+        resolved_model="qwen3.7-text-embedding",
+    )
+    assert meta_store.is_v2_schema is False
+    assert meta_store.collection_embedding_model is None
+    default_settings = SimpleNamespace(
+        embedding_model="text-embedding-v3",
+        model_fields_set=frozenset(),
+    )
+    resolved = resolve_embedding_model_for_store(
+        meta_store,
+        default_settings,
+        explicit_cli_model=None,
+        collection_name_hint="generic_alias",
+    )
+    assert meta_store.ensure_ready_calls == 1
+    assert meta_store.is_v2_schema is True
+    assert resolved == "qwen3.7-text-embedding"
+
+    # 2. MilvusSyncWorker must call ensure_ready() before choosing V2 vs V1 path.
+    doc = _make_doc()
+    long_block = _make_long_text_block()
+    prop_rows = _make_prop_rows()
+    card_id = "card_grade_1234_doc_p"
+    seeded_parsed = build_v2_parsed_chunks(long_block, doc)
+    seeded_cards = build_v2_property_card_chunks(
+        prop_rows,
+        grade_id="grade_1234",
+        doc_id="doc_p",
+        canonical_grade="PA66-G",
+        polymer_family="PA66",
+    )
+    worker_store = _LazyV2IndexStore(
+        {
+            f"{long_block['block_id']}#c9": replace(
+                seeded_parsed[0], chunk_id=f"{long_block['block_id']}#c9"
+            ),
+            f"{card_id}#cat_other": replace(
+                seeded_cards[0], chunk_id=f"{card_id}#cat_other"
+            ),
+        }
+    )
+    assert worker_store.is_v2_schema is False
+    worker = MilvusSyncWorker("postgresql://u:p@localhost/db", worker_store, _dummy_embedder)
+
+    def _fake_fetchone(_conn: Any, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        if "FROM raw_documents" in sql:
+            return doc
+        if "FROM material_grades" in sql:
+            return {"grade_id": "grade_1234", "canonical_grade": "PA66-G", "polymer_family": "PA66", "manufacturer": None}
+        if "FROM parsed_blocks" in sql:
+            return long_block if (params or {}).get("block_id") == long_block["block_id"] else None
+        return None
+
+    def _fake_fetchall(_conn: Any, sql: str, _params: Any = None) -> list[dict[str, Any]]:
+        if "FROM v_searchable_properties" in sql:
+            return prop_rows
+        return []
+
+    with (
+        patch("polymer_kb.sync.worker._fetchone", side_effect=_fake_fetchone),
+        patch("polymer_kb.sync.worker._fetchall", side_effect=_fake_fetchall),
+        patch("polymer_kb.sync.worker._finish_plan"),
+    ):
+        plan_parsed = worker._plan_from_rows(
+            None,  # type: ignore[arg-type]
+            [{"seq_id": 1, "chunk_id": long_block["block_id"], "chunk_kind": "parsed_chunk", "doc_id": "doc_p", "grade_id": None}],
+            {},
+        )
+        assert worker_store.ensure_ready_calls >= 1
+        assert worker_store.is_v2_schema is True
+        assert all("#c" in ch.chunk_id for ch in plan_parsed.chunks)
+
+        plan_card = worker._plan_from_rows(
+            None,  # type: ignore[arg-type]
+            [{"seq_id": 2, "chunk_id": card_id, "chunk_kind": "property_card", "doc_id": "doc_p", "grade_id": "grade_1234"}],
+            {},
+        )
+        assert {ch.chunk_id for ch in plan_card.chunks} == {
+            f"{card_id}#cat_mechanical",
+            f"{card_id}#cat_flame",
+        }
+        worker._commit_plan(None, plan_parsed)  # type: ignore[arg-type]
+        worker._commit_plan(None, plan_card)  # type: ignore[arg-type]
+
+    assert f"{long_block['block_id']}#c9" not in worker_store.chunks
+    assert f"{card_id}#cat_other" not in worker_store.chunks
+    assert f"{long_block['block_id']}#c0" in worker_store.chunks
+    assert f"{card_id}#cat_mechanical" in worker_store.chunks
+    assert f"{card_id}#cat_flame" in worker_store.chunks
+
+    # 3. retire_document_for_deletion with a lazy V2 store cascades deletion.
+    retire_store = _LazyV2IndexStore(dict(worker_store.chunks))
+    assert retire_store.is_v2_schema is False
+
+    class _FakeConn:
+        def execute(self, *_a: Any, **_kw: Any) -> None:
+            return None
+
+    def _retire_fetchall(_c: Any, sql: str, _p: Any = None) -> list[dict[str, Any]]:
+        if "FROM material_properties" in sql:
+            return [{"prop_id": "p1", "grade_id": "grade_1234", "property_name_std": "tensile_strength", "trust_level": "model_extracted", "review_status": "auto_approved", "is_latest_revision": True}]
+        if "FROM parsed_blocks" in sql:
+            return [{"block_id": long_block["block_id"]}]
+        return []
+
+    with (
+        patch("polymer_kb.sync.worker._fetchone", return_value={"doc_id": "doc_p", "parse_status": "ready_for_index"}),
+        patch("polymer_kb.sync.worker._fetchall", side_effect=_retire_fetchall),
+        patch("polymer_kb.ingestion.conflicts.enqueue_property_card_outbox"),
+        patch(
+            "polymer_kb.ingestion.conflicts.reconcile_conflict_groups_and_partition",
+            return_value=type("_S", (), {"touched_cards": set()})(),
+        ),
+    ):
+        res = retire_document_for_deletion(_FakeConn(), "doc_p", index_store=retire_store)  # type: ignore[arg-type]
+
+    assert retire_store.ensure_ready_calls >= 1
+    assert retire_store.is_v2_schema is True
+    assert res["immediate_deleted_v2_chunks"] > 0
+    assert retire_store.chunks == {}
+
+
+def test_retriever_cold_start_calls_ensure_ready_before_exclude_noise() -> None:
+    from polymer_kb.query.retriever import HybridRetriever, RetrievalConfig
+    from polymer_kb.sync.filter_builder import RetrievalFilter
+
+    class _ColdStartV2Store(_LazyV2IndexStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.channel_calls: list[dict[str, Any]] = []
+            self.hybrid_calls: list[dict[str, Any]] = []
+
+        def channel_search(self, query_text: str, **kwargs: Any) -> dict[str, list[Any]]:
+            self.channel_calls.append({"query_text": query_text, **kwargs})
+            return {"dense": [], "bm25": [], "exact": []}
+
+        def hybrid_search(self, query_text: str, **kwargs: Any) -> list[Any]:
+            self.hybrid_calls.append({"query_text": query_text, **kwargs})
+            return []
+
+    store = _ColdStartV2Store()
+    assert store.is_v2_schema is False
+    retriever = HybridRetriever(index_store=store, embed_fn=_dummy_embedder)  # type: ignore[arg-type]
+    cfg = RetrievalConfig(filter_literature_noise=True, experiment_id="E4b")
+
+    retriever._search("PA66 tensile strength", RetrievalFilter(), cfg, alias_registry=None)
+    assert store.ensure_ready_calls == 1
+    assert store.is_v2_schema is True
+    assert len(store.channel_calls) == 1
+    assert store.channel_calls[0].get("exclude_noise") is True
+
+    # E0/E1 must NOT call ensure_ready() or channel_search() on the cold-start guard
+    for exp_id in ("E0", "E1"):
+        exp_store = _ColdStartV2Store()
+        exp_retriever = HybridRetriever(index_store=exp_store, embed_fn=_dummy_embedder)  # type: ignore[arg-type]
+        exp_cfg = RetrievalConfig(filter_literature_noise=True, experiment_id=exp_id)
+        exp_retriever._search("PA66 tensile strength", RetrievalFilter(), exp_cfg, alias_registry=None)
+        assert exp_store.ensure_ready_calls == 0
+        assert exp_store.channel_calls == []
+        assert len(exp_store.hybrid_calls) == 1
+
+    # Fake store without ensure_ready still works cleanly
+    class _NoEnsureStore:
+        is_v2_schema = True
+
+        def __init__(self) -> None:
+            self.channel_calls: list[dict[str, Any]] = []
+
+        def channel_search(self, query_text: str, **kwargs: Any) -> dict[str, list[Any]]:
+            self.channel_calls.append({"query_text": query_text, **kwargs})
+            return {"dense": [], "bm25": [], "exact": []}
+
+    no_ensure = _NoEnsureStore()
+    HybridRetriever(index_store=no_ensure, embed_fn=_dummy_embedder)._search(  # type: ignore[arg-type]
+        "PA66", RetrievalFilter(), cfg, alias_registry=None
+    )
+    assert len(no_ensure.channel_calls) == 1
+    assert no_ensure.channel_calls[0].get("exclude_noise") is True
+
+    # filter_literature_noise=False must NOT trigger ensure_ready() probing
+    no_noise_store = _ColdStartV2Store()
+    no_noise_cfg = RetrievalConfig(filter_literature_noise=False, experiment_id="E4b")
+    HybridRetriever(index_store=no_noise_store, embed_fn=_dummy_embedder)._search(  # type: ignore[arg-type]
+        "PA66", RetrievalFilter(), no_noise_cfg, alias_registry=None
+    )
+    assert no_noise_store.ensure_ready_calls == 0
+
+    # Connection error from ensure_ready() propagates instead of being swallowed
+    class _FailingEnsureStore(_ColdStartV2Store):
+        def ensure_ready(self) -> None:
+            raise ConnectionError("milvus unreachable")
+
+    with pytest.raises(ConnectionError, match="milvus unreachable"):
+        HybridRetriever(index_store=_FailingEnsureStore(), embed_fn=_dummy_embedder)._search(  # type: ignore[arg-type]
+            "PA66", RetrievalFilter(), cfg, alias_registry=None
+        )
+
+
+def test_pg_fallback_ensure_ready_runs_ddl_once_and_skips_v2_probe() -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from polymer_kb.sync.pg_fallback import PgLocalFallbackStore
+    from polymer_kb.sync.worker import _is_v2_store
+
+    connect_calls = 0
+    connect_lock = threading.Lock()
+    executed_sql: list[str] = []
+
+    class _FakeConn:
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def execute(self, sql: str, *_a: Any) -> None:
+            executed_sql.append(sql)
+
+        def commit(self) -> None:
+            return None
+
+    def _fake_connect(_url: str) -> _FakeConn:
+        nonlocal connect_calls
+        with connect_lock:
+            connect_calls += 1
+        return _FakeConn()
+
+    store = PgLocalFallbackStore("postgresql://u:p@localhost/db")
+    with patch("polymer_kb.sync.pg_fallback.connect", side_effect=_fake_connect):
+        # _is_v2_store skips ensure_ready() entirely for PgLocalFallbackStore
+        assert _is_v2_store(store) is False
+        assert connect_calls == 0
+
+        # Concurrent + repeated ensure_ready() connects and executes DDL exactly once
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda _: store.ensure_ready(), range(12)))
+        store.ensure_ready()
+        assert connect_calls == 1
+        assert len(executed_sql) == 3
+
+
+def test_worker_apply_batch_empty_or_all_defer_skips_ensure_ready() -> None:
+    store = _LazyV2IndexStore()
+    worker = MilvusSyncWorker("postgresql://u:p@localhost/db", store, _dummy_embedder)
+
+    # Empty batch -> zero ensure_ready calls
+    outcomes_empty = worker._apply_batch(None, [], {})  # type: ignore[arg-type]
+    assert outcomes_empty == []
+    assert store.ensure_ready_calls == 0
+
+    # All-defer (Branch 0) batch -> zero ensure_ready calls
+    pending_doc = {**_make_doc(), "parse_status": "parsed"}
+    with (
+        patch.object(
+            worker,
+            "_lock_pending",
+            return_value=[
+                {
+                    "seq_id": 1,
+                    "chunk_id": "blk_pending",
+                    "chunk_kind": "parsed_chunk",
+                    "doc_id": "doc_p",
+                    "grade_id": None,
+                }
+            ],
+        ),
+        patch("polymer_kb.sync.worker._fetchone", return_value=pending_doc),
+        patch("polymer_kb.sync.worker._finish_plan"),
+    ):
+        outcomes_defer = worker._apply_batch(None, ["blk_pending"], {})  # type: ignore[arg-type]
+
+    assert len(outcomes_defer) == 1
+    assert outcomes_defer[0].action == "defer"
+    assert store.ensure_ready_calls == 0
