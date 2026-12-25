@@ -24,6 +24,13 @@ kb.example.com {
 	@non_docs not path /docs /docs/* /redoc /openapi.json
 	header @non_docs Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
+	# Restrict Prometheus metrics endpoint to private/loopback networks.
+	@metrics_blocked {
+		path /metrics /metrics/
+		not remote_ip private_ranges
+	}
+	respond @metrics_blocked 403
+
 	# Streaming and long-running endpoints (SSE, Streamable HTTP MCP, chat completions).
 	# Kept outside `encode` and flushed immediately so responses are never buffered.
 	@streaming path /mcp /mcp/* /v1/chat/completions /api/v1/answer/stream /api/v1/projects/*/advise/stream

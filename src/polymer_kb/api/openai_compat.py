@@ -11,11 +11,12 @@ import asyncio
 import inspect
 import json
 import logging
+import sys
 import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
-from contextlib import suppress
+from contextlib import AbstractContextManager, nullcontext, suppress
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -42,6 +43,31 @@ _STREAM_HEADERS = {
     "Cache-Control": "no-cache",
     "X-Accel-Buffering": "no",
 }
+_GENERATION_OPERATIONS: frozenset[str] = frozenset(
+    {"chat", "chat_stream", "stream_chat", "extract_structured"}
+)
+
+
+def _snapshot_captured_usage(captured_usage: Any) -> dict[str, Any] | None:
+    if captured_usage is None:
+        return None
+    snap: dict[str, Any] | None = None
+    as_dict_fn = getattr(captured_usage, "as_dict", None)
+    if callable(as_dict_fn):
+        with suppress(Exception):
+            raw = as_dict_fn()
+            if isinstance(raw, dict):
+                snap = dict(raw)
+    if snap is None:
+        snap = {
+            "prompt_tokens": getattr(captured_usage, "prompt_tokens", 0),
+            "completion_tokens": getattr(captured_usage, "completion_tokens", 0),
+            "total_tokens": getattr(captured_usage, "total_tokens", 0),
+        }
+    records = getattr(captured_usage, "records", None)
+    if isinstance(records, (list, tuple)) and "records" not in snap:
+        snap["records"] = list(records)
+    return snap
 
 
 class OpenAIChatMessage(BaseModel):
@@ -95,15 +121,96 @@ def _messages_to_prompt_text(messages: Sequence[OpenAIChatMessage]) -> str:
     return "\n".join(parts)
 
 
+def _capture_usage_context() -> AbstractContextManager[Any]:
+    """Defensively enter ``dashscope.capture_usage()`` when available."""
+
+    dashscope_mod = sys.modules.get("polymer_kb.clients.dashscope")
+    if dashscope_mod is None:
+        try:
+            from polymer_kb.clients import dashscope as dashscope_mod
+        except Exception:  # noqa: BLE001 - optional defensive wiring
+            return nullcontext(None)
+    capture_fn = getattr(dashscope_mod, "capture_usage", None)
+    if not callable(capture_fn):
+        return nullcontext(None)
+    try:
+        return capture_fn()
+    except Exception:  # noqa: BLE001 - never break completions on observer helper errors
+        return nullcontext(None)
+
+
+def _extract_captured_tokens(captured: Any) -> tuple[int, int, int, bool] | None:
+    """Return ``(prompt_tokens, completion_tokens, total_tokens, has_generation_usage)``.
+
+    ``has_generation_usage`` is ``False`` when upstream only recorded non-generation
+    operations (e.g., ``embed_texts`` / ``rerank``) while answer generation hit cache.
+    """
+
+    if captured is None:
+        return None
+    if isinstance(captured, dict):
+        raw_p = captured.get("prompt_tokens", 0)
+        raw_c = captured.get("completion_tokens", 0)
+        raw_t = captured.get("total_tokens", 0)
+        raw_records = captured.get("records")
+    else:
+        raw_p = getattr(captured, "prompt_tokens", 0)
+        raw_c = getattr(captured, "completion_tokens", 0)
+        raw_t = getattr(captured, "total_tokens", 0)
+        raw_records = getattr(captured, "records", None)
+
+    def _safe_int(value: Any) -> int:
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+        return 0
+
+    p_tok = _safe_int(raw_p)
+    c_tok = _safe_int(raw_c)
+    t_tok = _safe_int(raw_t)
+    if t_tok <= 0 and (p_tok > 0 or c_tok > 0):
+        t_tok = p_tok + c_tok
+    if t_tok <= 0:
+        return None
+
+    has_generation_usage = c_tok > 0
+    if isinstance(raw_records, (list, tuple)):
+        has_gen_record = False
+        for rec in raw_records:
+            if isinstance(rec, dict):
+                op = str(rec.get("operation") or "").strip().lower()
+                rec_c = _safe_int(rec.get("completion_tokens", 0))
+            else:
+                op = str(getattr(rec, "operation", "") or "").strip().lower()
+                rec_c = _safe_int(getattr(rec, "completion_tokens", 0))
+            if op in _GENERATION_OPERATIONS and rec_c > 0:
+                has_gen_record = True
+                break
+        if has_gen_record:
+            has_generation_usage = True
+        elif raw_records:
+            has_generation_usage = False
+    return (p_tok, c_tok, max(t_tok, p_tok + c_tok), has_generation_usage)
+
+
 def _compute_token_usage(
     messages: Sequence[OpenAIChatMessage],
     answer: AnswerResponse | None,
     completion_text: str,
     *,
+    captured_usage: Any = None,
     metrics_registry: GatewayMetricsRegistry | None = None,
     endpoint: str = "/v1/chat/completions",
 ) -> dict[str, int]:
-    """Compute real or deterministically estimated token usage and record metrics."""
+    """Compute real or deterministically estimated token usage without double counting.
+
+    - When ``captured_usage`` includes generation usage, all real tokens were
+      already recorded by the global DashScope observer, so return them directly.
+    - When ``captured_usage`` only recorded non-generation prompt tokens (e.g.
+      ``embed_texts``/``rerank`` while generation hit cache), keep the real
+      prompt tokens without re-recording them, and backfill ``completion_tokens``
+      from ``answer.usage`` or estimation (recording only the missing completion
+      tokens).
+    """
 
     raw_usage: Any = None
     if answer is not None:
@@ -111,15 +218,51 @@ def _compute_token_usage(
         if raw_usage is None and isinstance(getattr(answer, "model_extra", None), dict):
             raw_usage = answer.model_extra.get("usage")
 
+    def _positive_int(val: Any) -> int:
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+        return 0
+
+    real_tokens = _extract_captured_tokens(captured_usage)
+    if real_tokens is not None:
+        p_tok, c_tok, t_tok, has_generation_usage = real_tokens
+        if has_generation_usage:
+            return {
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": t_tok,
+            }
+        # Only retrieval (embedding/rerank) prompt tokens were observed upstream.
+        backfill_c = (
+            _positive_int(raw_usage.get("completion_tokens"))
+            if isinstance(raw_usage, dict)
+            else 0
+        )
+        if backfill_c <= 0:
+            backfill_c = estimate_token_count(completion_text)
+        effective_p = (
+            p_tok
+            if p_tok > 0
+            else estimate_token_count(_messages_to_prompt_text(messages))
+        )
+        missing_p_to_record = 0 if p_tok > 0 else effective_p
+        if metrics_registry is not None and (missing_p_to_record > 0 or backfill_c > 0):
+            metrics_registry.record_tokens(
+                endpoint=endpoint,
+                prompt_tokens=missing_p_to_record,
+                completion_tokens=backfill_c,
+            )
+        return {
+            "prompt_tokens": effective_p,
+            "completion_tokens": backfill_c,
+            "total_tokens": effective_p + backfill_c,
+        }
+
     prompt_tokens = 0
     completion_tokens = 0
     if isinstance(raw_usage, dict):
-        p_val = raw_usage.get("prompt_tokens")
-        c_val = raw_usage.get("completion_tokens")
-        if isinstance(p_val, int) and not isinstance(p_val, bool) and p_val > 0:
-            prompt_tokens = p_val
-        if isinstance(c_val, int) and not isinstance(c_val, bool) and c_val > 0:
-            completion_tokens = c_val
+        prompt_tokens = _positive_int(raw_usage.get("prompt_tokens"))
+        completion_tokens = _positive_int(raw_usage.get("completion_tokens"))
 
     if prompt_tokens <= 0:
         prompt_text = _messages_to_prompt_text(messages)
@@ -397,10 +540,12 @@ def _stream_live_completion(
                     kwargs["on_token"] = _on_token
                 if supports_cancel:
                     kwargs["cancel_event"] = cancel_event
-                result = answer_fn(answer_request, **kwargs)
+                with _capture_usage_context() as captured_usage:
+                    result = answer_fn(answer_request, **kwargs)
+                captured_snapshot = _snapshot_captured_usage(captured_usage)
                 if cancel_event.is_set():
                     return
-                _push("done", result)
+                _push("done", (result, captured_snapshot))
             except Exception as exc:  # noqa: BLE001 - stream fails safely without secret leak
                 _audit_logger.error(
                     "Unhandled OpenAI streaming error error=%s",
@@ -504,7 +649,7 @@ def _stream_live_completion(
                         finish_reason=None,
                     )
                 elif kind == "done":
-                    answer: AnswerResponse = payload
+                    answer, captured_snapshot = payload
                     if not emitted_header and not emitted_mech_header:
                         full_md = format_openai_answer_markdown(answer)
                         emitted_parts.append(full_md)
@@ -568,6 +713,7 @@ def _stream_live_completion(
                         messages,
                         answer,
                         "".join(emitted_parts),
+                        captured_usage=captured_snapshot,
                         metrics_registry=metrics_registry,
                     )
                     yield _sse_chunk(
@@ -667,12 +813,14 @@ def create_openai_compat_router(
                     media_type="text/event-stream",
                     headers=dict(_STREAM_HEADERS),
                 )
-            answer = service.answer_query(answer_request)
+            with _capture_usage_context() as captured_usage:
+                answer = service.answer_query(answer_request)
             content = format_openai_answer_markdown(answer)
             usage = _compute_token_usage(
                 body.messages,
                 answer,
                 content,
+                captured_usage=captured_usage,
                 metrics_registry=resolved_metrics,
             )
             return StreamingResponse(
@@ -688,12 +836,14 @@ def create_openai_compat_router(
                 headers=dict(_STREAM_HEADERS),
             )
 
-        answer = service.answer_query(answer_request)
+        with _capture_usage_context() as captured_usage:
+            answer = service.answer_query(answer_request)
         content = format_openai_answer_markdown(answer)
         usage = _compute_token_usage(
             body.messages,
             answer,
             content,
+            captured_usage=captured_usage,
             metrics_registry=resolved_metrics,
         )
         return {

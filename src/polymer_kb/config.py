@@ -65,7 +65,14 @@ class Settings(BaseSettings):
         default="qwen3.7-text-rerank",
         validation_alias=AliasChoices("rerank_model", "dashscope_rerank_model"),
     )
-    rewrite_model: str = "deepseek-v4.1-flash"
+    rewrite_model: str = Field(
+        default="deepseek-v4.1-flash",
+        validation_alias=AliasChoices(
+            "DASHSCOPE_REWRITE_MODEL",
+            "REWRITE_MODEL",
+            "rewrite_model",
+        ),
+    )
     answer_model: str = Field(
         default="qwen-plus",
         validation_alias=AliasChoices("answer_model", "dashscope_llm_model"),
@@ -85,6 +92,12 @@ class Settings(BaseSettings):
     gateway_redis_url: str = Field(default="", repr=False)
     gateway_max_concurrent_llm: int = Field(default=12, ge=0)
     gateway_llm_queue_timeout_s: float = Field(default=15.0, ge=0.0, le=300.0)
+    gateway_max_queue_depth: int = Field(
+        default=64,
+        ge=1,
+        le=4096,
+        validation_alias=AliasChoices("GATEWAY_MAX_QUEUE_DEPTH", "gateway_max_queue_depth"),
+    )
     gateway_llm_rate_limit_per_min: int = Field(default=0, ge=0)
     gateway_llm_rate_limit_burst: int = Field(default=0, ge=0)
     gateway_enable_mcp_http: bool = True

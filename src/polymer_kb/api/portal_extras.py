@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import io
 import json
+import logging
+import math
 import re
 import threading
 from collections.abc import Callable
@@ -20,7 +22,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from psycopg import ProgrammingError
-from psycopg.errors import UndefinedTable
+from psycopg.errors import UndefinedTable, UniqueViolation
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -48,7 +50,13 @@ from polymer_kb.config import get_settings
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _MAX_RENDER_WIDTH = 2400
 _MAX_RENDER_HEIGHT = 3200
+_MAX_CITATIONS_JSON_BYTES = 32 * 1024
+_MAX_CITATION_KEYS = 20
+_MAX_CITATION_KEY_LEN = 64
+_MAX_CITATION_STR_LEN = 1024
 _PDFIUM_LOCK = threading.Lock()
+_FEEDBACK_DDL_LOCK = threading.Lock()
+_FEEDBACK_AUDIT_LOGGER = logging.getLogger("polymer_kb.gateway.audit")
 
 _CREATE_ANSWER_FEEDBACK_DDL = """
 CREATE TABLE IF NOT EXISTS answer_feedback (
@@ -116,6 +124,40 @@ class AnswerFeedbackRequest(BaseModel):
         if not cleaned:
             raise ValueError("caller_scope_filter must not be blank")
         return cleaned
+
+    @field_validator("citations")
+    @classmethod
+    def _validate_citations(cls, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for idx, item in enumerate(value):
+            if not isinstance(item, dict):
+                raise ValueError(f"citations[{idx}] must be an object")  # noqa: TRY004
+            if len(item) > _MAX_CITATION_KEYS:
+                raise ValueError(
+                    f"citations[{idx}] exceeds maximum key count ({_MAX_CITATION_KEYS})"
+                )
+            for key, val in item.items():
+                if not isinstance(key, str) or len(key) > _MAX_CITATION_KEY_LEN:
+                    raise ValueError(f"citations[{idx}] contains invalid key")
+                if isinstance(val, (dict, list)):
+                    raise ValueError(  # noqa: TRY004
+                        f"citations[{idx}].{key} must be a scalar value (nested structures rejected)"
+                    )
+                if val is not None and not isinstance(val, (str, int, float, bool)):
+                    raise ValueError(f"citations[{idx}].{key} must be a JSON scalar")
+                if isinstance(val, float) and not math.isfinite(val):
+                    raise ValueError(
+                        f"citations[{idx}].{key} must be a finite number (NaN/Infinity rejected)"
+                    )
+                if isinstance(val, str) and len(val) > _MAX_CITATION_STR_LEN:
+                    raise ValueError(
+                        f"citations[{idx}].{key} exceeds maximum string length ({_MAX_CITATION_STR_LEN})"
+                    )
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if len(encoded) > _MAX_CITATIONS_JSON_BYTES:
+            raise ValueError(
+                f"citations payload exceeds maximum size ({_MAX_CITATIONS_JSON_BYTES} bytes)"
+            )
+        return value
 
 
 class AnswerFeedbackCreateResponse(BaseModel):
@@ -447,6 +489,16 @@ def create_portal_extras_router(
                 content={"detail": "not_found_or_out_of_scope"},
             )
 
+        block_page = max(1, int(row.get("page_no") or 1))
+        target_page = page_no if page_no is not None else block_page
+        window_low = max(1, block_page - 1)
+        window_high = block_page + 1
+        if page_no is not None and not (window_low <= target_page <= window_high):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "page_out_of_block_window"},
+            )
+
         settings = get_settings()
         pdf_path = await run_in_threadpool(
             _locate_cached_pdf,
@@ -460,7 +512,6 @@ def create_portal_extras_router(
                 content={"detail": "pdf_source_unavailable"},
             )
 
-        target_page = page_no if page_no is not None else int(row.get("page_no") or 1)
         try:
             png_bytes, n_pages, img_w, img_h = await run_in_threadpool(
                 _render_pdf_page_png,
@@ -522,6 +573,7 @@ def create_portal_extras_router(
 
         principal = get_current_principal()
         client_role = principal.role if principal is not None else "anonymous"
+        caller_id = principal.caller_id if principal is not None else "anonymous"
         effective_request_id = body.request_id or get_current_request_id()
 
         active_settings = get_settings()
@@ -530,6 +582,32 @@ def create_portal_extras_router(
             target_db = _resolve_target_db_name(service, settings=active_settings)
             if target_db and target_db.lower() in frozen_dbs:
                 return _frozen_v1_blocked_response()
+
+        insert_sql = """
+            INSERT INTO answer_feedback (
+                scope_tag, request_id, query, resolved_query, route_mode,
+                rating, category, note, answer_excerpt, citations_json, client_role
+            )
+            VALUES (
+                %(scope_tag)s, %(request_id)s, %(query)s, %(resolved_query)s,
+                %(route_mode)s, %(rating)s, %(category)s, %(note)s,
+                %(answer_excerpt)s, %(citations_json)s::jsonb, %(client_role)s
+            )
+            RETURNING feedback_id, created_at
+        """
+        insert_params = {
+            "scope_tag": effective_scope,
+            "request_id": effective_request_id,
+            "query": body.query,
+            "resolved_query": body.resolved_query,
+            "route_mode": body.route_mode,
+            "rating": body.rating,
+            "category": body.category,
+            "note": body.note,
+            "answer_excerpt": body.answer_excerpt,
+            "citations_json": json.dumps(body.citations, ensure_ascii=False, allow_nan=False),
+            "client_role": client_role,
+        }
 
         with _service_connection(service) as conn:
             blocked = _check_conn_frozen_v1_write(
@@ -540,39 +618,56 @@ def create_portal_extras_router(
             if blocked is not None:
                 return blocked
 
+            inserted: dict[str, Any] | None = None
             tx_fn = getattr(conn, "transaction", None)
-            tx_ctx = tx_fn() if callable(tx_fn) else nullcontext()
-            with tx_ctx, conn.cursor(row_factory=dict_row) as cursor:
-                cursor.execute(_CREATE_ANSWER_FEEDBACK_DDL)
-                cursor.execute(_CREATE_ANSWER_FEEDBACK_INDEX_DDL)
-                cursor.execute(
-                    """
-                    INSERT INTO answer_feedback (
-                        scope_tag, request_id, query, resolved_query, route_mode,
-                        rating, category, note, answer_excerpt, citations_json, client_role
-                    )
-                    VALUES (
-                        %(scope_tag)s, %(request_id)s, %(query)s, %(resolved_query)s,
-                        %(route_mode)s, %(rating)s, %(category)s, %(note)s,
-                        %(answer_excerpt)s, %(citations_json)s::jsonb, %(client_role)s
-                    )
-                    RETURNING feedback_id, created_at
-                    """,
-                    {
-                        "scope_tag": effective_scope,
-                        "request_id": effective_request_id,
-                        "query": body.query,
-                        "resolved_query": body.resolved_query,
-                        "route_mode": body.route_mode,
-                        "rating": body.rating,
-                        "category": body.category,
-                        "note": body.note,
-                        "answer_excerpt": body.answer_excerpt,
-                        "citations_json": json.dumps(body.citations, ensure_ascii=False),
-                        "client_role": client_role,
-                    },
-                )
-                inserted = cursor.fetchone()
+            try:
+                tx_ctx = tx_fn() if callable(tx_fn) else nullcontext()
+                with tx_ctx, conn.cursor(row_factory=dict_row) as cursor:
+                    cursor.execute(insert_sql, insert_params)
+                    inserted = cursor.fetchone()
+            except ProgrammingError as exc:
+                if not _is_missing_feedback_table_error(exc):
+                    raise
+                info = getattr(conn, "info", None)
+                tx_status = getattr(info, "transaction_status", None)
+                tx_name = getattr(tx_status, "name", "")
+                is_inerror = (not isinstance(tx_status, bool) and tx_status == 3) or tx_name == "INERROR"
+                if is_inerror and not bool(getattr(conn, "autocommit", False)):
+                    rollback_fn = getattr(conn, "rollback", None)
+                    if callable(rollback_fn):
+                        with suppress(Exception):
+                            rollback_fn()
+                with _FEEDBACK_DDL_LOCK:
+                    try:
+                        ddl_tx_ctx = tx_fn() if callable(tx_fn) else nullcontext()
+                        with ddl_tx_ctx, conn.cursor(row_factory=dict_row) as cursor:
+                            cursor.execute(_CREATE_ANSWER_FEEDBACK_DDL)
+                            cursor.execute(_CREATE_ANSWER_FEEDBACK_INDEX_DDL)
+                    except Exception as ddl_exc:
+                        sqlstate = getattr(ddl_exc, "sqlstate", None)
+                        is_concurrent_ddl_race = (
+                            isinstance(ddl_exc, UniqueViolation)
+                            or sqlstate == "23505"
+                            or "pg_type_typname_nsp_index" in str(ddl_exc).lower()
+                        )
+                        if not is_concurrent_ddl_race:
+                            raise
+                        ddl_info = getattr(conn, "info", None)
+                        ddl_tx_status = getattr(ddl_info, "transaction_status", None)
+                        ddl_tx_name = getattr(ddl_tx_status, "name", "")
+                        ddl_inerror = (
+                            (not isinstance(ddl_tx_status, bool) and ddl_tx_status == 3)
+                            or ddl_tx_name == "INERROR"
+                        )
+                        if ddl_inerror and not bool(getattr(conn, "autocommit", False)):
+                            rollback_fn = getattr(conn, "rollback", None)
+                            if callable(rollback_fn):
+                                with suppress(Exception):
+                                    rollback_fn()
+                retry_tx_ctx = tx_fn() if callable(tx_fn) else nullcontext()
+                with retry_tx_ctx, conn.cursor(row_factory=dict_row) as cursor:
+                    cursor.execute(insert_sql, insert_params)
+                    inserted = cursor.fetchone()
 
         if inserted is None:
             return error_envelope(
@@ -581,6 +676,22 @@ def create_portal_extras_router(
                 message="Failed to persist answer feedback.",
                 request_id=get_current_request_id(),
             )
+
+        _FEEDBACK_AUDIT_LOGGER.info(
+            json.dumps(
+                {
+                    "event": "answer_feedback_submitted",
+                    "feedback_id": int(inserted["feedback_id"]),
+                    "request_id": effective_request_id,
+                    "caller_id": caller_id,
+                    "role": client_role,
+                    "scope_tag": effective_scope,
+                    "rating": body.rating,
+                    "category": body.category,
+                },
+                ensure_ascii=False,
+            )
+        )
 
         return AnswerFeedbackCreateResponse(
             feedback_id=int(inserted["feedback_id"]),

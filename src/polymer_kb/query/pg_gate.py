@@ -306,6 +306,16 @@ _MIN_IS_BETTER_PROPS: frozenset[str] = frozenset(
 def _pareto_condition_key(fact: GatedPropertyFact) -> tuple[Any, ...]:
     cond = fact.conditions
     extra_dir = _extract_direction(cond)
+    temp = (
+        round(float(cond.condition_temp_c), 2)
+        if cond.condition_temp_c is not None
+        else None
+    )
+    humidity = (
+        round(float(cond.condition_humidity_pct), 2)
+        if cond.condition_humidity_pct is not None
+        else None
+    )
     thick = (
         round(float(cond.condition_thickness_mm), 2)
         if cond.condition_thickness_mm is not None
@@ -316,11 +326,25 @@ def _pareto_condition_key(fact: GatedPropertyFact) -> tuple[Any, ...]:
         if cond.condition_load_mpa is not None
         else None
     )
+    freq = (
+        round(float(cond.condition_frequency_hz), 4)
+        if cond.condition_frequency_hz is not None
+        else None
+    )
+    specimen = (
+        cond.specimen_code.strip()
+        if isinstance(cond.specimen_code, str) and cond.specimen_code.strip()
+        else None
+    )
     return (
         cond.condition_state,
         cond.test_standard_family,
+        temp,
+        humidity,
         thick,
         load,
+        freq,
+        specimen,
         extra_dir,
     )
 
@@ -399,8 +423,9 @@ def _compute_pareto_grade_ids(
     Respects each predicate's direction: ``gt``/``gte`` maximize; ``lt``/``lte``
     minimize. When ``allow_cross_doc_join`` is False, compares ``(grade_id, doc_id)``
     entities without pooling facts across documents, and compares objective values
-    only within compatible ``(condition_state, test_standard_family, thickness, load, direction)``
-    buckets. Never hides non-Pareto rows from ``result.rows``.
+    only within compatible ``(condition_state, test_standard_family, temp, humidity,
+    thickness, load, frequency, specimen_code, direction)`` buckets. Never hides
+    non-Pareto rows from ``result.rows``.
     """
 
     objectives: list[tuple[str, str]] = []

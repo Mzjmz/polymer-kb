@@ -50,9 +50,11 @@ from polymer_kb.sync.filter_builder import (
     escape_milvus_string,
 )
 from polymer_kb.sync.property_card import (
+    FIELD_BYTE_LIMITS,
     ChunkDocument,
     chunk_from_mapping,
     prepare_chunk_document,
+    truncate_utf8_bytes,
 )
 
 logger = logging.getLogger(__name__)
@@ -220,6 +222,7 @@ class MilvusIndexStore:
         search_consistency_level: str = "Bounded",
         schema_version: Literal["v1", "v2"] = "v1",
         expected_embedding_model: str | None = None,
+        strict_embedding_model: bool = False,
     ) -> None:
         if dense_dim != DENSE_DIM:
             raise ValueError(f"dense_dim must be {DENSE_DIM}")
@@ -238,6 +241,7 @@ class MilvusIndexStore:
             if isinstance(expected_embedding_model, str)
             else None
         )
+        self.strict_embedding_model: bool = bool(strict_embedding_model)
         self.collection_embedding_model: str | None = None
         self._timeout = timeout
         self._search_consistency_level = search_consistency_level
@@ -391,6 +395,20 @@ class MilvusIndexStore:
                         f"embedding_model={stored_model!r}, but client is configured "
                         f"with {expected_model!r}; refusing silent vector-space mismatch."
                     )
+                if is_v2 and expected_model and stored_model is None:
+                    if getattr(self, "strict_embedding_model", False):
+                        raise ValueError(
+                            f"Milvus V2 collection {self.collection_name!r} is missing "
+                            f"embedding_model metadata; refusing access in strict mode "
+                            f"(expected={expected_model!r})."
+                        )
+                    logger.warning(
+                        "Milvus V2 collection %r is missing embedding_model metadata; "
+                        "proceeding with expected_embedding_model=%r (pass "
+                        "strict_embedding_model=True to fail closed).",
+                        self.collection_name,
+                        expected_model,
+                    )
             client.load_collection(self.collection_name, timeout=self._timeout)
             self._ready = True
 
@@ -469,16 +487,26 @@ class MilvusIndexStore:
             is_v2 = self.is_v2_schema
             batch_size = 32 if is_v2 else 100
             out_fields = ["chunk_id", "parent_block_id"] if is_v2 else ["chunk_id"]
+            chunk_id_limit = FIELD_BYTE_LIMITS["chunk_id"]
             for start in range(0, len(ids), batch_size):
                 batch = ids[start : start + batch_size]
                 batch_set = set(batch)
                 prefixes = tuple(f"{item}#" for item in batch)
+                long_items = [
+                    item for item in batch if len(item.encode("utf-8")) > 80
+                ]
                 rendered = ", ".join(f'"{escape_milvus_string(item)}"' for item in batch)
                 if is_v2:
-                    like_clauses = " or ".join(
-                        f'chunk_id like "{escape_milvus_string(item)}#%"'
-                        for item in batch
-                    )
+                    like_parts: list[str] = []
+                    for item in batch:
+                        like_parts.append(f'chunk_id like "{escape_milvus_string(item)}#%"')
+                        if len(item.encode("utf-8")) > 80:
+                            min_prefix = truncate_utf8_bytes(item[:96], 80)
+                            if min_prefix and min_prefix != item:
+                                like_parts.append(
+                                    f'chunk_id like "{escape_milvus_string(min_prefix)}%"'
+                                )
+                    like_clauses = " or ".join(like_parts)
                     expr = (
                         f"(parent_block_id in [{rendered}] "
                         f"or chunk_id in [{rendered}] "
@@ -505,11 +533,25 @@ class MilvusIndexStore:
                                 continue
                             if is_v2:
                                 parent_val = str(row.get("parent_block_id") or "")
-                                if (
-                                    parent_val not in batch_set
-                                    and cid not in batch_set
-                                    and not cid.startswith(prefixes)
-                                ):
+                                direct_match = (
+                                    parent_val in batch_set
+                                    or cid in batch_set
+                                    or cid.startswith(prefixes)
+                                )
+                                truncated_card_match = False
+                                if not direct_match and long_items and not parent_val and "#" in cid:
+                                    head, _sep, tail = cid.partition("#")
+                                    if tail.startswith("cat_"):
+                                        max_prefix_bytes = chunk_id_limit - len(
+                                            f"#{tail}".encode()
+                                        )
+                                        if max_prefix_bytes > 0:
+                                            truncated_card_match = any(
+                                                head
+                                                == truncate_utf8_bytes(item[:96], max_prefix_bytes)
+                                                for item in long_items
+                                            )
+                                if not direct_match and not truncated_card_match:
                                     continue
                             seen.add(cid)
                             matched.append(cid)
@@ -629,6 +671,62 @@ class MilvusIndexStore:
             finally:
                 iterator.close()
             return sorted(set(found))
+
+        return self._run_with_ready_retry(_run)
+
+    def list_chunk_metadata(
+        self,
+        *,
+        chunk_kind: str | None = None,
+        doc_ids: Sequence[str] | None = None,
+        doc_id_prefix: str | None = None,
+    ) -> list[dict[str, str]]:
+        """Lightweight ``(chunk_id, doc_id)`` scan that never fetches ``dense_vector``."""
+
+        def _run() -> list[dict[str, str]]:
+            parts: list[str] = []
+            if chunk_kind is not None:
+                parts.append(MilvusFilterBuilder().eq("chunk_kind", chunk_kind).build())
+            if doc_ids is not None:
+                allowed = sorted({str(d) for d in doc_ids if d})
+                if not allowed:
+                    return []
+                rendered = ", ".join(f'"{escape_milvus_string(d)}"' for d in allowed)
+                parts.append(f"doc_id in [{rendered}]")
+            if doc_id_prefix is not None and doc_id_prefix:
+                parts.append(f'doc_id like "{escape_milvus_string(doc_id_prefix)}%"')
+            expr = " and ".join(parts) if parts else 'chunk_id != ""'
+            iterator = self.client.query_iterator(
+                collection_name=self.collection_name,
+                batch_size=1000,
+                filter=expr,
+                output_fields=["chunk_id", "doc_id"],
+                consistency_level="Strong",
+                timeout=self._timeout,
+            )
+            allowed_set = None if doc_ids is None else set(doc_ids)
+            out: list[dict[str, str]] = []
+            seen: set[str] = set()
+            try:
+                while True:
+                    page = iterator.next()
+                    if not page:
+                        break
+                    for row in page:
+                        cid = str(row.get("chunk_id") or "")
+                        did = str(row.get("doc_id") or "")
+                        if not cid or cid in seen:
+                            continue
+                        if allowed_set is not None and did not in allowed_set:
+                            continue
+                        if doc_id_prefix is not None and not did.startswith(doc_id_prefix):
+                            continue
+                        seen.add(cid)
+                        out.append({"chunk_id": cid, "doc_id": did})
+            finally:
+                iterator.close()
+            out.sort(key=lambda item: item["chunk_id"])
+            return out
 
         return self._run_with_ready_retry(_run)
 

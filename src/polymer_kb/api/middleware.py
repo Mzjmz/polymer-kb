@@ -70,10 +70,10 @@ _HEAVY_EXACT_POST_PATHS: frozenset[str] = frozenset(
         "/api/v1/query/properties",
         "/api/v1/search/literature",
         "/api/v1/projects/import",
-        "/api/v1/feedback",
         "/v1/chat/completions",
     }
 )
+_RATE_LIMITED_EXACT_POST_PATHS: frozenset[str] = frozenset({"/api/v1/feedback"})
 _HEAVY_PROJECT_SUFFIXES: tuple[str, ...] = (
     "/advise",
     "/advise/stream",
@@ -268,6 +268,14 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
     if _HEAVY_REPORT_CONFIRM_RE.match(path):
         return True
     return bool(_HEAVY_REVIEW_DECISION_RE.match(path))
+
+
+def _is_rate_limited_path(path: str, method: str) -> bool:
+    """Return True for POST endpoints guarded by the token-bucket rate limiter."""
+
+    if method.upper() != "POST":
+        return False
+    return path in _RATE_LIMITED_EXACT_POST_PATHS or is_heavy_llm_path(path, method)
 
 
 _IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -929,6 +937,9 @@ class GatewayGovernanceMiddleware:
     def _get_max_queue_depth(self, limit: int) -> int:
         if self._explicit_max_queue_depth is not None:
             return max(0, int(self._explicit_max_queue_depth))
+        configured = getattr(self._get_settings_lazy(), "gateway_max_queue_depth", None)
+        if isinstance(configured, int) and not isinstance(configured, bool) and configured >= 1:
+            return configured
         return max(32, max(1, limit) * 4)
 
     def _get_trusted_proxies(self) -> tuple[_IPNetwork, ...]:
@@ -1067,10 +1078,11 @@ class GatewayGovernanceMiddleware:
         self,
         *,
         receive: Receive,
-        policy: AuthPolicy,
-        principal: AuthPrincipal,
+        policy: AuthPolicy | None,
+        principal: AuthPrincipal | None,
         path: str,
         scope: Scope | None = None,
+        enforce_scope: bool = True,
     ) -> tuple[Receive, bool]:
         chunks: list[bytes] = []
         total = 0
@@ -1097,7 +1109,7 @@ class GatewayGovernanceMiddleware:
                 if not message.get("more_body", False):
                     break
 
-        if not disconnected:
+        if not disconnected and enforce_scope and policy is not None and principal is not None:
             raw_body = b"".join(chunks)
             if raw_body.strip():
                 try:
@@ -1307,6 +1319,7 @@ class GatewayGovernanceMiddleware:
                                 principal=principal,
                                 path=path,
                                 scope=scope,
+                                enforce_scope=True,
                             )
                             stashed_scope = scope.pop("_polymer_kb_audit_scope_tag", None)
                             if isinstance(stashed_scope, str) and stashed_scope:
@@ -1318,6 +1331,26 @@ class GatewayGovernanceMiddleware:
                             "caller_scope_filter" not in qs_params
                         ):
                             audit_scope_tag = policy.enforce_scope(principal, "public")
+                else:
+                    is_mcp = path == "/mcp" or path.startswith("/mcp/")
+                    if (
+                        method == "POST"
+                        and not is_mcp
+                        and path.startswith(("/api/", "/v1/"))
+                    ):
+                        media_type = _extract_and_validate_content_type(raw_headers)
+                        if _is_json_media_type(media_type):
+                            receive_to_use, disconnected = await self._buffer_and_check_json_scope(
+                                receive=receive,
+                                policy=None,
+                                principal=None,
+                                path=path,
+                                scope=scope,
+                                enforce_scope=False,
+                            )
+                            if disconnected:
+                                status_code = 499
+                                return
 
             semaphore: asyncio.Semaphore | None = None
             acquired = False
@@ -1326,7 +1359,7 @@ class GatewayGovernanceMiddleware:
             release_on_loop: Callable[[], None] | None = None
             metrics = self._get_metrics()
             try:
-                if is_heavy_llm_path(path, method):
+                if _is_rate_limited_path(path, method):
                     limiter = self._get_rate_limiter()
                     if limiter is not None:
                         if principal is not None and principal.authenticated:
@@ -1356,6 +1389,7 @@ class GatewayGovernanceMiddleware:
                             await response(scope, receive_to_use, send_with_headers)
                             return
 
+                if is_heavy_llm_path(path, method):
                     limit = self._get_max_concurrent_llm()
                     if limit > 0:
                         queue_state = self._get_queue_state(limit)

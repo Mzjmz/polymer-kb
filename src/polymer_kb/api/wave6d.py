@@ -76,6 +76,20 @@ from polymer_kb.query.retriever import RetrievalConfig
 _audit_logger = logging.getLogger("polymer_kb.gateway.audit")
 _MAX_BUFFERED_STREAM_CHARS = 65536
 
+
+class _CancelOnExitStreamingResponse(StreamingResponse):
+    """Ensure ``cancel_event`` is set even if disconnect cancels ``send()`` at a ``yield``."""
+
+    def __init__(self, *args: Any, cancel_event: threading.Event, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._cancel_event = cancel_event
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._cancel_event.set()
+
 _NOT_FOUND = "not_found_or_out_of_scope"
 _REPORT_CHUNK_BYTES = 64 * 1024
 _ALLOWED_REPORT_EXTENSIONS: frozenset[str] = frozenset({".docx", ".pdf", ".txt", ".md"})
@@ -195,6 +209,7 @@ def _optional_llm_extractor(
                         "tenant_prefix": getattr(settings, "llm_cache_tenant_prefix", "") or "",
                         "circuit_breaker_threshold": 5 if cb_threshold is None else cb_threshold,
                         "circuit_breaker_reset_s": 30.0 if cb_reset_s is None else cb_reset_s,
+                        "share_circuit_breaker": True,
                     }
                     try:
                         sig = inspect.signature(DashScopeClient)
@@ -741,11 +756,12 @@ def create_wave6d_router(
         else:
             synthesize_fn = None
 
+        cancel_event = threading.Event()
+
         async def event_stream() -> AsyncIterator[str]:
             started_at = time.perf_counter()
             loop = asyncio.get_running_loop()
             queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
-            cancel_event = threading.Event()
             release_llm_slot: Callable[[], None] | None = None
 
             def _elapsed_ms() -> float:
@@ -890,6 +906,8 @@ def create_wave6d_router(
                         if had_stream and (
                             streamed_truncated
                             or payload.proposal_text.strip() != streamed_text.strip()
+                            or payload.blocked_by_guardrail
+                            or payload.self_repair_attempted
                         ):
                             yield format_sse_event(
                                 "proposal_revised",
@@ -913,8 +931,9 @@ def create_wave6d_router(
             finally:
                 cancel_event.set()
 
-        return StreamingResponse(
+        return _CancelOnExitStreamingResponse(
             event_stream(),
+            cancel_event=cancel_event,
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

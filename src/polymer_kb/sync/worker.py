@@ -23,7 +23,7 @@ from urllib.parse import quote
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.clients.dashscope import DEFAULT_EMBEDDING_MODEL, DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.sync.milvus_store import DENSE_DIM, VectorIndexBackend
@@ -42,12 +42,120 @@ logger = logging.getLogger(__name__)
 _NOT_READY = frozenset({"pending", "parsed", "extracted"})
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _ERROR_LIMIT = 2000
+DEFAULT_V2_EMBEDDING_MODEL = "qwen3.7-text-embedding"
+_V2_COLLECTION_NAMES = frozenset({"polymer_stress100_active"})
+
+
+def _looks_like_v2_collection_name(collection_name: str | None) -> bool:
+    if not isinstance(collection_name, str):
+        return False
+    normalized = collection_name.strip().casefold()
+    return bool(normalized) and (
+        normalized in _V2_COLLECTION_NAMES or normalized.endswith("_v2")
+    )
+
+
+def _explicit_env_embedding_model(settings: Any) -> str | None:
+    fields_set = getattr(settings, "model_fields_set", frozenset())
+    if not isinstance(fields_set, (set, frozenset)) or "embedding_model" not in fields_set:
+        return None
+    raw = getattr(settings, "embedding_model", None)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def resolve_embedding_model_for_store(
+    store: Any,
+    settings: Any,
+    *,
+    explicit_cli_model: str | None,
+    strict_mode: bool = False,
+    collection_name_hint: str | None = None,
+    context: str = "worker",
+) -> str:
+    """Resolve effective embedding model without silently falling back to v3 on V2."""
+
+    cli_model = (
+        explicit_cli_model.strip() or None
+        if isinstance(explicit_cli_model, str)
+        else None
+    )
+    env_model = _explicit_env_embedding_model(settings)
+    stored_raw = getattr(store, "collection_embedding_model", None)
+    stored_model = stored_raw.strip() or None if isinstance(stored_raw, str) else None
+    effective_name = getattr(store, "collection_name", None) or collection_name_hint or ""
+    is_v2_target = _is_v2_store(store) or _looks_like_v2_collection_name(effective_name)
+
+    if cli_model is not None:
+        if stored_model is not None and stored_model.casefold() != cli_model.casefold():
+            raise ValueError(
+                f"Index collection {effective_name!r} uses embedding_model={stored_model!r}, "
+                f"but {context} is configured with {cli_model!r}; pass --embedding-model "
+                f"{stored_model} or rebuild the collection."
+            )
+        if is_v2_target and stored_model is None:
+            if strict_mode:
+                raise ValueError(
+                    f"V2 index collection {effective_name!r} is missing embedding_model metadata; "
+                    f"refusing {context} write in --strict-embedding-model mode "
+                    f"(expected={cli_model!r})."
+                )
+            logger.warning(
+                "V2 index collection %r is missing embedding_model metadata; proceeding with "
+                "embedding_model=%r (pass --strict-embedding-model to fail closed).",
+                effective_name,
+                cli_model,
+            )
+        return cli_model
+
+    if is_v2_target:
+        if stored_model is not None:
+            if env_model is not None and env_model.casefold() != stored_model.casefold():
+                raise ValueError(
+                    f"Index collection {effective_name!r} uses embedding_model={stored_model!r}, "
+                    f"but settings explicitly configure {env_model!r}; pass --embedding-model "
+                    f"{stored_model} or align EMBEDDING_MODEL."
+                )
+            return stored_model
+        if strict_mode:
+            raise ValueError(
+                f"V2 index collection {effective_name!r} is missing embedding_model metadata; "
+                f"refusing {context} write in --strict-embedding-model mode without explicit "
+                f"--embedding-model."
+            )
+        if env_model is not None:
+            logger.warning(
+                "V2 index collection %r is missing embedding_model metadata; proceeding with "
+                "explicit settings embedding_model=%r (pass --strict-embedding-model to fail closed).",
+                effective_name,
+                env_model,
+            )
+            return env_model
+        logger.warning(
+            "V2 index collection %r is missing embedding_model metadata and no "
+            "--embedding-model / EMBEDDING_MODEL was specified; defaulting to V2 model %r "
+            "(refusing silent fallback to text-embedding-v3).",
+            effective_name,
+            DEFAULT_V2_EMBEDDING_MODEL,
+        )
+        return DEFAULT_V2_EMBEDDING_MODEL
+
+    if stored_model is not None:
+        if env_model is not None and env_model.casefold() != stored_model.casefold():
+            raise ValueError(
+                f"Index collection {effective_name!r} uses embedding_model={stored_model!r}, "
+                f"but settings explicitly configure {env_model!r}; pass --embedding-model "
+                f"{stored_model} or align EMBEDDING_MODEL."
+            )
+        return stored_model
+    return str(getattr(settings, "embedding_model", DEFAULT_EMBEDDING_MODEL))
 
 
 def dashscope_embedder(
     client: DashScopeClient,
     *,
-    model_id: str = "text-embedding-v3",
+    model_id: str = DEFAULT_EMBEDDING_MODEL,
     dimensions: int = 1024,
     batch_size: int = 10,
 ) -> Embedder:
@@ -295,9 +403,25 @@ def _find_matching_v2_chunk_ids(
 ) -> list[str]:
     """Find exact and V2 child chunk IDs (``#c*``, ``#t*``, ``#cat_*``) for ``parent_ids``."""
 
+    from polymer_kb.sync.property_card import FIELD_BYTE_LIMITS, truncate_utf8_bytes
+
     exact, prefixes = _parent_match_prefixes(parent_ids)
     if not exact:
         return []
+    chunk_id_limit = FIELD_BYTE_LIMITS["chunk_id"]
+    long_parents = [pid for pid in exact if len(pid.encode("utf-8")) > 80]
+
+    def _matches_truncated_card_child(cid: str, parent_bid: str) -> bool:
+        if not long_parents or parent_bid or "#" not in cid:
+            return False
+        head, _sep, tail = cid.partition("#")
+        if not tail.startswith("cat_"):
+            return False
+        max_prefix_bytes = chunk_id_limit - len(f"#{tail}".encode())
+        if max_prefix_bytes <= 0:
+            return False
+        return any(head == truncate_utf8_bytes(pid[:96], max_prefix_bytes) for pid in long_parents)
+
     found: set[str] = set()
     client = getattr(index_store, "client", None)
     collection_name = getattr(index_store, "collection_name", None)
@@ -314,6 +438,10 @@ def _find_matching_v2_chunk_ids(
             ]
             for pid in batch:
                 expr_parts.append(f"chunk_id like {_milvus_like_prefix(pid + '#')}")
+                if len(pid.encode("utf-8")) > 80:
+                    min_prefix = truncate_utf8_bytes(pid[:96], 80)
+                    if min_prefix and min_prefix != pid:
+                        expr_parts.append(f"chunk_id like {_milvus_like_prefix(min_prefix)}")
             expr = " or ".join(expr_parts)
             iterator = client.query_iterator(
                 collection_name=collection_name,
@@ -334,6 +462,7 @@ def _find_matching_v2_chunk_ids(
                             cid in exact
                             or parent_bid in exact
                             or cid.startswith(prefixes)
+                            or _matches_truncated_card_child(cid, parent_bid)
                         ):
                             found.add(cid)
             finally:
@@ -342,7 +471,7 @@ def _find_matching_v2_chunk_ids(
 
     # Generic fallback for fake/in-memory stores (including PostgreSQL fallback).
     for cid in index_store.list_chunk_ids():
-        if cid in exact or cid.startswith(prefixes):
+        if cid in exact or cid.startswith(prefixes) or _matches_truncated_card_child(cid, ""):
             found.add(cid)
     return sorted(found)
 
@@ -1332,35 +1461,59 @@ def _run_cli(args: argparse.Namespace) -> SyncBatchSummary:
     from polymer_kb.sync import create_index_store
 
     settings = get_settings()
+    explicit_cli_model = (
+        args.embedding_model.strip() or None
+        if isinstance(args.embedding_model, str)
+        else None
+    )
+    explicit_env_model = _explicit_env_embedding_model(settings)
+    expected_for_store = explicit_cli_model or explicit_env_model
+    strict_mode = bool(getattr(args, "strict_embedding_model", False))
     store = create_index_store(
         settings,
         collection_name=args.collection_name,
         database_url=args.database_url,
+        expected_embedding_model=expected_for_store,
     )
-    client = DashScopeClient(
-        settings.llm_cache_dir,
-        api_key=settings.dashscope_api_key,
-        base_url=settings.dashscope_base_url,
-        tenant_prefix=getattr(settings, "llm_cache_tenant_prefix", ""),
-        circuit_breaker_threshold=getattr(
-            settings, "gateway_circuit_breaker_threshold", 5
-        ),
-        circuit_breaker_reset_s=getattr(
-            settings, "gateway_circuit_breaker_reset_s", 30.0
-        ),
-    )
+    if strict_mode and hasattr(store, "strict_embedding_model"):
+        store.strict_embedding_model = True
+    client: DashScopeClient | None = None
     try:
+        if hasattr(store, "ensure_ready"):
+            store.ensure_ready()
+        effective_embedding_model = resolve_embedding_model_for_store(
+            store,
+            settings,
+            explicit_cli_model=explicit_cli_model,
+            strict_mode=strict_mode,
+            collection_name_hint=args.collection_name,
+            context="worker",
+        )
+        client = DashScopeClient(
+            settings.llm_cache_dir,
+            api_key=settings.dashscope_api_key,
+            base_url=settings.dashscope_base_url,
+            tenant_prefix=getattr(settings, "llm_cache_tenant_prefix", ""),
+            circuit_breaker_threshold=getattr(
+                settings, "gateway_circuit_breaker_threshold", 5
+            ),
+            circuit_breaker_reset_s=getattr(
+                settings, "gateway_circuit_breaker_reset_s", 30.0
+            ),
+            share_circuit_breaker=True,
+        )
         worker = MilvusSyncWorker(
             args.database_url or settings.database_url,
             store,
-            dashscope_embedder(client),
+            dashscope_embedder(client, model_id=effective_embedding_model),
             doc_ids=args.doc_id,
         )
         if args.drain:
             return worker.drain(max_chunks_per_batch=args.max_chunks)
         return worker.run_once(max_chunks=args.max_chunks)
     finally:
-        client.close()
+        if client is not None:
+            client.close()
         store.close()
 
 
@@ -1394,6 +1547,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--doc-id", action="append", default=None)
     parser.add_argument("--collection-name", default=None)
     parser.add_argument("--database-url", default=None)
+    parser.add_argument("--embedding-model", default=None)
+    parser.add_argument(
+        "--strict-embedding-model",
+        action="store_true",
+        help="fail closed when a V2 collection lacks embedding_model metadata",
+    )
     parser.add_argument("--json", action="store_true")
     return parser
 

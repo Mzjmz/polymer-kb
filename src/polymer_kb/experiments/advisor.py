@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import itertools
 import json
 import logging
 import re
@@ -54,26 +55,46 @@ _PHR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*phr\b", re.IGNORECASE)
 _TEMP_C_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,3}(?:\.\d+)?)(\s*(?:°C|℃|C(?![A-Za-z0-9])))")
 _TEMP_F_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,4}(?:\.\d+)?)\s*(?:°F|℉)")
 _TEMP_ZONE_PROFILE_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d{2,3}(?:\.\d+)?(?:\s*/\s*\d{2,3}(?:\.\d+)?){1,})\s*(°[CF]|℃|℉|[CF](?![A-Za-z0-9]))",
+    r"(?<![A-Za-z0-9.])("
+    r"\d{2,3}(?:\.\d+)?(?:\s*[/\-–—]\s*\d{2,3}(?:\.\d+)?){2,}"
+    r"|\d{2,3}(?:\.\d+)?\s*[/\-–—]\s*\d{2,3}(?:\.\d+)?"
+    r")\s*(°[CF]|℃|℉|[CF](?![A-Za-z0-9]))",
     re.IGNORECASE,
 )
 _TEMP_K_RE = re.compile(r"(?<![A-Za-z0-9])(\d{3,4}(?:\.\d+)?)\s*K(?![A-Za-z0-9])")
 _DELTA_PREFIX_RE = re.compile(
-    r"(?:(?:[±~～–—]|从|增加|减少|提高|降低|上调|下调|增量|增幅|变化量|差值|减量)\s*"
-    r"|从\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%|%)?\s*(?:至|到)\s*"
-    r"|\bfrom\s+\d+(?:\.\d+)?\s*(?:wt\.?\s*%|%)?\s*to\s+"
+    r"(?:(?:[±~～–—]|从)\s*"
+    r"|(?:变化量|增量|增幅|减量|降幅|变幅|波动|差值|幅度)(?:约|约为|为|达|[:：])?\s*"
+    r"|(?:增加|减少|提高|降低|提升|下降|上调|下调|增减|加减|微调)(?:约|约为|了|幅度为)?\s*"
+    r"|从\s*\d+(?:\.\d+)?\s*(?:wt\.?\s*%|质量%|重量%|%)?\s*(?:至|到|->|→)\s*"
+    r"|\b(?:from\s+\d+(?:\.\d+)?\s*(?:wt\.?\s*%|%)?\s*to\s+|(?:increase[ds]?|decrease[ds]?|reduce[ds]?)\s+by\s+|delta\s+|change(?:\s+of)?\s+)"
     r"|(?:↓|↑)\s*[A-Za-z0-9_\u4e00-\u9fff-]{0,20}\s*"
     r"|(?<![0-9A-Za-z%])[+\-−])$",
     re.IGNORECASE,
 )
+_WT_UNIT_OPT = r"(?:wt\.?\s*%|质量%|重量%|%)?"
+_WT_TERM_EXPR = (
+    rf"(?:\d+(?:\.\d+)?\s*{_WT_UNIT_OPT}"
+    rf"(?:\s*\+\s*\d+(?:\.\d+)?\s*{_WT_UNIT_OPT})+)"
+)
+_TOTAL_EXPLICIT_KW = (
+    r"(?:总质量分数|质量分数(?:合计|总计|之和)?|配方总计|wt\.?\s*%\s*(?:总和|合计|总计))"
+)
+_TOTAL_GENERIC_KW = r"(?:合计|总计|总和|总量|sum|total)"
+_TOTAL_ANY_KW = rf"(?:{_TOTAL_EXPLICIT_KW}|{_TOTAL_GENERIC_KW})"
+_TOTAL_SEP = r"[*_`]*(?:=|:|：|为|约|≈)?[*_`]*\s*(?:=|:|：|为|约|≈)?\s*[*_`]*\s*"
 _TOTAL_CHECK_WT_RE = re.compile(
-    r"(?:"
-    r"[（(]\s*(?:合计|总计|总和|总质量分数|总量|质量分数(?:合计|总计|之和)?|配方总计|wt\.?\s*%\s*(?:总和|合计|总计)|sum|total)"
-    r"\s*(?:=|:|：|为|约|≈)?\s*(?P<expr1>(?:\d+(?:\.\d+)?(?:\s*\+\s*\d+(?:\.\d+)?)+)\s*=\s*)?[*_`]*?(?P<val1>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%|%)[*_`]*\s*[）)]"
-    r"|(?:合计|总计|总和|总质量分数|总量|质量分数(?:合计|总计|之和)?|配方总计|wt\.?\s*%\s*(?:总和|合计|总计)|sum|total)"
-    r"\s*(?:=|:|：|为|约|≈)?\s*(?P<expr2>(?:\d+(?:\.\d+)?(?:\s*\+\s*\d+(?:\.\d+)?)+)\s*=\s*)?[*_`]*?(?P<val2>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)[*_`]*"
-    r"|(?:∑|Σ)\s*(?:=|:|：)?\s*[*_`]*?(?P<val3>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)[*_`]*"
-    r")",
+    rf"(?:"
+    # Branch 1: parenthesized total declaration (allows bare % if not followed by deviation words).
+    rf"[（(]\s*(?![^）)]*(?:偏差|误差|波动|增幅|降幅))[*_`]*{_TOTAL_ANY_KW}{_TOTAL_SEP}"
+    rf"(?:(?P<expr1>{_WT_TERM_EXPR})\s*=\s*)?[*_`]*?(?P<val1>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%|%)[*_`]*\s*[）)]"
+    # Branch 2: unparenthesized total declaration — requires explicit mass-percent unit
+    # and forbids a component-noun prefix immediately before generic words (e.g. 阻燃剂总量 10 wt%).
+    rf"|(?:[*_`]*{_TOTAL_EXPLICIT_KW}|(?<![\u4e00-\u9fffA-Za-z0-9-])[*_`]*{_TOTAL_GENERIC_KW}){_TOTAL_SEP}"
+    rf"(?:(?P<expr2>{_WT_TERM_EXPR})\s*=\s*)?[*_`]*?(?P<val2>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)[*_`]*"
+    # Branch 3: summation symbol — requires explicit mass-percent unit.
+    rf"|(?:∑|Σ)\s*(?:=|:|：)?\s*[*_`]*\s*(?:(?P<expr3>{_WT_TERM_EXPR})\s*=\s*)?[*_`]*?(?P<val3>\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)[*_`]*"
+    rf")",
     re.IGNORECASE,
 )
 _RATIONALE_LINE_RE = re.compile(
@@ -131,6 +152,13 @@ _HISTORICAL_LEADIN_COLON_RE = re.compile(
     r"^(?:[-*+]\s*|\d+[.)]\s*)?[^:：]{0,40}?(?:较|相比|对比|对照|基于|参考|沿用)\s*Run[-\s]?\d+[^:：]{0,30}[:：]\s*",
     re.IGNORECASE,
 )
+_HISTORICAL_LEADIN_COMMA_RE = re.compile(
+    r"^(?:[-*+•]\s*|\d+[.)]\s*)?"
+    r"(?:\*{0,2}[^:：。；;\n]{0,36}\*{0,2}[:：]\s*)?"
+    r"(?:基于|参考|对比|相比|对照|沿用|较)\s*\[?Run[-\s]?\d+\]?[^，,。；;:：]*[，,:：]\s*"
+    r"(?:(?:拟议|调整后|新|推荐|候选)?配方(?:为|[:：])?\s*)?",
+    re.IGNORECASE,
+)
 _RECIPE_ADJUST_LEADIN_RE = re.compile(
     r"^(?:[-*+•]\s*|\d+[.)]\s*)?(?:"
     r"(?:\*{0,2}[^:：。；;\n]{0,36}\*{0,2}[:：]\s*)?"
@@ -149,10 +177,13 @@ _TRAILING_COMPARISON_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_CONTRAST_WT_RE = re.compile(
-    r"(?:[/／]|\b(?:or|vs\.?)\b|或|对比|梯度|两档|三档|微调)",
+    r"(?:[/／]|\b(?:or|vs\.?)\b|或|对比|梯度|两档|三档|四档|多档|备选)",
     re.IGNORECASE,
 )
+_BARE_OPTION_SEP_RE = re.compile(r"^[\s、,，/／或|]*$")
 _RECIPE_JOIN_RE = re.compile(r"[+＋、]")
+_RECIPE_PLUS_JOIN_RE = re.compile(r"[+＋]")
+_RECIPE_JOIN_OR_YU_RE = re.compile(r"[+＋、与]")
 _PROPOSED_SCHEME_LABEL_RE = re.compile(
     r"(?:方案|候选方案|候选|实验组|配方|Scheme|Candidate|Option|Exp[-\s]?[A-Z0-9]+|组\s*\d+|DoE[-\s]?[A-Za-z0-9]+)",
     re.IGNORECASE,
@@ -719,22 +750,48 @@ def _split_proposal_blocks(proposal_text: str) -> list[tuple[str, list[str]]]:
     return blocks
 
 
-def _strip_valid_total_checks(text: str) -> str:
+def _extract_and_strip_total_checks(
+    text: str,
+) -> tuple[str, list[tuple[float, list[float] | None]]]:
+    """Unconditionally strip all declared total/sum clauses and return their values.
+
+    Never lets numbers inside ``(合计 ... wt%)`` / ``(**合计**: ... wt%)`` /
+    ``(合计 60 wt% + 40 wt% = 100 wt%)`` leak into component ``wt%`` sums.
+    """
+
+    totals: list[tuple[float, list[float] | None]] = []
+
     def _replace(match: re.Match[str]) -> str:
         raw_val = match.group("val1") or match.group("val2") or match.group("val3")
-        if raw_val is None:
-            return match.group(0)
-        stated = float(raw_val)
-        if abs(stated - 100.0) > 0.5:
-            return match.group(0)
-        expr = match.group("expr1") or match.group("expr2")
-        if expr is not None:
-            terms = [float(num) for num in re.findall(r"\d+(?:\.\d+)?", expr)]
-            if not terms or abs(sum(terms) - 100.0) > 0.5:
-                return match.group(0)
+        if raw_val is not None:
+            stated = float(raw_val)
+            expr = match.group("expr1") or match.group("expr2") or match.group("expr3")
+            terms: list[float] | None = None
+            if expr is not None:
+                terms = [float(num) for num in re.findall(r"\d+(?:\.\d+)?", expr)]
+            totals.append((stated, terms))
         return " "
 
-    return _TOTAL_CHECK_WT_RE.sub(_replace, text)
+    return _TOTAL_CHECK_WT_RE.sub(_replace, text), totals
+
+
+def _strip_valid_total_checks(text: str) -> str:
+    return _extract_and_strip_total_checks(text)[0]
+
+
+def _is_bare_option_wt_list(text: str) -> bool:
+    """Return True only when all wt% tokens are bare alternative levels with no component words between them."""
+
+    stripped = _strip_valid_total_checks(text)
+    matches = list(_WT_PCT_RE.finditer(stripped))
+    if len(matches) < 2:
+        return False
+    for prev, curr in itertools.pairwise(matches):
+        between = stripped[prev.end() : curr.start()]
+        cleaned_between = re.sub(r"\b(?:or|vs\.?)\b", "", between, flags=re.IGNORECASE)
+        if not _BARE_OPTION_SEP_RE.fullmatch(cleaned_between):
+            return False
+    return True
 
 
 def _extract_wt_amounts(text: str) -> list[float]:
@@ -862,6 +919,12 @@ def _extract_auditable_recipe_text(text: str) -> str:
         cleaned = _RECIPE_ADJUST_LEADIN_RE.sub("", cleaned, count=1).strip()
     elif _HISTORICAL_LEADIN_COLON_RE.match(cleaned):
         cleaned = _HISTORICAL_LEADIN_COLON_RE.sub("", cleaned, count=1).strip()
+    elif _HISTORICAL_LEADIN_COMMA_RE.match(cleaned):
+        tail = _HISTORICAL_LEADIN_COMMA_RE.sub("", cleaned, count=1).strip()
+        # Only strip comma-separated historical lead-ins when followed by an
+        # explicit proposed formulation (2+ wt% components joined by +/、/与).
+        if tail and len(_extract_wt_amounts(tail)) >= 2 and _RECIPE_JOIN_OR_YU_RE.search(tail):
+            cleaned = tail
     cleaned = _TRAILING_COMPARISON_RE.sub("", cleaned).strip()
     return cleaned
 
@@ -1002,10 +1065,11 @@ def _audit_wt_sum(
         if len(amounts) < 2:
             return
         if not from_table and not from_multiline:
-            # Distinguish real recipes (joined by '+', '、', or matrix mention) from prose contrasts/options.
+            # Distinguish real recipes (joined by '+', '、', or matrix mention) from bare option/gradient lists.
             has_join = bool(_RECIPE_JOIN_RE.search(text))
+            has_plus_join = bool(_RECIPE_PLUS_JOIN_RE.search(text))
             has_contrast = bool(_INLINE_CONTRAST_WT_RE.search(text))
-            if has_contrast and not has_join:
+            if has_contrast and not has_plus_join and _is_bare_option_wt_list(text):
                 return
             if not has_join and not _has_matrix_mention(text, matrix_tokens):
                 return
@@ -1026,6 +1090,67 @@ def _audit_wt_sum(
                 ),
             )
         )
+
+    def _check_declared_totals(
+        label: str,
+        declared_totals: list[tuple[float, list[float] | None]],
+        component_amounts: list[float],
+    ) -> None:
+        if not declared_totals:
+            return
+        comp_sum = round(sum(component_amounts), 2) if len(component_amounts) >= 2 else None
+        for stated, terms in declared_totals:
+            if abs(stated - 100.0) > 0.5:
+                sig = ("wt%", label, round(stated, 2))
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    detail = (
+                        f" (component sum {comp_sum:g} wt%: {component_amounts})"
+                        if comp_sum is not None
+                        else ""
+                    )
+                    warnings.append(
+                        ProposalGuardrailWarning(
+                            code="formulation_wt_sum_violation",
+                            severity="blocker",
+                            message=(
+                                f"Proposed recipe ({label}) declared total is {stated:g} wt% "
+                                f"(expected 100 ± 0.5 wt%){detail}"
+                            ),
+                        )
+                    )
+                continue
+            if terms:
+                expr_sum = round(sum(terms), 2)
+                if abs(expr_sum - 100.0) > 0.5 or abs(expr_sum - stated) > 0.5:
+                    sig = ("wt%", label, expr_sum)
+                    if sig not in seen_sigs:
+                        seen_sigs.add(sig)
+                        warnings.append(
+                            ProposalGuardrailWarning(
+                                code="formulation_wt_sum_violation",
+                                severity="blocker",
+                                message=(
+                                    f"Proposed recipe ({label}) declared total expression sums to "
+                                    f"{expr_sum:g} wt% (expected {stated:g} / 100 ± 0.5 wt%): {terms}"
+                                ),
+                            )
+                        )
+                    continue
+            if comp_sum is not None and abs(comp_sum - stated) > 0.5:
+                sig = ("wt%", label, comp_sum)
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    warnings.append(
+                        ProposalGuardrailWarning(
+                            code="formulation_wt_sum_violation",
+                            severity="blocker",
+                            message=(
+                                f"Proposed recipe ({label}) wt% values sum to {comp_sum:g} wt%, "
+                                f"contradicting declared total {stated:g} wt%: {component_amounts}"
+                            ),
+                        )
+                    )
 
     def _check_phr_amounts(label: str, amounts: list[float]) -> None:
         if not amounts:
@@ -1153,12 +1278,15 @@ def _audit_wt_sum(
                     cell_idx = len(non_skipped_cells)
                     non_skipped_cells.append(" ".join(kept_sentences))
                     for sent in kept_sentences:
+                        _stripped_sent, declared_totals = _extract_and_strip_total_checks(sent)
                         amounts = _extract_wt_amounts(sent)
                         if len(amounts) >= 2:
                             row_has_multi_wt = True
                             _check_amounts(line_label, sent, amounts, from_table=True)
                         elif len(amounts) == 1 and not _INLINE_ARROW_RE.search(sent):
                             row_wt_singles.append((amounts[0], sent))
+                        if declared_totals:
+                            _check_declared_totals(line_label, declared_totals, amounts)
 
                         phr_hits = _PHR_RE.findall(sent)
                         if phr_hits:
@@ -1231,6 +1359,7 @@ def _audit_wt_sum(
                     cleaned_frag, matrix_tokens
                 ):
                     continue
+                _stripped_frag, declared_totals = _extract_and_strip_total_checks(cleaned_frag)
                 amounts = _extract_wt_amounts(cleaned_frag)
                 if len(amounts) >= 2:
                     _flush_accumulators()
@@ -1242,6 +1371,8 @@ def _audit_wt_sum(
                 ):
                     single_component_amounts.append(amounts[0])
                     single_component_text.append(cleaned_frag)
+                if declared_totals:
+                    _check_declared_totals(line_label, declared_totals, amounts)
 
                 phr_hits = _PHR_RE.findall(cleaned_frag)
                 if phr_hits:
@@ -1325,7 +1456,13 @@ def _audit_temp_constraints(
             if not _TEMP_KEYWORD_RE.search(pre_ctx) and not _TEMP_KEYWORD_RE.search(suf_ctx):
                 continue
         is_fahrenheit = unit_tok in {"°F", "℉", "F"}
-        for raw_num in re.split(r"\s*/\s*", match.group(1)):
+        raw_parts = [p for p in re.split(r"\s*[/\-–—]\s*", match.group(1)) if p]
+        if len(raw_parts) == 2 and "/" not in match.group(1):
+            pair_vals = [float(p) for p in raw_parts]
+            if pair_vals[0] <= pair_vals[1]:
+                # Ascending 2-segment hyphen range (e.g. 260-280 °C): let _TEMP_C_RE/_TEMP_F_RE audit upper bound.
+                continue
+        for raw_num in raw_parts:
             if not raw_num:
                 continue
             val = float(raw_num)
@@ -2279,19 +2416,9 @@ def advise_next_experiment(
         with suppress(Exception):
             on_token(delta)
 
-    streamed_pass1 = False
     blocked_by_guardrail = False
     self_repair_attempted = False
     self_repair_succeeded = False
-
-    def _emit_pass1_token(delta: str) -> None:
-        nonlocal streamed_pass1
-        if not delta or on_token is None:
-            return
-        if cancel_event is not None and cancel_event.is_set():
-            return
-        streamed_pass1 = True
-        _emit_token(delta)
 
     if synthesize_fn is not None:
         user_prompt = (
@@ -2310,10 +2437,9 @@ def advise_next_experiment(
                 kw["cancel_event"] = cancel_event
             return synthesize_fn(_MODE_D_SYSTEM_PROMPT, prompt, **kw)
 
-        proposal_text = _call_synth(
-            user_prompt,
-            _emit_pass1_token if (accepts_token and on_token is not None) else None,
-        )
+        # Gate Pass-1 strictly before emitting any tokens so unverified dangerous
+        # drafts are NEVER streamed to clients; cancel_event is still forwarded.
+        proposal_text = _call_synth(user_prompt, None)
         if cancel_event is not None and cancel_event.is_set():
             return ExperimentAdviseResult(
                 project_code=snapshot.project_code,
@@ -2375,8 +2501,7 @@ def advise_next_experiment(
         if blockers:
             blocked_by_guardrail = True
             proposal_text = _build_blocked_fallback_text(brief, blockers)
-        if not streamed_pass1:
-            _emit_token(proposal_text)
+        _emit_token(proposal_text)
     else:
         proposal_text = brief
         warnings = audit_proposal_guardrails(

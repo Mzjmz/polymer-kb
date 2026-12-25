@@ -19,10 +19,12 @@ import re
 import tempfile
 import threading
 import time
+import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -65,6 +67,7 @@ _SENSITIVE_KEYS = frozenset(
 )
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _CACHE_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+_CACHE_FILENAME_RE = re.compile(r"^([0-9a-f]{64})\.json$")
 _TENANT_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 _CACHE_IO_LOCK = threading.RLock()
 _CACHE_IO_MAX_ATTEMPTS = 5
@@ -118,6 +121,164 @@ class DashScopeCancelledError(DashScopeError):
     """Caller cancelled an in-flight or queued DashScope request."""
 
 
+@dataclass(frozen=True, slots=True)
+class TokenUsageRecord:
+    """Single real upstream token-usage observation."""
+
+    model: str
+    operation: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cached: bool = False
+
+
+@dataclass
+class UsageAccumulator:
+    """Per-scope accumulator collecting real upstream token usage."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    calls: int = 0
+    by_model: dict[str, dict[str, int]] = field(default_factory=dict)
+    records: list[TokenUsageRecord] = field(default_factory=list)
+
+    def add(self, record: TokenUsageRecord) -> None:
+        self.prompt_tokens += record.prompt_tokens
+        self.completion_tokens += record.completion_tokens
+        self.total_tokens += record.total_tokens
+        self.calls += 1
+        self.records.append(record)
+        bucket = self.by_model.setdefault(
+            record.model,
+            {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "calls": 0,
+            },
+        )
+        bucket["prompt_tokens"] += record.prompt_tokens
+        bucket["completion_tokens"] += record.completion_tokens
+        bucket["total_tokens"] += record.total_tokens
+        bucket["calls"] += 1
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "total_tokens": self.total_tokens,
+            "calls": self.calls,
+        }
+
+
+_USAGE_OBSERVERS_LOCK = threading.Lock()
+_USAGE_OBSERVERS: dict[int, Callable[[TokenUsageRecord], None]] = {}
+_USAGE_OBSERVER_SEQ = 0
+_ACTIVE_USAGE_STACK: ContextVar[tuple[UsageAccumulator, ...]] = ContextVar(
+    "_ACTIVE_USAGE_STACK",
+    default=(),
+)
+
+
+def register_usage_observer(callback: Callable[[TokenUsageRecord], None]) -> Callable[[], None]:
+    """Register a global thread-safe usage observer and return its unregister handle."""
+
+    global _USAGE_OBSERVER_SEQ
+    if not callable(callback):
+        raise TypeError("callback must be callable")
+    with _USAGE_OBSERVERS_LOCK:
+        _USAGE_OBSERVER_SEQ += 1
+        token_id = _USAGE_OBSERVER_SEQ
+        _USAGE_OBSERVERS[token_id] = callback
+
+    def _unregister() -> None:
+        with _USAGE_OBSERVERS_LOCK:
+            _USAGE_OBSERVERS.pop(token_id, None)
+
+    return _unregister
+
+
+@contextmanager
+def capture_usage() -> Iterator[UsageAccumulator]:
+    """Capture real upstream token usage emitted inside this context (thread/async safe)."""
+
+    acc = UsageAccumulator()
+    current = _ACTIVE_USAGE_STACK.get()
+    token = _ACTIVE_USAGE_STACK.set((*current, acc))
+    try:
+        yield acc
+    finally:
+        _ACTIVE_USAGE_STACK.reset(token)
+
+
+def _safe_nonneg_int(raw: Any) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return 0
+    if isinstance(raw, int):
+        return max(0, raw)
+    if isinstance(raw, float) and math.isfinite(raw):
+        return max(0, int(raw))
+    try:
+        return max(0, int(str(raw).strip()))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _emit_usage_record(
+    model: str,
+    operation: str,
+    usage: Mapping[str, Any] | None,
+    *,
+    cached: bool = False,
+) -> None:
+    if not isinstance(usage, Mapping):
+        return
+    prompt_tokens = _safe_nonneg_int(
+        usage.get("prompt_tokens", usage.get("input_tokens", 0))
+    )
+    completion_tokens = _safe_nonneg_int(
+        usage.get("completion_tokens", usage.get("output_tokens", 0))
+    )
+    raw_total = usage.get("total_tokens")
+    total_tokens = (
+        _safe_nonneg_int(raw_total)
+        if raw_total is not None
+        else prompt_tokens + completion_tokens
+    )
+    if total_tokens == 0 and (prompt_tokens > 0 or completion_tokens > 0):
+        total_tokens = prompt_tokens + completion_tokens
+    record = TokenUsageRecord(
+        model=str(model or ""),
+        operation=str(operation or ""),
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        cached=bool(cached),
+    )
+    stack = _ACTIVE_USAGE_STACK.get()
+    for acc in stack:
+        acc.add(record)
+    with _USAGE_OBSERVERS_LOCK:
+        observers = list(_USAGE_OBSERVERS.values())
+    for observer in observers:
+        with suppress(Exception):
+            observer(record)
+
+
+def _is_stream_options_rejected(response: httpx.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    body_text = response.content.decode("utf-8", errors="replace").casefold()
+    return "stream_options" in body_text or "include_usage" in body_text
+
+
+_BREAKERS_LOCK = threading.RLock()
+_LIVE_BREAKERS: weakref.WeakSet[UpstreamCircuitBreaker] = weakref.WeakSet()
+_SHARED_BREAKERS: dict[str, UpstreamCircuitBreaker] = {}
+
+
 class UpstreamCircuitBreaker:
     """Thread-safe consecutive-failure circuit breaker for upstream HTTP calls."""
 
@@ -127,6 +288,7 @@ class UpstreamCircuitBreaker:
         reset_timeout_s: float = 30.0,
         *,
         clock: Callable[[], float] | None = None,
+        name: str | None = None,
     ) -> None:
         if (
             isinstance(failure_threshold, bool)
@@ -141,6 +303,7 @@ class UpstreamCircuitBreaker:
             or float(reset_timeout_s) <= 0
         ):
             raise ValueError("reset_timeout_s must be a positive finite number")
+        self._name = name
         self._failure_threshold = failure_threshold
         self._reset_timeout_s = float(reset_timeout_s)
         self._clock = time.monotonic if clock is None else clock
@@ -149,6 +312,12 @@ class UpstreamCircuitBreaker:
         self._state: Literal["closed", "open", "half_open"] = "closed"
         self._opened_at: float | None = None
         self._half_open_probe_in_flight = False
+        with _BREAKERS_LOCK:
+            _LIVE_BREAKERS.add(self)
+
+    @property
+    def name(self) -> str | None:
+        return self._name
 
     @property
     def failure_threshold(self) -> int:
@@ -213,6 +382,55 @@ class UpstreamCircuitBreaker:
         with self._lock:
             if self._state == "half_open":
                 self._half_open_probe_in_flight = False
+
+
+def get_shared_circuit_breaker(
+    key: str,
+    *,
+    failure_threshold: int = 5,
+    reset_timeout_s: float = 30.0,
+) -> UpstreamCircuitBreaker:
+    """Return a process-wide shared circuit breaker keyed by ``key``."""
+
+    normalized = str(key or "").strip() or "default"
+    with _BREAKERS_LOCK:
+        existing = _SHARED_BREAKERS.get(normalized)
+        if existing is not None:
+            return existing
+        breaker = UpstreamCircuitBreaker(
+            failure_threshold=failure_threshold,
+            reset_timeout_s=reset_timeout_s,
+            name=normalized,
+        )
+        _SHARED_BREAKERS[normalized] = breaker
+        return breaker
+
+
+def get_circuit_breaker_snapshots() -> list[dict[str, Any]]:
+    """Return point-in-time health snapshots for all live circuit breakers."""
+
+    with _BREAKERS_LOCK:
+        breakers = list(_LIVE_BREAKERS)
+    snapshots = [
+        {
+            "name": b.name or "unnamed",
+            "state": b.state,
+            "consecutive_failures": b.consecutive_failures,
+        }
+        for b in breakers
+    ]
+    snapshots.sort(key=lambda item: (item["name"], item["state"]))
+    return snapshots
+
+
+def reset_shared_circuit_breakers() -> None:
+    """Reset and clear all registered shared circuit breakers (useful in tests)."""
+
+    with _BREAKERS_LOCK:
+        breakers = list(_SHARED_BREAKERS.values())
+        _SHARED_BREAKERS.clear()
+    for breaker in breakers:
+        breaker.record_success()
 
 
 def _normalize_tenant_prefix(tenant_prefix: str) -> str:
@@ -367,6 +585,143 @@ def gc_llm_cache(
         "remaining_bytes": final_remaining_bytes,
         "dry_run": bool(dry_run),
     }
+
+
+@dataclass(slots=True)
+class CacheMigrateReport:
+    """Summary of migrating legacy flat ``<ns>/<hash>.json`` files to 2-level shards."""
+
+    scanned_files: int = 0
+    migrated_files: int = 0
+    deduplicated_files: int = 0
+    skipped_files: int = 0
+    errors: list[str] = field(default_factory=list)
+    dry_run: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "scanned_files": self.scanned_files,
+            "migrated_files": self.migrated_files,
+            "deduplicated_files": self.deduplicated_files,
+            "skipped_files": self.skipped_files,
+            "errors": list(self.errors),
+            "dry_run": bool(self.dry_run),
+        }
+
+
+def migrate_llm_cache_to_sharded(
+    cache_dir: Path | str,
+    *,
+    dry_run: bool = False,
+) -> CacheMigrateReport:
+    """Atomically migrate legacy flat ``<ns>/<sha256>.json`` files to ``<ns>/aa/bb/<sha256>.json``.
+
+    Ignores non-hex temp files, symlinks, paths escaping ``cache_dir``, and
+    already-sharded ``xx/yy/`` subdirectories. Deduplicates by removing the flat
+    copy when the sharded destination already exists.
+    """
+
+    report = CacheMigrateReport(dry_run=bool(dry_run))
+    base_path = Path(cache_dir)
+    if not base_path.exists():
+        return report
+    root = base_path.resolve()
+    namespaces = (_EXTRACTION_NS, _EMBEDDING_NS, _RERANK_NS)
+    ns_dirs: list[Path] = []
+    for ns in namespaces:
+        candidate = root / ns
+        if candidate.is_dir() and not candidate.is_symlink():
+            try:
+                if candidate.resolve(strict=True).is_relative_to(root):
+                    ns_dirs.append(candidate)
+            except OSError:
+                continue
+    # Also scan direct tenant subdirectories (<root>/<tenant>/<ns>).
+    try:
+        top_entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        report.errors.append(f"iterdir {root}: {exc}")
+        return report
+    for top in top_entries:
+        if top.name in namespaces or top.is_symlink() or not top.is_dir():
+            continue
+        if not _TENANT_PREFIX_RE.fullmatch(top.name):
+            continue
+        try:
+            resolved_top = top.resolve(strict=True)
+        except OSError:
+            continue
+        if not resolved_top.is_relative_to(root):
+            continue
+        for ns in namespaces:
+            candidate = top / ns
+            if candidate.is_dir() and not candidate.is_symlink():
+                try:
+                    if candidate.resolve(strict=True).is_relative_to(root):
+                        ns_dirs.append(candidate)
+                except OSError:
+                    continue
+
+    for ns_dir in ns_dirs:
+        try:
+            entries = sorted(ns_dir.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            report.errors.append(f"iterdir {ns_dir}: {exc}")
+            continue
+        for entry in entries:
+            if entry.is_dir() or entry.is_symlink():
+                continue
+            match = _CACHE_FILENAME_RE.fullmatch(entry.name)
+            if match is None:
+                report.skipped_files += 1
+                continue
+            try:
+                resolved_src = entry.resolve(strict=True)
+            except OSError:
+                report.skipped_files += 1
+                continue
+            if not resolved_src.is_relative_to(root):
+                report.skipped_files += 1
+                continue
+            report.scanned_files += 1
+            key = match.group(1)
+            target = ns_dir / key[:2] / key[2:4] / f"{key}.json"
+            try:
+                if target.is_symlink():
+                    report.skipped_files += 1
+                    continue
+                resolved_target = target.resolve(strict=False)
+                if not resolved_target.is_relative_to(root):
+                    report.skipped_files += 1
+                    continue
+            except OSError as exc:
+                report.errors.append(f"{entry}: {exc}")
+                continue
+            if target.exists():
+                report.deduplicated_files += 1
+                if not dry_run:
+                    try:
+                        with _CACHE_IO_LOCK:
+                            entry.unlink(missing_ok=True)
+                    except OSError as exc:
+                        report.errors.append(f"unlink {entry}: {exc}")
+                continue
+            report.migrated_files += 1
+            if not dry_run:
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    for attempt in range(_CACHE_IO_MAX_ATTEMPTS):
+                        try:
+                            with _CACHE_IO_LOCK:
+                                os.replace(entry, target)
+                            break
+                        except PermissionError:
+                            if attempt >= _CACHE_IO_MAX_ATTEMPTS - 1:
+                                raise
+                            time.sleep(_cache_io_delay(attempt))
+                except OSError as exc:
+                    report.errors.append(f"move {entry} -> {target}: {exc}")
+    return report
 
 
 @dataclass(frozen=True, slots=True)
@@ -929,6 +1284,8 @@ class DashScopeClient:
         circuit_breaker: UpstreamCircuitBreaker | None = None,
         circuit_breaker_threshold: int = 5,
         circuit_breaker_reset_s: float = 30.0,
+        share_circuit_breaker: bool = False,
+        circuit_breaker_name: str | None = None,
     ) -> None:
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be an integer >= 0")
@@ -977,14 +1334,21 @@ class DashScopeClient:
         self._embed_lru_max_size = embed_lru_max_size
         self._embed_lru: OrderedDict[tuple[str, int, str], tuple[float, ...]] = OrderedDict()
         self._embed_lru_lock = threading.Lock()
-        self._circuit_breaker = (
-            circuit_breaker
-            if circuit_breaker is not None
-            else UpstreamCircuitBreaker(
+        breaker_name = circuit_breaker_name or self._base_url
+        if circuit_breaker is not None:
+            self._circuit_breaker = circuit_breaker
+        elif share_circuit_breaker:
+            self._circuit_breaker = get_shared_circuit_breaker(
+                breaker_name,
                 failure_threshold=circuit_breaker_threshold,
                 reset_timeout_s=circuit_breaker_reset_s,
             )
-        )
+        else:
+            self._circuit_breaker = UpstreamCircuitBreaker(
+                failure_threshold=circuit_breaker_threshold,
+                reset_timeout_s=circuit_breaker_reset_s,
+                name=breaker_name,
+            )
         self._owns_client = http_client is None
         if http_client is None:
             self._client = httpx.Client(
@@ -1087,6 +1451,8 @@ class DashScopeClient:
             max_retries=max_retries,
             cancel_event=cancel_event,
         )
+        usage = _usage(payload)
+        _emit_usage_record(model_id, "extract_structured", usage, cached=False)
         content, parsed = _chat_message(payload)
         stored = self._store(
             _EXTRACTION_NS,
@@ -1096,7 +1462,7 @@ class DashScopeClient:
                 prompt_version=prompt_version,
                 schema_version=schema_version,
                 payload={"content": content, "parsed_json": parsed},
-                usage=_usage(payload),
+                usage=usage,
             ),
         )
         return _extraction_from_record(stored, from_cache=False)
@@ -1176,13 +1542,19 @@ class DashScopeClient:
             enable_thinking=enable_thinking,
         )
         body["stream"] = True
+        body["stream_options"] = {"include_usage": True}
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
-        try:
-            encoded = json.dumps(dict(body), ensure_ascii=False, allow_nan=False)
-        except (TypeError, ValueError):
-            raise DashScopeError("DashScope request body is not JSON serializable") from None
-        payload_bytes = encoded.encode("utf-8")
+        stream_options_fallback_used = False
+
+        def _encode_body(raw_body: Mapping[str, Any]) -> bytes:
+            try:
+                encoded_text = json.dumps(dict(raw_body), ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError):
+                raise DashScopeError("DashScope request body is not JSON serializable") from None
+            return encoded_text.encode("utf-8")
+
+        payload_bytes = _encode_body(body)
         headers = {
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
@@ -1247,12 +1619,26 @@ class DashScopeClient:
                         cancel_event=cancel_event,
                         on_record_failure=_record_failure,
                         on_release_probe=_release_probe,
+                        allow_stream_options_fallback=(
+                            not stream_options_fallback_used
+                            and "stream_options" in body
+                        ),
                     )
                     if cancelled:
                         _release_probe()
                         break
                     if attempt_retry:
                         _release_probe()
+                        if (
+                            retry_resp is not None
+                            and not stream_options_fallback_used
+                            and "stream_options" in body
+                            and _is_stream_options_rejected(retry_resp)
+                        ):
+                            stream_options_fallback_used = True
+                            body.pop("stream_options", None)
+                            payload_bytes = _encode_body(body)
+                            continue
                         if self._sleep_before_retry(attempt, retry_resp, cancel_event=cancel_event):
                             cancelled = True
                             break
@@ -1268,6 +1654,17 @@ class DashScopeClient:
                         if response.status_code >= 400:
                             response.read()
                             if (
+                                not stream_options_fallback_used
+                                and "stream_options" in body
+                                and not emitted_any_token
+                                and _is_stream_options_rejected(response)
+                            ):
+                                _release_probe()
+                                stream_options_fallback_used = True
+                                body.pop("stream_options", None)
+                                payload_bytes = _encode_body(body)
+                                continue
+                            if (
                                 response.status_code in _RETRYABLE_STATUS
                                 and attempt < self._max_retries
                                 and not emitted_any_token
@@ -1276,7 +1673,7 @@ class DashScopeClient:
                                 self._sleep_before_retry(attempt, response)
                                 attempt += 1
                                 continue
-                            if response.status_code >= 500:
+                            if response.status_code >= 500 or response.status_code == 429:
                                 _record_failure()
                             else:
                                 _release_probe()
@@ -1399,6 +1796,8 @@ class DashScopeClient:
 
         content = "".join(chunks)
         parsed = _parse_json_text(content)
+        if usage is not None:
+            _emit_usage_record(model_id, "stream_chat", usage, cached=False)
         if (
             not cancelled
             and (stream_done or finish_reason is not None)
@@ -1443,6 +1842,7 @@ class DashScopeClient:
         cancel_event: threading.Event,
         on_record_failure: Callable[[], None] | None = None,
         on_release_probe: Callable[[], None] | None = None,
+        allow_stream_options_fallback: bool = False,
     ) -> tuple[bool, httpx.Response | None, bool, bool, bool, str | None, dict[str, Any] | None]:
         """Run one streaming attempt on a daemon thread so ``cancel_event`` aborts promptly."""
 
@@ -1545,6 +1945,20 @@ class DashScopeClient:
                     response = payload
                     _abort_transport()
                     if (
+                        allow_stream_options_fallback
+                        and not emitted_any_token
+                        and _is_stream_options_rejected(response)
+                    ):
+                        return (
+                            True,
+                            response,
+                            stream_done,
+                            False,
+                            emitted_any_token,
+                            finish_reason,
+                            usage,
+                        )
+                    if (
                         response.status_code in _RETRYABLE_STATUS
                         and attempt < self._max_retries
                         and not emitted_any_token
@@ -1558,7 +1972,7 @@ class DashScopeClient:
                             finish_reason,
                             usage,
                         )
-                    if response.status_code >= 500:
+                    if response.status_code >= 500 or response.status_code == 429:
                         record_failure()
                     else:
                         release_probe()
@@ -1832,6 +2246,7 @@ class DashScopeClient:
             dimensions,
             cancel_event=cancel_event,
         )
+        _emit_usage_record(model_id, "embed_texts", usage, cached=False)
         for vector in fetched:
             _require_dimensions(vector, dimensions)
         for text, vector in zip(miss_texts, fetched, strict=True):
@@ -1926,6 +2341,8 @@ class DashScopeClient:
             body,
             cancel_event=cancel_event,
         )
+        usage = _usage(payload)
+        _emit_usage_record(model_id, "rerank", usage, cached=False)
         items = _parse_rerank(payload, docs)
         if top_n is not None:
             items = items[:top_n]
@@ -1937,7 +2354,7 @@ class DashScopeClient:
                 prompt_version="",
                 schema_version="",
                 payload={"results": [_item_dict(item) for item in items]},
-                usage=_usage(payload),
+                usage=usage,
             ),
         )
         return _rerank_from_record(stored, from_cache=False)
@@ -2152,7 +2569,7 @@ class DashScopeClient:
                         ) from None
                     attempt += 1
                     continue
-                if response.status_code >= 500:
+                if response.status_code >= 500 or response.status_code == 429:
                     self._circuit_breaker.record_failure()
                     probe_resolved = True
                 else:

@@ -337,12 +337,34 @@ function toValidBboxRect(arr: unknown): BboxRect | null {
   return { x0, y0, x1, y1 };
 }
 
-function scaleRectWithPageSize(rect: BboxRect, rawPageSize: unknown): BboxRect {
+function scaleRectWithPageSize(
+  rect: BboxRect,
+  rawPageSize: unknown,
+  bboxSpace: string = "normalized_1000",
+  rawCoordSpace?: unknown,
+): BboxRect {
+  const maxCoord = Math.max(rect.x0, rect.y0, rect.x1, rect.y1);
+  const declaredSpace =
+    typeof rawCoordSpace === "string" && rawCoordSpace.trim()
+      ? rawCoordSpace.trim().toLowerCase()
+      : "";
+  const effectiveSpace = declaredSpace || (bboxSpace || "normalized_1000").trim().toLowerCase();
+
+  // MinerU v4 defaults to normalized 0..1000 coordinates. Do NOT double-scale
+  // them by page_size unless explicitly marked as pdf_points/pixels or >1001.
+  const isExplicitNonNormalized =
+    declaredSpace === "pdf_points" ||
+    declaredSpace === "pixels" ||
+    (declaredSpace !== "" && declaredSpace !== "normalized_1000") ||
+    effectiveSpace !== "normalized_1000";
+  if (!isExplicitNonNormalized && maxCoord <= 1001) {
+    return rect;
+  }
+
   if (!Array.isArray(rawPageSize) || rawPageSize.length < 2) return rect;
   const w = Number(rawPageSize[0]);
   const h = Number(rawPageSize[1]);
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return rect;
-  const maxCoord = Math.max(rect.x0, rect.y0, rect.x1, rect.y1);
   if (maxCoord <= Math.max(w, h) + 1) {
     return {
       x0: (rect.x0 / w) * 1000,
@@ -358,6 +380,7 @@ export function extractBboxesForPage(
   rawBbox: unknown,
   activePage: number,
   defaultPage: number | null | undefined,
+  bboxSpace: string = "normalized_1000",
 ): BboxRect[] {
   if (rawBbox === null || rawBbox === undefined) return [];
   let source: unknown = rawBbox;
@@ -398,7 +421,9 @@ export function extractBboxesForPage(
       if (!pageMatches) return;
       const coords = rec.coords ?? rec.bbox ?? rec.box;
       const rect = toValidBboxRect(coords);
-      if (rect) out.push(scaleRectWithPageSize(rect, rec.page_size));
+      if (rect) {
+        out.push(scaleRectWithPageSize(rect, rec.page_size, bboxSpace, rec.coord_space));
+      }
     }
   };
 
@@ -665,8 +690,14 @@ export const EvidenceDrawer: React.FC = () => {
   );
 
   const activeBboxes = useMemo(
-    () => extractBboxesForPage(data?.bbox, resolvedPdfPage, data?.page_no),
-    [data?.bbox, resolvedPdfPage, data?.page_no],
+    () =>
+      extractBboxesForPage(
+        data?.bbox,
+        resolvedPdfPage,
+        data?.page_no,
+        pdfImage?.bboxSpace ?? "normalized_1000",
+      ),
+    [data?.bbox, resolvedPdfPage, data?.page_no, pdfImage?.bboxSpace],
   );
 
   const pdfViewBox = useMemo(() => {

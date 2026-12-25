@@ -108,7 +108,7 @@ _MECH_CN = (
     "以什么单位表征",
     "有何影响",
 )
-_MECH_CN_RE = re.compile(r"如何随.{0,12}变化")
+_MECH_CN_RE = re.compile(r"如何随.{0,32}变化")
 _TRADEOFF_EN_RE = re.compile(r"\btrade[\s-]?off\b", re.IGNORECASE)
 _MECH_BETWEEN_RE = re.compile(
     r"\b(?:trade[\s-]?off|relationship|difference|differences|balance|correlation|interaction|synergy)\s+between\b",
@@ -424,8 +424,8 @@ _FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         _family_re(
-            rf"尼龙\s*6(?![.,]?6)|聚酰胺\s*6(?![.,]?6)|nylon\s*6(?![.,]?6)|polyamide\s*6(?![.,]?6)|"
-            rf"{_bounded_family(r'PA\s*6(?![.,]?6)')}"
+            rf"尼龙\s*6(?![.,]?6|\d)|聚酰胺\s*6(?![.,]?6|\d)|nylon\s*6(?![.,]?6|\d)|polyamide\s*6(?![.,]?6|\d)|"
+            rf"{_bounded_family(r'PA\s*6(?![.,]?6|\d)')}"
         ),
         "PA6",
     ),
@@ -458,10 +458,12 @@ _FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
 # Resins outside the 17-family schema. PS(?!U) must not eat PSU.
 _UNSUPPORTED_FAMILY_RE = re.compile(
     r"聚氯乙烯|聚苯乙烯|聚甲醛|芳纶|天然橡胶|聚苯砜|聚醚砜|聚邻苯二甲酰胺|"
+    r"聚苯硫醚|聚对苯二甲酸丁二醇酯|聚醚酰亚胺|液晶聚合物|聚四氟乙烯|聚甲基丙烯酸甲酯|"
+    r"尼龙\s*12|尼龙\s*46|尼龙\s*612|尼龙\s*9T|尼龙\s*10T|"
     r"(?<![A-Za-z0-9])(?:"
     r"polystyrene|natural\s+rubber|kevlar|aramid|"
     r"polyethersulfone|polyphenylsulfone|polyphthalamide|"
-    r"PA612|PA610|PA46|PA12|PA11|PA9T|PA10T|"
+    r"PA\s*612|PA\s*610|PA\s*46|PA\s*12|PA\s*11|PA\s*9T|PA\s*10T|"
     r"PEKK|PPSU|PES|PPA|PBI|PETG|"
     r"PHBV|PMMA|PTFE|PVC|ABS|ASA|SAN|SBS|SEBS|EPDM|EVA|"
     r"FEP|PFA|ETFE|PCL|PHA|COC|COP|"
@@ -770,6 +772,21 @@ def route_query(
         # Ignore non-numeric prose "between A and B" (e.g. "trade-off between TS and elongation").
         stripped_between = _MECH_BETWEEN_RE.sub(" ", query_text)
         has_comparator = _TRIGGER_COMPARATOR.search(stripped_between) is not None
+    if (
+        has_comparator
+        and mechanism
+        and _RANGE_RE.search(query_text) is None
+        and _BETWEEN_RE.search(query_text) is None
+        and re.search(
+            rf"(?<![A-Za-z0-9.])\d+(?:\.\d+)?\s*[-–—]\s*\d+(?:\.\d+)?\s*(?:{_UNIT_SRC})",
+            query_text,
+            re.IGNORECASE,
+        )
+        is None
+    ):
+        # Ignore bare prose nouns "范围/区间" on pure mechanism questions with no numeric range.
+        stripped_range_words = re.sub(r"范围|区间", " ", query_text)
+        has_comparator = _TRIGGER_COMPARATOR.search(stripped_range_words) is not None
     has_grade = _has_grade_filter(query_text, alias_registry)
     has_rating = _FLAME_RE.search(query_text) is not None
     has_ul_enum = has_rating or (
@@ -897,11 +914,7 @@ def parse_structured_query(
         else query_text
     )
     prepared = _prepare(candidate)
-    if (
-        _has_unsupported_family(prepared)
-        and not _find_grades(prepared, alias_registry)
-        and not _find_families(prepared)
-    ):
+    if _has_unsupported_family(prepared) and not _find_grades(prepared, alias_registry):
         raise StructuredParseError("unsupported_polymer_family")
     try:
         parsed = _parse_deterministic(
@@ -2591,7 +2604,7 @@ def _extract_comparison_targets(
     code_upper_set = {tok.upper() for tok in code_tokens}
 
     # Suppress redundant parent families when either:
-    # - a more specific subtype acronym is explicitly present (HDPE -> PE, PES -> PSU); or
+    # - a more specific subtype acronym is explicitly present (HDPE -> PE, PLLA -> PLA, rPET -> PET); or
     # - specific compound targets starting with "<FAMILY>-" or "<FAMILY>/" are present
     #   (e.g. PA66-GF30 / PA66-CF30 suppress bare PA66).
     suppressed_parents: set[str] = set()

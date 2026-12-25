@@ -1255,37 +1255,73 @@ def _safe_finite_float(raw: object) -> float | None:
     return None
 
 
-def _prop_cond_bucket(prop: object) -> tuple[str, str | None, float | None, float | None]:
+_PropCondBucket = tuple[
+    str,
+    str | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+    str | None,
+]
+
+
+def _prop_cond_bucket(prop: object) -> _PropCondBucket:
     state = str(getattr(prop, "condition_state", "unspecified") or "unspecified")
     fam = _prop_std_family(prop)
+    temp_val = _safe_finite_float(getattr(prop, "condition_temp_c", None))
+    temp = round(temp_val, 2) if temp_val is not None else None
+    hum_val = _safe_finite_float(getattr(prop, "condition_humidity_pct", None))
+    hum = round(hum_val, 2) if hum_val is not None else None
     thick_val = _safe_finite_float(getattr(prop, "condition_thickness_mm", None))
     thick = round(thick_val, 2) if thick_val is not None else None
     load_val = _safe_finite_float(getattr(prop, "condition_load_mpa", None))
     load = round(load_val, 2) if load_val is not None else None
-    return (state, fam, thick, load)
+    freq_val = _safe_finite_float(getattr(prop, "condition_frequency_hz", None))
+    freq = round(freq_val, 4) if freq_val is not None else None
+    raw_spec = getattr(prop, "specimen_code", None)
+    specimen = raw_spec.strip() if isinstance(raw_spec, str) and raw_spec.strip() else None
+    return (state, fam, temp, hum, thick, load, freq, specimen)
+
+
+def _cond_bucket_sort_key(item: tuple[_PropCondBucket, int]) -> tuple[object, ...]:
+    b, count = item
+    return (
+        -count,
+        b[0],
+        b[1] or "",
+        b[2] if b[2] is not None else 1e9,
+        b[3] if b[3] is not None else 1e9,
+        b[4] if b[4] is not None else 1e9,
+        b[5] if b[5] is not None else 1e9,
+        b[6] if b[6] is not None else 1e18,
+        b[7] or "",
+    )
 
 
 def _select_condition_matched_props(
     spec: TargetSpecItem,
     active_runs: Sequence[RunSummary],
 ) -> list[object | None]:
-    """Match at most one property row per run with consistent test conditions.
+    """Match at most one property row per run with consistent 8-dim test conditions.
 
-    Strictly honors ``condition_state`` plus optional ``condition_thickness_mm``,
-    ``condition_load_mpa``, and ``test_standard_family`` (via ``getattr`` /
-    ``test_standard_raw`` normalization) so 0.45 MPa vs 1.8 MPa HDT or 0.8 mm
-    vs 1.6 mm UL94 are NEVER mixed into a single surrogate target.
+    Strictly honors ``condition_state``, ``test_standard_family``, ``condition_temp_c``,
+    ``condition_humidity_pct``, ``condition_thickness_mm``, ``condition_load_mpa``,
+    ``condition_frequency_hz``, and ``specimen_code`` (aligned with ``domain/conditions.py``)
+    so distinct test regimes are NEVER pooled into a single surrogate target.
     """
 
+    req_temp = _safe_finite_float(getattr(spec, "condition_temp_c", None))
+    req_hum = _safe_finite_float(getattr(spec, "condition_humidity_pct", None))
     req_thick = _safe_finite_float(getattr(spec, "condition_thickness_mm", None))
     req_load = _safe_finite_float(getattr(spec, "condition_load_mpa", None))
-    req_fam = _prop_std_family(spec)
-    has_explicit_cond = (
-        spec.condition_state != "unspecified"
-        or req_thick is not None
-        or req_load is not None
-        or req_fam is not None
+    req_freq = _safe_finite_float(getattr(spec, "condition_frequency_hz", None))
+    raw_req_spec = getattr(spec, "specimen_code", None)
+    req_specimen = (
+        raw_req_spec.strip() if isinstance(raw_req_spec, str) and raw_req_spec.strip() else None
     )
+    req_fam = _prop_std_family(spec)
 
     per_run_filtered: list[list[object]] = []
     for run in active_runs:
@@ -1295,6 +1331,14 @@ def _select_condition_matched_props(
                 continue
             if spec.condition_state != "unspecified" and p.condition_state != spec.condition_state:
                 continue
+            if req_temp is not None:
+                ptemp = _safe_finite_float(getattr(p, "condition_temp_c", None))
+                if ptemp is None or abs(ptemp - req_temp) > 2.0 + 1e-9:
+                    continue
+            if req_hum is not None:
+                phum = _safe_finite_float(getattr(p, "condition_humidity_pct", None))
+                if phum is None or abs(phum - req_hum) > 5.0 + 1e-9:
+                    continue
             if req_thick is not None:
                 pt = _safe_finite_float(getattr(p, "condition_thickness_mm", None))
                 if pt is None or abs(pt - req_thick) > 0.05 + 1e-9:
@@ -1303,6 +1347,17 @@ def _select_condition_matched_props(
                 pl = _safe_finite_float(getattr(p, "condition_load_mpa", None))
                 if pl is None or abs(pl - req_load) > 0.05 + 1e-9:
                     continue
+            if req_freq is not None:
+                pfreq = _safe_finite_float(getattr(p, "condition_frequency_hz", None))
+                if pfreq is None:
+                    continue
+                scale = max(abs(pfreq), abs(req_freq))
+                if abs(pfreq - req_freq) > 0.05 * scale + 1e-12:
+                    continue
+            if req_specimen is not None:
+                pspec = getattr(p, "specimen_code", None)
+                if not isinstance(pspec, str) or pspec.strip() != req_specimen:
+                    continue
             if req_fam is not None:
                 pf = _prop_std_family(p)
                 if pf is None or pf != req_fam:
@@ -1310,49 +1365,17 @@ def _select_condition_matched_props(
             cands.append(p)
         per_run_filtered.append(cands)
 
-    if has_explicit_cond:
-        # Still pick one consistent condition bucket if multiple sub-conditions remain.
-        bucket_counts: dict[tuple[str, str | None, float | None, float | None], int] = {}
-        for cands in per_run_filtered:
-            seen_b = {_prop_cond_bucket(p) for p in cands}
-            for b in seen_b:
-                bucket_counts[b] = bucket_counts.get(b, 0) + 1
-        if not bucket_counts:
-            return [None for _ in active_runs]
-        dominant = min(
-            bucket_counts.items(),
-            key=lambda item: (
-                -item[1],
-                item[0][0],
-                item[0][1] or "",
-                item[0][2] if item[0][2] is not None else 1e9,
-                item[0][3] if item[0][3] is not None else 1e9,
-            ),
-        )[0]
-        return [
-            next((p for p in cands if _prop_cond_bucket(p) == dominant), None)
-            for cands in per_run_filtered
-        ]
-
-    # When spec omits optional conditions, pick the single most frequent condition bucket
-    # across active runs so distinct loads/thicknesses/standards are never pooled together.
-    bucket_counts_all: dict[tuple[str, str | None, float | None, float | None], int] = {}
+    # Pick the single most frequent full 8-dim condition bucket across active runs
+    # so distinct temperatures/humidities/loads/thicknesses/frequencies/specimens/standards
+    # are never pooled together.
+    bucket_counts: dict[_PropCondBucket, int] = {}
     for cands in per_run_filtered:
         seen_b = {_prop_cond_bucket(p) for p in cands}
         for b in seen_b:
-            bucket_counts_all[b] = bucket_counts_all.get(b, 0) + 1
-    if not bucket_counts_all:
+            bucket_counts[b] = bucket_counts.get(b, 0) + 1
+    if not bucket_counts:
         return [None for _ in active_runs]
-    dominant_bucket = min(
-        bucket_counts_all.items(),
-        key=lambda item: (
-            -item[1],
-            item[0][0],
-            item[0][1] or "",
-            item[0][2] if item[0][2] is not None else 1e9,
-            item[0][3] if item[0][3] is not None else 1e9,
-        ),
-    )[0]
+    dominant_bucket = min(bucket_counts.items(), key=_cond_bucket_sort_key)[0]
     return [
         next((p for p in cands if _prop_cond_bucket(p) == dominant_bucket), None)
         for cands in per_run_filtered
@@ -2582,10 +2605,24 @@ def generate_doe_recommendation(
     agg_loocv_r2: float | None = None
     agg_loocv_rmse: float | None = None
 
-    # Fit Ordinal Cumulative Logistic for UL94 whenever >= 2 observations exist (never linear float regression).
+    # Fit Ordinal Cumulative Logistic for UL94 only when sample size satisfies
+    # the same gate as continuous GP (never overfit multi-parameter ordinal model
+    # on small samples like n=3, k=5).
     for meta in targets:
         if meta.is_enum:
             obs_idx = list(meta.obs_indices)
+            if (
+                is_small_sample
+                or len(obs_idx) < _MIN_SURROGATE_SAMPLES
+                or len(obs_idx) <= len(factors)
+            ):
+                if ul94_modeling is None:
+                    ul94_modeling = "insufficient_samples"
+                notes.append(
+                    f"枚举目标 `{meta.target_key}` 有效实测样本数不足"
+                    f"（n={len(obs_idx)}, k={len(factors)}），已跳过 OrdinalCumulativeLogistic 拟合以避免过拟合。"
+                )
+                continue
             # _UL94_RANK is 1..6 -> map to ordinal 0..5 (HB..5VA).
             obs_ranks = np.asarray([round(v) - 1 for v in meta.obs_values], dtype=int)
             ord_clf = OrdinalCumulativeLogistic(n_classes=len(_UL94_ORDINAL_ORDER)).fit(

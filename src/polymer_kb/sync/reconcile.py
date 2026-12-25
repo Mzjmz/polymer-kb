@@ -9,6 +9,7 @@ and checks again.
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -29,6 +30,7 @@ from polymer_kb.sync.property_card import (
 )
 from polymer_kb.sync.worker import (
     Embedder,
+    _explicit_env_embedding_model,
     attach_dense_vectors,
     dashscope_embedder,
     document_scope_clause,
@@ -37,7 +39,10 @@ from polymer_kb.sync.worker import (
     load_approved_alias_registry,
     normalize_doc_scope,
     redact_secrets,
+    resolve_embedding_model_for_store,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -347,13 +352,81 @@ def _actual_ids(
     doc_ids: tuple[str, ...] | None,
     doc_id_prefix: str | None,
 ) -> set[str]:
-    found = index_store.list_chunk_ids(chunk_kind=chunk_kind)
     if doc_ids is None and doc_id_prefix is None:
-        return set(found)
+        return set(index_store.list_chunk_ids(chunk_kind=chunk_kind))
+    meta_fn = getattr(index_store, "list_chunk_metadata", None)
+    if callable(meta_fn):
+        rows = meta_fn(
+            chunk_kind=chunk_kind,
+            doc_ids=doc_ids,
+            doc_id_prefix=doc_id_prefix,
+        )
+        allowed = None if doc_ids is None else set(doc_ids)
+        scoped: set[str] = set()
+        for row in rows:
+            did = str(row.get("doc_id") or "")
+            cid = str(row.get("chunk_id") or "")
+            if not cid:
+                continue
+            if allowed is not None and did not in allowed:
+                continue
+            if doc_id_prefix is not None and not did.startswith(doc_id_prefix):
+                continue
+            scoped.add(cid)
+        return scoped
+    client = getattr(index_store, "client", None)
+    collection_name = getattr(index_store, "collection_name", None)
+    if client is not None and isinstance(collection_name, str) and collection_name:
+        if hasattr(index_store, "ensure_ready"):
+            index_store.ensure_ready()
+        parts: list[str] = []
+        if chunk_kind:
+            escaped_kind = chunk_kind.replace("\\", "\\\\").replace('"', '\\"')
+            parts.append(f'chunk_kind == "{escaped_kind}"')
+        if doc_ids is not None:
+            allowed_list = sorted({str(d) for d in doc_ids if d})
+            if not allowed_list:
+                return set()
+            rendered = ", ".join(
+                '"' + d.replace("\\", "\\\\").replace('"', '\\"') + '"' for d in allowed_list
+            )
+            parts.append(f"doc_id in [{rendered}]")
+        if doc_id_prefix is not None and doc_id_prefix:
+            escaped_prefix = doc_id_prefix.replace("\\", "\\\\").replace('"', '\\"')
+            parts.append(f'doc_id like "{escaped_prefix}%"')
+        expr = " and ".join(parts) if parts else 'chunk_id != ""'
+        allowed = None if doc_ids is None else set(doc_ids)
+        scoped = set()
+        iterator = client.query_iterator(
+            collection_name=collection_name,
+            batch_size=1000,
+            filter=expr,
+            output_fields=["chunk_id", "doc_id"],
+            consistency_level="Strong",
+        )
+        try:
+            while True:
+                page = iterator.next()
+                if not page:
+                    break
+                for row in page:
+                    cid = str(row.get("chunk_id") or "")
+                    did = str(row.get("doc_id") or "")
+                    if not cid:
+                        continue
+                    if allowed is not None and did not in allowed:
+                        continue
+                    if doc_id_prefix is not None and not did.startswith(doc_id_prefix):
+                        continue
+                    scoped.add(cid)
+        finally:
+            iterator.close()
+        return scoped
+    found = index_store.list_chunk_ids(chunk_kind=chunk_kind)
     if not found:
         return set()
     allowed = None if doc_ids is None else set(doc_ids)
-    scoped: set[str] = set()
+    scoped = set()
     for chunk in index_store.get_chunks(found):
         if allowed is not None and chunk.doc_id not in allowed:
             continue
@@ -404,12 +477,18 @@ def _run_cli(args: argparse.Namespace) -> ReconcileReport:
     from polymer_kb.sync import create_index_store
 
     settings = get_settings()
-    resolved_embedding_model = args.embedding_model or settings.embedding_model
+    explicit_cli_model = (
+        args.embedding_model.strip() or None
+        if isinstance(args.embedding_model, str)
+        else None
+    )
+    explicit_env_model = _explicit_env_embedding_model(settings)
+    expected_for_store = explicit_cli_model or explicit_env_model
     store = create_index_store(
         settings,
         collection_name=args.collection_name,
         database_url=args.database_url,
-        expected_embedding_model=resolved_embedding_model,
+        expected_embedding_model=expected_for_store,
     )
     try:
         with connect(args.database_url) as conn:
@@ -419,7 +498,7 @@ def _run_cli(args: argparse.Namespace) -> ReconcileReport:
                 conn,
                 store,
                 args,
-                embedding_model=resolved_embedding_model,
+                embedding_model=explicit_cli_model,
             )
     finally:
         store.close()
@@ -433,7 +512,19 @@ def _repair_with_dashscope(
     embedding_model: str | None = None,
 ) -> ReconcileReport:
     settings = get_settings()
-    resolved_embedding_model = embedding_model or settings.embedding_model
+    strict_mode = bool(getattr(args, "strict_embedding_model", False))
+    if strict_mode and hasattr(store, "strict_embedding_model"):
+        store.strict_embedding_model = True
+    if hasattr(store, "ensure_ready"):
+        store.ensure_ready()
+    resolved_embedding_model = resolve_embedding_model_for_store(
+        store,
+        settings,
+        explicit_cli_model=embedding_model,
+        strict_mode=strict_mode,
+        collection_name_hint=getattr(args, "collection_name", None),
+        context="reconcile repair",
+    )
     client = DashScopeClient(
         settings.llm_cache_dir,
         api_key=settings.dashscope_api_key,
@@ -445,6 +536,7 @@ def _repair_with_dashscope(
         circuit_breaker_reset_s=getattr(
             settings, "gateway_circuit_breaker_reset_s", 30.0
         ),
+        share_circuit_breaker=True,
     )
     try:
         return repair_reconcile(
@@ -491,6 +583,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--collection-name", default=None)
     parser.add_argument("--database-url", default=None)
     parser.add_argument("--embedding-model", default=None)
+    parser.add_argument(
+        "--strict-embedding-model",
+        action="store_true",
+        help="fail closed when repairing a V2 collection lacking embedding_model metadata",
+    )
     parser.add_argument("--doc-id", action="append", default=None)
     parser.add_argument("--json", action="store_true")
     return parser

@@ -517,6 +517,23 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     cache_gc.add_argument("--json", action="store_true", help="Print GC summary JSON.")
     cache_gc.set_defaults(handler=_cmd_cache_gc)
+
+    cache_migrate = subparsers.add_parser(
+        "cache-migrate",
+        help="Migrate legacy flat LLM disk cache files to 2-level shard directories.",
+    )
+    cache_migrate.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Cache directory path (defaults to LLM_CACHE_DIR).",
+    )
+    cache_migrate.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report candidate migrations without modifying files.",
+    )
+    cache_migrate.add_argument("--json", action="store_true", help="Print migration report JSON.")
+    cache_migrate.set_defaults(handler=_cmd_cache_migrate)
     return parser
 
 
@@ -678,6 +695,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             "cors_origins": settings.cors_origins_list,
             "max_concurrent_llm": settings.gateway_max_concurrent_llm,
             "llm_queue_timeout_s": getattr(settings, "gateway_llm_queue_timeout_s", 15.0),
+            "max_queue_depth": getattr(settings, "gateway_max_queue_depth", 64),
             "llm_rate_limit_per_min": getattr(settings, "gateway_llm_rate_limit_per_min", 0),
             "llm_rate_limit_burst": getattr(settings, "gateway_llm_rate_limit_burst", 0),
             "trusted_proxies": getattr(settings, "gateway_trusted_proxies", ""),
@@ -811,6 +829,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
                     "cors_origins": getattr(settings, "cors_origins_list", ()),
                     "max_concurrent_llm": getattr(settings, "gateway_max_concurrent_llm", 12),
                     "llm_queue_timeout_s": getattr(settings, "gateway_llm_queue_timeout_s", 15.0),
+                    "max_queue_depth": getattr(settings, "gateway_max_queue_depth", 64),
                     "llm_rate_limit_per_min": getattr(
                         settings, "gateway_llm_rate_limit_per_min", 0
                     ),
@@ -878,6 +897,31 @@ def _cmd_cache_gc(args: argparse.Namespace) -> int:
             f"remaining={summary['remaining_files']} ({summary['remaining_bytes']}B)"
         )
     return 0
+
+
+def _cmd_cache_migrate(args: argparse.Namespace) -> int:
+    from polymer_kb.clients.dashscope import migrate_llm_cache_to_sharded
+
+    settings = get_settings()
+    cache_dir = Path(args.cache_dir) if args.cache_dir else settings.llm_cache_dir
+    report = migrate_llm_cache_to_sharded(
+        cache_dir,
+        dry_run=bool(args.dry_run),
+    )
+    payload = report.as_dict()
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        mode = "dry-run" if payload["dry_run"] else "applied"
+        print(
+            f"cache-migrate ({mode}): dir={cache_dir} "
+            f"scanned={payload['scanned_files']} migrated={payload['migrated_files']} "
+            f"deduplicated={payload['deduplicated_files']} skipped={payload['skipped_files']} "
+            f"errors={len(payload['errors'])}"
+        )
+        for err in payload["errors"]:
+            print(redact_secrets(err), file=sys.stderr)
+    return 1 if payload["errors"] else 0
 
 
 def _cmd_db_migrate(args: argparse.Namespace) -> int:

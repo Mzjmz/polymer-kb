@@ -172,13 +172,13 @@ def test_small_sample_honesty_never_high_or_quadratic_rsm() -> None:
     assert doe.uncertainty_tier == "low"
     assert doe.surrogate_model == "heuristic_screening"
     assert doe.loocv_r2 is None
-    assert doe.ul94_modeling == "ordinal_cumulative_logistic"
+    assert doe.ul94_modeling == "insufficient_samples"
     assert any("RSM" in n or "heuristic_screening" in n for n in doe.notes)
     assert all(not c.strategy.startswith("rsm") for c in doe.candidates)
 
     md = render_doe_markdown_section(doe)
     assert "heuristic_screening" in md
-    assert "ordinal_cumulative_logistic" in md
+    assert "insufficient_samples" in md
     assert "预计达到" not in md
 
 

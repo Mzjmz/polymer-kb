@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 import threading
+import weakref
 from collections import defaultdict
+from collections.abc import Callable
+from typing import Any
 
 PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -75,6 +79,38 @@ _PROJECT_CONFIRM_RE = re.compile(r"^report-drafts/[^/]+/confirm$")
 _REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
 _DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
 _CJK_CHAR_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]")
+_SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9._:/-]+")
+_CIRCUIT_BREAKER_STATES: tuple[str, ...] = ("closed", "open", "half_open")
+_CIRCUIT_BREAKER_SEVERITY: dict[str, int] = {
+    "closed": 0,
+    "half_open": 1,
+    "open": 2,
+}
+_MAX_CIRCUIT_BREAKER_ENDPOINTS = 32
+_MAX_LABEL_LEN = 64
+
+
+def _sanitize_bounded_label(raw: str, *, fallback: str = "unknown") -> str:
+    cleaned = _SAFE_LABEL_RE.sub("_", (raw or "").strip()).strip("_")
+    if not cleaned:
+        return fallback
+    return cleaned[:_MAX_LABEL_LEN]
+
+
+def _get_circuit_breaker_snapshots() -> list[dict[str, Any]]:
+    dashscope_mod = sys.modules.get("polymer_kb.clients.dashscope")
+    if dashscope_mod is None:
+        return []
+    getter = getattr(dashscope_mod, "get_circuit_breaker_snapshots", None)
+    if not callable(getter):
+        return []
+    try:
+        raw = getter()
+    except Exception:  # noqa: BLE001 - metrics rendering must never fail
+        return []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
 
 
 def _normalize_path_group(path: str) -> str:
@@ -394,7 +430,115 @@ class GatewayMetricsRegistry:
             labels = _format_labels({"code": code})
             lines.append(f"polymer_kb_errors_total{labels} {value}")
 
+        cb_snapshots = _get_circuit_breaker_snapshots()
+        if cb_snapshots:
+            merged_states: dict[str, str] = {}
+            for snap in cb_snapshots:
+                state = str(snap.get("state") or "").strip().lower()
+                if state not in _CIRCUIT_BREAKER_SEVERITY:
+                    continue
+                raw_name = str(snap.get("name") or "")
+                endpoint = _sanitize_bounded_label(raw_name, fallback="default")
+                prev_state = merged_states.get(endpoint)
+                if prev_state is None:
+                    if len(merged_states) >= _MAX_CIRCUIT_BREAKER_ENDPOINTS:
+                        continue
+                    merged_states[endpoint] = state
+                elif _CIRCUIT_BREAKER_SEVERITY[state] > _CIRCUIT_BREAKER_SEVERITY[prev_state]:
+                    merged_states[endpoint] = state
+            if merged_states:
+                cb_lines: list[str] = []
+                for endpoint in sorted(merged_states):
+                    active_state = merged_states[endpoint]
+                    for candidate in _CIRCUIT_BREAKER_STATES:
+                        labels = _format_labels({"endpoint": endpoint, "state": candidate})
+                        cb_lines.append(
+                            f"polymer_kb_circuit_breaker_state{labels} "
+                            f"{1 if candidate == active_state else 0}"
+                        )
+                lines.extend(
+                    [
+                        "# HELP polymer_kb_circuit_breaker_state Current circuit breaker state per upstream endpoint.",
+                        "# TYPE polymer_kb_circuit_breaker_state gauge",
+                        *cb_lines,
+                    ]
+                )
+
         return "\n".join(lines) + "\n"
+
+
+_OBSERVER_LOCK = threading.Lock()
+_OBSERVED_REGISTRIES: weakref.WeakKeyDictionary[
+    GatewayMetricsRegistry, weakref.finalize | None
+] = weakref.WeakKeyDictionary()
+
+
+def _safe_invoke_unregister(unregister_fn: Callable[[], None]) -> None:
+    try:
+        unregister_fn()
+    except Exception:  # noqa: BLE001 - finalizer must never raise
+        return
+
+
+def attach_dashscope_usage_observer(registry: GatewayMetricsRegistry) -> bool:
+    """Idempotently attach a real DashScope token-usage observer to ``registry``.
+
+    Automatically unregisters the observer callback via ``weakref.finalize``
+    when ``registry`` is garbage-collected, preventing closure leaks in the
+    global DashScope observer list.
+    """
+
+    with _OBSERVER_LOCK:
+        if registry in _OBSERVED_REGISTRIES:
+            return True
+
+    dashscope_mod = sys.modules.get("polymer_kb.clients.dashscope")
+    if dashscope_mod is None:
+        try:
+            from polymer_kb.clients import dashscope as dashscope_mod
+        except Exception:  # noqa: BLE001 - optional defensive wiring
+            return False
+
+    register_fn = getattr(dashscope_mod, "register_usage_observer", None)
+    if not callable(register_fn):
+        return False
+
+    registry_ref = weakref.ref(registry)
+
+    def _on_usage(rec: Any) -> None:
+        target = registry_ref()
+        if target is None:
+            return
+        if bool(getattr(rec, "cached", False)):
+            return
+        raw_p = getattr(rec, "prompt_tokens", 0)
+        raw_c = getattr(rec, "completion_tokens", 0)
+        p_tok = int(raw_p) if isinstance(raw_p, int) and not isinstance(raw_p, bool) else 0
+        c_tok = int(raw_c) if isinstance(raw_c, int) and not isinstance(raw_c, bool) else 0
+        if p_tok <= 0 and c_tok <= 0:
+            return
+        op_label = _sanitize_bounded_label(
+            str(getattr(rec, "operation", "") or "unknown"),
+            fallback="unknown",
+        )
+        target.record_tokens(
+            endpoint=f"dashscope:{op_label}",
+            prompt_tokens=max(0, p_tok),
+            completion_tokens=max(0, c_tok),
+        )
+
+    with _OBSERVER_LOCK:
+        if registry in _OBSERVED_REGISTRIES:
+            return True
+        try:
+            unregister = register_fn(_on_usage)
+        except Exception:  # noqa: BLE001 - observer registration must not crash app creation
+            return False
+        finalizer: weakref.finalize | None = None
+        if callable(unregister):
+            finalizer = weakref.finalize(registry, _safe_invoke_unregister, unregister)
+        _OBSERVED_REGISTRIES[registry] = finalizer
+        return True
 
 
 _DEFAULT_REGISTRY_LOCK = threading.Lock()
@@ -426,6 +570,7 @@ __all__ = [
     "PROMETHEUS_CONTENT_TYPE",
     "GatewayMetricsRegistry",
     "_normalize_path_group",
+    "attach_dashscope_usage_observer",
     "estimate_cost_rmb",
     "estimate_token_count",
     "get_metrics_registry",

@@ -543,6 +543,17 @@ def build_figure_chunk_id(doc_id: str, page_no: int, img_sha256: str) -> str:
 
 
 _FIG_SPLIT_RE = re.compile(r"(?=(?:\b(?:Figure|Fig\.?)\s*\d+\b))")
+_FIG_DUP_HEADER_RE = re.compile(
+    r"\b(Figure|Fig\.?)\s*(\d+)[.:]?\s+(?=(?:Figure|Fig\.?)\s*\2\b)",
+    re.IGNORECASE,
+)
+_LEADING_PANEL_FIG_RE = re.compile(
+    r"^\s*[\(\[]\s*(?:[a-zA-Z]|[ivxIVX]{1,4})\s*[\)\]]\s*(?=(?:Figure|Fig\.?)\s*\d+\b)",
+    re.IGNORECASE,
+)
+_TRAILING_PANEL_STUB_RE = re.compile(
+    r"\s*[\(\[]\s*(?:[a-zA-Z]|[ivxIVX]{1,4})\s*[\)\]]\s*[,;:\-–—.]?\s*$"
+)
 _FIG_REF_RE = re.compile(r"\b(?:Figure|Fig\.?)\s*(\d+)(?:\s*\(\s*([A-Za-z0-9IVX]+)\s*\))?", re.IGNORECASE)
 _PANEL_REF_RE = re.compile(r"\(\s*([a-mA-M])\s*\)")
 
@@ -563,20 +574,37 @@ def trim_figure_caption(
     cleaned = " ".join(clean_mineru_text(caption or "", mode="storage").split())
     if not cleaned:
         return ""
+    # Collapse duplicate consecutive headers like "Figure 8 Figure 8. SEM images...".
+    cleaned = _FIG_DUP_HEADER_RE.sub("", cleaned)
+    # Strip stray leading subfigure labels like "(d) Figure 14." / "(III) Figure 9.".
+    cleaned = _LEADING_PANEL_FIG_RE.sub("", cleaned).strip()
     summary_text = ""
     if isinstance(parsed_summary, Mapping):
         summary_text = " ".join(str(parsed_summary.get("summary") or "").split())
 
-    segments = [seg.strip() for seg in _FIG_SPLIT_RE.split(cleaned) if seg.strip()]
+    raw_segments = [seg.strip() for seg in _FIG_SPLIT_RE.split(cleaned) if seg.strip()]
+    segments: list[str] = []
+    for idx, seg in enumerate(raw_segments):
+        seg_clean = _LEADING_PANEL_FIG_RE.sub("", seg).strip()
+        if idx < len(raw_segments) - 1:
+            # Drop dangling panel stub (e.g. "(d)", "(III)", "(e)") right before next Figure N.
+            seg_clean = _TRAILING_PANEL_STUB_RE.sub("", seg_clean).strip()
+        if seg_clean:
+            segments.append(seg_clean)
+
     selected = cleaned
     if len(segments) > 1 and summary_text:
         ref = _FIG_REF_RE.search(summary_text)
         if ref is not None:
             fig_num = ref.group(1)
-            for seg in segments:
-                if re.match(rf"^(?:Figure|Fig\.?)\s*{re.escape(fig_num)}\b", seg, re.IGNORECASE):
-                    selected = seg
-                    break
+            matches = [
+                seg
+                for seg in segments
+                if re.match(rf"^(?:Figure|Fig\.?)\s*{re.escape(fig_num)}\b", seg, re.IGNORECASE)
+            ]
+            if matches:
+                # Prefer the most informative segment instead of a bare duplicate heading stub.
+                selected = max(matches, key=len)
 
     if len(selected) <= max_chars:
         return selected
@@ -819,20 +847,33 @@ def _embed_chunks(
 ) -> list[ChunkDocument]:
     from dataclasses import replace
 
+    owned_client: Any | None = None
     if embedder is None:
         from polymer_kb.clients.dashscope import DashScopeClient
         from polymer_kb.sync.worker import dashscope_embedder
 
         settings = get_settings()
-        ds = DashScopeClient(
+        owned_client = DashScopeClient(
             settings.llm_cache_dir,
             api_key=settings.dashscope_api_key,
             base_url=settings.dashscope_base_url,
+            tenant_prefix=getattr(settings, "llm_cache_tenant_prefix", ""),
+            circuit_breaker_threshold=getattr(
+                settings, "gateway_circuit_breaker_threshold", 5
+            ),
+            circuit_breaker_reset_s=getattr(
+                settings, "gateway_circuit_breaker_reset_s", 30.0
+            ),
+            share_circuit_breaker=True,
         )
-        embedder = dashscope_embedder(ds, model_id=embedding_model)
-    texts = [c.searchable_text for c in chunks]
-    vectors = embedder(texts)
-    return [replace(c, dense_vector=vec) for c, vec in zip(chunks, vectors, strict=True)]
+        embedder = dashscope_embedder(owned_client, model_id=embedding_model)
+    try:
+        texts = [c.searchable_text for c in chunks]
+        vectors = embedder(texts)
+        return [replace(c, dense_vector=vec) for c, vec in zip(chunks, vectors, strict=True)]
+    finally:
+        if owned_client is not None:
+            owned_client.close()
 
 
 def _persist_figure_blocks_pg(
@@ -969,15 +1010,17 @@ def _upsert_v2_chunks(
     collection_name: str,
     chunks: Sequence[ChunkDocument],
     embedding_model: str,
+    pg_database: str = DEFAULT_PG_DB,
 ) -> dict[str, Any]:
     from polymer_kb.sync.milvus_store import MilvusIndexStore
 
-    assert_safe_targets(pg_database=DEFAULT_PG_DB, collection_name=collection_name)
+    assert_safe_targets(pg_database=pg_database, collection_name=collection_name)
     embedded = _embed_chunks(chunks, embedding_model=embedding_model)
     store = MilvusIndexStore(
         uri=milvus_uri,
         collection_name=collection_name,
         schema_version="v2",
+        expected_embedding_model=embedding_model,
     )
     try:
         store.ensure_ready()
@@ -994,6 +1037,7 @@ def _run_temp_recall_smoke(
     chunks: Sequence[ChunkDocument],
     embedding_model: str,
     queries: Sequence[str],
+    pg_database: str = DEFAULT_PG_DB,
 ) -> dict[str, Any]:
     """Index enriched figure chunks into a temp V2 collection, verify recall, and drop it."""
 
@@ -1003,7 +1047,7 @@ def _run_temp_recall_smoke(
     from polymer_kb.sync.milvus_store import MilvusIndexStore
     from polymer_kb.sync.worker import dashscope_embedder
 
-    assert_safe_targets(pg_database=DEFAULT_PG_DB, collection_name=temp_collection)
+    assert_safe_targets(pg_database=pg_database, collection_name=temp_collection)
     if temp_collection == DEFAULT_COLLECTION:
         raise ValueError(f"Refusing to drop primary V2 collection {DEFAULT_COLLECTION!r}")
     settings = get_settings()
@@ -1011,18 +1055,27 @@ def _run_temp_recall_smoke(
         settings.llm_cache_dir,
         api_key=settings.dashscope_api_key,
         base_url=settings.dashscope_base_url,
+        tenant_prefix=getattr(settings, "llm_cache_tenant_prefix", ""),
+        circuit_breaker_threshold=getattr(
+            settings, "gateway_circuit_breaker_threshold", 5
+        ),
+        circuit_breaker_reset_s=getattr(
+            settings, "gateway_circuit_breaker_reset_s", 30.0
+        ),
+        share_circuit_breaker=True,
     )
-    embedder = dashscope_embedder(ds, model_id=embedding_model)
-    embedded = _embed_chunks(chunks, embedding_model=embedding_model, embedder=embedder)
     admin = MilvusClient(uri=milvus_uri, timeout=20)
     store = MilvusIndexStore(
         uri=milvus_uri,
         collection_name=temp_collection,
         schema_version="v2",
+        expected_embedding_model=embedding_model,
     )
     dropped = False
     results: list[dict[str, Any]] = []
     try:
+        embedder = dashscope_embedder(ds, model_id=embedding_model)
+        embedded = _embed_chunks(chunks, embedding_model=embedding_model, embedder=embedder)
         if admin.has_collection(temp_collection):
             admin.drop_collection(temp_collection)
         store.ensure_ready()
@@ -1051,6 +1104,7 @@ def _run_temp_recall_smoke(
             )
     finally:
         store.close()
+        ds.close()
         if admin.has_collection(temp_collection):
             admin.drop_collection(temp_collection)
             dropped = True
@@ -1111,6 +1165,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_docs=max(1, args.max_docs),
         max_figures=max(1, args.max_figures),
         min_bytes=max(0, args.min_bytes),
+        collection_name=args.collection,
     )
     print(f"Discovered {len(docs)} public docs, selected {len(candidates)} scientific figures")
 
@@ -1222,6 +1277,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             collection_name=args.collection,
             chunks=chunks,
             embedding_model=args.embedding_model,
+            pg_database=args.pg_db,
         )
         print(f"Upserted {upsert_result['upserted']} figure chunks into {upsert_result['collection']}")
 
@@ -1238,6 +1294,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             chunks=chunks,
             embedding_model=args.embedding_model,
             queries=queries,
+            pg_database=args.pg_db,
         )
         print(
             f"Temp recall smoke on {smoke_result['temp_collection']} "

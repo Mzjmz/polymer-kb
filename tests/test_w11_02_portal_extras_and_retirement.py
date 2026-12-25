@@ -382,9 +382,28 @@ def test_evidence_page_image_renders_png_headers_scope_auth_and_dimension_cap(
         )
         assert r_cross_403.status_code == 403
 
-        # Out-of-range page -> 404
-        r_oor = client.get(
+        # Out-of-window page -> 403 (prevents scraping full copyrighted PDF)
+        r_oow = client.get(
             "/api/v1/evidence/blk_pub/page-image?page_no=99",
+            headers={"X-API-Key": "key-pub-reader"},
+        )
+        assert r_oow.status_code == 403
+        assert r_oow.json() == {"detail": "page_out_of_block_window"}
+
+        # In-window page (block_page=3, total=3, request page_no=4) -> 404 page_out_of_range
+        conn.blocks[("blk_last", "public")] = {
+            "block_id": "blk_last",
+            "doc_id": "doc_pub",
+            "page_no": 3,
+            "page_span": [3],
+            "bbox": [],
+            "sha256": _SHA_VALID,
+            "parser_fingerprint": "vlm:93f122c2",
+            "file_name": "zytel.pdf",
+            "scope_tag": "public",
+        }
+        r_oor = client.get(
+            "/api/v1/evidence/blk_last/page-image?page_no=4",
             headers={"X-API-Key": "key-pub-reader"},
         )
         assert r_oor.status_code == 404
@@ -533,7 +552,7 @@ def test_evidence_page_image_blocks_traversal_symlinks_missing_pdf_and_missing_r
 
 
 def test_feedback_post_and_get_scope_isolation_reader_role_and_rate_limit() -> None:
-    assert is_heavy_llm_path("/api/v1/feedback", "POST") is True
+    assert is_heavy_llm_path("/api/v1/feedback", "POST") is False
     assert is_heavy_llm_path("/api/v1/feedback", "GET") is False
 
     conn = _InMemoryPortalConn(live_db_name="polymer_kb_stress100")

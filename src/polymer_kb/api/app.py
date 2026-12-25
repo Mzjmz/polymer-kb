@@ -7,12 +7,15 @@ Milvus. The default service builds a retriever on the first retrieval call.
 from __future__ import annotations
 
 import inspect
+import math
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from polymer_kb.api.auth import (
@@ -28,6 +31,7 @@ from polymer_kb.api.auth import (
 from polymer_kb.api.metrics import (
     PROMETHEUS_CONTENT_TYPE,
     GatewayMetricsRegistry,
+    attach_dashscope_usage_observer,
     get_metrics_registry,
 )
 from polymer_kb.api.middleware import error_envelope, install_gateway_middleware
@@ -204,6 +208,27 @@ def create_app(
             request_id=get_current_request_id(),
         )
 
+    def _sanitize_non_finite(value: Any) -> Any:
+        if isinstance(value, float) and not math.isfinite(value):
+            return str(value)
+        if isinstance(value, dict):
+            return {k: _sanitize_non_finite(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [_sanitize_non_finite(item) for item in value]
+        if isinstance(value, tuple):
+            return [_sanitize_non_finite(item) for item in value]
+        return value
+
+    @app.exception_handler(RequestValidationError)
+    async def _request_validation_error_handler(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": jsonable_encoder(_sanitize_non_finite(exc.errors()))},
+        )
+
     def _require_authenticated() -> None:
         policy = policy_provider.get()
         if policy.mode == "none":
@@ -223,6 +248,7 @@ def create_app(
         app.add_middleware(_McpPathNormalizeMiddleware)
 
     resolved_metrics = metrics_registry if metrics_registry is not None else get_metrics_registry()
+    attach_dashscope_usage_observer(resolved_metrics)
     app.state.metrics_registry = resolved_metrics
 
     install_gateway_middleware(

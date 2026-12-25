@@ -343,7 +343,11 @@ def test_advisor_streaming_callback_order_tokens_and_guardrails() -> None:
     assert len(captured_doe) == 1
     assert captured_doe[0].method
     assert len(captured_refs) == 1 and captured_refs[0][0].doc_id == "doc_pub_1"
-    assert len(captured_tokens) == 3
+    assert len(captured_tokens) == 1
+    assert captured_tokens[0].startswith("[GUARDRAIL BLOCKED]")
+    assert captured_tokens[0] == result.proposal_text
+    assert "## 3. 下一轮对照实验建议方案" not in captured_tokens[0]
+    assert "熔体温度设为 305 °C" not in captured_tokens[0]
     assert result.blocked_by_guardrail is True
     assert result.proposal_text.startswith("[GUARDRAIL BLOCKED]")
     assert result.doe_recommendation is not None
@@ -641,8 +645,6 @@ def test_advise_stream_event_order_payloads_and_guardrails() -> None:
         "literature",
         "stage",
         "token",
-        "token",
-        "token",
         "proposal_revised",
         "done",
     ]
@@ -657,7 +659,11 @@ def test_advise_stream_event_order_payloads_and_guardrails() -> None:
     assert lit_payload["literature_refs"][0]["file_name"] == "doc_pub_1.pdf"
 
     assert frames[3][1]["stage"] == "synthesizing"
+    token_delta = str(frames[4][1]["delta"])
+    assert token_delta.startswith("[GUARDRAIL BLOCKED]")
+    assert "## 3. 下一轮对照实验建议方案" not in token_delta
     revised_payload = frames[-2][1]
+    assert token_delta == revised_payload["proposal_text"]
     done_result = ExperimentAdviseResult.model_validate(frames[-1][1])
     assert revised_payload["blocked_by_guardrail"] is True
     assert revised_payload["proposal_text"].startswith("[GUARDRAIL BLOCKED]")
@@ -725,7 +731,7 @@ def test_advise_stream_offline_stub_safety_and_error_redaction() -> None:
         assert frames[-1][0] == "done"
         assert frames[-1][1]["proposal_text"] == "via-client-stream"
         deltas = [data["delta"] for name, data in frames if name == "token"]
-        assert deltas == ["via-client-", "stream"]
+        assert deltas == ["via-client-stream"]
 
     # When worker raises, emit sanitized error frame with no leaked secret.
     def _boom(_sys: str, _user: str) -> str:
@@ -808,9 +814,10 @@ def test_advise_stream_semaphore_slot_released_on_complete_and_abort() -> None:
         ) as resp:
             assert resp.status_code == 200
             for line in resp.iter_lines():
-                if '"delta":"first-"' in line:
+                if line.startswith(("event: snapshot", "event: literature")):
                     break
-            # Closing context aborts the stream mid-flight.
+            assert worker_started.wait(timeout=2.0)
+            # Closing context aborts the stream while Pass-1 is still gated/buffered.
             with suppress(Exception):
                 resp.close()
 

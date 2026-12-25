@@ -1285,7 +1285,14 @@ describe("exportCompare", () => {
 
   it("scales PDF-point bboxes with page_size into 0..1000 while preserving MinerU 0..1000 bboxes", () => {
     const pdfPointBoxes = extractBboxesForPage(
-      [{ page: 2, coords: [59.5, 84.2, 297.5, 421], page_size: [595, 842] }],
+      [
+        {
+          page: 2,
+          coords: [59.5, 84.2, 297.5, 421],
+          page_size: [595, 842],
+          coord_space: "pdf_points",
+        },
+      ],
       2,
       2,
     );

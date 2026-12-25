@@ -252,11 +252,12 @@ _SUPERSCRIPT_TRANS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456
 _LINT_SCI_EXP_PART = r"(?:[eE][+-]?\d+|[ \t]*[×xX*][ \t]*10(?:\^?[+-]?\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+))"
 _LINT_SCALAR_STR = rf"(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?(?:{_LINT_SCI_EXP_PART})?"
 _LINT_UNIT_STR = (
-    r"GPa|MPa|kPa|Pa|吉帕|兆帕|千帕|帕"
+    r"GPa|MPa|kPa|Pa|psi|吉帕|兆帕|千帕|帕"
     r"|kJ/m(?:²|2)|J/m(?:²|2)|kJ/m|J/m"
     r"|g/cm(?:³|3)|kg/m(?:³|3)"
-    r"|wt\.?[ \t]*%|vol\.?[ \t]*%|质量分数|体积分数"
-    r"|rad/min|rpm|kg/h|°C|℃"
+    r"|ppm/K|Ω[·⋅]cm|Ohm[\*·⋅]cm"
+    r"|wt\.?[ \t]*%|vol\.?[ \t]*%|phr|质量分数|体积分数"
+    r"|rad/min|rpm|kg/h|°C|℃|°F|℉|(?-i:K)"
     r"|mm|μm|µm|um|nm|毫米|微米|纳米"
     r"|GHz|MHz|kHz|Hz|m|%"
 )
@@ -264,7 +265,7 @@ _LINT_NUM_UNIT_RE = re.compile(
     rf"(?<![A-Za-z0-9.,])({_LINT_SCALAR_STR})"
     rf"(?:\s*(?:[-–—~～至]|\bto\b)\s*({_LINT_SCALAR_STR}))?"
     rf"\s*({_LINT_UNIT_STR})"
-    r"(?![A-Za-z0-9/²³])",
+    r"(?![A-Za-z0-9/²³·⋅*])",
     re.IGNORECASE,
 )
 _LINT_ZH_CONC_PREFIX_RE = re.compile(
@@ -291,6 +292,7 @@ _SI_UNIT_TABLE: dict[str, tuple[str, str, float]] = {
     "兆帕": ("Pa", "stress", 1e6),
     "gpa": ("Pa", "stress", 1e9),
     "吉帕": ("Pa", "stress", 1e9),
+    "psi": ("Pa", "stress", 6894.757293168),
     "j/m2": ("J/m2", "impact_area", 1.0),
     "j/m²": ("J/m2", "impact_area", 1.0),
     "kj/m2": ("J/m2", "impact_area", 1e3),
@@ -318,9 +320,20 @@ _SI_UNIT_TABLE: dict[str, tuple[str, str, float]] = {
     "质量分数": ("wt%", "concentration", 1.0),
     "vol%": ("vol%", "concentration", 1.0),
     "体积分数": ("vol%", "concentration", 1.0),
+    "phr": ("phr", "concentration_phr", 1.0),
+    "°c": ("°C", "temperature", 1.0),
+    "℃": ("°C", "temperature", 1.0),
+    "°f": ("°C", "temperature", 5.0 / 9.0),
+    "℉": ("°C", "temperature", 5.0 / 9.0),
+    "k": ("°C", "temperature", 1.0),
+    "ppm/k": ("ppm/K", "cte", 1.0),
+    "ohm*cm": ("Ohm*cm", "resistivity", 1.0),
+    "ω·cm": ("Ohm*cm", "resistivity", 1.0),
+    "rpm": ("rpm", "rotational_speed", 1.0),
+    "kg/h": ("kg/h", "mass_flow", 1.0),
 }
 _LINT_SI_REL_TOL = 0.02
-_LINT_SCALE_MISMATCH_RATIO = 100.0
+_LINT_SCALE_MISMATCH_RATIO = 10.0
 _LINT_EXAMPLE_PAREN_RE = re.compile(
     r"[（(]\s*(?:如|例如|比如|e\.g\.|for\s+example)[^）)]{0,32}[）)]",
     re.IGNORECASE,
@@ -931,7 +944,25 @@ def _parse_lint_float(raw: str) -> float | None:
 
 
 def _normalize_unit_key(raw_unit: str) -> str:
-    return re.sub(r"[.\s]+", "", raw_unit.strip().lower()).replace("µ", "μ")
+    return (
+        re.sub(r"[.\s]+", "", raw_unit.strip().lower())
+        .replace("µ", "μ")
+        .replace("⋅", "·")
+        .replace("ohm·cm", "ohm*cm")
+        .replace("ω·cm", "ohm*cm")
+        .replace("ω*cm", "ohm*cm")
+        .replace("℃", "°c")
+        .replace("℉", "°f")
+    )
+
+
+def _to_si_value(raw_unit: str, val: float, factor: float) -> float:
+    key = _normalize_unit_key(raw_unit)
+    if key == "°f":
+        return (val - 32.0) * 5.0 / 9.0
+    if key == "k":
+        return val - 273.15
+    return val * factor
 
 
 def _unit_spec(raw_unit: str) -> tuple[str, str, float] | None:
@@ -969,7 +1000,7 @@ def _extract_measurements(text: str) -> list[_Measurement]:
                     raw_unit=raw_unit,
                     canonical_unit=canonical_unit,
                     dimension=dimension,
-                    si_value=val * factor,
+                    si_value=_to_si_value(raw_unit, val, factor),
                 )
             )
     for match in _LINT_ZH_CONC_PREFIX_RE.finditer(text):
@@ -1120,7 +1151,7 @@ def _check_segment_measurements(
             val = _parse_lint_float(group_val)
             if val is None:
                 continue
-            si_val = val * factor
+            si_val = _to_si_value(raw_unit, val, factor)
             # Verified Mode A value+unit (or valid SI conversion) passes cleanly
             # even when a literature passage contains a different unit/scale.
             if bridge_measurements and _matches_verified_measurement(
@@ -1152,9 +1183,9 @@ def _check_segment_measurements(
                 if any(_rel_close(m.si_value, si_val) for m in same_dim):
                     # Valid SI conversion (e.g. 185 MPa == 0.185 GPa, 10 mm == 0.01 m).
                     continue
-                # Flag >=100x scale mismatch ONLY for classic unit-swap errors
+                # Flag >=10x scale mismatch ONLY for classic unit-swap errors
                 # (matching mantissa, e.g. 50 GPa / 0.05e3 GPa / 50 吉帕 vs 50 MPa)
-                # or exact power-of-10 shifts (e.g. 50,000 MPa / 5×10^4 MPa vs 50 MPa)
+                # or exact power-of-10 shifts (e.g. 500 MPa / 50,000 MPa / 5×10^4 MPa vs 50 MPa)
                 # when no same-unit passage measurement sits within 5x of the value.
                 draft_unit_key = _normalize_unit_key(raw_unit)
                 has_nearby_same_unit = any(
@@ -1169,11 +1200,15 @@ def _check_segment_measurements(
                     if si_val <= 0 or m.si_value <= 0:
                         continue
                     ratio = max(si_val / m.si_value, m.si_value / si_val)
-                    if ratio < _LINT_SCALE_MISMATCH_RATIO:
+                    if ratio < _LINT_SCALE_MISMATCH_RATIO * (1.0 - 1e-6):
                         continue
                     if _rel_close(m.value, val):
                         scaled_hit = m
                         break
+                    # Temperature (°C/°F/K) is an affine scale, not a ratio scale:
+                    # e.g. 23 °C vs 230 °C (ratio=10.0) is NOT a 10x unit-scale error.
+                    if dimension == "temperature":
+                        continue
                     log_ratio = math.log10(ratio)
                     is_pow10 = abs(log_ratio - round(log_ratio)) <= 0.02
                     if is_pow10 and not has_nearby_same_unit:
@@ -1183,7 +1218,7 @@ def _check_segment_measurements(
                     critical.append(
                         f"{seg_id}: CRITICAL unit scale mismatch "
                         f"'{group_val} {raw_unit}' vs passage "
-                        f"'{scaled_hit.raw_value} {scaled_hit.raw_unit}' (>=100x)"
+                        f"'{scaled_hit.raw_value} {scaled_hit.raw_unit}' (>=10x)"
                     )
                     continue
         if norm_num not in target_nums:

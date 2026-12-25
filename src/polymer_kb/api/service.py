@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
 import re
 import threading
 import unicodedata
@@ -136,6 +137,13 @@ SELECT
      FROM material_properties mp
      JOIN raw_documents rd ON rd.doc_id = mp.doc_id
      WHERE rd.scope_tag = %(scope)s) AS mp_ts,
+    (SELECT COUNT(*)::int FROM parsed_blocks pb
+     JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+     WHERE rd.scope_tag = %(scope)s AND pb.is_active_parse) AS pb_cnt,
+    (SELECT COALESCE(EXTRACT(EPOCH FROM MAX(pb.created_at))::text, '0')
+     FROM parsed_blocks pb
+     JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+     WHERE rd.scope_tag = %(scope)s AND pb.is_active_parse) AS pb_ts,
     (SELECT COUNT(*)::int FROM entity_aliases WHERE approved IS TRUE) AS ea_cnt,
     (SELECT COUNT(*)::int FROM material_grades) AS mg_cnt
 """
@@ -151,6 +159,59 @@ SELECT
 """
 
 
+def _resolve_default_models_for_collection(
+    settings: Any,
+    collection_name: str,
+) -> tuple[str, str, str]:
+    """Align default embedding/rerank/rewrite models with ``runtime.py`` V2 logic.
+
+    Explicitly configured env vars or ``settings.model_fields_set`` entries are
+    always honored (even if set to legacy model names like ``text-embedding-v3``).
+    """
+
+    is_v2_collection = (
+        collection_name == "polymer_stress100_active"
+        or collection_name.endswith("_v2")
+    )
+    fields_set = getattr(settings, "model_fields_set", frozenset()) or frozenset()
+    raw_env_emb = (
+        os.environ.get("EMBEDDING_MODEL")
+        or os.environ.get("DASHSCOPE_EMBEDDING_MODEL")
+        or ""
+    ).strip() or None
+    raw_settings_emb = (getattr(settings, "embedding_model", None) or "").strip() or None
+    emb_explicit = raw_env_emb is not None or "embedding_model" in fields_set
+    if raw_env_emb is not None:
+        embedding_model = raw_env_emb
+    elif not emb_explicit and is_v2_collection and (
+        raw_settings_emb is None or raw_settings_emb == "text-embedding-v3"
+    ):
+        embedding_model = "qwen3.7-text-embedding"
+    else:
+        embedding_model = raw_settings_emb or "text-embedding-v3"
+
+    raw_env_rerank = (
+        os.environ.get("RERANK_MODEL")
+        or os.environ.get("DASHSCOPE_RERANK_MODEL")
+        or ""
+    ).strip() or None
+    raw_settings_rerank = (getattr(settings, "rerank_model", None) or "").strip() or None
+    rerank_explicit = raw_env_rerank is not None or "rerank_model" in fields_set
+    if raw_env_rerank is not None:
+        rerank_model = raw_env_rerank
+    elif not rerank_explicit and is_v2_collection and (
+        raw_settings_rerank is None or raw_settings_rerank == "gte-rerank-v2"
+    ):
+        rerank_model = "qwen3.7-text-rerank"
+    else:
+        rerank_model = raw_settings_rerank or "qwen3.7-text-rerank"
+
+    rewrite_model = (
+        getattr(settings, "rewrite_model", None) or "deepseek-v4.1-flash"
+    ).strip() or "deepseek-v4.1-flash"
+    return embedding_model, rerank_model, rewrite_model
+
+
 def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
     """Build the production retriever from process settings.
 
@@ -161,7 +222,10 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
 
     settings = get_settings()
     url = database_url or settings.database_url
-    embedding_model = getattr(settings, "embedding_model", "text-embedding-v3")
+    collection_name = str(getattr(settings, "milvus_collection_name", "") or "")
+    embedding_model, rerank_model, rewrite_model = (
+        _resolve_default_models_for_collection(settings, collection_name)
+    )
     store = (
         create_index_store(
             settings,
@@ -186,6 +250,7 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         "circuit_breaker_reset_s": getattr(
             settings, "gateway_circuit_breaker_reset_s", 30.0
         ),
+        "share_circuit_breaker": True,
     }
     for key, value in optional_client_kwargs.items():
         if _accepts_kwarg(DashScopeClient, key):
@@ -194,9 +259,6 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         settings.llm_cache_dir,
         **client_kwargs,
     )
-    embedding_model = getattr(settings, "embedding_model", "text-embedding-v3")
-    rerank_model = getattr(settings, "rerank_model", "qwen3.7-text-rerank")
-    rewrite_model = getattr(settings, "rewrite_model", "deepseek-v4.1-flash")
     tau_low, tau_high, tau_floor = recommended_rerank_thresholds(rerank_model)
     default_cfg = RetrievalConfig(
         min_relevance_score=tau_low,
@@ -244,6 +306,9 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         retriever_kwargs["query_planner"] = query_planner
     retriever = HybridRetriever(**retriever_kwargs)
     retriever._owned_dashscope_client = client
+    retriever._runtime_embedding_model = embedding_model
+    retriever._runtime_rerank_model = rerank_model
+    retriever._runtime_rewrite_model = rewrite_model
     return retriever
 
 
@@ -288,6 +353,8 @@ class PolymerKBService:
         self._built_experiment_advisor_fn: Callable[[str, str], str] | None = None
         self._answer_client: DashScopeClient | None = None
         self._verifier_client: DashScopeClient | None = None
+        self._runtime_answer_model: str | None = None
+        self._runtime_verifier_model: str | None = None
         self._owned_clients: list[DashScopeClient] = []
         self._owned_retriever: HybridRetriever | None = None
         self._init_lock = threading.RLock()
@@ -592,17 +659,43 @@ class PolymerKBService:
                 active_collection = getattr(active_store, "collection_name", None)
                 if not isinstance(active_collection, str) or not active_collection.strip():
                     active_collection = getattr(active_settings, "milvus_collection_name", None)
+
+                def _non_empty_str(val: Any) -> str | None:
+                    return val.strip() if isinstance(val, str) and val.strip() else None
+
+                runtime_emb = (
+                    _non_empty_str(getattr(active_store, "collection_embedding_model", None))
+                    or _non_empty_str(getattr(active_store, "embedding_model", None))
+                    or _non_empty_str(getattr(self._retriever, "_runtime_embedding_model", None))
+                    or _non_empty_str(getattr(active_settings, "embedding_model", None))
+                )
+                runtime_rerank = (
+                    _non_empty_str(getattr(self._retriever, "_runtime_rerank_model", None))
+                    or _non_empty_str(getattr(active_settings, "rerank_model", None))
+                )
+                runtime_rewrite = (
+                    _non_empty_str(getattr(self._retriever, "_runtime_rewrite_model", None))
+                    or _non_empty_str(getattr(active_settings, "rewrite_model", None))
+                )
+                runtime_answer = (
+                    _non_empty_str(self._runtime_answer_model)
+                    or _non_empty_str(getattr(active_settings, "answer_model", None))
+                )
+                runtime_verifier = (
+                    _non_empty_str(self._runtime_verifier_model)
+                    or _non_empty_str(getattr(active_settings, "verifier_model", None))
+                )
                 cache_key = _answer_cache_key(
                     request,
                     effective_query=effective_query,
                     corpus_gen_id=corpus_gen_id,
                     effective_verify=effective_verify,
                     retrieval_config=active_cfg if isinstance(active_cfg, RetrievalConfig) else None,
-                    rerank_model=getattr(active_settings, "rerank_model", None),
-                    rewrite_model=getattr(active_settings, "rewrite_model", None),
-                    answer_model=getattr(active_settings, "answer_model", None),
-                    verifier_model=getattr(active_settings, "verifier_model", None),
-                    embedding_model=getattr(active_settings, "embedding_model", None),
+                    rerank_model=runtime_rerank,
+                    rewrite_model=runtime_rewrite,
+                    answer_model=runtime_answer,
+                    verifier_model=runtime_verifier,
+                    embedding_model=runtime_emb,
                     collection_name=active_collection,
                 )
                 cached = self._get_cached_answer(
@@ -1776,6 +1869,7 @@ class PolymerKBService:
     def _build_answer_synthesizer(self) -> SynthesizeFn:
         settings = get_settings()
         answer_model = (getattr(settings, "answer_model", "qwen-plus") or "qwen-plus").strip()
+        self._runtime_answer_model = answer_model
         client = self._get_answer_client()
         if _accepts_kwarg(dashscope_answer_synthesizer, "model_id"):
             return dashscope_answer_synthesizer(client, model_id=answer_model)
@@ -1806,6 +1900,7 @@ class PolymerKBService:
                         answer_model = (
                             getattr(settings, "answer_model", "qwen-plus") or "qwen-plus"
                         ).strip()
+                        self._runtime_answer_model = answer_model
                         client = self._get_answer_client()
                         if _accepts_kwarg(dashscope_answer_stream_synthesizer, "model_id"):
                             built = dashscope_answer_stream_synthesizer(
@@ -1872,6 +1967,8 @@ class PolymerKBService:
                     if built is None:
                         settings = get_settings()
                         verifier_model = (getattr(settings, "verifier_model", "") or "").strip()
+                        if verifier_model:
+                            self._runtime_verifier_model = verifier_model
                         verifier_client = self._get_verifier_client()
                         if verifier_model and _accepts_kwarg(dashscope_answer_verifier, "model_id"):
                             built = dashscope_answer_verifier(
@@ -1925,11 +2022,19 @@ class PolymerKBService:
             required = ("rd_cnt", "rd_ts", "mp_cnt", "mp_ts", "ea_cnt", "mg_cnt")
             if not all(key in row and row[key] is not None for key in required):
                 return None
-            return (
+            token = (
                 f"{int(row['rd_cnt'])}:{row['rd_ts']}:"
                 f"{int(row['mp_cnt'])}:{row['mp_ts']}:"
                 f"{int(row['ea_cnt'])}:{int(row['mg_cnt'])}"
             )
+            if (
+                "pb_cnt" in row
+                and row["pb_cnt"] is not None
+                and "pb_ts" in row
+                and row["pb_ts"] is not None
+            ):
+                token = f"{token}:{int(row['pb_cnt'])}:{row['pb_ts']}"
+            return token
         except Exception:  # noqa: BLE001 - cache token lookup must never break answering
             return None
 
@@ -2038,6 +2143,7 @@ class PolymerKBService:
                     "circuit_breaker_reset_s",
                     getattr(settings, "gateway_circuit_breaker_reset_s", 30.0),
                 ),
+                ("share_circuit_breaker", True),
             ):
                 if _accepts_kwarg(DashScopeClient, key):
                     client_kwargs[key] = value
@@ -2097,6 +2203,7 @@ class PolymerKBService:
                     "circuit_breaker_reset_s",
                     getattr(settings, "gateway_circuit_breaker_reset_s", 30.0),
                 ),
+                ("share_circuit_breaker", True),
             ):
                 if _accepts_kwarg(DashScopeClient, key):
                     client_kwargs[key] = value
@@ -2265,11 +2372,28 @@ def _answer_cache_key(
         "collection_name": collection_name,
         "retrieval_cfg": (
             {
+                "use_dense": bool(cfg.use_dense),
+                "use_bm25": bool(cfg.use_bm25),
+                "use_exact": bool(cfg.use_exact),
+                "use_rerank": bool(cfg.use_rerank),
+                "recall_k": cfg.recall_k,
+                "rrf_k": cfg.rrf_k,
                 "min_relevance_score": cfg.min_relevance_score,
+                "filter_literature_noise": bool(cfg.filter_literature_noise),
+                "max_chunks_per_doc": cfg.max_chunks_per_doc,
+                "diversity_min_score_ratio": cfg.diversity_min_score_ratio,
+                "enable_bilingual_retrieval": bool(cfg.enable_bilingual_retrieval),
+                "pre_rerank_limit": cfg.pre_rerank_limit,
+                "pre_rerank_doc_cap": cfg.pre_rerank_doc_cap,
                 "crag_high_threshold": cfg.crag_high_threshold,
+                "per_item_min_score_floor": cfg.per_item_min_score_floor,
+                "per_item_min_ratio": cfg.per_item_min_ratio,
                 "enable_crag_retry": bool(cfg.enable_crag_retry),
                 "enforce_per_item_floor": bool(cfg.enforce_per_item_floor),
+                "mmr_jaccard_threshold": cfg.mmr_jaccard_threshold,
                 "enable_adjacent_context": bool(cfg.enable_adjacent_context),
+                "soft_family_boost": cfg.soft_family_boost,
+                "cross_lingual_secondary_weight": cfg.cross_lingual_secondary_weight,
                 "mode_c_preserve_literature_on_empty_gate": bool(
                     cfg.mode_c_preserve_literature_on_empty_gate
                 ),
