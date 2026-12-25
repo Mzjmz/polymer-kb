@@ -16,6 +16,7 @@ import logging
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import quote
@@ -661,12 +662,51 @@ def load_admissible_property_cards_v2(
     )
 
 
+def _conn_tx_status(conn: Any) -> int | None:
+    """Return psycopg3 ``TransactionStatus`` int value, or ``None`` for bare mocks."""
+
+    info = getattr(conn, "info", None)
+    status = getattr(info, "transaction_status", None) if info is not None else None
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status
+    if hasattr(conn, "in_transaction"):
+        return 2 if bool(conn.in_transaction) else 0
+    return None
+
+
+def _conn_is_idle(conn: Any) -> bool:
+    status = _conn_tx_status(conn)
+    return status in (None, 0)
+
+
+def _conn_needs_rollback(conn: Any) -> bool:
+    status = _conn_tx_status(conn)
+    return status in (2, 3)
+
+
+def _rollback_if_needed(conn: Any) -> None:
+    if conn is None or not _conn_needs_rollback(conn):
+        return
+    rollback = getattr(conn, "rollback", None)
+    if callable(rollback):
+        rollback()
+
+
+def _safe_run_in_tx(conn: Any, fn: Callable[[], Any]) -> Any:
+    tx = getattr(conn, "transaction", None)
+    if callable(tx):
+        with tx():
+            return fn()
+    return fn()
+
+
 class MilvusSyncWorker:
     """Fold the outbox into ``index_store`` in embed-sized mini-batches.
 
-    Each batch locks chunk ids in sorted order, embeds every upsert together,
-    and writes Milvus once. If that batch raises, the transaction rolls back
-    and the same ids are applied one chunk at a time.
+    ``run_once`` and ``_apply_each`` use a strict 3-phase decoupled protocol so
+    long DashScope embedding calls and Milvus gRPC writes run while PostgreSQL
+    is strictly ``IDLE`` (no ``idle in transaction`` snapshot or ``FOR UPDATE``
+    locks).
     """
 
     def __init__(
@@ -721,15 +761,29 @@ class MilvusSyncWorker:
             for start in range(0, len(chunk_ids), size):
                 slice_ids = chunk_ids[start : start + size]
                 applied_ids: list[str] = []
+                locked_ids: list[str] = []
+                entered_in_tx = not _conn_is_idle(conn)
+                self._cached_is_v2 = None
                 try:
-                    with conn.transaction():
-                        outcomes = self._apply_batch(
-                            conn,
-                            slice_ids,
-                            registry,
-                            applied_ids=applied_ids,
-                        )
-                except Exception as exc:  # noqa: BLE001 - roll the batch back and retry each chunk
+                    # Phase 1: acquire advisory locks and plan inside short top-level PG tx(s).
+                    plans, locked_ids = self._plan_batch_decoupled(
+                        conn,
+                        slice_ids,
+                        registry,
+                    )
+                except Exception:
+                    self._release_session_locks(conn, locked_ids, skip_rollback=entered_in_tx)
+                    self._cached_is_v2 = None
+                    raise
+                try:
+                    # Phase 2: execute DashScope embedding + Milvus gRPC with PG strictly IDLE.
+                    self._execute_plans_remote(plans, applied_ids=applied_ids)
+                    # Phase 3: mark outbox rows done in a fresh short top-level PG tx.
+                    if plans:
+                        with conn.transaction():
+                            for plan in plans:
+                                _finish_plan(conn, plan)
+                except Exception as exc:  # noqa: BLE001 - retry each chunk decoupled
                     if applied_ids:
                         logger.warning(
                             "PG/Milvus split-brain window in run_once batch: Milvus applied %s "
@@ -739,10 +793,16 @@ class MilvusSyncWorker:
                             type(exc).__name__,
                             redact_secrets(str(exc)),
                         )
+                    self._release_session_locks(conn, locked_ids, skip_rollback=entered_in_tx)
+                    locked_ids = []
+                    self._cached_is_v2 = None
                     self._apply_each(conn, slice_ids, registry, summary)
                     continue
-                for outcome in outcomes:
-                    _account_success(summary, outcome)
+                finally:
+                    self._release_session_locks(conn, locked_ids, skip_rollback=entered_in_tx)
+                    self._cached_is_v2 = None
+                for plan in plans:
+                    _account_success(summary, _Outcome(plan.action, plan.folded))
         return summary
 
     def drain(
@@ -817,6 +877,226 @@ class MilvusSyncWorker:
         )
         return [str(row["chunk_id"]) for row in rows]
 
+    def _acquire_session_lock(
+        self,
+        conn: Any,
+        chunk_id: str,
+        *,
+        xact_scoped: bool = False,
+    ) -> bool | None:
+        """Acquire a non-blocking advisory lock (must be called inside ``conn.transaction()``)."""
+
+        if conn is None:
+            return None
+        fn_name = "pg_try_advisory_xact_lock" if xact_scoped else "pg_try_advisory_lock"
+        row = _fetchone(
+            conn,
+            f"""
+            SELECT {fn_name}(hashtext(%(chunk_id)s)::bigint) AS locked
+            """,
+            {"chunk_id": chunk_id},
+        )
+        if not isinstance(row, Mapping) or "locked" not in row:
+            return None
+        return bool(row["locked"])
+
+    def _release_session_locks(
+        self,
+        conn: Any,
+        chunk_ids: Sequence[str],
+        *,
+        skip_rollback: bool = False,
+    ) -> None:
+        """Release session-level advisory locks cleanly even after ``INERROR``."""
+
+        if conn is None or not chunk_ids:
+            return
+        if not skip_rollback:
+            try:
+                _rollback_if_needed(conn)
+            except Exception as exc:  # noqa: BLE001 - still attempt unlock and log loudly
+                logger.error(
+                    "Failed to rollback connection before releasing advisory locks %s: %s",
+                    list(chunk_ids),
+                    redact_secrets(str(exc)),
+                )
+        try:
+            def _unlock_all() -> None:
+                for chunk_id in reversed(chunk_ids):
+                    conn.execute(
+                        "SELECT pg_advisory_unlock(hashtext(%(chunk_id)s)::bigint)",
+                        {"chunk_id": chunk_id},
+                    )
+
+            if skip_rollback:
+                _unlock_all()
+            else:
+                _safe_run_in_tx(conn, _unlock_all)
+        except Exception as exc:  # noqa: BLE001 - never swallow leaked advisory lock errors
+            logger.error(
+                "Failed to release session advisory locks for chunk_ids=%s: %s",
+                list(chunk_ids),
+                redact_secrets(str(exc)),
+            )
+
+    def _load_pending_unlocked(
+        self,
+        conn: Connection[Any],
+        chunk_id: str,
+    ) -> list[dict[str, Any]] | None:
+        params = {"chunk_id": chunk_id, "max_retries": self.max_retries}
+        rows = _fetchall(
+            conn,
+            """
+            SELECT seq_id, chunk_id, chunk_kind, doc_id, grade_id, op_type,
+                   retry_count, status
+            FROM milvus_sync_outbox
+            WHERE chunk_id = %(chunk_id)s
+              AND status = 'pending'
+              AND retry_count < %(max_retries)s
+            ORDER BY seq_id ASC
+            """,
+            params,
+        )
+        if not rows:
+            return None
+        return rows
+
+    def _plan_batch_decoupled(
+        self,
+        conn: Connection[Any],
+        chunk_ids: Sequence[str],
+        registry: Mapping[str, Any],
+        *,
+        collected_seq_ids: list[int] | None = None,
+    ) -> tuple[list[_ChunkPlan], list[str]]:
+        """Phase 1: acquire advisory locks and plan inside short PG transactions.
+
+        When ``conn`` starts ``IDLE`` (production ``autocommit=False`` connections),
+        session-level ``pg_try_advisory_lock`` is acquired *inside* Phase 1a's
+        ``with conn.transaction():`` so exiting commits immediately back to
+        ``IDLE`` (zero implicit transaction left open across Phase 2).
+        When an external caller already opened a transaction, uses
+        ``pg_try_advisory_xact_lock`` so locks release automatically with the
+        caller's transaction and never leak session locks.
+        """
+
+        sorted_ids = sorted(chunk_ids)
+        if not sorted_ids:
+            return [], []
+
+        entered_in_tx = not _conn_is_idle(conn)
+        locked_ids: list[str] = []
+        acquired_ids: list[str] = []
+        pending_by_chunk: list[tuple[str, list[dict[str, Any]], bool]] = []
+
+        try:
+            # Phase 1a: advisory locks + pending rows + Branch-0 readiness in ONE short tx.
+            with conn.transaction():
+                for chunk_id in sorted_ids:
+                    lock_state = self._acquire_session_lock(
+                        conn,
+                        chunk_id,
+                        xact_scoped=entered_in_tx,
+                    )
+                    if lock_state is False:
+                        continue
+                    acquired_ids.append(chunk_id)
+                    if lock_state is True and not entered_in_tx:
+                        locked_ids.append(chunk_id)
+                for chunk_id in acquired_ids:
+                    rows = self._load_pending_unlocked(conn, chunk_id)
+                    if not rows:
+                        continue
+                    if collected_seq_ids is not None:
+                        collected_seq_ids.extend(int(row["seq_id"]) for row in rows)
+                    latest = max(rows, key=lambda row: int(row["seq_id"]))
+                    doc_id = str(latest["doc_id"])
+                    doc = _fetchone(
+                        conn,
+                        "SELECT parse_status FROM raw_documents WHERE doc_id = %(doc_id)s",
+                        {"doc_id": doc_id},
+                    )
+                    is_defer = doc is not None and str(doc["parse_status"]) in _NOT_READY
+                    pending_by_chunk.append((chunk_id, rows, is_defer))
+
+            if not pending_by_chunk:
+                return [], locked_ids
+
+            # Probe V2 schema OUTSIDE any PG transaction (conn is IDLE on regular path),
+            # and ONLY if at least one chunk is ready.
+            has_ready = any(not is_defer for _cid, _rows, is_defer in pending_by_chunk)
+            if has_ready:
+                self._is_v2_cached()
+
+            # Phase 1b: construct full ChunkPlans in a fresh short tx (zero remote IO inside tx).
+            plans: list[_ChunkPlan] = []
+            with conn.transaction():
+                for _chunk_id, rows, is_defer in pending_by_chunk:
+                    if is_defer:
+                        latest = max(rows, key=lambda row: int(row["seq_id"]))
+                        plans.append(
+                            _ChunkPlan(
+                                action="defer",
+                                chunk=None,
+                                folded=len(rows),
+                                chunk_id=str(latest["chunk_id"]),
+                                doc_id=str(latest["doc_id"]),
+                                max_seq=int(latest["seq_id"]),
+                                seq_ids=tuple(int(row["seq_id"]) for row in rows),
+                            )
+                        )
+                        continue
+                    plans.append(self._plan_from_rows(conn, rows, registry))
+            return plans, locked_ids
+        except BaseException:
+            if locked_ids:
+                self._release_session_locks(conn, locked_ids, skip_rollback=entered_in_tx)
+            raise
+
+    def _execute_plans_remote(
+        self,
+        plans: Sequence[_ChunkPlan],
+        *,
+        applied_ids: list[str] | None = None,
+    ) -> None:
+        """Phase 2: run embedding HTTP + Milvus gRPC writes with NO PG tx open."""
+
+        upserts = [chunk for plan in plans for chunk in _plan_chunks(plan)]
+        delete_ids = [plan.chunk_id for plan in plans if plan.action.startswith("delete")]
+        if not upserts and not delete_ids:
+            return
+        is_v2 = self._cached_is_v2
+        if is_v2 is None:
+            is_v2 = self._is_v2_cached()
+        if upserts:
+            embedded = attach_dense_vectors(
+                self.embed_fn,
+                upserts,
+                batch_size=self.embed_batch_size,
+            )
+            self.index_store.upsert_chunks(embedded)
+            if applied_ids is not None:
+                applied_ids.extend(chunk.chunk_id for chunk in embedded)
+        if is_v2:
+            if delete_ids:
+                deleted = _delete_v2_parents_and_children(self.index_store, delete_ids)
+                if applied_ids is not None:
+                    applied_ids.extend(deleted)
+            for plan in plans:
+                plan_chunks = _plan_chunks(plan)
+                if plan_chunks:
+                    keep = frozenset(ch.chunk_id for ch in plan_chunks)
+                    stale = _delete_v2_parents_and_children(
+                        self.index_store, [plan.chunk_id], keep_ids=keep
+                    )
+                    if applied_ids is not None and stale:
+                        applied_ids.extend(stale)
+        elif delete_ids:
+            self.index_store.delete_chunks(delete_ids)
+            if applied_ids is not None:
+                applied_ids.extend(delete_ids)
+
     def _apply_batch(
         self,
         conn: Connection[Any],
@@ -825,6 +1105,13 @@ class MilvusSyncWorker:
         *,
         applied_ids: list[str] | None = None,
     ) -> list[_Outcome]:
+        """Deprecated legacy single-transaction helper retained for unit tests only.
+
+        DO NOT invoke inside an active PostgreSQL transaction in production:
+        remote embedding and Milvus RPCs must run decoupled via ``run_once`` or
+        ``_apply_each`` so PostgreSQL stays ``IDLE``.
+        """
+
         plans: list[_ChunkPlan] = []
         self._cached_is_v2 = None
         try:
@@ -833,38 +1120,7 @@ class MilvusSyncWorker:
                 if rows is None:
                     continue
                 plans.append(self._plan_from_rows(conn, rows, registry))
-            upserts = [chunk for plan in plans for chunk in _plan_chunks(plan)]
-            delete_ids = [plan.chunk_id for plan in plans if plan.action.startswith("delete")]
-            is_v2 = self._cached_is_v2
-            if is_v2 is None and (upserts or delete_ids):
-                is_v2 = self._is_v2_cached()
-            if upserts:
-                embedded = attach_dense_vectors(
-                    self.embed_fn,
-                    upserts,
-                    batch_size=self.embed_batch_size,
-                )
-                self.index_store.upsert_chunks(embedded)
-                if applied_ids is not None:
-                    applied_ids.extend(chunk.chunk_id for chunk in embedded)
-            if is_v2:
-                if delete_ids:
-                    deleted = _delete_v2_parents_and_children(self.index_store, delete_ids)
-                    if applied_ids is not None:
-                        applied_ids.extend(deleted)
-                for plan in plans:
-                    plan_chunks = _plan_chunks(plan)
-                    if plan_chunks:
-                        keep = frozenset(ch.chunk_id for ch in plan_chunks)
-                        stale = _delete_v2_parents_and_children(
-                            self.index_store, [plan.chunk_id], keep_ids=keep
-                        )
-                        if applied_ids is not None and stale:
-                            applied_ids.extend(stale)
-            elif delete_ids:
-                self.index_store.delete_chunks(delete_ids)
-                if applied_ids is not None:
-                    applied_ids.extend(delete_ids)
+            self._execute_plans_remote(plans, applied_ids=applied_ids)
             for plan in plans:
                 _finish_plan(conn, plan)
             return [_Outcome(plan.action, plan.folded) for plan in plans]
@@ -881,16 +1137,24 @@ class MilvusSyncWorker:
         for chunk_id in chunk_ids:
             seq_ids: list[int] = []
             applied_ids: list[str] = []
+            locked_ids: list[str] = []
+            entered_in_tx = not _conn_is_idle(conn)
+            self._cached_is_v2 = None
             try:
+                plans, locked_ids = self._plan_batch_decoupled(
+                    conn,
+                    [chunk_id],
+                    registry,
+                    collected_seq_ids=seq_ids,
+                )
+                if not plans:
+                    continue
+                self._execute_plans_remote(plans, applied_ids=applied_ids)
                 with conn.transaction():
-                    outcome = self._process_locked(
-                        conn,
-                        chunk_id,
-                        registry,
-                        seq_ids,
-                        applied_ids=applied_ids,
-                    )
-                _account_success(summary, outcome)
+                    for plan in plans:
+                        _finish_plan(conn, plan)
+                for plan in plans:
+                    _account_success(summary, _Outcome(plan.action, plan.folded))
             except Exception as exc:
                 if applied_ids:
                     logger.warning(
@@ -904,8 +1168,14 @@ class MilvusSyncWorker:
                 if not seq_ids:
                     raise
                 _account_failure(summary, seq_ids, exc)
+                if not entered_in_tx:
+                    with suppress(Exception):
+                        _rollback_if_needed(conn)
                 with conn.transaction():
                     _bump_retry(conn, seq_ids, exc, self.max_retries)
+            finally:
+                self._release_session_locks(conn, locked_ids, skip_rollback=entered_in_tx)
+                self._cached_is_v2 = None
 
     def _process_locked(
         self,
@@ -1145,20 +1415,18 @@ def retire_document_for_deletion(
 
     When draining those ``DELETE`` events against a V2 ``index_store``, the
     worker automatically cascades deletion to every child chunk (``#c*``,
-    ``#t*``, ``#cat_*``). If callers also pass ``index_store`` explicitly,
-    immediate V2 cascade cleanup runs via ``delete_chunks_by_doc_id`` (if
-    callable) or parent/child ID matching. Does not commit.
+    ``#t*``, ``#cat_*``). ``index_store`` is retained strictly for signature
+    backward compatibility and is intentionally NOT mutated before PostgreSQL
+    commits: deleting Milvus prior to commit would cause permanent data loss
+    if the enclosing transaction rolls back. Does not commit.
     """
 
     from polymer_kb.ingestion.conflicts import (
         enqueue_property_card_outbox,
-        property_card_chunk_id,
         reconcile_conflict_groups_and_partition,
     )
 
-    # Resolve V2 schema before acquiring PostgreSQL FOR UPDATE row locks so
-    # an external index probe cannot prolong database lock hold time.
-    is_v2_store = index_store is not None and _is_v2_store(index_store)
+    _ = index_store  # Milvus cleanup runs strictly post-commit via outbox worker.
     doc = _fetchone(
         conn,
         """
@@ -1294,19 +1562,6 @@ def retire_document_for_deletion(
         ]
         for grade_id, card_doc_id in peer_cards:
             enqueue_property_card_outbox(conn, grade_id, card_doc_id, "UPSERT")
-    immediate_deleted_v2_chunks = 0
-    if is_v2_store and index_store is not None:
-        by_doc = getattr(index_store, "delete_chunks_by_doc_id", None)
-        if callable(by_doc):
-            deleted_count = by_doc(doc_id)
-            immediate_deleted_v2_chunks = int(deleted_count) if isinstance(deleted_count, int) else 0
-        else:
-            parent_ids = [
-                *block_ids,
-                *(property_card_chunk_id(grade_id, doc_id) for grade_id in doc_grades),
-            ]
-            deleted_ids = _delete_v2_parents_and_children(index_store, parent_ids)
-            immediate_deleted_v2_chunks = len(deleted_ids)
     return {
         "doc_id": doc_id,
         "retired_blocks": len(block_ids),
@@ -1314,7 +1569,7 @@ def retire_document_for_deletion(
         "deleted_parsed_chunk_events": len(block_ids),
         "deleted_property_card_events": len(doc_grades),
         "touched_peer_cards": peer_cards,
-        "immediate_deleted_v2_chunks": immediate_deleted_v2_chunks,
+        "immediate_deleted_v2_chunks": 0,
     }
 
 

@@ -116,6 +116,7 @@ _MAX_HISTORY_RAW_CHARS = 4096
 _MAX_HISTORY_HASH_CHARS = 2048
 _MAX_HISTORY_PROMPT_CHARS = 400
 _MAX_TIMEOUT_S = 30.0
+DEFAULT_PLANNER_TIMEOUT_S = 3.0
 _MIN_FALLBACK_BUDGET_S = 0.35
 _MAX_SUB_QUERIES = 3
 _MAX_LIST_ITEMS = 12
@@ -125,6 +126,8 @@ _PLAN_SCHEMA_VERSION = "query-plan-v1"
 _SHORT_ACRONYM_RE = re.compile(r"^(?:[a-z]-)?[A-Za-z][A-Za-z0-9\-]{1,9}$")
 _CONCURRENT_LLM_LIMIT = 16
 _LLM_SEMAPHORE = threading.BoundedSemaphore(_CONCURRENT_LLM_LIMIT)
+_INFLIGHT_THREAD_CAP = _CONCURRENT_LLM_LIMIT * 2
+_INFLIGHT_THREAD_SEMAPHORE = threading.BoundedSemaphore(_INFLIGHT_THREAD_CAP)
 _COMPARISON_TOPIC_SPLIT_RE = re.compile(
     r"(?:的|在|关于|方面|中)(.+)$"
 )
@@ -260,9 +263,11 @@ STRICT_ZH_EN_GLOSSARY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("挤出", ("extrusion",)),
     # Mechanisms / properties / failure modes
     ("峰值热释放速率", ("peak heat release rate", "PHRR")),
+    ("最大热释放速率", ("peak heat release rate", "PHRR")),
+    ("热释放速率峰值", ("peak heat release rate", "PHRR")),
     ("玻璃化转变温度", ("glass transition temperature", "Tg")),
     ("界面相互作用", ("interfacial interaction",)),
-    ("热释放速率", ("heat release rate", "PHRR", "HRR")),
+    ("热释放速率", ("heat release rate", "HRR")),
     ("极限氧指数", ("limiting oxygen index", "LOI")),
     ("氧指数", ("limiting oxygen index", "LOI")),
     ("熔体流动速率", ("melt flow rate", "MFR")),
@@ -501,6 +506,8 @@ STRICT_EN_ZH_GLOSSARY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("MFR", ("熔体流动速率",)),
     ("LOI", ("极限氧指数",)),
     ("CTI", ("相比漏电起痕指数",)),
+    ("PHRR", ("峰值热释放速率",)),
+    ("HRR", ("热释放速率",)),
     ("heat release rate", ("热释放速率",)),
     ("dielectric constant", ("介电常数",)),
     ("notched impact strength", ("缺口冲击强度",)),
@@ -1175,12 +1182,35 @@ def _should_disable_thinking(model_id: str, explicit: bool | None) -> bool | Non
 def _call_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
     """Run ``fn`` in a bounded daemon thread with a hard wall-clock timeout.
 
-    A hung upstream call never blocks the caller beyond ``timeout_s`` and never
-    leaks an unhandled exception or blocks interpreter shutdown.
+    Caller concurrency slots (``_LLM_SEMAPHORE``) are released deterministically
+    once on return, exception, timeout, or spawn failure so one hung call never
+    permanently starves healthy callers. Meanwhile, ``_INFLIGHT_THREAD_SEMAPHORE``
+    caps total live worker threads (including hung daemon threads) and is
+    released ONLY when ``_runner`` actually exits, preventing unbounded zombie
+    thread accumulation.
     """
 
     if not _LLM_SEMAPHORE.acquire(blocking=False):
         raise TimeoutError("query planner concurrency budget exhausted")
+
+    release_lock = threading.Lock()
+    released = False
+
+    def _release_once() -> None:
+        nonlocal released
+        with release_lock:
+            if released:
+                return
+            released = True
+        _LLM_SEMAPHORE.release()
+
+    if not _INFLIGHT_THREAD_SEMAPHORE.acquire(blocking=False):
+        _release_once()
+        _logger.warning(
+            "Query planner in-flight thread cap (%d) reached; failing fast to avoid zombie thread growth.",
+            _INFLIGHT_THREAD_CAP,
+        )
+        raise TimeoutError("query planner in-flight thread cap reached")
 
     done = threading.Event()
     result_box: list[Any] = []
@@ -1193,12 +1223,23 @@ def _call_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
             error_box.append(exc)
         finally:
             done.set()
-            _LLM_SEMAPHORE.release()
+            _release_once()
+            _INFLIGHT_THREAD_SEMAPHORE.release()
 
     worker = threading.Thread(target=_runner, name="polymer-kb-query-planner", daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except BaseException:
+        _release_once()
+        _INFLIGHT_THREAD_SEMAPHORE.release()
+        raise
 
     if not done.wait(timeout=max(0.01, timeout_s)):
+        _release_once()
+        _logger.warning(
+            "Query planner worker exceeded %.2fs timeout; releasing caller slot immediately.",
+            timeout_s,
+        )
         raise TimeoutError(f"query planner call exceeded {timeout_s:.2f}s timeout")
     if error_box:
         raise error_box[0]
@@ -1449,16 +1490,25 @@ def dashscope_bilingual_query_rewriter(
     model_id: str = "qwen-flash",
     fallback_model_id: str | None = "qwen-plus",
     prompt_version: str = "bilingual-rewrite-v2",
+    timeout_s: float = DEFAULT_PLANNER_TIMEOUT_S,
     cache_max_size: int = 256,
 ) -> BilingualRewriteFn:
     """Create a cached, fail-safe ZH->EN retrieval query rewriter.
 
     English or non-Chinese-dominant queries return ``None`` immediately with
     zero LLM calls. Tries ``model_id`` first and falls back to
-    ``fallback_model_id`` (when distinct and non-empty) on API failure or
-    invalid output. If all candidate models fail, degrades gracefully to
-    :func:`build_glossary_fallback_en_query`.
+    ``fallback_model_id`` (when distinct and non-empty) on timeout, API failure,
+    or invalid output. Enforces a hard wall-clock budget ``timeout_s`` (pushing
+    ``timeout`` and ``max_retries=0`` down to ``client.extract_structured`` when
+    supported) and degrades gracefully to :func:`build_glossary_fallback_en_query`.
     """
+
+    if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
+        raise TypeError("timeout_s must be a positive finite number")
+    timeout_val = float(timeout_s)
+    if not math.isfinite(timeout_val) or timeout_val <= 0:
+        raise ValueError("timeout_s must be a positive finite number")
+    effective_timeout_s = min(timeout_val, _MAX_TIMEOUT_S)
 
     primary_model = model_id.strip() if isinstance(model_id, str) else ""
     fallback_model = fallback_model_id.strip() if isinstance(fallback_model_id, str) else ""
@@ -1468,6 +1518,12 @@ def dashscope_bilingual_query_rewriter(
     extract_fn = getattr(client, "extract_structured", None)
     accepts_thinking = callable(extract_fn) and _client_accepts_kwarg(
         extract_fn, "enable_thinking"
+    )
+    accepts_timeout = callable(extract_fn) and _client_accepts_kwarg(
+        extract_fn, "timeout"
+    )
+    accepts_max_retries = callable(extract_fn) and _client_accepts_kwarg(
+        extract_fn, "max_retries"
     )
     lock = threading.Lock()
     lru: OrderedDict[str, str] = OrderedDict()
@@ -1504,28 +1560,54 @@ def dashscope_bilingual_query_rewriter(
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
         ]
 
+        deadline = time.monotonic() + effective_timeout_s
         en_query: str | None = None
-        for candidate_model_id in candidate_models:
+        for idx, candidate_model_id in enumerate(candidate_models):
+            remaining = deadline - time.monotonic()
+            min_required = 0.0 if idx == 0 else _MIN_FALLBACK_BUDGET_S
+            if remaining <= min_required:
+                _logger.warning(
+                    "Bilingual rewrite budget exhausted before trying model %s; falling back.",
+                    candidate_model_id,
+                )
+                break
+            if idx == 0 and len(candidate_models) > 1 and remaining >= 1.2:
+                call_timeout = max(0.01, remaining * 0.6)
+            else:
+                call_timeout = max(0.01, remaining)
+
             content_hash = hashlib.sha256(
                 f"{prompt_version}|{candidate_model_id}|{normalized_query}|{must_use_digest}".encode()
             ).hexdigest()
-            try:
+
+            def _invoke(
+                _hash: str = content_hash,
+                _model: str = candidate_model_id,
+                _timeout: float = call_timeout,
+            ) -> Any:
                 rewrite_kwargs: dict[str, Any] = {
                     "temperature": 0.0,
                     "response_format": {"type": "json_object"},
                     "max_tokens": 180,
                 }
-                thinking_flag = _should_disable_thinking(candidate_model_id, None)
+                thinking_flag = _should_disable_thinking(_model, None)
                 if accepts_thinking and thinking_flag is not None:
                     rewrite_kwargs["enable_thinking"] = thinking_flag
-                response = client.extract_structured(
-                    content_hash,
+                if accepts_timeout:
+                    rewrite_kwargs["timeout"] = _timeout
+                if accepts_max_retries:
+                    rewrite_kwargs["max_retries"] = 0
+                return client.extract_structured(
+                    _hash,
                     messages,
-                    candidate_model_id,
+                    _model,
                     prompt_version,
                     _REWRITE_SCHEMA_VERSION,
                     **rewrite_kwargs,
                 )
+
+            try:
+                response = _call_with_timeout(_invoke, call_timeout)
                 en_query = _normalize_candidate_en_query(
                     _extract_en_query_field(response),
                     normalized_query,
@@ -1536,6 +1618,12 @@ def dashscope_bilingual_query_rewriter(
                     "Bilingual rewrite model %s returned invalid output; trying next candidate.",
                     candidate_model_id,
                 )
+            except TimeoutError:
+                _logger.warning(
+                    "Bilingual rewrite model %s timed out; trying next candidate.",
+                    candidate_model_id,
+                )
+                en_query = None
             except Exception as exc:  # noqa: BLE001 - rewrite must degrade cleanly to fallback
                 _logger.warning(
                     "Bilingual rewrite model %s failed (%s); trying next candidate.",

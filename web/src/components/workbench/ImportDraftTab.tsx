@@ -118,7 +118,37 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
   const [confirmResult, setConfirmResult] = useState<CloneRunResponse | null>(null);
   const [confirmError, setConfirmError] = useState<StructuredError | null>(null);
 
+  const scopeEpochRef = useRef(0);
+  const tplAbortRef = useRef<AbortController | null>(null);
+  const importAbortRef = useRef<AbortController | null>(null);
+  const extractAbortRef = useRef<AbortController | null>(null);
+  const confirmAbortRef = useRef<AbortController | null>(null);
+
+  const abortAllRequests = () => {
+    tplAbortRef.current?.abort();
+    tplAbortRef.current = null;
+    importAbortRef.current?.abort();
+    importAbortRef.current = null;
+    extractAbortRef.current?.abort();
+    extractAbortRef.current = null;
+    confirmAbortRef.current?.abort();
+    confirmAbortRef.current = null;
+  };
+
   useEffect(() => {
+    return () => {
+      scopeEpochRef.current += 1;
+      abortAllRequests();
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    abortAllRequests();
+    setDownloadingTpl(false);
+    setImporting(false);
+    setExtracting(false);
+    setConfirming(false);
     setImportFile(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
     setImportResult(null);
@@ -209,11 +239,17 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
 
   const handleDownloadTemplate = async () => {
     if (downloadingTpl) return;
+    tplAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    tplAbortRef.current = ctrl;
+    const epoch = scopeEpochRef.current;
+
     setDownloadingTpl(true);
     setTplStatus(null);
     setImportError(null);
     try {
-      const blob = await apiClient.downloadTemplateXlsx();
+      const blob = await apiClient.downloadTemplateXlsx(ctrl.signal);
+      if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -228,6 +264,8 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
       }, 1000);
       setTplStatus("已触发 7-Sheet Excel 模板下载 (polymer_kb_experiment_template.xlsx)。");
     } catch (err) {
+      if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
       if (err instanceof ApiClientError) {
         setImportError(err.structured);
       } else {
@@ -241,25 +279,39 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
         });
       }
     } finally {
-      setDownloadingTpl(false);
+      if (epoch === scopeEpochRef.current && !ctrl.signal.aborted) {
+        setDownloadingTpl(false);
+      }
     }
   };
 
   const handleRunImport = async (dryRun: boolean) => {
     if (!importFile || importing) return;
+    importAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    importAbortRef.current = ctrl;
+    const epoch = scopeEpochRef.current;
+
     setLastImportWasDryRun(dryRun);
     setImporting(true);
     setImportError(null);
     try {
-      const res = await apiClient.postImportProject(importFile, {
-        dry_run: dryRun,
-        sync: !dryRun && importSync,
-      });
+      const res = await apiClient.postImportProject(
+        importFile,
+        {
+          dry_run: dryRun,
+          sync: !dryRun && importSync,
+        },
+        ctrl.signal,
+      );
+      if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
       setImportResult(res.data);
       if (!dryRun && res.data.valid) {
         onProjectMutated(res.data.project_code);
       }
     } catch (err) {
+      if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
       if (err instanceof ApiClientError) {
         setImportError(err.structured);
       } else {
@@ -273,7 +325,9 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
         });
       }
     } finally {
-      setImporting(false);
+      if (epoch === scopeEpochRef.current && !ctrl.signal.aborted) {
+        setImporting(false);
+      }
     }
   };
 
@@ -293,14 +347,25 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
       return;
     }
 
+    extractAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    extractAbortRef.current = ctrl;
+    const epoch = scopeEpochRef.current;
+
     setExtracting(true);
     setExtractError(null);
     setConfirmResult(null);
     setConfirmError(null);
     try {
-      const res = await apiClient.postExtractReportDraft(targetProject, reportFile, {
-        use_llm: useLlm,
-      });
+      const res = await apiClient.postExtractReportDraft(
+        targetProject,
+        reportFile,
+        {
+          use_llm: useLlm,
+        },
+        ctrl.signal,
+      );
+      if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
       const initialDraft: ExperimentRunInput = {
         ...res.data.draft,
         formulation: res.data.draft.formulation ?? [],
@@ -314,6 +379,8 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
       setDraftJsonText(JSON.stringify(res.data.draft, null, 2));
       setDraftViewMode("form");
     } catch (err) {
+      if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
       if (err instanceof ApiClientError) {
         setExtractError(err.structured);
       } else {
@@ -327,12 +394,19 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
         });
       }
     } finally {
-      setExtracting(false);
+      if (epoch === scopeEpochRef.current && !ctrl.signal.aborted) {
+        setExtracting(false);
+      }
     }
   };
 
   const handleConfirmDraft = async () => {
     if (!extractResult || !jsonValidation.ok || confirming) return;
+    confirmAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    confirmAbortRef.current = ctrl;
+    const epoch = scopeEpochRef.current;
+
     setConfirming(true);
     setConfirmError(null);
     try {
@@ -344,10 +418,14 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
           reviewer_note: reviewerNote.trim() || undefined,
           sync: confirmSync,
         },
+        ctrl.signal,
       );
+      if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
       setConfirmResult(res.data);
       onProjectMutated(extractResult.project_code);
     } catch (err) {
+      if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
       if (err instanceof ApiClientError) {
         setConfirmError(err.structured);
       } else {
@@ -361,7 +439,9 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
         });
       }
     } finally {
-      setConfirming(false);
+      if (epoch === scopeEpochRef.current && !ctrl.signal.aborted) {
+        setConfirming(false);
+      }
     }
   };
 

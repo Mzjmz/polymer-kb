@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import threading
+import time
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -124,6 +125,32 @@ _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
 _ANSWER_CACHE_PROMPT_VERSIONS = "answer-v7|answer-verify-v7|bilingual-v2"
 _ANSWER_CACHE_RETRIEVAL_VERSION = "retrieval-v9b"
+_ANSWER_CACHE_ROUTER_VERSION = "router-v14b"
+
+
+def _compute_ontology_version() -> str:
+    payload = {
+        "families": sorted(POLYMER_FAMILIES),
+        "properties": {
+            name: {
+                "si_unit": spec.si_unit,
+                "physical_min": spec.physical_min,
+                "physical_max": spec.physical_max,
+                "extended_min": spec.extended_min,
+                "extended_max": spec.extended_max,
+                "enum_values": (
+                    sorted(spec.enum_values) if spec.enum_values is not None else None
+                ),
+            }
+            for name, spec in sorted(PROPERTY_VOCABULARY.items())
+        },
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+_ANSWER_CACHE_ONTOLOGY_VERSION = _compute_ontology_version()
+_PHYSICAL_COLLECTION_CACHE_TTL_S = 30.0
 _ANSWER_CACHE_SKIP_WARNINGS = frozenset(
     {
         "answer_verification_fallback",
@@ -149,6 +176,11 @@ SELECT
      FROM parsed_blocks pb
      JOIN raw_documents rd ON rd.doc_id = pb.doc_id
      WHERE rd.scope_tag = %(scope)s AND pb.is_active_parse) AS pb_ts,
+    (SELECT COALESCE(BIT_XOR(HASHTEXT(pb.block_id || ':' || pb.content_hash))::text, '0')
+     FROM parsed_blocks pb
+     JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+     WHERE rd.scope_tag = %(scope)s AND pb.is_active_parse) AS pb_fp,
+    (SELECT COUNT(*)::int FROM entity_relations) AS er_cnt,
     (SELECT COUNT(*)::int FROM entity_aliases WHERE approved IS TRUE) AS ea_cnt,
     (SELECT COUNT(*)::int FROM material_grades) AS mg_cnt
 """
@@ -354,6 +386,8 @@ class PolymerKBService:
         self._answer_cache_max_size = answer_cache_max_size
         self._answer_cache: OrderedDict[str, AnswerResponse] = OrderedDict()
         self._answer_cache_lock = threading.Lock()
+        self._physical_col_cache: dict[str, tuple[float, str]] = {}
+        self._physical_col_cache_lock = threading.Lock()
         self._built_synthesize_fn: SynthesizeFn | None = None
         self._built_stream_synthesize_fn: Callable[..., str] | None = None
         self._built_answer_verifier: VerifyAnswerFn | None = None
@@ -695,9 +729,10 @@ class PolymerKBService:
                     with suppress(Exception):
                         active_settings = get_settings()
                     active_cfg = getattr(active_retriever, "config", None)
-                    active_collection = getattr(active_store, "collection_name", None)
-                    if not isinstance(active_collection, str) or not active_collection.strip():
-                        active_collection = getattr(active_settings, "milvus_collection_name", None)
+                    active_collection = self._resolve_physical_collection_name(
+                        active_store,
+                        getattr(active_settings, "milvus_collection_name", None),
+                    )
 
                     def _non_empty_str(val: Any) -> str | None:
                         return val.strip() if isinstance(val, str) and val.strip() else None
@@ -2055,8 +2090,61 @@ class PolymerKBService:
             else verify_override
         )
 
+    def _resolve_physical_collection_name(
+        self,
+        store: Any,
+        fallback: str | None = None,
+    ) -> str | None:
+        """Resolve a Milvus alias to its physical collection name with short TTL cache."""
+
+        raw_name = getattr(store, "collection_name", None) if store is not None else None
+        alias_name = (
+            raw_name.strip()
+            if isinstance(raw_name, str) and raw_name.strip()
+            else (fallback.strip() if isinstance(fallback, str) and fallback.strip() else None)
+        )
+        if alias_name is None or store is None:
+            return alias_name
+        now = time.monotonic()
+        with self._physical_col_cache_lock:
+            cached = self._physical_col_cache.get(alias_name)
+            if cached is not None and now < cached[0]:
+                return cached[1]
+        resolved = alias_name
+        describe_alias = getattr(store, "describe_alias", None)
+        alias_probe_failed = False
+        if callable(describe_alias):
+            try:
+                meta = describe_alias(alias_name)
+            except Exception:  # noqa: BLE001 - alias probe must never break answering
+                alias_probe_failed = True
+                meta = None
+            if isinstance(meta, Mapping):
+                target = meta.get("collection_name")
+                if isinstance(target, str) and target.strip():
+                    resolved = target.strip()
+        if resolved == alias_name:
+            for attr in ("physical_collection_name", "resolved_collection_name"):
+                val = getattr(store, attr, None)
+                if isinstance(val, str) and val.strip():
+                    resolved = val.strip()
+                    break
+        if not alias_probe_failed:
+            with self._physical_col_cache_lock:
+                self._physical_col_cache[alias_name] = (
+                    now + _PHYSICAL_COLLECTION_CACHE_TTL_S,
+                    resolved,
+                )
+        return resolved
+
     def _corpus_generation_token(self, scope_tag: str) -> str | None:
-        """Fetch a lightweight O(1) corpus generation token for ``scope_tag``."""
+        """Fetch a corpus generation token for ``scope_tag``.
+
+        Combines document/property/alias/grade counts & timestamps with a
+        XOR hash fingerprint over active ``parsed_blocks`` (``pb_fp`` scans
+        active blocks in ``scope_tag``; ``parsed_blocks`` has no ``updated_at``)
+        and the ``entity_relations`` count.
+        """
 
         db_url = self._database_url or getattr(self._retriever, "database_url", None)
         if self._conn is None and not db_url:
@@ -2081,6 +2169,10 @@ class PolymerKBService:
                 and row["pb_ts"] is not None
             ):
                 token = f"{token}:{int(row['pb_cnt'])}:{row['pb_ts']}"
+            if "pb_fp" in row and row["pb_fp"] is not None:
+                token = f"{token}:{row['pb_fp']}"
+            if "er_cnt" in row and row["er_cnt"] is not None:
+                token = f"{token}:{int(row['er_cnt'])}"
             return token
         except Exception:  # noqa: BLE001 - cache token lookup must never break answering
             return None
@@ -2411,6 +2503,8 @@ def _answer_cache_key(
         "verify_answer": bool(effective_verify),
         "prompt_versions": _ANSWER_CACHE_PROMPT_VERSIONS,
         "retrieval_version": _ANSWER_CACHE_RETRIEVAL_VERSION,
+        "router_version": _ANSWER_CACHE_ROUTER_VERSION,
+        "ontology_version": _ANSWER_CACHE_ONTOLOGY_VERSION,
         "rerank_model": rerank_model,
         "rewrite_model": rewrite_model,
         "answer_model": answer_model,

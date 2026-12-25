@@ -116,6 +116,9 @@ _INV_SQRT2 = 1.0 / math.sqrt(2.0)
 _INV_SQRT2PI = 1.0 / math.sqrt(2.0 * math.pi)
 _GP_LENGTH_SCALES: tuple[float, ...] = (0.5, 1.0, 2.0)
 _GP_NOISE_LEVELS: tuple[float, ...] = (1e-3, 5e-2, 0.15, 0.30)
+_GP_ARD_BOUNDS: tuple[float, float] = (0.2, 5.0)
+_GP_ARD_MAX_EVALS = 40
+_GP_ARD_SWEEPS = 2
 _GP_JITTERS: tuple[float, ...] = (0.0, 1e-8, 1e-6, 1e-4, 1e-2, 1e-1)
 _GP_EXPLORATION_BETA = 0.10
 _UL94_ORDINAL_ORDER: tuple[str, ...] = ("HB", "V-2", "V-1", "V-0", "5VB", "5VA")
@@ -158,14 +161,193 @@ def _halton_value(index: int, base: int) -> float:
 def _matern52_kernel(
     x1: np.ndarray,
     x2: np.ndarray,
-    length_scale: float,
+    length_scale: float | np.ndarray,
     signal_var: float = 1.0,
 ) -> np.ndarray:
-    ell = max(float(length_scale), 1e-6)
     diff = x1[:, None, :] - x2[None, :, :]
-    dist = np.sqrt(np.maximum(np.sum(diff * diff, axis=2), 0.0))
-    scaled = _SQRT5 * dist / ell
+    ls_arr = np.asarray(length_scale, dtype=float)
+    if ls_arr.ndim == 0:
+        ell = max(float(ls_arr), 1e-6)
+        scaled_diff = diff / ell
+    else:
+        ell_vec = np.maximum(ls_arr.reshape(1, 1, -1), 1e-6)
+        if ell_vec.shape[2] != diff.shape[2]:
+            raise ValueError(
+                f"ARD length_scale dimension {ell_vec.shape[2]} does not match feature dimension {diff.shape[2]}."
+            )
+        scaled_diff = diff / ell_vec
+    dist = np.sqrt(np.maximum(np.sum(scaled_diff * scaled_diff, axis=2), 0.0))
+    scaled = _SQRT5 * dist
     return signal_var * (1.0 + scaled + (scaled * scaled) / 3.0) * np.exp(-scaled)
+
+
+def _augment_interaction_features(
+    z_base: np.ndarray,
+    active_col_map: dict[int, int],
+    interaction_pairs: Sequence[tuple[int, int]],
+) -> np.ndarray:
+    if not interaction_pairs:
+        return z_base
+    extra_cols: list[np.ndarray] = []
+    for i_idx, j_idx in interaction_pairs:
+        zi = active_col_map.get(i_idx)
+        zj = active_col_map.get(j_idx)
+        if zi is None or zj is None:
+            continue
+        # Centered bilinear cross term mapped onto [0, 1] to match unit-hypercube base coordinates.
+        cross = 0.5 + 2.0 * (z_base[:, zi] - 0.5) * (z_base[:, zj] - 0.5)
+        extra_cols.append(cross.reshape(-1, 1))
+    if not extra_cols:
+        return z_base
+    return np.hstack([z_base, *extra_cols])
+
+
+def _gp_lml_eval(
+    x_z: np.ndarray,
+    y_z: np.ndarray,
+    ls_vec: np.ndarray,
+    nl: float,
+    eye: np.ndarray,
+) -> tuple[float, float, float, np.ndarray, np.ndarray]:
+    n = x_z.shape[0]
+    k_mat = _matern52_kernel(x_z, x_z, ls_vec, signal_var=1.0) + (nl * nl) * eye
+    chol, jitter = _cholesky_with_jitter(k_mat)
+    v = np.linalg.solve(chol, y_z)
+    alpha = np.linalg.solve(chol.T, v)
+    sigma2_hat = max(float(np.dot(y_z, alpha)) / float(n), 1e-6)
+    log_det = 2.0 * float(np.sum(np.log(np.maximum(np.diag(chol), 1e-12))))
+    lml = -0.5 * float(n) * (math.log(2.0 * math.pi * sigma2_hat) + 1.0) - 0.5 * log_det
+    return lml, sigma2_hat, jitter, chol, alpha
+
+
+def _fit_gp_hyperparams(
+    x_z: np.ndarray,
+    y_z: np.ndarray,
+    length_scales: Sequence[float],
+    noise_levels: Sequence[float],
+    *,
+    enable_ard: bool = True,
+) -> tuple[np.ndarray, float, float, float, np.ndarray, np.ndarray, float]:
+    n, d = x_z.shape
+    eye = np.eye(n, dtype=float)
+    best_lml = float("-inf")
+    best_ls = 1.0
+    best_nl = 1e-1
+    best_sigma2 = 1.0
+    best_jitter = 0.0
+    best_chol: np.ndarray | None = None
+    best_alpha: np.ndarray | None = None
+
+    for ls in length_scales:
+        k_base = _matern52_kernel(x_z, x_z, ls, signal_var=1.0)
+        for nl in noise_levels:
+            k_mat = k_base + (nl * nl) * eye
+            chol, jitter = _cholesky_with_jitter(k_mat)
+            v = np.linalg.solve(chol, y_z)
+            alpha = np.linalg.solve(chol.T, v)
+            sigma2_hat = max(float(np.dot(y_z, alpha)) / float(n), 1e-6)
+            log_det = 2.0 * float(np.sum(np.log(np.maximum(np.diag(chol), 1e-12))))
+            lml = -0.5 * float(n) * (math.log(2.0 * math.pi * sigma2_hat) + 1.0) - 0.5 * log_det
+            if math.isfinite(lml) and lml > best_lml:
+                best_lml = lml
+                best_ls = float(ls)
+                best_nl = float(nl)
+                best_sigma2 = sigma2_hat
+                best_jitter = jitter
+                best_chol = chol
+                best_alpha = alpha
+
+    if best_chol is None or best_alpha is None:
+        best_lml, best_sigma2, best_jitter, best_chol, best_alpha = _gp_lml_eval(
+            x_z, y_z, np.full(d, 1.0, dtype=float), 1e-1, eye
+        )
+        best_ls = 1.0
+        best_nl = 1e-1
+
+    ard_lo, ard_hi = _GP_ARD_BOUNDS
+    ard_ls = np.full(d, float(np.clip(best_ls, ard_lo, ard_hi)), dtype=float)
+    can_tune_ard = (
+        enable_ard
+        and d >= 2
+        and n >= max(2 * d + 3, 7)
+        and (len(length_scales) > 1 or len(noise_levels) > 1)
+    )
+    if can_tune_ard:
+        # Use a standard LogNormal(0, 1) MAP prior on log length-scales during ARD tuning
+        # so small-sample Type-II MLE cannot collapse onto degenerate boundary spikes (e.g. [5.0, 0.2])
+        # on smooth isotropic responses, while genuine anisotropy easily dominates the prior.
+        def _ard_map_score(lml_val: float, ls_vec: np.ndarray) -> float:
+            log_ls = np.log(np.maximum(ls_vec, 1e-6))
+            return lml_val - 0.5 * float(np.sum(log_ls * log_ls))
+
+        ard_ls = np.full(d, float(np.clip(best_ls, ard_lo, ard_hi)), dtype=float)
+        evals = 0
+        cur_lml, cur_s2, cur_j, cur_chol, cur_alpha = _gp_lml_eval(
+            x_z, y_z, ard_ls, best_nl, eye
+        )
+        best_map = _ard_map_score(cur_lml, ard_ls) if math.isfinite(cur_lml) else float("-inf")
+        if math.isfinite(cur_lml):
+            best_lml = cur_lml
+            best_sigma2 = cur_s2
+            best_jitter = cur_j
+            best_chol = cur_chol
+            best_alpha = cur_alpha
+
+        for _sweep in range(_GP_ARD_SWEEPS):
+            improved_any = False
+            for dim in range(d):
+                if evals >= _GP_ARD_MAX_EVALS:
+                    break
+                base_val = float(ard_ls[dim])
+                candidates: list[float] = []
+                for mult in (0.4, 0.7, 1.5, 2.5, 4.0):
+                    c = round(float(np.clip(base_val * mult, ard_lo, ard_hi)), 6)
+                    if abs(c - base_val) > 1e-4 and c not in candidates:
+                        candidates.append(c)
+                for anchor in (ard_lo, ard_hi):
+                    if abs(anchor - base_val) > 1e-4 and anchor not in candidates:
+                        candidates.append(anchor)
+                for cand_val in candidates:
+                    if evals >= _GP_ARD_MAX_EVALS:
+                        break
+                    trial = ard_ls.copy()
+                    trial[dim] = cand_val
+                    evals += 1
+                    lml, s2, j, chol, alpha = _gp_lml_eval(x_z, y_z, trial, best_nl, eye)
+                    if not math.isfinite(lml):
+                        continue
+                    cand_map = _ard_map_score(lml, trial)
+                    if cand_map > best_map + 1e-6:
+                        ard_ls = trial
+                        best_map = cand_map
+                        best_lml = lml
+                        best_sigma2 = s2
+                        best_jitter = j
+                        best_chol = chol
+                        best_alpha = alpha
+                        improved_any = True
+            if not improved_any or evals >= _GP_ARD_MAX_EVALS:
+                break
+        # Refresh noise level conditioned on the learned anisotropic length-scales.
+        for cand_nl in noise_levels:
+            if abs(float(cand_nl) - best_nl) <= 1e-12:
+                continue
+            lml, s2, j, chol, alpha = _gp_lml_eval(x_z, y_z, ard_ls, float(cand_nl), eye)
+            if not math.isfinite(lml):
+                continue
+            cand_map = _ard_map_score(lml, ard_ls)
+            if cand_map > best_map + 1e-6:
+                best_nl = float(cand_nl)
+                best_map = cand_map
+                best_lml = lml
+                best_sigma2 = s2
+                best_jitter = j
+                best_chol = chol
+                best_alpha = alpha
+    else:
+        ard_ls = np.full(d, best_ls, dtype=float)
+
+    return ard_ls, best_nl, best_sigma2, best_jitter, best_chol, best_alpha, best_lml
 
 
 def _cholesky_with_jitter(k_mat: np.ndarray) -> tuple[np.ndarray, float]:
@@ -187,7 +369,7 @@ def _cholesky_with_jitter(k_mat: np.ndarray) -> tuple[np.ndarray, float]:
 
 
 class Matern52GaussianProcess:
-    """Pure-NumPy Matérn 5/2 Gaussian Process surrogate with exact closed-form LOOCV."""
+    """Pure-NumPy Matérn 5/2 Gaussian Process surrogate with ARD length-scales and leak-free CV."""
 
     def __init__(
         self,
@@ -195,19 +377,25 @@ class Matern52GaussianProcess:
         length_scales: Sequence[float] = _GP_LENGTH_SCALES,
         noise_levels: Sequence[float] = _GP_NOISE_LEVELS,
         signal_var: float = 1.0,
+        enable_ard: bool = True,
+        interaction_pairs: Sequence[tuple[int, int]] = (),
     ) -> None:
         self.length_scales = tuple(float(ls) for ls in length_scales) or _GP_LENGTH_SCALES
         self.noise_levels = tuple(float(nl) for nl in noise_levels) or _GP_NOISE_LEVELS
         self.signal_var = max(float(signal_var), 1e-6)
+        self.enable_ard = bool(enable_ard)
+        self.interaction_pairs = tuple((int(a), int(b)) for a, b in interaction_pairs)
 
         self.x_min_: np.ndarray | None = None
         self.x_span_: np.ndarray | None = None
         self.active_mask_: np.ndarray | None = None
+        self.active_col_map_: dict[int, int] = {}
         self.x_train_z_: np.ndarray | None = None
         self.y_train_: np.ndarray | None = None
         self.y_mean_: float = 0.0
         self.y_std_: float = 1.0
         self.length_scale_: float = 1.0
+        self.length_scales_ard_: np.ndarray | None = None
         self.noise_level_: float = 1e-3
         self.signal_var_: float = 1.0
         self.jitter_: float = 0.0
@@ -215,9 +403,21 @@ class Matern52GaussianProcess:
         self.chol_: np.ndarray | None = None
         self.alpha_: np.ndarray | None = None
         self.k_inv_: np.ndarray | None = None
+        self.loocv_preds_: np.ndarray | None = None
         self.loocv_r2_: float | None = None
         self.loocv_rmse_: float | None = None
         self.constant_target_: bool = False
+
+    def _transform_x(
+        self,
+        x_arr: np.ndarray,
+        x_min: np.ndarray,
+        x_span: np.ndarray,
+        active_mask: np.ndarray,
+        active_col_map: dict[int, int],
+    ) -> np.ndarray:
+        z_base = (x_arr[:, active_mask] - x_min[active_mask]) / x_span[active_mask]
+        return _augment_interaction_features(z_base, active_col_map, self.interaction_pairs)
 
     def fit(self, x: np.ndarray, y: np.ndarray) -> Matern52GaussianProcess:
         x_arr = np.asarray(x, dtype=float)
@@ -237,14 +437,18 @@ class Matern52GaussianProcess:
         raw_span = np.max(x_arr, axis=0) - self.x_min_
         self.active_mask_ = raw_span > _EPS
         self.x_span_ = np.where(self.active_mask_, raw_span, 1.0)
+        active_positions = [int(i) for i in np.flatnonzero(self.active_mask_)]
+        self.active_col_map_ = {orig: pos for pos, orig in enumerate(active_positions)}
 
         if raw_y_std <= _EPS or n < 2 or not np.any(self.active_mask_):
             self.constant_target_ = True
             self.y_std_ = 0.0
-            self.x_train_z_ = np.zeros((n, max(1, int(np.sum(self.active_mask_)))), dtype=float)
+            self.x_train_z_ = np.zeros((n, max(1, len(active_positions))), dtype=float)
+            self.length_scales_ard_ = np.ones(self.x_train_z_.shape[1], dtype=float)
             self.chol_ = None
             self.alpha_ = None
             self.k_inv_ = None
+            self.loocv_preds_ = np.full(n, self.y_mean_, dtype=float)
             self.loocv_rmse_ = 0.0 if raw_y_std <= _EPS else raw_y_std
             self.loocv_r2_ = 0.0
             return self
@@ -252,42 +456,23 @@ class Matern52GaussianProcess:
         self.constant_target_ = False
         self.y_std_ = raw_y_std
         # Unit-hypercube [0, 1]^d scaling so length_scales=(0.5, 1.0, 2.0) map directly to domain span.
-        x_z = (x_arr[:, self.active_mask_] - self.x_min_[self.active_mask_]) / self.x_span_[self.active_mask_]
+        x_z = self._transform_x(x_arr, self.x_min_, self.x_span_, self.active_mask_, self.active_col_map_)
         y_z = (y_arr - self.y_mean_) / self.y_std_
         self.x_train_z_ = x_z
         eye = np.eye(n, dtype=float)
 
-        best_lml = float("-inf")
-        best_state: tuple[float, float, float, float, np.ndarray, np.ndarray] | None = None
-
-        for ls in self.length_scales:
-            k_base = _matern52_kernel(x_z, x_z, ls, signal_var=1.0)
-            for nl in self.noise_levels:
-                k_mat = k_base + (nl * nl) * eye
-                chol, jitter = _cholesky_with_jitter(k_mat)
-                v = np.linalg.solve(chol, y_z)
-                alpha = np.linalg.solve(chol.T, v)
-                # Analytical MLE profiling of signal variance sigma_f^2.
-                sigma2_hat = max(float(np.dot(y_z, alpha)) / float(n), 1e-6)
-                log_det = 2.0 * float(np.sum(np.log(np.maximum(np.diag(chol), 1e-12))))
-                lml = -0.5 * float(n) * (math.log(2.0 * math.pi * sigma2_hat) + 1.0) - 0.5 * log_det
-                if math.isfinite(lml) and lml > best_lml:
-                    best_lml = lml
-                    best_state = (ls, nl, sigma2_hat, jitter, chol, alpha)
-
-        if best_state is None:
-            k_mat = _matern52_kernel(x_z, x_z, 1.0, signal_var=1.0) + 1e-2 * eye
-            chol, jitter = _cholesky_with_jitter(k_mat)
-            alpha = np.linalg.solve(chol.T, np.linalg.solve(chol, y_z))
-            sigma2_hat = max(float(np.dot(y_z, alpha)) / float(n), 1e-6)
-            best_state = (1.0, 1e-1, sigma2_hat, jitter, chol, alpha)
-            best_lml = float("-inf")
-
-        ls, nl, sigma2_hat, jitter, chol, alpha = best_state
+        ard_ls, nl, sigma2_hat, jitter, chol, alpha, best_lml = _fit_gp_hyperparams(
+            x_z,
+            y_z,
+            self.length_scales,
+            self.noise_levels,
+            enable_ard=self.enable_ard,
+        )
         inv_l = np.linalg.solve(chol, eye)
         k_inv = inv_l.T @ inv_l
 
-        self.length_scale_ = ls
+        self.length_scales_ard_ = ard_ls.copy()
+        self.length_scale_ = float(np.exp(np.mean(np.log(np.maximum(ard_ls, 1e-6)))))
         self.noise_level_ = nl
         self.signal_var_ = sigma2_hat
         self.jitter_ = jitter
@@ -296,37 +481,97 @@ class Matern52GaussianProcess:
         self.alpha_ = alpha
         self.k_inv_ = k_inv
 
-        self._compute_loocv_stats()
+        self._compute_loocv_stats(x_arr)
         return self
 
-    def _compute_loocv_stats(self) -> None:
+    def _compute_loocv_stats(self, x_raw: np.ndarray | None = None) -> None:
         if (
             self.y_train_ is None
             or self.alpha_ is None
             or self.k_inv_ is None
             or self.y_std_ <= _EPS
         ):
+            self.loocv_preds_ = (
+                np.full_like(self.y_train_, self.y_mean_, dtype=float)
+                if self.y_train_ is not None
+                else None
+            )
             self.loocv_r2_ = 0.0
             self.loocv_rmse_ = 0.0
             return
-        y_z = (self.y_train_ - self.y_mean_) / self.y_std_
-        diag_inv = np.maximum(np.diag(self.k_inv_), 1e-12)
-        loo_z = y_z - self.alpha_ / diag_inv
-        loo_y = self.y_mean_ + self.y_std_ * loo_z
-        residuals = self.y_train_ - loo_y
+
+        y_arr = self.y_train_
+        n = y_arr.shape[0]
+        fixed_hp = len(self.length_scales) == 1 and len(self.noise_levels) == 1
+
+        if fixed_hp or x_raw is None or n < 3:
+            # When hyperparameters are fixed singletons there is no selection leakage;
+            # closed-form Cholesky identity matches exact brute-force LOO refit.
+            y_z = (y_arr - self.y_mean_) / self.y_std_
+            diag_inv = np.maximum(np.diag(self.k_inv_), 1e-12)
+            loo_z = y_z - self.alpha_ / diag_inv
+            oof_y = self.y_mean_ + self.y_std_ * loo_z
+        else:
+            # Leak-free outer CV: re-select GP hyperparameters independently inside each fold.
+            oof_y = np.empty(n, dtype=float)
+            if n <= 24:
+                folds: list[np.ndarray] = [np.asarray([i], dtype=int) for i in range(n)]
+            else:
+                fold_ids = np.arange(n) % 5
+                folds = [np.flatnonzero(fold_ids == f) for f in range(5)]
+
+            all_idx = np.arange(n)
+            for val_idx in folds:
+                if val_idx.size == 0:
+                    continue
+                tr_mask = np.ones(n, dtype=bool)
+                tr_mask[val_idx] = False
+                tr_idx = all_idx[tr_mask]
+                x_tr = x_raw[tr_idx]
+                y_tr = y_arr[tr_idx]
+                x_val = x_raw[val_idx]
+                y_tr_mean = float(np.mean(y_tr))
+                y_tr_std = float(np.std(y_tr))
+                x_tr_min = np.min(x_tr, axis=0)
+                raw_tr_span = np.max(x_tr, axis=0) - x_tr_min
+                tr_active = raw_tr_span > _EPS
+                if y_tr_std <= _EPS or tr_idx.size < 2 or not np.any(tr_active):
+                    oof_y[val_idx] = y_tr_mean
+                    continue
+                x_tr_span = np.where(tr_active, raw_tr_span, 1.0)
+                tr_pos = [int(i) for i in np.flatnonzero(tr_active)]
+                tr_col_map = {orig: pos for pos, orig in enumerate(tr_pos)}
+                z_tr = self._transform_x(x_tr, x_tr_min, x_tr_span, tr_active, tr_col_map)
+                z_val = self._transform_x(x_val, x_tr_min, x_tr_span, tr_active, tr_col_map)
+                yz_tr = (y_tr - y_tr_mean) / y_tr_std
+                f_ls, _f_nl, _f_s2, _f_j, _f_chol, f_alpha, _f_lml = _fit_gp_hyperparams(
+                    z_tr,
+                    yz_tr,
+                    self.length_scales,
+                    self.noise_levels,
+                    enable_ard=self.enable_ard,
+                )
+                k_star = _matern52_kernel(z_val, z_tr, f_ls, signal_var=1.0)
+                pred_val = y_tr_mean + y_tr_std * (k_star @ f_alpha)
+                oof_y[val_idx] = np.where(np.isfinite(pred_val), pred_val, y_tr_mean)
+
+        self.loocv_preds_ = oof_y.copy()
+        residuals = y_arr - oof_y
         rmse = float(np.sqrt(np.mean(residuals * residuals)))
         ss_res = float(np.sum(residuals * residuals))
-        centered = self.y_train_ - self.y_mean_
+        centered = y_arr - self.y_mean_
         ss_tot = float(np.sum(centered * centered))
         r2 = 1.0 - ss_res / ss_tot if ss_tot > 1e-12 else 0.0
         self.loocv_rmse_ = rmse if math.isfinite(rmse) else None
         self.loocv_r2_ = r2 if math.isfinite(r2) else None
 
     def loocv_predictions(self) -> np.ndarray:
-        """Return exact leave-one-out predicted values at training points."""
+        """Return leak-free out-of-fold CV predicted values at training points."""
 
         if self.y_train_ is None:
             raise RuntimeError("GP must be fitted before calling loocv_predictions.")
+        if self.loocv_preds_ is not None:
+            return self.loocv_preds_.copy()
         if self.constant_target_ or self.alpha_ is None or self.k_inv_ is None:
             return np.full_like(self.y_train_, self.y_mean_, dtype=float)
         y_z = (self.y_train_ - self.y_mean_) / self.y_std_
@@ -335,7 +580,7 @@ class Matern52GaussianProcess:
         return self.y_mean_ + self.y_std_ * loo_z
 
     def loocv(self) -> tuple[float | None, float | None]:
-        """Return ``(loocv_r2, loocv_rmse)`` computed via closed-form Cholesky identity."""
+        """Return ``(loocv_r2, loocv_rmse)`` from leak-free outer cross-validation."""
 
         return self.loocv_r2_, self.loocv_rmse_
 
@@ -344,6 +589,7 @@ class Matern52GaussianProcess:
         x_cand: np.ndarray,
         *,
         return_std: bool = True,
+        include_noise: bool = True,
     ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
         arr = np.asarray(x_cand, dtype=float)
         single = arr.ndim == 1
@@ -365,16 +611,27 @@ class Matern52GaussianProcess:
                 return (mu, std)
             return mu
 
-        z_cand = (arr[:, self.active_mask_] - self.x_min_[self.active_mask_]) / self.x_span_[self.active_mask_]
-        k_star = _matern52_kernel(z_cand, self.x_train_z_, self.length_scale_, signal_var=1.0)
+        z_cand = self._transform_x(
+            arr, self.x_min_, self.x_span_, self.active_mask_, self.active_col_map_
+        )
+        ls_use: float | np.ndarray = (
+            self.length_scales_ard_
+            if self.length_scales_ard_ is not None
+            else self.length_scale_
+        )
+        k_star = _matern52_kernel(z_cand, self.x_train_z_, ls_use, signal_var=1.0)
         mu_z = k_star @ self.alpha_
         mu = self.y_mean_ + self.y_std_ * mu_z
         mu = np.where(np.isfinite(mu), mu, self.y_mean_)
         if not return_std:
             return mu
         v = np.linalg.solve(self.chol_, k_star.T)
-        var_z = np.maximum(self.signal_var_ * (1.0 - np.sum(v * v, axis=0)), 0.0)
-        std = self.y_std_ * np.sqrt(var_z)
+        latent_var_z = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
+        if include_noise:
+            var_z = self.signal_var_ * (latent_var_z + self.noise_level_ * self.noise_level_)
+        else:
+            var_z = self.signal_var_ * latent_var_z
+        std = self.y_std_ * np.sqrt(np.maximum(var_z, 0.0))
         std = np.where(np.isfinite(std), std, 0.0)
         return mu, std
 
@@ -2149,11 +2406,12 @@ def _score_gp_mobo_pool(
     if not targets:
         return np.full(m, 0.5, dtype=float)
 
-    pof = np.ones(m, dtype=float)
+    log_pof = np.zeros(m, dtype=float)
     ei_weighted = np.zeros(m, dtype=float)
     unc_weighted = np.zeros(m, dtype=float)
     ei_weight_sum = 0.0
     unc_weight_sum = 0.0
+    modeled_targets = 0
 
     for meta in targets:
         w = meta.weight
@@ -2169,28 +2427,38 @@ def _score_gp_mobo_pool(
                 ],
                 dtype=float,
             )
-            pof *= np.clip(probs, 1e-4, 1.0)
+            log_pof += np.log(np.clip(probs, 1e-12, 1.0))
+            modeled_targets += 1
             continue
 
         gp = gp_models.get(meta.target_key)
         if gp is None:
             continue
-        mu_arr, std_arr = gp.predict(x_pool, return_std=True)
+        modeled_targets += 1
+        # Use observation std (include_noise=True) for feasibility probability, and latent std
+        # (include_noise=False) for Expected Improvement so high observation noise never prevents
+        # EI from vanishing at already-observed points.
+        try:
+            mu_arr, std_obs_arr = gp.predict(x_pool, return_std=True, include_noise=True)
+            _mu_lat, std_lat_arr = gp.predict(x_pool, return_std=True, include_noise=False)
+        except TypeError:
+            mu_arr, std_obs_arr = gp.predict(x_pool, return_std=True)
+            std_lat_arr = std_obs_arr
         obs_y = np.asarray(meta.obs_values, dtype=float)
         y_span = max(float(np.std(obs_y)), 1e-6)
         xi = 0.01 * y_span
 
         target_pof = np.asarray(
-            [_gp_prob_feasible(float(mu_arr[i]), float(std_arr[i]), meta) for i in range(m)],
+            [_gp_prob_feasible(float(mu_arr[i]), float(std_obs_arr[i]), meta) for i in range(m)],
             dtype=float,
         )
-        pof *= np.clip(target_pof, 1e-4, 1.0)
+        log_pof += np.log(np.clip(target_pof, 1e-12, 1.0))
 
         if meta.direction != 0.0:
             best_y = float(np.max(obs_y)) if meta.direction > 0.0 else float(np.min(obs_y))
             raw_ei = np.asarray(
                 [
-                    _gp_expected_improvement(float(mu_arr[i]), float(std_arr[i]), best_y, meta.direction, xi)
+                    _gp_expected_improvement(float(mu_arr[i]), float(std_lat_arr[i]), best_y, meta.direction, xi)
                     for i in range(m)
                 ],
                 dtype=float,
@@ -2200,24 +2468,26 @@ def _score_gp_mobo_pool(
             ei_weighted += w * norm_ei
             ei_weight_sum += w
 
-        std_max = float(np.max(std_arr))
+        std_max = float(np.max(std_lat_arr))
         if std_max > 1e-12:
-            unc_weighted += w * (std_arr / std_max)
+            unc_weighted += w * (std_lat_arr / std_max)
             unc_weight_sum += w
 
     mean_ei = ei_weighted / ei_weight_sum if ei_weight_sum > _EPS else np.zeros(m, dtype=float)
     mean_unc = unc_weighted / unc_weight_sum if unc_weight_sum > _EPS else np.zeros(m, dtype=float)
 
-    # Combine feasibility probability (dominant for constrained satisfaction) with normalized EI + exploration.
-    # Power root prevents multiplicative collapse across many targets while keeping infeasible candidates strictly lower.
-    n_targets = max(1, len(targets))
-    geo_pof = np.power(np.clip(pof, 1e-12, 1.0), 1.0 / n_targets)
+    # Accumulate true joint feasibility probability in log space (no 1/n_targets root distortion).
+    # Any single-constraint-violating candidate receives a collapsed joint_pof and strictly ranks
+    # below reasonable feasible candidates, while a tiny monotonic tie-breaker keeps all-infeasible
+    # pools ordered by proximity to the feasible region.
+    n_eff = max(1, modeled_targets)
+    joint_pof = np.exp(log_pof)
     if ei_weight_sum > _EPS:
-        raw_acq = geo_pof * (0.65 + 0.35 * mean_ei) + _GP_EXPLORATION_BETA * mean_unc * geo_pof
+        acq = joint_pof * (0.65 + 0.35 * mean_ei + _GP_EXPLORATION_BETA * mean_unc)
     else:
-        raw_acq = geo_pof + _GP_EXPLORATION_BETA * mean_unc * geo_pof
-
-    return np.clip(raw_acq, 0.0, 1.0)
+        acq = joint_pof * (1.0 + _GP_EXPLORATION_BETA * mean_unc)
+    tie_break = 1e-5 * np.exp(log_pof / float(n_eff))
+    return np.clip(acq + tie_break, 0.0, 1.0)
 
 
 def _generate_scheffe_and_process_pool(
@@ -2633,11 +2903,17 @@ def generate_doe_recommendation(
 
     min_loocv_r2: float | None = None
     if not is_small_sample:
+        form_col_indices = [i for i, f in enumerate(factors) if f.factor_kind == "formulation"]
+        proc_col_indices = [i for i, f in enumerate(factors) if f.factor_kind == "process"]
+        base_fp_pairs = [
+            (fi, pi) for fi in form_col_indices for pi in proc_col_indices
+        ]
         r2_weighted = 0.0
         r2_w_sum = 0.0
         r2_values: list[float] = []
         rmse_weighted = 0.0
         rmse_w_sum = 0.0
+        used_fp_interactions = False
         for meta in targets:
             if meta.is_enum:
                 continue
@@ -2650,7 +2926,15 @@ def generate_doe_recommendation(
                     f"目标 `{meta.target_key}` 有效实测样本数不足（n={len(obs_y)}, k={len(factors)}），已跳过 GP 拟合。"
                 )
                 continue
-            gp = Matern52GaussianProcess().fit(x_mat[obs_idx], obs_y)
+            # Include bounded formulation × process cross-terms when both factor kinds exist
+            # and sample size supports extra dimensions without over-parameterization.
+            max_pairs = max(0, min(6, len(obs_y) - len(factors) - 2))
+            fp_pairs = tuple(base_fp_pairs[:max_pairs]) if base_fp_pairs and max_pairs > 0 else ()
+            if fp_pairs:
+                used_fp_interactions = True
+                gp = Matern52GaussianProcess(interaction_pairs=fp_pairs).fit(x_mat[obs_idx], obs_y)
+            else:
+                gp = Matern52GaussianProcess().fit(x_mat[obs_idx], obs_y)
             gp_models[meta.target_key] = gp
             if gp.loocv_r2_ is not None and math.isfinite(gp.loocv_r2_):
                 r2_weighted += meta.weight * gp.loocv_r2_
@@ -2659,6 +2943,8 @@ def generate_doe_recommendation(
             if gp.loocv_rmse_ is not None and math.isfinite(gp.loocv_rmse_):
                 rmse_weighted += meta.weight * gp.loocv_rmse_
                 rmse_w_sum += meta.weight
+        if used_fp_interactions:
+            notes.append("已在 GP 代理模型中显式引入配方×工艺交互特征项（formulation × process）。")
 
         if r2_w_sum > _EPS:
             agg_loocv_r2 = _clean_float(r2_weighted / r2_w_sum, 4)

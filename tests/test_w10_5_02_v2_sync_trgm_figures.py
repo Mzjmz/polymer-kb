@@ -21,6 +21,7 @@ from polymer_kb.sync.property_card import (
 from polymer_kb.sync.reconcile import check_reconcile, repair_reconcile
 from polymer_kb.sync.worker import (
     MilvusSyncWorker,
+    _ChunkPlan,
     retire_document_for_deletion,
 )
 
@@ -491,7 +492,36 @@ def test_retire_document_v2_cascade_cleanup() -> None:
         res = retire_document_for_deletion(_FakeConn(), "doc_p", index_store=store)  # type: ignore[arg-type]
 
     assert res["doc_id"] == "doc_p"
-    assert store.delete_by_doc_calls == ["doc_p"]
+    assert res["immediate_deleted_v2_chunks"] == 0
+    # Pre-commit retirement must NEVER mutate Milvus before PG commits.
+    assert store.delete_by_doc_calls == []
+    assert store.chunks != {}
+
+    # Post-commit outbox DELETE events cascade to V2 parent & child chunks.
+    del_worker = MilvusSyncWorker("postgresql://u:p@localhost/db", store, _dummy_embedder)
+    del_worker._cached_is_v2 = True
+    del_worker._execute_plans_remote(
+        [
+            _ChunkPlan(
+                action="delete_parsed",
+                folded=1,
+                chunk_id=long_block["block_id"],
+                doc_id="doc_p",
+                max_seq=1,
+                seq_ids=(1,),
+                chunk=None,
+            ),
+            _ChunkPlan(
+                action="delete_card",
+                folded=1,
+                chunk_id="card_grade_1234_doc_p",
+                doc_id="doc_p",
+                max_seq=2,
+                seq_ids=(2,),
+                chunk=None,
+            ),
+        ]
+    )
     assert store.chunks == {}
 
 
@@ -1134,9 +1164,37 @@ def test_worker_and_resolve_model_initialize_lazy_v2_store_before_branching() ->
     ):
         res = retire_document_for_deletion(_FakeConn(), "doc_p", index_store=retire_store)  # type: ignore[arg-type]
 
+    assert res["immediate_deleted_v2_chunks"] == 0
+    # Pre-commit retirement must NOT touch Milvus before PG commits.
+    assert retire_store.ensure_ready_calls == 0
+    assert retire_store.chunks != {}
+
+    # Post-commit outbox drain cascades deletion to every V2 parent & child chunk.
+    del_worker = MilvusSyncWorker("postgresql://u:p@localhost/db", retire_store, _dummy_embedder)
+    del_worker._execute_plans_remote(
+        [
+            _ChunkPlan(
+                action="delete_parsed",
+                folded=1,
+                chunk_id=long_block["block_id"],
+                doc_id="doc_p",
+                max_seq=1,
+                seq_ids=(1,),
+                chunk=None,
+            ),
+            _ChunkPlan(
+                action="delete_card",
+                folded=1,
+                chunk_id=card_id,
+                doc_id="doc_p",
+                max_seq=2,
+                seq_ids=(2,),
+                chunk=None,
+            ),
+        ]
+    )
     assert retire_store.ensure_ready_calls >= 1
     assert retire_store.is_v2_schema is True
-    assert res["immediate_deleted_v2_chunks"] > 0
     assert retire_store.chunks == {}
 
 

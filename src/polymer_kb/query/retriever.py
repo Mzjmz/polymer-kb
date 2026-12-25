@@ -374,6 +374,7 @@ class RetrievalConfig:
     enable_adjacent_context: bool = False
     soft_family_boost: float = 0.08
     cross_lingual_secondary_weight: float = 0.15
+    cross_lingual_min_branch_confidence: float = 0.25
     mode_c_preserve_literature_on_empty_gate: bool = False
 
     @classmethod
@@ -655,14 +656,53 @@ _CAPTION_PROSE_GUARD_RE = re.compile(
 )
 
 
+_BODY_SEGMENT_RE = re.compile(
+    r"^(?:[IVXLC]+\.\s*|\d+(?:\.\d+)*[.)、]?\s*)?"
+    r"(?:introduction|experimental(?:\s+section|\s+details|\s+procedures?)?|"
+    r"materials?\s+and\s+methods?|methods?|methodology|"
+    r"results?(?:\s+and\s+discussions?)?|discussions?|conclusions?|"
+    r"引言|前言|绪论|实验(?:部分|方法)?|材料与方法|研究方法|结果(?:与讨论)?|讨论|结论)\s*$",
+    re.IGNORECASE,
+)
+_SECTION_SPLIT_RE = re.compile(r"\s*[>/|]\s*")
+
+
+def _is_in_body_section(section_path: str) -> bool:
+    """True when a non-title segment strictly matches a canonical body heading.
+
+    Splits ``section_path`` on ``>``, ``/``, or ``|``. When multiple segments
+    exist, skips the leading segment (paper/journal title) so titles such as
+    ``"Materials 2024, 17 > Authors"`` or ``"Composite Materials > 1. Affiliation"``
+    never trigger main-body protection.
+    """
+
+    if not section_path or _REF_HEADER_RE.search(section_path):
+        return False
+    segments = [seg.strip() for seg in _SECTION_SPLIT_RE.split(section_path) if seg.strip()]
+    if not segments:
+        return False
+    tail_clean = _strip_boiler_prefix(segments[-1])
+    if tail_clean and (_EN_BOILER_RE.match(tail_clean) or _RECEIVED_ACCEPTED_RE.match(tail_clean)):
+        return False
+    first_is_numbered = re.match(r"^(?:[IVXLC]+\.\s*|\d+(?:\.\d+)*[.)、]?\s*)", segments[0]) is not None
+    candidates = segments if (len(segments) == 1 or first_is_numbered) else segments[1:]
+    return any(_BODY_SEGMENT_RE.fullmatch(seg) is not None for seg in candidates)
+
+
 def is_literature_noise_hit(hit: SearchHit) -> bool:
     """True for non-substantive literature chunks that should not enter Top-k.
 
-    Property cards and tables are never noise. Reference headings, journal
-    front matter, short author lines, and bare section headings are.
+    Property cards, tables, and TDS chunks are never noise. Reference headings,
+    journal front matter, short author lines, and bare section headings are.
+    Main-body sections (Introduction / Experimental / Materials / Methods /
+    Results / Discussion / Conclusion) are shielded from false-positive author/
+    affiliation heuristics while still filtering genuine References, Author
+    Contributions, Funding, Acknowledgments, ORCID, and copyright boilerplate.
     """
 
     if hit.chunk_kind == "property_card" or hit.block_type == "table":
+        return False
+    if (getattr(hit, "doc_type", "") or "").upper() == "TDS":
         return False
     header = hit.header_context or ""
     body = hit.body_text or ""
@@ -677,15 +717,18 @@ def is_literature_noise_hit(hit: SearchHit) -> bool:
         return True
     if len(stripped) <= 12 and stripped.casefold() in _SHORT_LABELS:
         return True
+    in_body = _is_in_body_section(str(getattr(hit, "section_path", None) or header or ""))
     if (
-        len(stripped) < 220
+        not in_body
+        and len(stripped) < 220
         and _AFFIL_START_RE.match(stripped)
         and _AFFIL_INST_RE.search(stripped)
         and not _MECH_KEEP_RE.search(stripped)
     ):
         return True
     if (
-        len(stripped) < 120
+        not in_body
+        and len(stripped) < 120
         and _AUTHOR_MARK_RE.search(stripped)
         and ("," in stripped or "，" in stripped)
         and "。" not in stripped
@@ -694,7 +737,7 @@ def is_literature_noise_hit(hit: SearchHit) -> bool:
         return True
     if "_heading_" in (hit.block_id or ""):
         return True
-    if _english_paper_boilerplate(hit, header=header, body=stripped):
+    if _english_paper_boilerplate(hit, header=header, body=stripped, in_body=in_body):
         return True
     header_stripped = header.strip()
     final = header_stripped.split(">")[-1].strip() if header_stripped else ""
@@ -801,7 +844,13 @@ def _is_english_author_byline(body: str) -> bool:
     return has_footnote_mark or has_affil_digits or has_connector or has_initial
 
 
-def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> bool:
+def _english_paper_boilerplate(
+    hit: SearchHit,
+    *,
+    header: str,
+    body: str,
+    in_body: bool = False,
+) -> bool:
     """Journal boilerplate and standalone/prefixed captions on non-table paper chunks."""
 
     if hit.chunk_kind != "parsed_chunk" or hit.block_type == "table":
@@ -832,12 +881,13 @@ def _english_paper_boilerplate(hit: SearchHit, *, header: str, body: str) -> boo
         if _EN_OPEN_ACCESS_BOILER_RE.match(body_clean):
             return True
         if (
-            not _EN_SUBSTANTIVE_VERB_RE.search(body)
+            not in_body
+            and not _EN_SUBSTANTIVE_VERB_RE.search(body)
             and "@" in body
             and _EN_CONTACT_HINT_RE.search(body)
         ):
             return True
-    if body and "@" in body and len(body) < 260 and not _MECH_KEEP_RE.search(body):
+    if not in_body and body and "@" in body and len(body) < 260 and not _MECH_KEEP_RE.search(body):
         return True
     if (
         body_clean
@@ -944,6 +994,12 @@ def fuse_channel_hits(
                 use_dbsf = True
 
         rrf_top = 1.0 / (rrf_k + 1.0)
+        is_small_exact = ch_name == "exact" and 2 <= len(deduped_hits) < dbsf_min_hits
+        exact_hi = max(raw_scores)
+        exact_lo = min(raw_scores)
+        exact_span = exact_hi - exact_lo
+        exact_eff_k = min(rrf_k, 3)
+        exact_rrf_top = 1.0 / (exact_eff_k + 1.0)
         for rank_1based, hit in enumerate(deduped_hits, start=1):
             cid = hit.chunk_id
             if use_dbsf:
@@ -953,6 +1009,16 @@ def fuse_channel_hits(
                     norm_score = 0.0
                 elif norm_score > 1.0:
                     norm_score = 1.0
+            elif is_small_exact:
+                # Avoid RRF flattening on small exact channels (2-7 hits): use a
+                # steeper rank curve and preserve genuine raw score contrast
+                # only when the relative spread clears a 1e-3 dead-zone.
+                steep_rank = (1.0 / (exact_eff_k + rank_1based)) / exact_rrf_top
+                if exact_span / max(abs(exact_hi), 1e-9) > 1e-3:
+                    mm_score = (float(hit.score) - exact_lo) / exact_span
+                    norm_score = 0.6 * mm_score + 0.4 * steep_rank
+                else:
+                    norm_score = steep_rank
             else:
                 norm_score = (1.0 / (rrf_k + rank_1based)) / rrf_top
 
@@ -986,47 +1052,113 @@ def fuse_channel_hits(
     ]
 
 
+def _raw_branch_peak_confidence(
+    channel_hits: Mapping[str, Sequence[SearchHit]],
+) -> float | None:
+    """Extract comparable pre-fusion raw peak confidence (dense cosine max)."""
+
+    dense_hits = channel_hits.get("dense")
+    if not dense_hits:
+        return None
+    return max(float(hit.score) for hit in dense_hits)
+
+
+def _search_accepts_out_confidence(search_fn: Any) -> bool:
+    import inspect
+
+    try:
+        params = inspect.signature(search_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if "out_confidence" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def merge_cross_lingual_hits(
     branch_lists: Sequence[Sequence[SearchHit]],
     *,
     secondary_weight: float = 0.15,
     sparse_branch_min_hits: int = 3,
     pre_rerank_doc_cap: int = 5,
+    min_branch_score_floor: float = 0.0,
+    branch_confidences: Sequence[float | None] | None = None,
     limit: int = 50,
 ) -> list[SearchHit]:
-    """Cross-language Max-Dominant fusion with pre-rerank diversity cap.
+    """Cross-language Max-Dominant fusion with confidence floor and doc diversity cap.
 
-    Normalizes each non-empty branch onto ``[0, 1]`` (anchored so rank-1 =
-    ``1.0``). For each ``chunk_id`` with sorted branch scores
-    ``s_1 >= s_2 >= ...``:
-
-    ``S(d) = s_1 + secondary_weight * sum(damp_i * s_i for i >= 2)``
-
-    where sparse-branch damping ``min(1.0, len(branch) / sparse_branch_min_hits)``
-    applies strictly to secondary contributions so a sole-branch rank-1 hit
-    (``1.0``) always beats a multi-branch rank-20 noise hit (``~0.1725``).
+    Normalizes each non-empty branch onto ``[0, branch_scale]``. When raw
+    pre-fusion ``branch_confidences`` (e.g. dense cosine peaks before
+    ``fuse_channel_hits`` anchors rank-1 to ``1.0``) are supplied, weak-branch
+    scaling and ``min_branch_score_floor`` operate on those true raw peaks so a
+    low-confidence noise branch cannot hijack rank-1 over a strong branch.
     """
 
     if limit <= 0:
         return []
+
+    non_empty_branches: list[Sequence[SearchHit]] = []
+    non_empty_confs: list[float | None] = []
+    for idx, branch in enumerate(branch_lists):
+        if not branch:
+            continue
+        non_empty_branches.append(branch)
+        if branch_confidences is not None and idx < len(branch_confidences):
+            raw_c = branch_confidences[idx]
+            if isinstance(raw_c, (int, float)) and not isinstance(raw_c, bool) and math.isfinite(float(raw_c)):
+                non_empty_confs.append(float(raw_c))
+            else:
+                non_empty_confs.append(None)
+        else:
+            non_empty_confs.append(None)
+
+    if not non_empty_branches:
+        return []
+
+    floor_val = max(0.0, float(min_branch_score_floor))
+    branch_highs = [max(float(h.score) for h in branch) for branch in non_empty_branches]
+    global_hi = max(branch_highs)
+    valid_confs = [c for c in non_empty_confs if c is not None]
+    use_raw_conf = bool(valid_confs)
+    global_conf_hi = max(valid_confs) if use_raw_conf else global_hi
+    num_non_empty_branches = len(non_empty_branches)
 
     branch_entries: dict[str, list[tuple[float, float]]] = {}
     first_seen: dict[str, tuple[int, SearchHit]] = {}
     provenance: dict[str, list[str]] = {}
     order_idx = 0
 
-    num_non_empty_branches = 0
-    for branch in branch_lists:
-        if not branch:
-            continue
-        num_non_empty_branches += 1
+    for branch, hi, conf_b in zip(
+        non_empty_branches,
+        branch_highs,
+        non_empty_confs,
+        strict=True,
+    ):
         damp = (
             min(1.0, len(branch) / sparse_branch_min_hits)
             if sparse_branch_min_hits > 0
             else 1.0
         )
+        branch_scale = 1.0
+        if use_raw_conf:
+            if conf_b is not None:
+                if num_non_empty_branches > 1 and global_conf_hi > 1e-9:
+                    rel_ratio = max(0.0, conf_b) / global_conf_hi
+                    if rel_ratio < 0.5:
+                        branch_scale = rel_ratio / 0.5
+                if floor_val > 0.0 and conf_b < floor_val:
+                    floor_scale = max(0.0, conf_b) / floor_val
+                    branch_scale = min(branch_scale, floor_scale)
+        else:
+            if num_non_empty_branches > 1 and global_hi > 1e-9:
+                rel_ratio = max(0.0, hi) / global_hi
+                if rel_ratio < 0.5:
+                    branch_scale = rel_ratio / 0.5
+            if floor_val > 0.0 and hi < floor_val:
+                floor_scale = max(0.0, hi) / floor_val
+                branch_scale = min(branch_scale, floor_scale)
+
         raw_scores = [float(h.score) for h in branch]
-        hi = max(raw_scores)
         lo = min(raw_scores)
         seen_in_branch: set[str] = set()
         for rank_1based, hit in enumerate(branch, start=1):
@@ -1042,6 +1174,7 @@ def merge_cross_lingual_hits(
                 # Steep decay so tied-score rank-20 (~0.26) stays far below rank-1 (1.0)
                 # even across many branches.
                 norm_score = 1.0 / (1.0 + 0.15 * (rank_1based - 1))
+            norm_score *= branch_scale
 
             branch_entries.setdefault(cid, []).append((norm_score, damp))
             if cid not in first_seen:
@@ -2840,24 +2973,34 @@ class HybridRetriever:
         soft_fams = plan.soft_families
         per_branch_limit = max(cfg.recall_k, cfg.pre_rerank_limit)
 
-        def _recall_branch(bq: str) -> tuple[list[SearchHit], list[SearchHit]]:
+        accepts_conf = _search_accepts_out_confidence(self._search)
+
+        def _recall_branch(bq: str) -> tuple[list[SearchHit], list[SearchHit], float | None]:
+            conf_box: list[float | None] = []
+            search_kwargs: dict[str, Any] = {
+                "top_k": per_branch_limit,
+                "query_vector": vecs.get(bq),
+                "soft_families": soft_fams,
+            }
+            if accepts_conf:
+                search_kwargs["out_confidence"] = conf_box
             raw_hits = self._search(
                 bq,
                 retrieval_filter,
                 cfg,
                 aliases,
-                top_k=per_branch_limit,
-                query_vector=vecs.get(bq),
-                soft_families=soft_fams,
+                **search_kwargs,
             )
             if raw_hits and cfg.filter_literature_noise:
                 clean_hits = [hit for hit in raw_hits if not is_literature_noise_hit(hit)]
             else:
                 clean_hits = raw_hits
-            return clean_hits, raw_hits
+            raw_conf = conf_box[0] if conf_box else None
+            return clean_hits, raw_hits, raw_conf
 
         branch_clean: list[list[SearchHit]] = []
         branch_raw: list[list[SearchHit]] = []
+        branch_confs: list[float | None] = []
         errors: list[Exception] = []
         use_threads = (
             len(branch_queries) > 1 and getattr(self.index_store, "_conn", None) is None
@@ -2870,9 +3013,10 @@ class HybridRetriever:
                 fut.add_done_callback(_swallow_detached)
             for bq, fut in zip(branch_queries, futures, strict=True):
                 try:
-                    c_hits, r_hits = fut.result()
+                    c_hits, r_hits, r_conf = fut.result()
                     branch_clean.append(c_hits)
                     branch_raw.append(r_hits)
+                    branch_confs.append(r_conf)
                 except (CacheMissInOfflineModeError, NonZeroTemperatureError):
                     raise
                 except Exception as exc:  # noqa: BLE001 - degrade to surviving branches
@@ -2881,9 +3025,10 @@ class HybridRetriever:
         else:
             for bq in branch_queries:
                 try:
-                    c_hits, r_hits = _recall_branch(bq)
+                    c_hits, r_hits, r_conf = _recall_branch(bq)
                     branch_clean.append(c_hits)
                     branch_raw.append(r_hits)
+                    branch_confs.append(r_conf)
                 except (CacheMissInOfflineModeError, NonZeroTemperatureError):
                     raise
                 except Exception as exc:  # noqa: BLE001 - degrade to surviving branches
@@ -2922,6 +3067,8 @@ class HybridRetriever:
             effective_branches,
             secondary_weight=cfg.cross_lingual_secondary_weight,
             pre_rerank_doc_cap=cfg.pre_rerank_doc_cap,
+            min_branch_score_floor=cfg.cross_lingual_min_branch_confidence,
+            branch_confidences=branch_confs if any(c is not None for c in branch_confs) else None,
             limit=cfg.pre_rerank_limit,
         )
         if trgm_hint_hits:
@@ -3051,18 +3198,26 @@ class HybridRetriever:
                 if en_vec is None:
                     en_vec = embedded.get(en_query)
 
+        accepts_conf = _search_accepts_out_confidence(self._search)
+
         def _recall_one(
             q_text: str,
             q_vec: Sequence[float] | None,
-        ) -> tuple[list[SearchHit], list[SearchHit]]:
+        ) -> tuple[list[SearchHit], list[SearchHit], float | None]:
             is_unified = self._supports_unified_rerank()
+            conf_box: list[float | None] = []
+            search_kwargs: dict[str, Any] = {
+                "top_k": cfg.pre_rerank_limit if is_unified else None,
+                "query_vector": q_vec,
+            }
+            if accepts_conf:
+                search_kwargs["out_confidence"] = conf_box
             raw_hits = self._search(
                 q_text,
                 retrieval_filter,
                 cfg,
                 aliases,
-                top_k=cfg.pre_rerank_limit if is_unified else None,
-                query_vector=q_vec,
+                **search_kwargs,
             )
             if raw_hits and cfg.filter_literature_noise:
                 if is_unified:
@@ -3079,12 +3234,15 @@ class HybridRetriever:
                     )
             else:
                 clean_hits = raw_hits
-            return clean_hits, raw_hits
+            raw_conf = conf_box[0] if conf_box else None
+            return clean_hits, raw_hits, raw_conf
 
         zh_clean: list[SearchHit] = []
         zh_raw: list[SearchHit] = []
+        zh_conf: float | None = None
         en_clean: list[SearchHit] = []
         en_raw: list[SearchHit] = []
+        en_conf: float | None = None
         zh_err: Exception | None = None
         en_err: Exception | None = None
 
@@ -3095,14 +3253,14 @@ class HybridRetriever:
             zh_future.add_done_callback(_swallow_detached)
             en_future.add_done_callback(_swallow_detached)
             try:
-                zh_clean, zh_raw = zh_future.result()
+                zh_clean, zh_raw, zh_conf = zh_future.result()
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
                 raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 zh_err = exc
                 logger.warning("bilingual ZH recall branch failed: %s", exc)
             try:
-                en_clean, en_raw = en_future.result()
+                en_clean, en_raw, en_conf = en_future.result()
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
                 raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
@@ -3110,14 +3268,14 @@ class HybridRetriever:
                 logger.warning("bilingual EN recall branch failed: %s", exc)
         else:
             try:
-                zh_clean, zh_raw = _recall_one(query_text, zh_vec)
+                zh_clean, zh_raw, zh_conf = _recall_one(query_text, zh_vec)
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
                 raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 zh_err = exc
                 logger.warning("bilingual ZH recall branch failed: %s", exc)
             try:
-                en_clean, en_raw = _recall_one(en_query, en_vec)
+                en_clean, en_raw, en_conf = _recall_one(en_query, en_vec)
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
                 raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
@@ -3149,10 +3307,13 @@ class HybridRetriever:
         )
         is_unified = self._supports_unified_rerank()
         if is_unified:
+            confs = [zh_conf, en_conf]
             merged = merge_cross_lingual_hits(
                 [zh_hits, en_hits],
                 secondary_weight=cfg.cross_lingual_secondary_weight,
                 pre_rerank_doc_cap=cfg.pre_rerank_doc_cap,
+                min_branch_score_floor=cfg.cross_lingual_min_branch_confidence,
+                branch_confidences=confs if any(c is not None for c in confs) else None,
                 limit=cfg.pre_rerank_limit,
             )
             if trgm_hint_hits:
@@ -3730,6 +3891,7 @@ class HybridRetriever:
         top_k: int | None = None,
         query_vector: Sequence[float] | None = None,
         soft_families: Sequence[str] = (),
+        out_confidence: list[float | None] | None = None,
     ) -> list[SearchHit]:
         vector = None
         if cfg.use_dense:
@@ -3764,6 +3926,8 @@ class HybridRetriever:
                 alias_registry=alias_registry,
                 **extra_kwargs,
             )
+            if out_confidence is not None:
+                out_confidence.append(_raw_branch_peak_confidence(ch_results))
             return fuse_channel_hits(
                 ch_results,
                 weights=_channel_weights(query_text),

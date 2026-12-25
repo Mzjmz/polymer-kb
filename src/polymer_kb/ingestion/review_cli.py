@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -22,11 +23,13 @@ from psycopg.types.json import Jsonb
 
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.properties import normalize_property_value
+from polymer_kb.domain.standards import normalize_test_standard
 from polymer_kb.ingestion.conflicts import (
     ConflictCheckSummary,
     ExpertConflictBlockedError,
     PropertyRowSnapshot,
     _atomic,
+    _optional_009_columns,
     _resolve_open,
     _update_review,
     check_expert_approval_conflicts,
@@ -38,6 +41,8 @@ from polymer_kb.ingestion.conflicts import (
 
 _ROLES = ("typical", "nominal", "min", "max", "unspecified")
 _STATES = ("dry", "conditioned", "unspecified")
+_DIRECTIONS = ("MD", "TD", "ISO")
+_ABS_ZERO_C = -273.15
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,16 +84,33 @@ def list_review_queue(
 
     if status not in {"open", "resolved", "dismissed"}:
         raise ValueError(f"unsupported review status: {status!r}")
+    extra_009_cols = _optional_009_columns(conn)
+    extra_select_parts = [
+        "p.test_standard_raw",
+        "p.test_standard_family",
+        "p.condition_temp_c",
+        "p.condition_thickness_mm",
+        "p.condition_frequency_hz",
+        "p.condition_load_mpa",
+        "p.condition_extra_json",
+    ]
+    if "condition_load_kg" in extra_009_cols:
+        extra_select_parts.append("p.condition_load_kg")
+    if "condition_direction" in extra_009_cols:
+        extra_select_parts.append("p.condition_direction")
+    extra_select_sql = ", ".join(extra_select_parts)
+
     with conn.cursor(row_factory=dict_row) as cursor:
         cursor.execute(
-            """
+            f"""
             SELECT
                 q.review_id, q.prop_id, q.block_id, q.doc_id, q.reason_code,
                 q.is_safe_deferral, q.status, q.reviewer_note, q.payload_json,
                 q.created_at, q.resolved_at,
                 p.grade_id, p.property_name_std, p.review_status, p.trust_level,
                 p.raw_value_str, p.raw_unit, p.value_role, p.conflict_group_id,
-                p.si_lower, p.si_upper
+                p.si_lower, p.si_upper,
+                {extra_select_sql}
             FROM review_queue q
             LEFT JOIN material_properties p ON p.prop_id = q.prop_id
             WHERE q.status = %(status)s
@@ -145,6 +167,13 @@ def edit_approve_property(
     raw_unit: str | None = None,
     value_role: str | None = None,
     condition_state: str | None = None,
+    test_standard_raw: str | None = None,
+    condition_temp_c: float | None = None,
+    condition_thickness_mm: float | None = None,
+    condition_frequency_hz: float | None = None,
+    condition_load_mpa: float | None = None,
+    condition_load_kg: float | None = None,
+    condition_direction: str | None = None,
     reviewer_note: str = "",
     supersede_existing: Sequence[str] = (),
 ) -> ReviewActionResult:
@@ -159,6 +188,13 @@ def edit_approve_property(
             raw_unit=raw_unit,
             value_role=value_role,
             condition_state=condition_state,
+            test_standard_raw=test_standard_raw,
+            condition_temp_c=condition_temp_c,
+            condition_thickness_mm=condition_thickness_mm,
+            condition_frequency_hz=condition_frequency_hz,
+            condition_load_mpa=condition_load_mpa,
+            condition_load_kg=condition_load_kg,
+            condition_direction=condition_direction,
         )
         if not row_can_be_approved(edited):
             raise ValueError(
@@ -290,6 +326,34 @@ def _commit_approval(
     )
 
 
+def _validate_positive_finite(name: str, value: float | None) -> float | None:
+    if value is None:
+        return None
+    fval = math.nan if isinstance(value, bool) else float(value)
+    if not math.isfinite(fval) or fval <= 0:
+        raise ValueError(f"{name} must be a finite positive number, got {value!r}")
+    return fval
+
+
+def _validate_temp_c(value: float | None) -> float | None:
+    if value is None:
+        return None
+    fval = math.nan if isinstance(value, bool) else float(value)
+    if not math.isfinite(fval) or fval < _ABS_ZERO_C:
+        raise ValueError(f"condition_temp_c must be finite and >= -273.15, got {value!r}")
+    return fval
+
+
+def _validate_direction(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if value not in _DIRECTIONS:
+        raise ValueError(
+            f"unsupported condition_direction: {value!r}; allowed values are MD, TD, ISO"
+        )
+    return value
+
+
 def _with_edits(
     row: PropertyRowSnapshot,
     *,
@@ -297,6 +361,13 @@ def _with_edits(
     raw_unit: str | None,
     value_role: str | None,
     condition_state: str | None,
+    test_standard_raw: str | None = None,
+    condition_temp_c: float | None = None,
+    condition_thickness_mm: float | None = None,
+    condition_frequency_hz: float | None = None,
+    condition_load_mpa: float | None = None,
+    condition_load_kg: float | None = None,
+    condition_direction: str | None = None,
 ) -> PropertyRowSnapshot:
     updated = row
     if raw_value_str is not None or raw_unit is not None:
@@ -331,46 +402,116 @@ def _with_edits(
         if condition_state not in _STATES:
             raise ValueError(f"unsupported condition_state: {condition_state!r}")
         updated = replace(updated, condition_state=condition_state)
+    if test_standard_raw is not None:
+        if "\x00" in test_standard_raw:
+            raise ValueError("test_standard_raw must not contain NUL bytes")
+        stripped_std = test_standard_raw.strip()
+        if not stripped_std:
+            raise ValueError("test_standard_raw must not be blank")
+        norm = normalize_test_standard(stripped_std)
+        updated = replace(
+            updated,
+            test_standard_raw=norm.raw,
+            test_standard_family=norm.family,
+            specimen_code=(
+                norm.specimen_code if norm.specimen_code is not None else updated.specimen_code
+            ),
+        )
+    temp_val = _validate_temp_c(condition_temp_c)
+    if temp_val is not None:
+        updated = replace(updated, condition_temp_c=temp_val)
+    thickness_val = _validate_positive_finite("condition_thickness_mm", condition_thickness_mm)
+    if thickness_val is not None:
+        updated = replace(updated, condition_thickness_mm=thickness_val)
+    freq_val = _validate_positive_finite("condition_frequency_hz", condition_frequency_hz)
+    if freq_val is not None:
+        updated = replace(updated, condition_frequency_hz=freq_val)
+    load_mpa_val = _validate_positive_finite("condition_load_mpa", condition_load_mpa)
+    if load_mpa_val is not None:
+        updated = replace(updated, condition_load_mpa=load_mpa_val)
+    load_kg_val = _validate_positive_finite("condition_load_kg", condition_load_kg)
+    dir_val = _validate_direction(condition_direction)
+    if load_kg_val is not None or dir_val is not None:
+        extra = dict(updated.condition_extra_json or {})
+        if load_kg_val is not None:
+            extra["load_kg"] = load_kg_val
+            updated = replace(updated, condition_load_kg=load_kg_val)
+        if dir_val is not None:
+            extra["direction"] = dir_val
+            updated = replace(updated, condition_direction=dir_val)
+        updated = replace(updated, condition_extra_json=extra)
     return updated
 
 
 def _write_approved_row(conn: Connection[Any], row: PropertyRowSnapshot) -> None:
+    extra_cols = _optional_009_columns(conn)
+    set_clauses = [
+        "raw_value_str = %(raw_value_str)s",
+        "raw_unit = %(raw_unit)s",
+        "value_role = %(value_role)s",
+        "value_relation = %(value_relation)s",
+        "si_lower = %(si_lower)s",
+        "si_lower_inclusive = %(si_lower_inclusive)s",
+        "si_upper = %(si_upper)s",
+        "si_upper_inclusive = %(si_upper_inclusive)s",
+        "is_approximate = %(is_approximate)s",
+        "si_unit = %(si_unit)s",
+        "enum_value_std = %(enum_value_std)s",
+        "test_standard_raw = %(test_standard_raw)s",
+        "test_standard_family = %(test_standard_family)s",
+        "specimen_code = %(specimen_code)s",
+        "condition_state = %(condition_state)s",
+        "condition_temp_c = %(condition_temp_c)s",
+        "condition_thickness_mm = %(condition_thickness_mm)s",
+        "condition_frequency_hz = %(condition_frequency_hz)s",
+        "condition_load_mpa = %(condition_load_mpa)s",
+        "condition_extra_json = %(condition_extra_json)s",
+    ]
+    params: dict[str, Any] = {
+        "prop_id": row.prop_id,
+        "raw_value_str": row.raw_value_str,
+        "raw_unit": row.raw_unit,
+        "value_role": row.value_role,
+        "value_relation": row.value_relation,
+        "si_lower": row.si_lower,
+        "si_lower_inclusive": row.si_lower_inclusive,
+        "si_upper": row.si_upper,
+        "si_upper_inclusive": row.si_upper_inclusive,
+        "is_approximate": row.is_approximate,
+        "si_unit": row.si_unit,
+        "enum_value_std": row.enum_value_std,
+        "test_standard_raw": row.test_standard_raw,
+        "test_standard_family": row.test_standard_family,
+        "specimen_code": row.specimen_code,
+        "condition_state": row.condition_state,
+        "condition_temp_c": row.condition_temp_c,
+        "condition_thickness_mm": row.condition_thickness_mm,
+        "condition_frequency_hz": row.condition_frequency_hz,
+        "condition_load_mpa": row.condition_load_mpa,
+        "condition_extra_json": Jsonb(row.condition_extra_json or {}),
+    }
+    if "condition_load_kg" in extra_cols:
+        set_clauses.append("condition_load_kg = %(condition_load_kg)s")
+        params["condition_load_kg"] = row.condition_load_kg
+    if "condition_direction" in extra_cols:
+        set_clauses.append("condition_direction = %(condition_direction)s")
+        params["condition_direction"] = row.condition_direction
+    set_clauses.extend(
+        [
+            "trust_level = 'expert_verified'",
+            "review_status = 'approved'",
+            "conflict_group_id = NULL",
+            "updated_at = NOW()",
+        ]
+    )
+    set_sql = ",\n            ".join(set_clauses)
     conn.execute(
-        """
+        f"""
         UPDATE material_properties
-        SET raw_value_str = %(raw_value_str)s,
-            raw_unit = %(raw_unit)s,
-            value_role = %(value_role)s,
-            value_relation = %(value_relation)s,
-            si_lower = %(si_lower)s,
-            si_lower_inclusive = %(si_lower_inclusive)s,
-            si_upper = %(si_upper)s,
-            si_upper_inclusive = %(si_upper_inclusive)s,
-            is_approximate = %(is_approximate)s,
-            si_unit = %(si_unit)s,
-            enum_value_std = %(enum_value_std)s,
-            condition_state = %(condition_state)s,
-            trust_level = 'expert_verified',
-            review_status = 'approved',
-            conflict_group_id = NULL,
-            updated_at = NOW()
+        SET {set_sql}
         WHERE prop_id = %(prop_id)s
         """,
-        {
-            "prop_id": row.prop_id,
-            "raw_value_str": row.raw_value_str,
-            "raw_unit": row.raw_unit,
-            "value_role": row.value_role,
-            "value_relation": row.value_relation,
-            "si_lower": row.si_lower,
-            "si_lower_inclusive": row.si_lower_inclusive,
-            "si_upper": row.si_upper,
-            "si_upper_inclusive": row.si_upper_inclusive,
-            "is_approximate": row.is_approximate,
-            "si_unit": row.si_unit,
-            "enum_value_std": row.enum_value_std,
-            "condition_state": row.condition_state,
-        },
+        params,
     )
 
 
@@ -450,6 +591,21 @@ def _public_row(row: Mapping[str, Any]) -> dict[str, Any]:
             public[key] = value.isoformat()
         else:
             public[key] = value
+    extra = public.pop("condition_extra_json", None)
+    extra_dict = extra if isinstance(extra, dict) else {}
+    if public.get("condition_load_kg") is None:
+        raw_load_kg = extra_dict.get("load_kg")
+        if raw_load_kg is not None and not isinstance(raw_load_kg, bool):
+            try:
+                fval = float(raw_load_kg)
+                public["condition_load_kg"] = fval if math.isfinite(fval) else None
+            except (TypeError, ValueError):
+                public["condition_load_kg"] = None
+        else:
+            public.setdefault("condition_load_kg", None)
+    if public.get("condition_direction") is None:
+        raw_dir = extra_dict.get("direction")
+        public["condition_direction"] = raw_dir if raw_dir in _DIRECTIONS else None
     return public
 
 
@@ -480,6 +636,13 @@ def _dispatch(conn: Connection[Any], args: argparse.Namespace) -> dict[str, Any]
             raw_unit=args.raw_unit,
             value_role=args.value_role,
             condition_state=args.condition_state,
+            test_standard_raw=args.test_standard_raw,
+            condition_temp_c=args.condition_temp_c,
+            condition_thickness_mm=args.condition_thickness_mm,
+            condition_frequency_hz=args.condition_frequency_hz,
+            condition_load_mpa=args.condition_load_mpa,
+            condition_load_kg=args.condition_load_kg,
+            condition_direction=args.condition_direction,
             reviewer_note=args.reviewer_note,
             supersede_existing=supersede,
         )
@@ -526,6 +689,13 @@ def _parser() -> argparse.ArgumentParser:
     edit.add_argument("--raw-unit", default=None)
     edit.add_argument("--value-role", default=None, choices=_ROLES)
     edit.add_argument("--condition-state", default=None, choices=_STATES)
+    edit.add_argument("--test-standard-raw", default=None)
+    edit.add_argument("--condition-temp-c", type=float, default=None)
+    edit.add_argument("--condition-thickness-mm", type=float, default=None)
+    edit.add_argument("--condition-frequency-hz", type=float, default=None)
+    edit.add_argument("--condition-load-mpa", type=float, default=None)
+    edit.add_argument("--condition-load-kg", type=float, default=None)
+    edit.add_argument("--condition-direction", default=None, choices=_DIRECTIONS)
     edit.add_argument("--reviewer-note", default="")
     edit.add_argument("--supersede-existing", action="append", default=None)
 

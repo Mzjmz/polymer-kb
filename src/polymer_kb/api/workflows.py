@@ -8,6 +8,7 @@ performs no disk, database, or network IO.
 from __future__ import annotations
 
 import json
+import math
 import re
 import tempfile
 import zipfile
@@ -61,7 +62,7 @@ from polymer_kb.experiments.spreadsheet import (
     validate_safe_zip_archive,
     write_experiment_template_xlsx,
 )
-from polymer_kb.ingestion.conflicts import ExpertConflictBlockedError
+from polymer_kb.ingestion.conflicts import ExpertConflictBlockedError, _optional_009_columns
 from polymer_kb.ingestion.review_cli import (
     approve_property,
     edit_approve_property,
@@ -365,12 +366,24 @@ def _text_or_none(value: Any) -> str | None:
 
 
 def _float_or_none(value: Any) -> float | None:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
-    return float(value)
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return None
+    return fval if math.isfinite(fval) else None
 
 
 def _build_review_item(row: dict[str, Any]) -> ReviewQueueItemPayload:
+    extra = row.get("condition_extra_json")
+    extra_dict = extra if isinstance(extra, dict) else {}
+    load_kg = row.get("condition_load_kg")
+    if load_kg is None and "load_kg" in extra_dict:
+        load_kg = extra_dict.get("load_kg")
+    direction = row.get("condition_direction")
+    if direction is None and "direction" in extra_dict:
+        direction = extra_dict.get("direction")
     return ReviewQueueItemPayload(
         review_id=int(row["review_id"]),
         prop_id=_text_or_none(row.get("prop_id")),
@@ -394,6 +407,14 @@ def _build_review_item(row: dict[str, Any]) -> ReviewQueueItemPayload:
         raw_unit=_text_or_none(row.get("raw_unit")),
         value_role=_text_or_none(row.get("value_role")),
         condition_state=_text_or_none(row.get("condition_state")),
+        test_standard_raw=_text_or_none(row.get("test_standard_raw")),
+        test_standard_family=_text_or_none(row.get("test_standard_family")),
+        condition_temp_c=_float_or_none(row.get("condition_temp_c")),
+        condition_thickness_mm=_float_or_none(row.get("condition_thickness_mm")),
+        condition_frequency_hz=_float_or_none(row.get("condition_frequency_hz")),
+        condition_load_mpa=_float_or_none(row.get("condition_load_mpa")),
+        condition_load_kg=_float_or_none(load_kg),
+        condition_direction=_text_or_none(direction),
         conflict_group_id=_text_or_none(row.get("conflict_group_id")),
         si_lower=_float_or_none(row.get("si_lower")),
         si_upper=_float_or_none(row.get("si_upper")),
@@ -717,41 +738,59 @@ def create_workflows_router(
             clauses.append("q.is_safe_deferral = TRUE")
         where_sql = " AND ".join(clauses)
 
-        with _service_connection(service) as conn, conn.cursor(row_factory=dict_row) as cursor:
-            cursor.execute(
-                f"""
-                SELECT COUNT(*)::int AS total
-                FROM review_queue q
-                JOIN raw_documents rd ON rd.doc_id = q.doc_id
-                WHERE {where_sql}
-                """,
-                params,
-            )
-            count_row = cursor.fetchone()
-            total = int(count_row["total"]) if count_row is not None else 0
+        with _service_connection(service) as conn:
+            extra_009_cols = _optional_009_columns(conn)
+            extra_select_parts = [
+                "p.test_standard_raw",
+                "p.test_standard_family",
+                "p.condition_temp_c",
+                "p.condition_thickness_mm",
+                "p.condition_frequency_hz",
+                "p.condition_load_mpa",
+                "p.condition_extra_json",
+            ]
+            if "condition_load_kg" in extra_009_cols:
+                extra_select_parts.append("p.condition_load_kg")
+            if "condition_direction" in extra_009_cols:
+                extra_select_parts.append("p.condition_direction")
+            extra_select_sql = ", ".join(extra_select_parts)
 
-            cursor.execute(
-                f"""
-                SELECT
-                    q.review_id, q.prop_id, q.block_id, q.doc_id,
-                    rd.file_name, rd.scope_tag,
-                    q.reason_code, q.is_safe_deferral, q.status,
-                    q.reviewer_note, q.payload_json, q.created_at, q.resolved_at,
-                    p.grade_id, mg.canonical_grade, p.property_name_std,
-                    p.review_status, p.trust_level, p.raw_value_str, p.raw_unit,
-                    p.value_role, p.condition_state, p.conflict_group_id,
-                    p.si_lower, p.si_upper
-                FROM review_queue q
-                JOIN raw_documents rd ON rd.doc_id = q.doc_id
-                LEFT JOIN material_properties p ON p.prop_id = q.prop_id
-                LEFT JOIN material_grades mg ON mg.grade_id = p.grade_id
-                WHERE {where_sql}
-                ORDER BY q.review_id ASC
-                LIMIT %(limit)s OFFSET %(offset)s
-                """,
-                params,
-            )
-            rows = [dict(row) for row in cursor.fetchall()]
+            with conn.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    f"""
+                    SELECT COUNT(*)::int AS total
+                    FROM review_queue q
+                    JOIN raw_documents rd ON rd.doc_id = q.doc_id
+                    WHERE {where_sql}
+                    """,
+                    params,
+                )
+                count_row = cursor.fetchone()
+                total = int(count_row["total"]) if count_row is not None else 0
+
+                cursor.execute(
+                    f"""
+                    SELECT
+                        q.review_id, q.prop_id, q.block_id, q.doc_id,
+                        rd.file_name, rd.scope_tag,
+                        q.reason_code, q.is_safe_deferral, q.status,
+                        q.reviewer_note, q.payload_json, q.created_at, q.resolved_at,
+                        p.grade_id, mg.canonical_grade, p.property_name_std,
+                        p.review_status, p.trust_level, p.raw_value_str, p.raw_unit,
+                        p.value_role, p.condition_state, p.conflict_group_id,
+                        p.si_lower, p.si_upper,
+                        {extra_select_sql}
+                    FROM review_queue q
+                    JOIN raw_documents rd ON rd.doc_id = q.doc_id
+                    LEFT JOIN material_properties p ON p.prop_id = q.prop_id
+                    LEFT JOIN material_grades mg ON mg.grade_id = p.grade_id
+                    WHERE {where_sql}
+                    ORDER BY q.review_id ASC
+                    LIMIT %(limit)s OFFSET %(offset)s
+                    """,
+                    params,
+                )
+                rows = [dict(row) for row in cursor.fetchall()]
 
         return ReviewQueueResponse(
             scope_tag=effective_scope,
@@ -783,6 +822,8 @@ def create_workflows_router(
             "caller_scope_filter": body.caller_scope_filter,
             "raw_value_str": body.raw_value_str,
             "raw_unit": body.raw_unit,
+            "test_standard_raw": body.test_standard_raw,
+            "condition_direction": body.condition_direction,
             "reviewer_note": body.reviewer_note,
         }
         for idx, item in enumerate(body.supersede_existing):
@@ -962,6 +1003,13 @@ def create_workflows_router(
                             raw_unit=body.raw_unit,
                             value_role=body.value_role,
                             condition_state=body.condition_state,
+                            test_standard_raw=body.test_standard_raw,
+                            condition_temp_c=body.condition_temp_c,
+                            condition_thickness_mm=body.condition_thickness_mm,
+                            condition_frequency_hz=body.condition_frequency_hz,
+                            condition_load_mpa=body.condition_load_mpa,
+                            condition_load_kg=body.condition_load_kg,
+                            condition_direction=body.condition_direction,
                             reviewer_note=body.reviewer_note,
                             supersede_existing=validated_supersede,
                         )

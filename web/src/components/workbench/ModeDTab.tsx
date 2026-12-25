@@ -91,7 +91,7 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
   // Mode D streaming state
   const [query, setQuery] = useState("");
   const [includeLit, setIncludeLit] = useState(true);
-  const [topK, setTopK] = useState(5);
+  const [topKInput, setTopKInput] = useState("5");
   const [adviseRunning, setAdviseRunning] = useState(false);
   const [adviseStage, setAdviseStage] = useState<AdviseStageEvent | null>(null);
   const [streamText, setStreamText] = useState("");
@@ -239,6 +239,13 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
     ctrl.abort();
   };
 
+  const commitTopK = (): number => {
+    const parsed = Number.parseInt(topKInput.trim(), 10);
+    const clamped = Number.isNaN(parsed) ? 5 : Math.max(1, Math.min(20, Math.round(parsed)));
+    setTopKInput(String(clamped));
+    return clamped;
+  };
+
   const handleSubmitAdvise = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!selectedProjectCode || adviseRunning) return;
@@ -254,6 +261,8 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
       });
       return;
     }
+
+    const effectiveTopK = commitTopK();
 
     const ctrl = new AbortController();
     adviseAbortRef.current = ctrl;
@@ -276,7 +285,7 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
           query: trimmed,
           caller_scope_filter: projectScope,
           include_literature: includeLit,
-          top_k: Math.max(1, Math.min(20, Math.round(topK || 5))),
+          top_k: effectiveTopK,
         },
         {
           signal: ctrl.signal,
@@ -887,8 +896,13 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
                       style={{ width: 60 }}
                       min={1}
                       max={20}
-                      value={topK}
-                      onChange={(e) => setTopK(Number.parseInt(e.target.value, 10) || 5)}
+                      value={topKInput}
+                      onChange={(e) => {
+                        setTopKInput(e.target.value);
+                      }}
+                      onBlur={() => {
+                        commitTopK();
+                      }}
                     />
                   </label>
                 </div>

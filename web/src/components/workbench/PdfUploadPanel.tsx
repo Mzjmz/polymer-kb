@@ -115,6 +115,7 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [activeJob, setActiveJob] = useState<DocumentUploadJobStatus | null>(null);
   const [recentJobs, setRecentJobs] = useState<DocumentUploadJobStatus[]>([]);
+  const [jobsError, setJobsError] = useState<StructuredError | null>(null);
   const [error, setError] = useState<StructuredError | null>(null);
 
   const stopPolling = useCallback(() => {
@@ -133,6 +134,7 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
     const ctrl = new AbortController();
     jobsAbortRef.current = ctrl;
     const epoch = runEpochRef.current;
+    setJobsError(null);
     try {
       const res = await apiClient.listDocumentUploadJobs(
         { caller_scope_filter: scope, limit: 10 },
@@ -140,8 +142,21 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
       );
       if (epoch !== runEpochRef.current || ctrl.signal.aborted) return;
       setRecentJobs(res.data.jobs ?? []);
-    } catch {
-      // Gracefully keep recentJobs empty if endpoint unavailable or unmocked
+    } catch (err) {
+      if (epoch !== runEpochRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
+      if (err instanceof ApiClientError) {
+        setJobsError(err.structured);
+      } else {
+        setJobsError({
+          kind: "network",
+          step: "上传任务列表加载失败",
+          reason: "无法连接网关读取近期 PDF 解析作业",
+          impact: "已提交任务与新文件上传不受影响",
+          nextStep: "请点击重试或检查网关服务状态。",
+          retryable: true,
+        });
+      }
     }
   }, [scope]);
 
@@ -159,6 +174,7 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
     setSubmitting(false);
     setActiveJob(null);
     setRecentJobs([]);
+    setJobsError(null);
     setError(null);
     completedCallbackFiredRef.current.clear();
   }, [scope, credVersion, stopPolling]);
@@ -349,6 +365,26 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
           <span>刷新任务</span>
         </button>
       </div>
+
+      {jobsError ? (
+        <div style={{ marginBottom: 12 }}>
+          <FourElementCallout
+            error={jobsError}
+            compact
+            retryLabel="重试加载任务列表"
+            onRetry={() => void loadRecentJobs()}
+            onOpenCredentials={openCredentialModal}
+          />
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            style={{ marginTop: 4 }}
+            onClick={() => setJobsError(null)}
+          >
+            关闭提示
+          </button>
+        </div>
+      ) : null}
 
       {!hideFrozenBanner && isFrozenV1 ? (
         <div className="frozen-v1-banner" role="status">

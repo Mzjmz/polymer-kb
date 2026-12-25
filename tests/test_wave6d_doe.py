@@ -320,7 +320,9 @@ def test_six_run_synthetic_rsm_ccd_optimum_and_determinism() -> None:
     assert len(doe1.candidates) == 4
 
     best = doe1.candidates[0]
-    assert best.desirability_score >= 0.9
+    # W14-B: honest joint_pof (no 1/n_targets root inflation) + observation noise variance
+    # yields ~0.71 instead of overconfident >=0.9 on 6-sample data, while still locating optimum.
+    assert best.desirability_score >= 0.65
     assert 10.0 <= best.formulation_wt_pct["ADP"] <= 14.0
     assert 3.5 <= best.formulation_wt_pct["POE"] <= 6.5
     assert abs(sum(best.formulation_wt_pct.values()) - 100.0) <= 0.05

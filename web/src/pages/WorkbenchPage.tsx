@@ -53,6 +53,11 @@ export const WorkbenchPage: React.FC = () => {
   const snapshotAbortRef = useRef<AbortController | null>(null);
   const snapshotSeqRef = useRef(0);
   const selectedProjectRef = useRef<string>("");
+  const urlProjectRef = useRef<string>(urlProject);
+
+  useEffect(() => {
+    urlProjectRef.current = urlProject;
+  }, [urlProject]);
 
   useEffect(() => {
     selectedProjectRef.current = selectedProjectCode;
@@ -67,6 +72,25 @@ export const WorkbenchPage: React.FC = () => {
           return next;
         },
         { replace: false },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleSelectProject = useCallback(
+    (code: string) => {
+      setSelectedProjectCode(code);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (code) {
+            next.set("project", code);
+          } else {
+            next.delete("project");
+          }
+          return next;
+        },
+        { replace: true },
       );
     },
     [setSearchParams],
@@ -90,7 +114,7 @@ export const WorkbenchPage: React.FC = () => {
         if (seq !== projectsSeqRef.current || ctrl.signal.aborted) return;
         const list = res.data.projects ?? [];
         setProjects(list);
-        const desired = preferredCode || selectedProjectRef.current || urlProject;
+        const desired = preferredCode || selectedProjectRef.current || urlProjectRef.current;
         if (desired && list.some((p) => p.project_code === desired)) {
           setSelectedProjectCode(desired);
         } else if (list.length > 0) {
@@ -121,7 +145,7 @@ export const WorkbenchPage: React.FC = () => {
         }
       }
     },
-    [scope, credVersion, urlProject],
+    [scope, credVersion],
   );
 
   useEffect(() => {
@@ -312,7 +336,7 @@ export const WorkbenchPage: React.FC = () => {
           projectsError={projectsError}
           selectedProjectCode={selectedProjectCode}
           projectScope={activeProjectScope}
-          onSelectProject={setSelectedProjectCode}
+          onSelectProject={handleSelectProject}
           snapshot={snapshot}
           snapshotLoading={snapshotLoading}
           snapshotError={snapshotError}
@@ -326,7 +350,7 @@ export const WorkbenchPage: React.FC = () => {
         <CloneRunTab
           projects={projects}
           selectedProjectCode={selectedProjectCode}
-          onSelectProject={setSelectedProjectCode}
+          onSelectProject={handleSelectProject}
           snapshot={snapshot}
           snapshotLoading={snapshotLoading}
           clonePrefill={clonePrefill}
@@ -340,7 +364,7 @@ export const WorkbenchPage: React.FC = () => {
         <ImportDraftTab
           projects={projects}
           selectedProjectCode={selectedProjectCode}
-          onSelectProject={setSelectedProjectCode}
+          onSelectProject={handleSelectProject}
           onProjectMutated={handleProjectMutated}
         />
       ) : null}

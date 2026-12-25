@@ -507,6 +507,14 @@ class ReviewQueueItemPayload(BaseModel):
     raw_unit: str | None = None
     value_role: str | None = None
     condition_state: str | None = None
+    test_standard_raw: str | None = None
+    test_standard_family: str | None = None
+    condition_temp_c: float | None = None
+    condition_thickness_mm: float | None = None
+    condition_frequency_hz: float | None = None
+    condition_load_mpa: float | None = None
+    condition_load_kg: float | None = None
+    condition_direction: str | None = None
     conflict_group_id: str | None = None
     si_lower: float | None = None
     si_upper: float | None = None
@@ -532,6 +540,13 @@ class ReviewDecisionRequest(BaseModel):
     raw_unit: str | None = Field(default=None, max_length=64)
     value_role: Literal["typical", "nominal", "min", "max", "unspecified"] | None = None
     condition_state: Literal["dry", "conditioned", "unspecified"] | None = None
+    test_standard_raw: str | None = Field(default=None, max_length=128)
+    condition_temp_c: float | None = Field(default=None, allow_inf_nan=False)
+    condition_thickness_mm: float | None = Field(default=None, allow_inf_nan=False)
+    condition_frequency_hz: float | None = Field(default=None, allow_inf_nan=False)
+    condition_load_mpa: float | None = Field(default=None, allow_inf_nan=False)
+    condition_load_kg: float | None = Field(default=None, allow_inf_nan=False)
+    condition_direction: Literal["MD", "TD", "ISO"] | None = None
     reviewer_note: str = Field(default="", max_length=2000)
     supersede_existing: list[str] = Field(default_factory=list, max_length=50)
 

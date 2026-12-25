@@ -12,6 +12,7 @@ import hashlib
 import inspect
 import logging
 import math
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -288,7 +289,70 @@ def _client_accepts_instruct(client: Any) -> bool:
     return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
-def recommended_rerank_thresholds(model_id: str | None) -> tuple[float, float, float]:
+def _parse_threshold_override(
+    raw: tuple[float, float, float] | str | None,
+) -> tuple[float, float, float] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, tuple):
+        if len(raw) != 3 or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) for v in raw
+        ):
+            logger.warning(
+                "Invalid rerank threshold override %r; ignoring and using model defaults.",
+                raw,
+            )
+            return None
+        tau_low, tau_high, tau_floor = (float(raw[0]), float(raw[1]), float(raw[2]))
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        parts = [p.strip() for p in text.split(",")]
+        if len(parts) != 3:
+            logger.warning(
+                "Invalid POLYMER_KB_RERANK_THRESHOLDS=%r (expected 'tau_low,tau_high,tau_floor'); "
+                "ignoring and using model defaults.",
+                raw,
+            )
+            return None
+        try:
+            tau_low, tau_high, tau_floor = (float(parts[0]), float(parts[1]), float(parts[2]))
+        except ValueError:
+            logger.warning(
+                "Invalid POLYMER_KB_RERANK_THRESHOLDS=%r (non-numeric value); "
+                "ignoring and using model defaults.",
+                raw,
+            )
+            return None
+    else:
+        logger.warning(
+            "Invalid rerank threshold override %r; ignoring and using model defaults.",
+            raw,
+        )
+        return None
+    if not (
+        math.isfinite(tau_low)
+        and math.isfinite(tau_high)
+        and math.isfinite(tau_floor)
+        and 0.0 <= tau_floor <= tau_low <= tau_high <= 1.0
+    ):
+        logger.warning(
+            "Invalid rerank thresholds (%r, %r, %r); require 0 <= tau_floor <= tau_low <= tau_high <= 1. "
+            "Ignoring and using model defaults.",
+            tau_low,
+            tau_high,
+            tau_floor,
+        )
+        return None
+    return (tau_low, tau_high, tau_floor)
+
+
+def recommended_rerank_thresholds(
+    model_id: str | None,
+    *,
+    override: tuple[float, float, float] | str | None = None,
+) -> tuple[float, float, float]:
     """Return calibrated ``(tau_low, tau_high, tau_floor)`` for a rerank model.
 
     Values match ``docs/w9_06_qwen37_rerank_calibration.json`` (29 queries:
@@ -298,14 +362,30 @@ def recommended_rerank_thresholds(model_id: str | None) -> tuple[float, float, f
 
     - ``qwen3.7-text-rerank``: F1=1.00 band ``[0.39, 0.90]``, gap ``+0.5128``.
     - ``qwen3-rerank``: F1=1.00 band ``[0.65, 0.83]``, gap ``+0.1858``.
-    - ``gte-rerank-v2`` / ``None`` / unknown: PRD / E4b defaults ``(0.25, 0.45, 0.15)``.
+    - ``gte-rerank-v2`` / ``None`` / ``""``: PRD / E4b defaults ``(0.25, 0.45, 0.15)``.
+    - Any other non-empty unknown model logs a warning and falls back to
+      ``(0.25, 0.45, 0.15)`` unless overridden via ``override`` or the
+      ``POLYMER_KB_RERANK_THRESHOLDS="tau_low,tau_high,tau_floor"`` env var.
     """
+
+    parsed_override = _parse_threshold_override(
+        override if override is not None else os.environ.get("POLYMER_KB_RERANK_THRESHOLDS")
+    )
+    if parsed_override is not None:
+        return parsed_override
 
     normalized = (model_id or "").strip().casefold()
     if normalized.startswith("qwen3.7"):
         return (0.65, 0.90, 0.42)
     if normalized.startswith("qwen3-rerank"):
         return (0.74, 0.90, 0.64)
+    if not normalized or normalized == "gte-rerank-v2":
+        return (0.25, 0.45, 0.15)
+    logger.warning(
+        "Unknown rerank model %r; falling back to uncalibrated default thresholds (0.25, 0.45, 0.15). "
+        "Set POLYMER_KB_RERANK_THRESHOLDS='tau_low,tau_high,tau_floor' to configure calibrated thresholds.",
+        model_id,
+    )
     return (0.25, 0.45, 0.15)
 
 

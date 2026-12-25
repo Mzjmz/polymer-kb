@@ -1055,6 +1055,14 @@ export interface ReviewQueueItemPayload {
   raw_unit: string | null;
   value_role: string | null;
   condition_state: string | null;
+  test_standard_raw?: string | null;
+  test_standard_family?: string | null;
+  condition_temp_c?: number | null;
+  condition_thickness_mm?: number | null;
+  condition_frequency_hz?: number | null;
+  condition_load_mpa?: number | null;
+  condition_load_kg?: number | null;
+  condition_direction?: string | null;
   conflict_group_id: string | null;
   si_lower: number | null;
   si_upper: number | null;
@@ -1076,6 +1084,13 @@ export interface ReviewDecisionRequest {
   raw_unit?: string | null;
   value_role?: "typical" | "nominal" | "min" | "max" | "unspecified" | null;
   condition_state?: ConditionState | null;
+  test_standard_raw?: string | null;
+  condition_temp_c?: number | null;
+  condition_thickness_mm?: number | null;
+  condition_frequency_hz?: number | null;
+  condition_load_mpa?: number | null;
+  condition_load_kg?: number | null;
+  condition_direction?: "MD" | "TD" | "ISO" | null;
   reviewer_note?: string;
   supersede_existing?: string[];
 }

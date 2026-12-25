@@ -11,7 +11,7 @@ import re
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from typing import Any
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +213,31 @@ _REDLINE_LABEL_CELL_RE = re.compile(
     r"^(?:红线|避坑红线|redline|blocker|warning|禁用|禁止)$",
     re.IGNORECASE,
 )
+_TABLE_STRONG_RECIPE_HEADER_RE = re.compile(
+    r"(?:wt\.?\s*%|质量%|重量%|质量分数|\bphr\b|用量|含量|配比|组分|成分|配方|投料|添加量|份数|比例"
+    r"|\b(?:formulation|recipe|component|ingredient|loading|dosage|amount|ratio"
+    r"|composition|formula|mass\s*%|parts?)\b)",
+    re.IGNORECASE,
+)
+_TABLE_RATIONALE_HEADER_RE = re.compile(
+    r"(?:理由|依据|说明|备注|风险|警告|机理|作用|目标|预期|效果|参考|文献|来源|分析|问题|注意事项"
+    r"|设计思路|来源标签|背景"
+    r"|\b(?:rationale|reasons?|notes?|risks?|warnings?|basis|evidence|mechanism|effect"
+    r"|target|goal|comments?|references?|source|expected|citation|analysis|issues?|caveats?)\b)",
+    re.IGNORECASE,
+)
+
+
+def _classify_table_column_header(header_cell: str) -> Literal["rationale_or_meta", "recipe_or_unknown"]:
+    """Classify a Markdown table column header; unknown/ambiguous columns fail closed."""
+    cleaned = header_cell.strip(" `*:#：()（）[]【】")
+    if not cleaned:
+        return "recipe_or_unknown"
+    if _TABLE_STRONG_RECIPE_HEADER_RE.search(cleaned):
+        return "recipe_or_unknown"
+    if _TABLE_RATIONALE_HEADER_RE.search(cleaned):
+        return "rationale_or_meta"
+    return "recipe_or_unknown"
 _ADDITIVE_AFTER_MATRIX_RE = re.compile(
     r"^(?:\s*(?:wax|oil|powder|grease|emulsion)\b|\s*(?:蜡|粉|油|分散液|乳液))",
     re.IGNORECASE,
@@ -1298,13 +1323,15 @@ def _audit_wt_sum(
             single_phr_count = 0
 
         in_table = False
+        table_col_roles: list[str] | None = None
         rationale_indent: int | None = None
-        for raw_line in lines:
+        for line_idx, raw_line in enumerate(lines):
             expanded = raw_line.expandtabs(4)
             indent = len(expanded) - len(expanded.lstrip(" "))
             line = raw_line.strip()
             if not line or _SEPARATOR_LINE_RE.match(line):
                 in_table = False
+                table_col_roles = None
                 rationale_indent = None
                 if label == "proposal" or _SEPARATOR_LINE_RE.match(line):
                     _flush_accumulators()
@@ -1375,10 +1402,25 @@ def _audit_wt_sum(
             if line.startswith("|"):
                 if _TABLE_SEPARATOR_RE.match(line):
                     continue
-                if not in_table:
-                    _flush_accumulators()
-                in_table = True
                 cells = _split_markdown_table_cells(line)
+                next_line = lines[line_idx + 1].strip() if line_idx + 1 < len(lines) else ""
+                is_next_sep = bool(next_line and _TABLE_SEPARATOR_RE.match(next_line))
+                if not in_table or is_next_sep:
+                    _flush_accumulators()
+                    table_col_roles = None
+                in_table = True
+
+                # Recognize Markdown table header row ONLY when followed by a separator row
+                # and free of real numeric wt%/phr recipe entries.
+                if (
+                    is_next_sep
+                    and cells
+                    and not _extract_wt_amounts(line)
+                    and not _PHR_RE.search(line)
+                ):
+                    table_col_roles = [_classify_table_column_header(c) for c in cells]
+                    continue
+
                 if cells and (
                     _REDLINE_LABEL_CELL_RE.match(cells[0])
                     or _TOTAL_LABEL_CELL_RE.match(cells[0])
@@ -1386,6 +1428,7 @@ def _audit_wt_sum(
                     continue
                 line_label = label if label != "proposal" else line[:40].strip()
                 row_is_scheme = bool(cells and _SCHEME_LABEL_CELL_RE.match(cells[0]))
+                roles_match = table_col_roles is not None and len(cells) == len(table_col_roles)
                 row_wt_singles: list[tuple[float, str]] = []
                 row_has_multi_wt = False
                 row_phr_singles: list[float] = []
@@ -1396,7 +1439,12 @@ def _audit_wt_sum(
                 row_has_multi_phr = False
                 non_skipped_cells: list[str] = []
 
-                for cell in cells:
+                for raw_col_idx, cell in enumerate(cells):
+                    col_role = (
+                        table_col_roles[raw_col_idx]
+                        if roles_match and table_col_roles is not None
+                        else "recipe_or_unknown"
+                    )
                     cell_sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(cell) if s.strip()]
                     kept_sentences: list[str] = []
                     for sent in cell_sentences:
@@ -1406,11 +1454,33 @@ def _audit_wt_sum(
                         kept_sentences.append(cleaned_sent)
                     if not kept_sentences:
                         continue
+                    is_meta_col = col_role == "rationale_or_meta"
                     cell_idx = len(non_skipped_cells)
-                    non_skipped_cells.append(" ".join(kept_sentences))
+                    if not is_meta_col:
+                        non_skipped_cells.append(" ".join(kept_sentences))
                     for sent in kept_sentences:
                         _stripped_sent, declared_totals = _extract_and_strip_total_checks(sent)
                         amounts = _extract_wt_amounts(sent)
+                        if is_meta_col:
+                            # Rationale/meta columns get prose-level local-citation exemption
+                            # and never pollute row-level wt%/phr conservation totals.
+                            if len(amounts) >= 2:
+                                _check_amounts(
+                                    line_label,
+                                    sent,
+                                    amounts,
+                                    from_table=False,
+                                    has_declared_totals=bool(declared_totals),
+                                )
+                            if declared_totals:
+                                _check_declared_totals(line_label, declared_totals, amounts)
+                            phr_hits = _PHR_RE.findall(sent)
+                            if phr_hits and len(phr_hits) >= 2 and not _INLINE_ARROW_RE.search(sent):
+                                phr_matrix = _extract_phr_matrix_amounts(sent, matrix_tokens)
+                                if phr_matrix:
+                                    _check_phr_amounts(line_label, phr_matrix)
+                            continue
+
                         if len(amounts) >= 2:
                             row_has_multi_wt = True
                             _check_amounts(line_label, sent, amounts, from_table=True)
@@ -1461,6 +1531,10 @@ def _audit_wt_sum(
                 if row_has_multi_wt or row_has_multi_phr:
                     _flush_accumulators()
                 elif row_is_scheme:
+                    if len(row_wt_singles) >= 2:
+                        row_wt_vals = [v for v, _s in row_wt_singles]
+                        row_text = " ".join(non_skipped_cells)
+                        _check_amounts(line_label, row_text, row_wt_vals, from_table=True)
                     if row_phr_single_count == 1 and row_phr_singles:
                         _check_phr_amounts(line_label, row_phr_singles)
                 else:
@@ -1478,6 +1552,7 @@ def _audit_wt_sum(
 
             if in_table:
                 in_table = False
+                table_col_roles = None
                 _flush_accumulators()
 
             sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(line) if s.strip()]
@@ -2405,14 +2480,97 @@ _MOISTURE_OBJ_WARN_RE = re.compile(
     re.IGNORECASE,
 )
 
+_BLOCK_PREMIX_RE = re.compile(
+    r"(?:(?:将|把)?(?:上述|以上|全部|所有)(?:的)?(?:组分|原料|助剂|试剂|配方|添加剂)(?:一并|一起|共同|同时|预先)?(?:预混|混合|混料|混匀|共混)"
+    r"|单母粒预混|同(?:一)?料斗(?:加入|投料|混料|混合)?|一并混料|预混后(?:直接)?(?:投料|加料|加入|混合|倒入|注入)"
+    r"|\b(?:pre-?mix(?:ed|ing)?\s+(?:all|the\s+above|every)\s+(?:components?|additives?|ingredients?|materials?)"
+    r"|combine\s+all\s+(?:components?|additives?|ingredients?)"
+    r"|single\s+masterbatch\s+pre-?mix|same\s+hopper)\b)",
+    re.IGNORECASE,
+)
+_PEROX_PAIR_REF_RE = re.compile(
+    r"(?:引发剂与促进剂|引发剂和促进剂|过氧化物与促进剂|过氧化物和促进剂|二者|两者|上述两者|上述二者"
+    r"|\b(?:both|the\s+two|these\s+two)\b)",
+    re.IGNORECASE,
+)
+_EXEMPTION_NEGATION_RE = re.compile(
+    r"(?:未使用|未采用|未采取|未进行|未做|并未|尚未|不进行|未经|未充分|未彻底|未完成|未干燥|未烘干|未包覆|未$"
+    r"|非受控|非(?!常)|并非|不是|缺乏|缺少|不含|无(?!水|卤|毒|菌|尘)"
+    r"|严禁|禁止|不得|不可|不能|不应|避免|不采用|不使用|免(?:去|除)?|跳过|省略|省去|无需"
+    r"|\b(?:not|non-?controlled|no|un-?encapsulated|without|lack(?:ing)?|skip(?:ping)?|omit(?:ting)?|never|avoid)\b)",
+    re.IGNORECASE,
+)
+_EXEMPTION_SUFFIX_NEG_RE = re.compile(
+    r"^(?:\s*(?:未|没有|并未|尚未)?\s*(?:使用|采用|完成|充分|达标|实施|执行|进行|生效|具备))",
+    re.IGNORECASE,
+)
 _PVC_TOKEN_RE = re.compile(r"(?:\bPVC\b|聚氯乙烯)", re.IGNORECASE)
 _PVC_MAX_TEMP_C = 210.0
 _PVC_OBJ_WARN_CUE_RE = re.compile(
     r"(?:下\s*(?:会|易|将|可能|发生)|超过\s*\d|高于\s*\d|\b(?:causes?|leads?\s+to|triggers?|results?\s+in)\b)",
     re.IGNORECASE,
 )
+_PVC_COMPARISON_PREFIX_RE = re.compile(
+    r"(?:超过|高于|大于|突破|达到以上|\b(?:above|over|exceed(?:s|ing)?)\b)\s*$",
+    re.IGNORECASE,
+)
+_PVC_RECOMMEND_VERB_RE = re.compile(
+    r"(?:"
+    r"(?:设定(?:为|在)?|设为|设置(?:为|在)?|调整(?:为|至|到)?|调高(?:至|到)?|提高(?:至|到)?|提升(?:至|到)?|控制(?:在|为)?|保持(?:在|为)?|维持(?:在|为)?)"
+    r"|(?:建议|推荐|拟)\s*(?:采用|使用|将)?\s*(?:PVC|聚氯乙烯)?\s*(?:(?:挤出|注塑|加工|料筒|熔体)(?:温度)?\s*(?:为|在|设为|设定为|至|到)?|温度\s*(?:为|在|至|到)?|至|到)?\s*$"
+    r"|(?:温度|温控)\s*(?:为|在|取|按|设为|设定为|控制在)\s*$"
+    r"|\b(?:set(?:\s+[^.;,\n]{0,24})?\s+(?:to|at)|raise(?:\s+[^.;,\n]{0,24})?\s+to"
+    r"|increase(?:\s+[^.;,\n]{0,24})?\s+to|control(?:\s+[^.;,\n]{0,24})?\s+at"
+    r"|keep(?:\s+[^.;,\n]{0,24})?\s+at|maintain(?:\s+[^.;,\n]{0,24})?\s+at"
+    r"|recommend(?:ed)?(?:\s+[^.;,\n]{0,24})?\s+(?:at|of|to)"
+    r"|suggest(?:ed)?(?:\s+[^.;,\n]{0,24})?\s+(?:at|of|to)"
+    r"|extrud(?:e|ing)\s+(?:[^.;,\n]{0,16}\s+)?at|mold(?:ing)?\s+(?:[^.;,\n]{0,16}\s+)?at)\b"
+    r")",
+    re.IGNORECASE,
+)
 _PVC_DEGRAD_KW_RE = re.compile(
     r"(?:脱氯化氢|脱\s*HCl|热分解|释放\s*HCl|腐蚀螺杆|dehydrochlorinat|hcl\s+release|thermal\s+decompos)",
+    re.IGNORECASE,
+)
+_ISOCYANATE_TOKEN_RE = re.compile(
+    r"(?:\b(?:p?MDI|TDI|HDI|IPDI|diisocyanates?|polyisocyanates?|isocyanates?)\b"
+    r"|二苯基甲烷二异氰酸酯|甲苯二异氰酸酯|多异氰酸酯|二异氰酸酯|异氰酸酯)",
+    re.IGNORECASE,
+)
+_ISO_WATER_HAZARD_RE = re.compile(
+    r"(?:与水(?:直接)?(?:混合|共混|反应|复配|接触)|(?:直接)?加入(?:适量的?)?水|(?:直接)?加水"
+    r"|水性(?:体系|树脂|乳液|分散体|涂料)?|含水(?:原料|组分|填料|助剂|体系)|高含水|未干燥(?:原料|填料)?"
+    r"|\b(?:mix(?:ed|ing)?\s+(?:directly\s+)?with\s+water|add(?:ed|ing)?\s+water"
+    r"|aqueous\s+(?:system|medium|dispersion|emulsion)|water-?containing\s+(?:raw\s+materials?|fillers?|components?)"
+    r"|wet\s+(?:raw\s+materials?|fillers?|polyol)|high\s+moisture)\b)",
+    re.IGNORECASE,
+)
+_CONTROLLED_PU_FOAM_RE = re.compile(
+    r"(?:受控(?:的)?水发泡|水发泡聚氨酯(?:泡沫|硬泡|软泡)?|定量水发泡|聚氨酯(?:水)?发泡工艺"
+    r"|\b(?:controlled\s+water-?blown|water-?blown\s+(?:pu|polyurethane)\s+foam)\b)",
+    re.IGNORECASE,
+)
+_RED_PHOSPHORUS_RE = re.compile(
+    r"(?:红磷|\bred\s+phosphorus\b)",
+    re.IGNORECASE,
+)
+_MICROENCAP_RP_RE = re.compile(
+    r"(?:微胶囊(?:化|包覆)(?:红磷)?|包覆(?:型)?红磷|\bmicro-?encapsulated(?:\s+red\s+phosphorus)?\b)",
+    re.IGNORECASE,
+)
+_STRICT_DRY_ANHYDROUS_RE = re.compile(
+    r"(?:(?:充分|彻底|严格|预先?|真空|除湿)(?:干燥|烘干)|严格控水|无水(?:工艺|体系|条件|环境|加工)"
+    r"|(?:干燥|烘干)处理"
+    r"|\b(?:thoroughly\s+dried|strictly\s+dry|anhydrous|moisture-?free|vacuum\s+dried)\b)",
+    re.IGNORECASE,
+)
+_RP_HAZARD_RE = re.compile(
+    r"(?:与水(?:直接)?(?:混合|共混|接触|反应)|(?:直接)?加水|水性(?:体系|树脂|乳液|分散体|涂料)?"
+    r"|高温高湿|高湿(?:环境|条件|储存|共混)?|潮湿(?:环境|条件|共混|原料)?"
+    r"|碱性(?:体系|环境|条件|填料|助剂|共混|催化|介质)?|碱(?:液|性物质)?(?:共混|混合|体系)"
+    r"|\b(?:aqueous|water-?based|mix(?:ed|ing)?\s+(?:directly\s+)?with\s+water|add(?:ed|ing)?\s+water"
+    r"|high\s+humidity|humid\s+(?:conditions?|environment)|moist\s+(?:conditions?|environment)"
+    r"|alkaline\s+(?:system|medium|conditions?|environment|blend(?:ing)?|filler))\b)",
     re.IGNORECASE,
 )
 
@@ -2443,12 +2601,19 @@ _CURING_AGENT_WT_INV_RE = re.compile(
 )
 
 
-def _clause_around(text: str, start: int, end: int, *, lookback: int = 72) -> tuple[str, str]:
+def _clause_around(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    lookback: int = 72,
+    lookahead: int = 20,
+) -> tuple[str, str]:
     prefix = text[max(0, start - lookback) : start]
     for sep in ("，", ",", "。", ".", "；", ";", "\n", "|"):
         if sep in prefix:
             prefix = prefix.rsplit(sep, 1)[-1]
-    suffix = text[end : min(len(text), end + 20)]
+    suffix = text[end : min(len(text), end + lookahead)]
     for sep in ("，", ",", "。", ".", "；", ";", "\n", "|"):
         if sep in suffix:
             suffix = suffix.split(sep, 1)[0]
@@ -2480,7 +2645,27 @@ def _is_negated_safety_context(text: str, start: int, end: int) -> bool:
             tail,
             re.IGNORECASE,
         )
-    return bool(re.search(r"^(?:\s*(?:应|需|须|必须)?\s*(?:避免|禁止|严禁|禁用|不得使用|不可使用))", suffix))
+    return bool(
+        re.search(
+            r"^(?:\s*(?:应|需|须|必须)?\s*(?:避免|禁止|严禁|禁用"
+            r"|(?:不得|不可|严禁|禁止)(?:直接)?(?:使用|投料|加入|加工|混合|共混|预混)?))",
+            suffix,
+        )
+    )
+
+
+def _has_affirmative_exemption(pattern: re.Pattern[str], text: str) -> bool:
+    """Return True only when at least one match is NOT negated in its local sub-clause."""
+    for m in pattern.finditer(text):
+        if _is_negated_safety_context(text, m.start(), m.end()):
+            continue
+        lp, ls = _clause_around(text, m.start(), m.end(), lookback=32, lookahead=20)
+        if _EXEMPTION_NEGATION_RE.search(lp):
+            continue
+        if _EXEMPTION_SUFFIX_NEG_RE.search(ls):
+            continue
+        return True
+    return False
 
 
 def _split_safety_sentences(text: str) -> list[str]:
@@ -2536,8 +2721,53 @@ def audit_chemical_safety_guardrails(
             and bool(_AMINE_CURING_TOKEN_RE.search(block_text))
         )
         sentences = _split_safety_sentences(block_text)
+        active_perox_tokens: list[str] = []
+        active_accel_tokens: list[str] = []
+        block_has_premix_cmd = False
+        block_separates_pair = False
+        block_perox_emitted = False
+        active_iso_tokens: list[str] = []
+        block_has_iso_water_hazard = False
+        block_is_controlled_pu_foam = _has_affirmative_exemption(_CONTROLLED_PU_FOAM_RE, block_text)
+        active_rp_tokens: list[str] = []
+        block_has_rp_hazard = False
+        block_has_microencap_rp = _has_affirmative_exemption(_MICROENCAP_RP_RE, block_text)
+        block_has_strict_dry = _has_affirmative_exemption(_STRICT_DRY_ANHYDROUS_RE, block_text)
 
         for sent_idx, sentence in enumerate(sentences):
+            # Track active (non-negated) peroxide / accelerator / isocyanate / red-phosphorus tokens across the block.
+            for pm in _PEROXIDE_RE.finditer(sentence):
+                if not _is_negated_safety_context(sentence, pm.start(), pm.end()):
+                    active_perox_tokens.append(pm.group(0))
+            for am in _AMINE_OR_COBALT_ACCEL_RE.finditer(sentence):
+                if not _is_negated_safety_context(sentence, am.start(), am.end()):
+                    active_accel_tokens.append(am.group(0))
+            for sep_m in _SEPARATE_ADDITION_RE.finditer(sentence):
+                if _is_negated_safety_context(sentence, sep_m.start(), sep_m.end()):
+                    continue
+                sp, ss = _clause_around(sentence, sep_m.start(), sep_m.end(), lookback=72, lookahead=48)
+                if _EXEMPTION_NEGATION_RE.search(sp):
+                    continue
+                sep_clause = f"{sp}{sep_m.group(0)}{ss}"
+                if _PEROX_PAIR_REF_RE.search(sep_clause) or (
+                    _PEROXIDE_RE.search(sep_clause) and _AMINE_OR_COBALT_ACCEL_RE.search(sep_clause)
+                ):
+                    block_separates_pair = True
+            bmix_m = _BLOCK_PREMIX_RE.search(sentence)
+            if bmix_m is not None and not _is_negated_safety_context(
+                sentence, bmix_m.start(), bmix_m.end()
+            ):
+                bp, bs = _clause_around(sentence, bmix_m.start(), bmix_m.end(), lookback=72)
+                if not _SEPARATE_ADDITION_RE.search(f"{bp}{bmix_m.group(0)}{bs}"):
+                    block_has_premix_cmd = True
+
+            for im in _ISOCYANATE_TOKEN_RE.finditer(sentence):
+                if not _is_negated_safety_context(sentence, im.start(), im.end()):
+                    active_iso_tokens.append(im.group(0))
+            for rm_tok in _RED_PHOSPHORUS_RE.finditer(sentence):
+                if not _is_negated_safety_context(sentence, rm_tok.start(), rm_tok.end()):
+                    active_rp_tokens.append(rm_tok.group(0))
+
             # 1) Organic peroxide + amine accelerator / cobalt salt direct premix exothermic hazard
             perox_m = _PEROXIDE_RE.search(sentence)
             accel_m = _AMINE_OR_COBALT_ACCEL_RE.search(sentence)
@@ -2554,6 +2784,7 @@ def audit_chemical_safety_guardrails(
                     sentence, first_hit, max(perox_m.end(), accel_m.end())
                 )
                 if not same_clause_sep and not negated_mix and not negated_pair:
+                    block_perox_emitted = True
                     _emit(
                         "chemical_exothermic_hazard",
                         "blocker",
@@ -2580,6 +2811,7 @@ def audit_chemical_safety_guardrails(
                     and prev_accel is not None
                     and not _SEPARATE_ADDITION_RE.search(f"{mix_prefix}{mix_m.group(0)}{mix_suffix}")
                 ):
+                    block_perox_emitted = True
                     _emit(
                         "chemical_exothermic_hazard",
                         "blocker",
@@ -2699,7 +2931,25 @@ def audit_chemical_safety_guardrails(
                         return
                     if _TEMP_SKIP_PREFIX_RE.search(prefix) or _is_negated_safety_context(sent, start, end):
                         return
-                    if _PVC_OBJ_WARN_CUE_RE.search(sent) and _PVC_DEGRAD_KW_RE.search(sent):
+                    local_prefix, local_suffix = _clause_around(
+                        sent, start, end, lookback=40, lookahead=48
+                    )
+                    # Strip complete parenthetical modifiers before temperature so
+                    # "建议 PVC（硬质）225 °C 挤出" keeps "建议 PVC", while still dropping
+                    # trailing warning parentheticals like "设为 225 °C（高于 200 °C 脱 HCl）".
+                    stripped_prefix = re.sub(r"（[^（）]*）|\([^()]*\)", " ", local_prefix)
+                    stripped_prefix = re.sub(r"\s+", " ", stripped_prefix)
+                    stripped_suffix = re.split(r"[（(）)]", local_suffix)[0]
+                    local_clause = f"{stripped_prefix}{sent[start:end]}{stripped_suffix}"
+                    is_comparison = bool(_PVC_COMPARISON_PREFIX_RE.search(stripped_prefix))
+                    is_recommending = (not is_comparison) and bool(
+                        _PVC_RECOMMEND_VERB_RE.search(stripped_prefix)
+                    )
+                    if (
+                        not is_recommending
+                        and _PVC_OBJ_WARN_CUE_RE.search(local_clause)
+                        and _PVC_DEGRAD_KW_RE.search(local_clause)
+                    ):
                         return
                     _emit(
                         "stoichiometry_or_hcl_hazard",
@@ -2736,14 +2986,14 @@ def audit_chemical_safety_guardrails(
                     if _is_negated_safety_context(sentence, rm.start(), rm.end()):
                         continue
                     ratio = float(rm.group(1))
-                    if ratio < 0.6 or ratio > 1.4:
+                    if ratio < 0.85 or ratio > 1.15:
                         _emit(
                             "stoichiometry_or_hcl_hazard",
                             "warning",
                             f"epoxy_ratio_{ratio:.3f}",
                             (
                                 f"Epoxy-amine stoichiometry ratio {ratio:g} is outside the typical "
-                                "0.6–1.4 window. Verify resin EEW and curing-agent AHEW before compounding/curing."
+                                "0.85–1.15 window. Verify resin EEW and curing-agent AHEW before compounding/curing."
                             ),
                         )
                 for wt_pat in (_CURING_AGENT_WT_FWD_RE, _CURING_AGENT_WT_INV_RE):
@@ -2765,6 +3015,92 @@ def audit_chemical_safety_guardrails(
                                     "from the typical 2–60 wt% window. Verify resin EEW and curing-agent AHEW."
                                 ),
                             )
+
+            # 5) Collect block-level water/moisture/alkaline hazards for isocyanate & red phosphorus rules
+            for iso_w_m in _ISO_WATER_HAZARD_RE.finditer(sentence):
+                if not _is_negated_safety_context(sentence, iso_w_m.start(), iso_w_m.end()):
+                    block_has_iso_water_hazard = True
+            for skip_m in _SKIP_DRYING_RE.finditer(sentence):
+                if _is_negated_safety_context(sentence, skip_m.start(), skip_m.end()):
+                    continue
+                sp, ss = _clause_around(sentence, skip_m.start(), skip_m.end(), lookback=48)
+                local_clause = f"{sp}{skip_m.group(0)}{ss}"
+                if (
+                    _NON_HYGROSCOPIC_RESIN_RE.search(local_clause)
+                    and not _ISOCYANATE_TOKEN_RE.search(local_clause)
+                    and not _RED_PHOSPHORUS_RE.search(local_clause)
+                    and not _HYGROSCOPIC_RESIN_RE.search(local_clause)
+                ):
+                    continue
+                block_has_iso_water_hazard = True
+                block_has_rp_hazard = True
+            for rp_h_m in _RP_HAZARD_RE.finditer(sentence):
+                if not _is_negated_safety_context(sentence, rp_h_m.start(), rp_h_m.end()):
+                    block_has_rp_hazard = True
+            for moist_pat in (_MOISTURE_FWD_RE, _MOISTURE_INV_RE):
+                for m_match in moist_pat.finditer(sentence):
+                    val_pct = _moisture_to_pct(float(m_match.group(1)), m_match.group(2))
+                    if _is_negated_safety_context(sentence, m_match.start(), m_match.end()):
+                        continue
+                    if _MOISTURE_OBJ_WARN_RE.search(sentence):
+                        continue
+                    if val_pct > 0.05:
+                        block_has_iso_water_hazard = True
+                    if val_pct > 0.10:
+                        block_has_rp_hazard = True
+
+        # Cross-line / whole-block rule 1b: peroxide + amine/cobalt premix without explicit pair separation
+        if (
+            not block_perox_emitted
+            and active_perox_tokens
+            and active_accel_tokens
+            and block_has_premix_cmd
+            and not block_separates_pair
+        ):
+            p_tok = active_perox_tokens[0]
+            a_tok = active_accel_tokens[0]
+            _emit(
+                "chemical_exothermic_hazard",
+                "blocker",
+                f"{p_tok.lower()}+{a_tok.lower()}",
+                (
+                    f"Whole-block premixing instruction combines organic peroxide '{p_tok}' "
+                    f"and accelerator '{a_tok}' without explicit separation. Add and disperse "
+                    "them separately to prevent exothermic runaway."
+                ),
+            )
+
+        # Rule 5: MDI/TDI/isocyanate + water exothermic foaming/runaway hazard
+        if active_iso_tokens and block_has_iso_water_hazard and not block_is_controlled_pu_foam:
+            iso_tok = active_iso_tokens[0]
+            _emit(
+                "chemical_exothermic_hazard",
+                "blocker",
+                f"isocyanate_water_{iso_tok.lower()}",
+                (
+                    f"Isocyanate '{iso_tok}' exposed to water, high moisture (>0.05 wt%), or skipped "
+                    "drying poses severe exothermic runaway, CO2 foaming, and gelation hazard. "
+                    "Dry all raw materials strictly unless using a controlled water-blown PU foam process."
+                ),
+            )
+
+        # Rule 6: Red phosphorus + water/humidity/alkaline -> toxic pyrophoric PH3
+        if (
+            active_rp_tokens
+            and block_has_rp_hazard
+            and not (block_has_microencap_rp and block_has_strict_dry)
+        ):
+            rp_tok = active_rp_tokens[0]
+            _emit(
+                "chemical_exothermic_hazard",
+                "blocker",
+                f"red_phosphorus_ph3_{rp_tok.lower()}",
+                (
+                    f"Red phosphorus '{rp_tok}' exposed to water, high humidity, skipped drying, "
+                    "or alkaline compounding without microencapsulation and thorough drying risks "
+                    "generating toxic, pyrophoric phosphine (PH₃) gas."
+                ),
+            )
 
     return warnings
 

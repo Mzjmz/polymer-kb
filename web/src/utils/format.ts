@@ -94,10 +94,18 @@ export function formatParseStatus(status: string | null | undefined): string {
       return "已索引";
     case "parsing":
       return "解析中";
+    case "parsed":
+      return "已解析";
+    case "extracted":
+      return "已抽取";
     case "failed":
       return "解析失败";
     case "pending":
       return "待解析";
+    case "conflict":
+      return "存在冲突";
+    case "superseded":
+      return "已替代";
     default:
       return status || "—";
   }
@@ -113,6 +121,18 @@ export function formatReviewStatus(status: string | null | undefined): string {
       return "待复核";
     case "rejected":
       return "已驳回";
+    case "conflict":
+      return "存在冲突";
+    case "superseded":
+      return "已替代";
+    case "extracted":
+      return "已抽取";
+    case "parsed":
+      return "已解析";
+    case "dismissed":
+      return "已忽略";
+    case "resolved":
+      return "已处理";
     default:
       return status || "—";
   }

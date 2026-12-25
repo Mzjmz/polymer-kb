@@ -4052,3 +4052,105 @@ span.math-display {
   margin-top: 2px;
   color: var(--sem-warn);
 }
+
+/* ==========================================================================
+   Wave 14-B: ErrorBoundary, Review Workbench Batch/Payload, Clone Safety Banners
+   ========================================================================== */
+.error-boundary-shell {
+  min-height: 55vh;
+  display: grid;
+  place-items: center;
+  padding: 28px 16px;
+}
+
+.error-boundary-card {
+  width: min(620px, 100%);
+  padding: 24px 26px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--sem-err) 30%, var(--border));
+  background: var(--surface);
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.08));
+}
+
+.error-boundary-detail {
+  margin-top: 12px;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.error-boundary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.wb-review-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.wb-review-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+}
+
+.wb-review-payload-details {
+  margin-top: 8px;
+}
+
+.wb-review-payload-pre {
+  margin-top: 6px;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wb-review-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.wb-review-gate-hint {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.wb-review-edit-grid-wide {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 960px) {
+  .wb-review-edit-grid-wide {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .wb-review-edit-grid-wide {
+    grid-template-columns: 1fr;
+  }
+}

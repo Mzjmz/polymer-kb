@@ -394,22 +394,40 @@ export const QaStudioPage: React.FC = () => {
   const [fbSubmitting, setFbSubmitting] = useState(false);
   const [fbSubmittedRating, setFbSubmittedRating] = useState<FeedbackRating | null>(null);
   const [fbStatusMsg, setFbStatusMsg] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
+  const fbAbortRef = useRef<AbortController | null>(null);
+  const fbEpochRef = useRef(0);
 
   useEffect(() => {
     setTopKInput(String(qaDraft.topK));
   }, [qaDraft.topK]);
 
   useEffect(() => {
+    fbEpochRef.current += 1;
+    fbAbortRef.current?.abort();
+    fbAbortRef.current = null;
     setFbSelected(null);
     setFbCategory("numeric_error");
     setFbNote("");
     setFbSubmitting(false);
     setFbSubmittedRating(null);
     setFbStatusMsg(null);
-  }, [qaResult, qaRequestId]);
+  }, [qaResult, qaRequestId, scope]);
+
+  useEffect(() => {
+    return () => {
+      fbEpochRef.current += 1;
+      fbAbortRef.current?.abort();
+      fbAbortRef.current = null;
+    };
+  }, []);
 
   const submitAnswerFeedback = async (rating: FeedbackRating, withDetails: boolean) => {
     if (!qaResult || fbSubmitting) return;
+    fbAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    fbAbortRef.current = ctrl;
+    const epoch = ++fbEpochRef.current;
+
     setFbSubmitting(true);
     setFbStatusMsg(null);
     const excerpt = (
@@ -419,22 +437,28 @@ export const QaStudioPage: React.FC = () => {
       ""
     ).slice(0, 400);
     try {
-      await apiClient.postFeedback({
-        query: qaResult.query,
-        rating,
-        caller_scope_filter: scope,
-        request_id: qaRequestId,
-        resolved_query: qaResult.resolved_query ?? null,
-        route_mode: qaResult.route.mode,
-        category: withDetails ? fbCategory : null,
-        note: withDetails && fbNote.trim() ? fbNote.trim() : null,
-        answer_excerpt: excerpt || null,
-        citations: qaResult.citations.slice(0, 10),
-      });
+      await apiClient.postFeedback(
+        {
+          query: qaResult.query,
+          rating,
+          caller_scope_filter: scope,
+          request_id: qaRequestId,
+          resolved_query: qaResult.resolved_query ?? null,
+          route_mode: qaResult.route.mode,
+          category: withDetails ? fbCategory : null,
+          note: withDetails && fbNote.trim() ? fbNote.trim() : null,
+          answer_excerpt: excerpt || null,
+          citations: qaResult.citations.slice(0, 10),
+        },
+        ctrl.signal,
+      );
+      if (epoch !== fbEpochRef.current || ctrl.signal.aborted) return;
       setFbSubmittedRating(rating);
       setFbSelected(rating);
       setFbStatusMsg({ tone: "ok", text: "感谢反馈，已记录至当前作用域反馈日志。" });
     } catch (err) {
+      if (epoch !== fbEpochRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
       if (err instanceof ApiClientError && err.structured.status === 409) {
         setFbStatusMsg({
           tone: "warn",
@@ -452,7 +476,9 @@ export const QaStudioPage: React.FC = () => {
         });
       }
     } finally {
-      setFbSubmitting(false);
+      if (epoch === fbEpochRef.current && !ctrl.signal.aborted) {
+        setFbSubmitting(false);
+      }
     }
   };
 

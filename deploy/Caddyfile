@@ -9,6 +9,7 @@
 #   GATEWAY_API_KEYS_FILE=/app/secrets/keys.yaml   (or GATEWAY_API_KEYS_JSON / OIDC)
 #   GATEWAY_TRUSTED_PROXIES=127.0.0.1/32,::1/128   (or proxy subnet CIDR)
 #   PG_PASSWORD=<strong-unique-secret>
+#   MINIO_SECRET_KEY=<strong-unique-secret>
 # Note: in production profile, even loopback binds (127.0.0.1) reject auth_mode=none
 # and weak/default DB or MinIO passwords unless explicitly overridden.
 

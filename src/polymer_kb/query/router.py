@@ -47,9 +47,10 @@ _TRIGGER_COMPARATOR = re.compile(
     re.IGNORECASE,
 )
 _UNIT_SRC = (
-    r"GPa|MPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|J/m|ppm/K|"
+    r"GPa|MPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|ft[·⋅*\-]?lbf?/in|J/m|ppm/K|"
     r"kg/m³|kg/m3|g/cm³|g/cm3|g/cc|g/10\s*min|dg/min|vol%|volts?|"
-    r"Ω·cm|Ω·m|Ohm·m|Ohm\*cm|Ohm\*m|°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
+    r"[TGMkm](?:Ω|ω|Ohm)[·⋅*\-]?cm|[TGMkm](?:Ω|ω|Ohm)[·⋅*\-]?m|"
+    r"Ω[·⋅*\-]?cm|Ω[·⋅*\-]?m|Ohm[·⋅*\-]?cm|Ohm[·⋅*\-]?m|°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
 )
 _QTY_RE = re.compile(
     rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*({_UNIT_SRC})(?![A-Za-z0-9%²^])",
@@ -710,6 +711,7 @@ _PROPERTY_SPECS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
         (_boundary(r"cte"), "cte", "cte"),
         (r"阻燃等级", "ul94_rating", "enum"),
         (r"阻燃要求", "ul94_rating", "enum"),
+        (r"阻燃(?=\s*(?:(?i:V-[012]|5V[AB])|HB)(?![A-Za-z0-9]))", "ul94_rating", "enum"),
         (_boundary(r"flame\s+rating"), "ul94_rating", "enum"),
         (r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", "ul94_rating", "enum"),
         (r"熔体质量流动速率", "melt_flow_rate", "mfr"),
@@ -1318,7 +1320,7 @@ def _unit_key(unit: str) -> str:
 
 
 def _kind_of_unit(unit: str) -> str:
-    key = re.sub(r"\s+", "", _unit_key(unit))
+    key = re.sub(r"\s+", "", _unit_key(unit)).replace("⋅", "*").replace("−", "-").replace("–", "-").replace("—", "-")
     if key in {"gpa", "mpa", "psi"}:
         return "stress"
     if key in {"degc", "degf", "k"}:
@@ -1331,13 +1333,19 @@ def _kind_of_unit(unit: str) -> str:
         return "voltage"
     if key in {"kj/m^2", "kj/m2", "j/m^2", "j/m2"}:
         return "impact_kj"
-    if key == "j/m":
+    if key in {"j/m", "ft*lb/in", "ft-lb/in", "ftlb/in", "ft*lbf/in", "ft-lbf/in", "ftlbf/in"}:
         return "impact_j"
     if key == "ppm/k":
         return "cte"
     if key in {"g/cm^3", "g/cm3", "g/cc", "kg/m^3", "kg/m3"}:
         return "density"
-    if key in {"ohm*cm", "ohmcm", "ohm*m", "ohmm"}:
+    if key in {
+        "ohm*cm", "ohm-cm", "ohmcm", "ohm*m", "ohm-m", "ohmm",
+        "tohm*cm", "tohm-cm", "tohmcm", "gohm*cm", "gohm-cm", "gohmcm",
+        "mohm*cm", "mohm-cm", "mohmcm", "kohm*cm", "kohm-cm", "kohmcm",
+        "tohm*m", "tohm-m", "tohmm", "gohm*m", "gohm-m", "gohmm",
+        "mohm*m", "mohm-m", "mohmm", "kohm*m", "kohm-m", "kohmm",
+    }:
         return "resistivity"
     if key in _FREQ_SCALE:
         return "freq"
@@ -2380,9 +2388,16 @@ def _parse_deterministic(
     if _bare_number(text, consumed):
         raise _Incomplete
     families = _find_families(text)
-    if len(set(families)) > 1:
-        raise _Incomplete
-    family = families[0] if families else None
+    unique_families = list(dict.fromkeys(families))
+    if len(unique_families) > 1:
+        family: str | None = None
+        polymer_families: list[str] | None = unique_families
+    elif len(unique_families) == 1:
+        family = unique_families[0]
+        polymer_families = None
+    else:
+        family = None
+        polymer_families = None
     found_grades = _find_grades(text, alias_registry)
     if len(found_grades) >= 2:
         grade: str | None = None
@@ -2558,6 +2573,7 @@ def _parse_deterministic(
         grade=grade,
         grades=grades,
         polymer_family=family,
+        polymer_families=polymer_families,
         predicates=predicates,
         allow_cross_doc_join=allow_cross_doc_join,
         caller_scope_filter=caller_scope_filter,

@@ -495,6 +495,9 @@ export const CatalogPage: React.FC = () => {
                   setTab("docs");
                   setSearchInput("");
                   setAppliedSearch("");
+                  setManufacturerInput("");
+                  setAppliedManufacturer("");
+                  setGradeSourceFilter("all");
                   setOffset(0);
                 }
               }}
@@ -511,6 +514,7 @@ export const CatalogPage: React.FC = () => {
                   setTab("grades");
                   setSearchInput("");
                   setAppliedSearch("");
+                  setDocType("");
                   setOffset(0);
                 }
               }}

@@ -308,6 +308,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   const [patchReplaceResults, setPatchReplaceResults] = useState<boolean>(false);
   const [patchSync, setPatchSync] = useState<boolean>(false);
   const [patchTestResults, setPatchTestResults] = useState<PatchTestResultRow[]>([]);
+  const [patchInitialExistingKeys, setPatchInitialExistingKeys] = useState<string[]>([]);
+  const [confirmReplaceEmpty, setConfirmReplaceEmpty] = useState<boolean>(false);
   const [patchOutcomes, setPatchOutcomes] = useState<OutcomeNoteInput[]>([]);
   const [patchSubmitting, setPatchSubmitting] = useState<boolean>(false);
   const [patchResult, setPatchResult] = useState<PatchRunResultsResponse | null>(null);
@@ -354,6 +356,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
     setPatchSummaryNotes("");
     setPatchReplaceResults(false);
     setPatchTestResults([]);
+    setPatchInitialExistingKeys([]);
+    setConfirmReplaceEmpty(false);
     setPatchOutcomes([]);
     setPatchResult(null);
     setPatchError(null);
@@ -378,6 +382,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
         setPatchSubmitting(false);
         setPatchRunCode("");
         setPatchTestResults([]);
+        setPatchInitialExistingKeys([]);
+        setConfirmReplaceEmpty(false);
         setPatchOutcomes([]);
         setPatchSummaryNotes("");
         setPatchReplaceResults(false);
@@ -413,7 +419,10 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
         ? (chosen.overall_status as RunOverallStatus)
         : "completed";
       setPatchStatus(nextSt === "pending_test" ? "passed" : nextSt);
-      setPatchTestResults(chosen.properties.map((prop, idx) => makePatchRowFromProp(prop, idx)));
+      const initialRows = chosen.properties.map((prop, idx) => makePatchRowFromProp(prop, idx));
+      setPatchTestResults(initialRows);
+      setPatchInitialExistingKeys(initialRows.map((r) => r.rowKey));
+      setConfirmReplaceEmpty(false);
       setPatchOutcomes([]);
       setPatchSummaryNotes("");
       setPatchReplaceResults(false);
@@ -499,7 +508,10 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
       ? (chosen.overall_status as RunOverallStatus)
       : "completed";
     setPatchStatus(nextSt === "pending_test" ? "passed" : nextSt);
-    setPatchTestResults(chosen.properties.map((prop, idx) => makePatchRowFromProp(prop, idx)));
+    const initialRows = chosen.properties.map((prop, idx) => makePatchRowFromProp(prop, idx));
+    setPatchTestResults(initialRows);
+    setPatchInitialExistingKeys(initialRows.map((r) => r.rowKey));
+    setConfirmReplaceEmpty(false);
     setPatchOutcomes([]);
     setPatchSummaryNotes("");
     setPatchReplaceResults(false);
@@ -507,19 +519,37 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
     setPatchError(null);
   };
 
+  const deletedPatchExistingCount = useMemo(() => {
+    if (patchInitialExistingKeys.length === 0) return 0;
+    const currentKeys = new Set(patchTestResults.map((r) => r.rowKey));
+    return patchInitialExistingKeys.filter((k) => !currentKeys.has(k)).length;
+  }, [patchInitialExistingKeys, patchTestResults]);
+
+  const effectivePatchSubmitResults = useMemo(() => {
+    const rowsToSubmit = patchReplaceResults
+      ? patchTestResults
+      : patchTestResults.filter((row) => row.isNew || row.dirty);
+    return rowsToSubmit
+      .map((row) => row.data)
+      .filter((t) => t.property_name_std.trim() !== "" && t.raw_value_str.trim() !== "");
+  }, [patchReplaceResults, patchTestResults]);
+
   const dirtyPatchCount = useMemo(
     () => patchTestResults.filter((row) => row.isNew || row.dirty).length,
     [patchTestResults],
   );
 
-  const runPatchAction = async (dryRun: boolean) => {
+  const runPatchAction = async (dryRun: boolean, confirmedEmptyReplace = false) => {
     if (!selectedProjectCode || !patchRunCode || patchSubmitting) return;
     const rowsToSubmit = patchReplaceResults
       ? patchTestResults
       : patchTestResults.filter((row) => row.isNew || row.dirty);
-    const cleanResults = rowsToSubmit
+    const submittedRows = rowsToSubmit.filter(
+      (row) => row.data.property_name_std.trim() !== "" && row.data.raw_value_str.trim() !== "",
+    );
+    const submittedKeySet = new Set(submittedRows.map((row) => row.rowKey));
+    const cleanResults = submittedRows
       .map((row) => row.data)
-      .filter((t) => t.property_name_std.trim() !== "" && t.raw_value_str.trim() !== "")
       .map((t) => ({
         ...t,
         property_name_std: t.property_name_std.trim(),
@@ -527,6 +557,18 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
         raw_unit: t.raw_unit?.trim() || null,
         condition_state: t.condition_state || "dry",
       }));
+
+    if (
+      !dryRun &&
+      patchReplaceResults &&
+      cleanResults.length === 0 &&
+      !confirmedEmptyReplace
+    ) {
+      setConfirmReplaceEmpty(true);
+      return;
+    }
+    setConfirmReplaceEmpty(false);
+
     const cleanOutcomes = patchOutcomes
       .filter((o) => o.summary_text.trim() !== "")
       .map((o) => ({
@@ -566,8 +608,18 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
       setPatchResult(res.data);
       if (!dryRun && res.data.valid) {
         setPatchTestResults((prev) =>
-          prev.map((row) => ({ ...row, isNew: false, dirty: false })),
+          prev.map((row) =>
+            submittedKeySet.has(row.rowKey) ? { ...row, isNew: false, dirty: false } : row,
+          ),
         );
+        setPatchInitialExistingKeys((prev) => {
+          if (patchReplaceResults) {
+            return Array.from(submittedKeySet);
+          }
+          const merged = new Set(prev);
+          for (const key of submittedKeySet) merged.add(key);
+          return Array.from(merged);
+        });
         onProjectMutated(selectedProjectCode);
       }
     } catch (err) {
@@ -846,11 +898,14 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   </span>
                 </div>
                 <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                  <label className="switch-inline">
+                  <label className="switch-inline" title="replace_test_results">
                     <input
                       type="checkbox"
                       checked={patchReplaceResults}
-                      onChange={(e) => setPatchReplaceResults(e.target.checked)}
+                      onChange={(e) => {
+                        setPatchReplaceResults(e.target.checked);
+                        if (!e.target.checked) setConfirmReplaceEmpty(false);
+                      }}
                     />
                     <span>整体替换已有测试结果</span>
                   </label>
@@ -879,6 +934,24 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   </button>
                 </div>
               </div>
+
+              {deletedPatchExistingCount > 0 && !patchReplaceResults ? (
+                <div className="frozen-v1-banner" role="alert" style={{ marginBottom: 10 }}>
+                  <IconAlert size={15} />
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, flex: 1 }}>
+                    <span>
+                      你已从列表中移除了 <strong>{deletedPatchExistingCount}</strong> 条已有实测行。PATCH 默认采用增量合并模式，<strong>不会删除省略的行</strong>；如需真正删除，请勾选「整体替换已有测试结果 (replace_test_results)」。
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setPatchReplaceResults(true)}
+                    >
+                      一键勾选整体替换
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               <div className="table-frame">
                 <table>
@@ -1147,6 +1220,38 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                 </button>
               </div>
             </div>
+
+            {confirmReplaceEmpty && patchReplaceResults && effectivePatchSubmitResults.length === 0 ? (
+              <div className="callout callout-err" role="alertdialog" aria-label="确认清空全部实测结果" style={{ marginTop: 12 }}>
+                <div className="callout-title">
+                  <IconAlert size={14} />
+                  <span>确认清空该批次全部已有实测结果？</span>
+                </div>
+                <div className="callout-body">
+                  <p style={{ margin: "6px 0 10px" }}>
+                    你已启用 <code>replace_test_results=true</code>，且即将提交的有效实测行列表为空。继续提交将<strong>永久清空</strong>批次 <strong className="mono">{patchRunCode}</strong> 原有的全部实测物性数据。
+                  </p>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      disabled={patchSubmitting}
+                      onClick={() => void runPatchAction(false, true)}
+                    >
+                      确认清空并保存
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={patchSubmitting}
+                      onClick={() => setConfirmReplaceEmpty(false)}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
 
             {patchError ? (
               <div style={{ marginTop: 12 }}>
@@ -1674,7 +1779,9 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
           <div className="raw-echo-body wb-stack">
             <div>
               <div className="section-head" style={{ marginBottom: 8 }}>
-                <span className="section-micro">实测物性结果 (test_results)</span>
+                <span className="section-micro">
+                  实测物性结果 (test_results · {effectivePropVocab.length} 项标准词表)
+                </span>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -1694,53 +1801,263 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   <span>添加实测项</span>
                 </button>
               </div>
-              {testResults.map((tr, idx) => (
-                <div key={`tr-${idx}`} className="wb-inline-row">
-                  <input
-                    className="input input-sm mono"
-                    placeholder="property_name_std"
-                    value={tr.property_name_std}
-                    onChange={(e) =>
-                      setTestResults((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, property_name_std: e.target.value } : item,
-                        ),
-                      )
-                    }
-                  />
-                  <input
-                    className="input input-sm mono"
-                    placeholder="实测值"
-                    value={tr.raw_value_str}
-                    onChange={(e) =>
-                      setTestResults((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, raw_value_str: e.target.value } : item,
-                        ),
-                      )
-                    }
-                  />
-                  <input
-                    className="input input-sm mono"
-                    placeholder="单位"
-                    value={tr.raw_unit ?? ""}
-                    onChange={(e) =>
-                      setTestResults((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, raw_unit: e.target.value || null } : item,
-                        ),
-                      )
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => setTestResults((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    <IconX size={12} />
-                  </button>
+              {testResults.length === 0 ? (
+                <div className="section-note" style={{ marginBottom: 8 }}>
+                  暂无预填实测物性，点击「添加实测项」新增。
                 </div>
-              ))}
+              ) : (
+                <div className="table-frame">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>标准物性</th>
+                        <th style={{ width: 120 }}>实测值</th>
+                        <th style={{ width: 96 }}>单位</th>
+                        <th style={{ width: 118 }}>测试状态</th>
+                        <th style={{ width: 130 }}>测试标准</th>
+                        <th style={{ width: 82 }}>温度 °C</th>
+                        <th style={{ width: 82 }}>厚度 mm</th>
+                        <th style={{ width: 82 }}>频率 Hz</th>
+                        <th style={{ width: 86 }}>载荷 MPa</th>
+                        <th className="num" style={{ width: 52 }}>移除</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {testResults.map((tr, idx) => (
+                        <tr key={`tr-${idx}`}>
+                          <td>
+                            <select
+                              className="select select-sm"
+                              aria-label={`克隆第 ${idx + 1} 行标准物性`}
+                              value={tr.property_name_std}
+                              onChange={(e) => {
+                                const nextProp = e.target.value;
+                                const spec = effectivePropVocab.find(
+                                  (v) => v.property_name_std === nextProp,
+                                );
+                                const defaultUnit =
+                                  spec && !spec.is_enum
+                                    ? formatDisplayUnit(spec.si_unit) || spec.si_unit
+                                    : "";
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          property_name_std: nextProp,
+                                          raw_unit: defaultUnit || null,
+                                        }
+                                      : item,
+                                  ),
+                                );
+                              }}
+                            >
+                              {effectivePropVocab.map((spec) => (
+                                <option key={spec.property_name_std} value={spec.property_name_std}>
+                                  {formatPropertyOptionLabel(spec)}
+                                </option>
+                              ))}
+                              {!effectivePropVocab.some(
+                                (v) => v.property_name_std === tr.property_name_std,
+                              ) ? (
+                                <option value={tr.property_name_std}>
+                                  {formatPropertyLabel(tr.property_name_std)}
+                                </option>
+                              ) : null}
+                            </select>
+                          </td>
+                          <td>
+                            <input
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`克隆第 ${idx + 1} 行实测值`}
+                              placeholder="实测值"
+                              value={tr.raw_value_str}
+                              onChange={(e) =>
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, raw_value_str: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </td>
+                          <td>
+                            <input
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`克隆第 ${idx + 1} 行单位`}
+                              placeholder="单位"
+                              value={tr.raw_unit ?? ""}
+                              onChange={(e) =>
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, raw_unit: e.target.value || null } : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </td>
+                          <td>
+                            <select
+                              className="select select-sm"
+                              aria-label={`克隆第 ${idx + 1} 行测试状态`}
+                              value={tr.condition_state ?? "unspecified"}
+                              onChange={(e) =>
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, condition_state: e.target.value as ConditionState }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            >
+                              <option value="dry">干态 (dry)</option>
+                              <option value="conditioned">调湿态</option>
+                              <option value="unspecified">未指定</option>
+                            </select>
+                          </td>
+                          <td>
+                            <input
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`克隆第 ${idx + 1} 行测试标准`}
+                              placeholder="ISO 527"
+                              value={tr.test_standard_raw ?? ""}
+                              onChange={(e) =>
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, test_standard_raw: e.target.value || null }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              step="any"
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`克隆第 ${idx + 1} 行温度`}
+                              placeholder="23"
+                              value={tr.condition_temp_c ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                const num = raw ? Number.parseFloat(raw) : null;
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          condition_temp_c:
+                                            num !== null && Number.isFinite(num) ? num : null,
+                                        }
+                                      : item,
+                                  ),
+                                );
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              step="any"
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`克隆第 ${idx + 1} 行厚度`}
+                              placeholder="1.6"
+                              value={tr.condition_thickness_mm ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                const num = raw ? Number.parseFloat(raw) : null;
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          condition_thickness_mm:
+                                            num !== null && Number.isFinite(num) ? num : null,
+                                        }
+                                      : item,
+                                  ),
+                                );
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              step="any"
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`克隆第 ${idx + 1} 行频率`}
+                              placeholder="1000"
+                              value={tr.condition_frequency_hz ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                const num = raw ? Number.parseFloat(raw) : null;
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          condition_frequency_hz:
+                                            num !== null && Number.isFinite(num) ? num : null,
+                                        }
+                                      : item,
+                                  ),
+                                );
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              step="any"
+                              className="input input-sm mono"
+                              style={{ width: "100%" }}
+                              aria-label={`克隆第 ${idx + 1} 行载荷`}
+                              placeholder="1.8"
+                              value={tr.condition_load_mpa ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                const num = raw ? Number.parseFloat(raw) : null;
+                                setTestResults((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          condition_load_mpa:
+                                            num !== null && Number.isFinite(num) ? num : null,
+                                        }
+                                      : item,
+                                  ),
+                                );
+                              }}
+                            />
+                          </td>
+                          <td className="num">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              aria-label={`删除克隆第 ${idx + 1} 行物性`}
+                              onClick={() =>
+                                setTestResults((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                            >
+                              <IconX size={12} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             <div>

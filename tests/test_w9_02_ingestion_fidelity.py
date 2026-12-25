@@ -797,6 +797,30 @@ def test_worker_logs_split_brain_warning_when_pg_fails_after_milvus_apply(
             return _Tx()
 
     monkeypatch.setattr("polymer_kb.sync.worker._bump_retry", lambda *a, **k: None)
+    monkeypatch.setattr(
+        worker,
+        "_load_pending_unlocked",
+        lambda _c, cid: [
+            {
+                "seq_id": 1,
+                "chunk_id": cid,
+                "chunk_kind": "parsed_chunk",
+                "doc_id": "doc-sb",
+                "grade_id": None,
+                "op_type": "UPSERT",
+                "retry_count": 0,
+                "status": "pending",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "polymer_kb.sync.worker._fetchone",
+        lambda _c, sql, _p=None: (
+            {"locked": True}
+            if "pg_try_advisory_lock" in sql
+            else ({"parse_status": "ready_for_index"} if "FROM raw_documents" in sql else None)
+        ),
+    )
     caplog.set_level(logging.WARNING, logger="polymer_kb.sync.worker")
     from polymer_kb.sync.worker import SyncBatchSummary
 
