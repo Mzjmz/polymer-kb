@@ -1846,6 +1846,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w12-02-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-d2b050970a9fc15e94aa7644b06f12f3"
+  "title": "Wave 12.3 (W12-03): Enterprise Hashed API Keys & OIDC/JWT, Streaming XLSX iterparse, Mode D Chemical Safety Guardrails & Concurrency Load Harness"
+  "status": "completed"
+  "acceptance": ["api/auth.py and config.py support hashed API keys (PBKDF2/SHA-256 with key_id, expires_at, revoked, rotation) plus an optional zero-external-dep OIDC/JWT Bearer verification layer (HS256/RS256/JWKS with exp/nbf/iss/aud/role/scope claim mapping), and non-loopback production fail-closed guard rejects default weak DB passwords and auth_mode=none unless explicitly opted in.","experiments/spreadsheet.py read_xlsx_sheets upgrades to streaming iterparse with strict defusedxml/DTD/zip-bomb protection so 30 MiB XML does not OOM 1g containers; advisor.py adds deterministic polymer chemical-engineering safety redlines (PA hydrolysis/drying moisture redline, epoxy-amine stoichiometry deviation alert, peroxide-amine exothermic hazard blocker, PVC/halogen thermal HCl corrosion warning) and expands demo seed to n>=10 runs triggering genuine Matern-5/2 GP-BO.","New scripts/bench_gateway_load.py concurrency & saturation harness verifies bounded queue, 429 backpressure, circuit-breaker metrics, and PDFium lock latency without requiring external paid services, and docs/LOAD_BENCHMARK_REPORT.md records reproducible local benchmark results.","Independent Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major) and ruff, docker compose config, and full pytest pass with 15-path OpenAPI, zero-IO /healthz, and frozen v1 untouched."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Resolve any Blocker/Major from Toxic-Reviewer-W1203 (Gemini Helium XHigh) until VERDICT: PASS, verify all gates, and close W12-03."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w12-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
