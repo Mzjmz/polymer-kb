@@ -1876,6 +1876,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w13-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-c84e7280f7e75a4446875fa687f5d790"
+  "title": "Wave 13-B: Async PBKDF2 auth pool & pre-auth flood guard, cold cache-key & runtime alignment, Linter/standards/intervals fixes, and Frontend 26-prop/ModeD persistence UX"
+  "status": "completed"
+  "acceptance": ["Auth middleware offloads slow PBKDF2/JWKS verification to bounded threadpool with per-IP auth-failure flood rate limiting and safe peppered TTL cache so invalid-key floods cannot freeze the event loop.","Service cold-start initializes retriever/store before computing _answer_cache_key and runtime.py aligns lazy V2 embedding model and attaches _runtime_*_model attributes.","Answerer Linter adds g/10min, Ohm*m (100x), V/kV/kV/mm and fixes Kelvin vs Celsius conversion; standards.py normalizes ASTM year suffixes (ASTM D638-22) and intervals.py rejects non-finite plain floats (1e999).","Frontend conditions.ts supports all 26 properties without circular imports, WorkbenchPage preserves ModeDTab state across sub-tab switches, frozen v1 shows upfront read-only guidance banner, exportCompare emits numeric XLSX cells, and web/dist builds with 0 errors and all vitest passing.","Independent Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major)."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "priority": "P0"
+  "next_action": "Complete Toxic-Reviewer-W1302 review and fix any Blocker/Major until VERDICT: PASS."
+  "evidence": [".awr/artifacts/w13-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
