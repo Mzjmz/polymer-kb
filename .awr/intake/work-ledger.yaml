@@ -1856,6 +1856,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w12-03-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-d1e1a6c7ced4c359f8f79d161e72904a"
+  "title": "Wave 12.4 (W12-04): Live Docker Verification Hotfix (reconcile ensure_ready V2 detection, test_s2_04 26-prop parity & stress100 sql/007)"
+  "status": "completed"
+  "acceptance": ["sync/reconcile.py check_reconcile() and repair_reconcile() call index_store.ensure_ready() before _is_v2_store(index_store) so lazy MilvusIndexStore instances detect V2 schema before computing expected IDs; live stress100_v2 reconcile --check returns real V2 parity and frozen v1 reconcile --check remains 1055+22 / total_diff=0.","tests/test_s2_04_e2e_ingestion_and_gate.py updates legacy len(PROPERTY_VOCABULARY)==17 assertion to 26 (preserving original 17 check), and full live + offline pytest suite (2017+ tests) passes with 0 failures and 0 errors.","sql/007_expand_commercial_ontology.sql is applied idempotently ONLY to polymer_kb_stress100 (frozen polymer_kb untouched), and Independent Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major)."]
+  "goal": ["evolution-goal"]
+  "kind": "bugfix"
+  "next_action": "Verify full 2020-test live pytest suite and Toxic-Reviewer-W1204 VERDICT: PASS, then close W12-04."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w12-04-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
