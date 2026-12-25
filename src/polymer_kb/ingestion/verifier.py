@@ -475,7 +475,20 @@ def _verify_loaded(
         allow_paper_plus_minus=allow_paper_plus_minus,
         doc_type=doc_type,
     )
-    norm, norm_reasons = _normalize(candidate, allow_plus_minus=effective_plus_minus)
+    resolved_family: str | None = None
+    if grade.grade_id is not None and callable(getattr(grade_store, "get", None)):
+        grade_record = grade_store.get(grade.grade_id)
+        if grade_record is not None and getattr(grade_record, "polymer_family", None):
+            resolved_family = str(grade_record.polymer_family).strip() or None
+    if not resolved_family or resolved_family.upper() == "MULTI":
+        doc_fam = getattr(doc_context, "polymer_family", None)
+        if doc_fam and str(doc_fam).strip():
+            resolved_family = str(doc_fam).strip()
+    norm, norm_reasons = _normalize(
+        candidate,
+        allow_plus_minus=effective_plus_minus,
+        polymer_family=resolved_family,
+    )
     unit_mismatch_reasons = _check_source_unit_consistency(
         candidate,
         cell,
@@ -1572,6 +1585,7 @@ def _normalize(
     candidate: ExtractedPropertyCandidate,
     *,
     allow_plus_minus: bool = False,
+    polymer_family: str | None = None,
 ) -> tuple[_Norm, list[str]]:
     standard = normalize_test_standard(candidate.test_standard_raw)
     family = standard.family
@@ -1587,6 +1601,7 @@ def _normalize(
             candidate.raw_value_str,
             candidate.raw_unit,
             allow_plus_minus=allow_plus_minus,
+            polymer_family=polymer_family,
         )
     except UnknownPropertyError:
         return _empty_norm(family, specimen), ["unknown_property"]

@@ -637,8 +637,10 @@ def test_extractor_negative_scope_keeps_ext_v1() -> None:
     assert "sample-per-row academic tables" in _SYSTEM_PROMPT
     assert "notched_impact_kj_m2" in _SYSTEM_PROMPT
     assert "ppm/K" in _SYSTEM_PROMPT
-    assert "Limiting Oxygen Index (LOI)" in _SYSTEM_PROMPT
-    assert "MFR/MFI" in _SYSTEM_PROMPT
+    assert "limiting_oxygen_index" in _SYSTEM_PROMPT
+    assert "melt_flow_rate" in _SYSTEM_PROMPT
+    assert "MVR" in _SYSTEM_PROMPT
+    assert "Omit Limiting Oxygen Index" not in _SYSTEM_PROMPT
     assert "T5%" in _SYSTEM_PROMPT
     assert "Young's modulus change (%)" in _SYSTEM_PROMPT
     default = inspect.signature(extract_block_properties).parameters["prompt_version"].default

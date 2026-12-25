@@ -484,7 +484,10 @@ def create_wave6d_router(
         use_llm: bool,
         allow_v1_write: bool,
     ) -> ReportDraftExtractResponse | JSONResponse:
-        with _optional_llm_extractor(service, use_llm=use_llm) as llm_extract_fn:
+        with (
+            scoped_llm_cache(expected_scope),
+            _optional_llm_extractor(service, use_llm=use_llm) as llm_extract_fn,
+        ):
             try:
                 with _service_connection(service) as conn:
                     blocked_live = _check_conn_frozen_v1_write(

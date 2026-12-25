@@ -531,16 +531,18 @@ def test_feedback_default_rate_limit_and_server_request_id_anti_spoof(
         )
         assert resp.status_code == 201
         data = resp.json()
-        # Server request_id strictly wins over client body.request_id!
-        assert data["request_id"] == "srv_trace_123"
-        assert conn.rows[0]["request_id"] == "srv_trace_123"
+        # Server generates an unforgeable fb_ request_id; header and body IDs are audit metadata.
+        assert data["request_id"].startswith("fb_")
+        assert data["request_id"] not in {"srv_trace_123", "forged_client_id_999"}
+        assert conn.rows[0]["request_id"] == data["request_id"]
         audit_entries = [
             json.loads(rec.getMessage())
             for rec in caplog.records
             if "answer_feedback_submitted" in rec.getMessage()
         ]
         assert audit_entries
-        assert audit_entries[-1]["request_id"] == "srv_trace_123"
+        assert audit_entries[-1]["request_id"] == data["request_id"]
+        assert audit_entries[-1]["http_request_id"] == "srv_trace_123"
         assert audit_entries[-1]["client_correlation_id"] == "forged_client_id_999"
 
         # Dedicated feedback limiter (burst=min(5, max(5, 1))=5) blocks 6th request with 429.

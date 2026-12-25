@@ -1957,6 +1957,27 @@ def render_v2_property_card_line(row: Any) -> str:
         num = _as_float(_get(row, key))
         if num is not None:
             conds.append(f"{tag}={_fmt_num(num)}{unit}")
+    extra_raw = _get(row, "condition_extra_json")
+    extra_map: Mapping[str, Any] = {}
+    if isinstance(extra_raw, Mapping):
+        extra_map = extra_raw
+    elif isinstance(extra_raw, str) and extra_raw.strip().startswith("{"):
+        try:
+            parsed_extra = json.loads(extra_raw)
+        except json.JSONDecodeError:
+            parsed_extra = None
+        if isinstance(parsed_extra, Mapping):
+            extra_map = parsed_extra
+    load_kg = _as_float(_get(row, "condition_load_kg"))
+    if load_kg is None:
+        load_kg = _as_float(extra_map.get("load_kg"))
+    if load_kg is not None and load_kg > 0:
+        conds.append(f"load={_fmt_num(load_kg)} kg")
+    direction = _clean_no_na(_text(row, "condition_direction"))
+    if not direction and extra_map.get("direction") is not None:
+        direction = _clean_no_na(str(extra_map.get("direction")))
+    if direction:
+        conds.append(f"dir={direction.upper()}")
     if conds:
         qualifiers.append(", ".join(conds))
 

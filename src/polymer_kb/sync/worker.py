@@ -13,13 +13,11 @@ from __future__ import annotations
 
 import argparse
 import logging
-import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
-from urllib.parse import quote
 
 from psycopg import Connection
 from psycopg.rows import dict_row
@@ -27,6 +25,7 @@ from psycopg.rows import dict_row
 from polymer_kb.clients.dashscope import DEFAULT_EMBEDDING_MODEL, DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
+from polymer_kb.runtime import redact_secrets as _runtime_redact_secrets
 from polymer_kb.sync.milvus_store import DENSE_DIM, VectorIndexBackend
 from polymer_kb.sync.property_card import (
     ChunkDocument,
@@ -41,7 +40,6 @@ Embedder = Callable[[Sequence[str]], Sequence[Sequence[float]]]
 logger = logging.getLogger(__name__)
 
 _NOT_READY = frozenset({"pending", "parsed", "extracted"})
-_BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _ERROR_LIMIT = 2000
 DEFAULT_V2_EMBEDDING_MODEL = "qwen3.7-text-embedding"
 _V2_COLLECTION_NAMES = frozenset({"polymer_stress100_active"})
@@ -292,19 +290,117 @@ def document_scope_clause(
     return " AND " + " AND ".join(clauses), params
 
 
-def load_approved_alias_registry(conn: Connection[Any]) -> dict[str, list[str]]:
-    """Approved alias text to canonical grades, for ``extract_exact_tokens``."""
+_EA_SCOPE_COL_SQL = """
+SELECT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = ANY(current_schemas(false))
+      AND table_name = 'entity_aliases'
+      AND column_name = 'scope_tag'
+) AS has_col
+"""
 
-    rows = _fetchall(
-        conn,
-        """
-        SELECT ea.alias_text, ea.alias_normalized, mg.canonical_grade
-        FROM entity_aliases ea
-        JOIN material_grades mg ON mg.grade_id = ea.grade_id
-        WHERE ea.approved IS TRUE
-        ORDER BY ea.alias_text, ea.alias_normalized, mg.canonical_grade
-        """,
-    )
+
+def _has_entity_alias_scope_column(conn: Any) -> bool:
+    """Safely detect ``entity_aliases.scope_tag`` without leaving IDLE connections open."""
+
+    cursor_fn = getattr(conn, "cursor", None)
+    if not callable(cursor_fn):
+        return False
+    status = _conn_tx_status(conn)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    was_idle = status == 0
+    use_sp = status == 2
+    sp_name = "_polymer_kb_worker_ea_scope_sp"
+    try:
+        if use_sp:
+            with conn.cursor() as sp_cur:
+                sp_cur.execute(f"SAVEPOINT {sp_name}")
+        row = _fetchone(conn, _EA_SCOPE_COL_SQL)
+        raw: Any = None
+        if isinstance(row, Mapping):
+            if "has_col" in row:
+                raw = row["has_col"]
+            elif "exists" in row:
+                raw = row["exists"]
+        exists = raw if isinstance(raw, bool) else False
+        if use_sp:
+            with suppress(Exception), conn.cursor() as sp_cur:
+                sp_cur.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                rollback = getattr(conn, "rollback", None)
+                if callable(rollback):
+                    rollback()
+        return exists
+    except Exception:  # noqa: BLE001 - safe fallback to pre-009 compatibility
+        if use_sp:
+            with suppress(Exception), conn.cursor() as sp_cur:
+                sp_cur.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                sp_cur.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                rollback = getattr(conn, "rollback", None)
+                if callable(rollback):
+                    rollback()
+        return False
+
+
+def load_approved_alias_registry(
+    conn: Connection[Any],
+    *,
+    scope_tag: str | None = None,
+) -> dict[str, list[str]]:
+    """Approved alias text to canonical grades, for ``extract_exact_tokens``.
+
+    When ``scope_tag`` is provided, strictly isolates aliases to that tenant
+    scope (using ``entity_aliases.scope_tag`` on post-009 schemas, or falling
+    back to document-grade scope association on pre-009 schemas).
+    """
+
+    if scope_tag is None:
+        rows = _fetchall(
+            conn,
+            """
+            SELECT ea.alias_text, ea.alias_normalized, mg.canonical_grade
+            FROM entity_aliases ea
+            JOIN material_grades mg ON mg.grade_id = ea.grade_id
+            WHERE ea.approved IS TRUE
+            ORDER BY ea.alias_text, ea.alias_normalized, mg.canonical_grade
+            """,
+        )
+    elif _has_entity_alias_scope_column(conn):
+        rows = _fetchall(
+            conn,
+            """
+            SELECT ea.alias_text, ea.alias_normalized, mg.canonical_grade
+            FROM entity_aliases ea
+            JOIN material_grades mg ON mg.grade_id = ea.grade_id
+            WHERE ea.approved IS TRUE
+              AND ea.scope_tag = %(scope_tag)s
+            ORDER BY ea.alias_text, ea.alias_normalized, mg.canonical_grade
+            """,
+            {"scope_tag": scope_tag},
+        )
+    else:
+        rows = _fetchall(
+            conn,
+            """
+            SELECT ea.alias_text, ea.alias_normalized, mg.canonical_grade
+            FROM entity_aliases ea
+            JOIN material_grades mg ON mg.grade_id = ea.grade_id
+            WHERE ea.approved IS TRUE
+              AND EXISTS (
+                  SELECT 1
+                  FROM material_properties mp
+                  JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+                  WHERE mp.grade_id = ea.grade_id
+                    AND rd.scope_tag = %(scope_tag)s
+              )
+            ORDER BY ea.alias_text, ea.alias_normalized, mg.canonical_grade
+            """,
+            {"scope_tag": scope_tag},
+        )
     registry: dict[str, list[str]] = {}
     for row in rows:
         canonical = str(row["canonical_grade"])
@@ -318,18 +414,9 @@ def load_approved_alias_registry(conn: Connection[Any]) -> dict[str, list[str]]:
 
 
 def redact_secrets(text: str) -> str:
-    """Remove configured API keys and bearer tokens from a stored error."""
+    """Remove configured secrets, DB/Redis passwords, URL userinfo, and bearer tokens."""
 
-    settings = get_settings()
-    redacted = text
-    for secret in (settings.dashscope_api_key, settings.mineru_api_key):
-        if not secret:
-            continue
-        redacted = redacted.replace(secret, "[REDACTED]")
-        encoded = quote(secret, safe="")
-        if encoded and encoded != secret:
-            redacted = redacted.replace(encoded, "[REDACTED]")
-    return _BEARER_RE.sub("Bearer [REDACTED]", redacted)
+    return _runtime_redact_secrets(text, settings=get_settings())
 
 
 def embed_in_batches(
@@ -756,7 +843,7 @@ class MilvusSyncWorker:
         with connect(self.database_url) as conn:
             with conn.transaction():
                 chunk_ids = self._select_chunk_ids(conn, max_chunks)
-                registry = load_approved_alias_registry(conn)
+            scope_registry_cache: dict[str, dict[str, list[str]]] = {}
             size = self.embed_batch_size
             for start in range(0, len(chunk_ids), size):
                 slice_ids = chunk_ids[start : start + size]
@@ -769,7 +856,8 @@ class MilvusSyncWorker:
                     plans, locked_ids = self._plan_batch_decoupled(
                         conn,
                         slice_ids,
-                        registry,
+                        None,
+                        scope_registry_cache=scope_registry_cache,
                     )
                 except Exception:
                     self._release_session_locks(conn, locked_ids, skip_rollback=entered_in_tx)
@@ -796,7 +884,13 @@ class MilvusSyncWorker:
                     self._release_session_locks(conn, locked_ids, skip_rollback=entered_in_tx)
                     locked_ids = []
                     self._cached_is_v2 = None
-                    self._apply_each(conn, slice_ids, registry, summary)
+                    self._apply_each(
+                        conn,
+                        slice_ids,
+                        None,
+                        summary,
+                        scope_registry_cache=scope_registry_cache,
+                    )
                     continue
                 finally:
                     self._release_session_locks(conn, locked_ids, skip_rollback=entered_in_tx)
@@ -966,9 +1060,10 @@ class MilvusSyncWorker:
         self,
         conn: Connection[Any],
         chunk_ids: Sequence[str],
-        registry: Mapping[str, Any],
+        registry: Mapping[str, Any] | None,
         *,
         collected_seq_ids: list[int] | None = None,
+        scope_registry_cache: dict[str, dict[str, list[str]]] | None = None,
     ) -> tuple[list[_ChunkPlan], list[str]]:
         """Phase 1: acquire advisory locks and plan inside short PG transactions.
 
@@ -1047,7 +1142,16 @@ class MilvusSyncWorker:
                             )
                         )
                         continue
-                    plans.append(self._plan_from_rows(conn, rows, registry))
+                    if scope_registry_cache is not None:
+                        plan = self._plan_from_rows(
+                            conn,
+                            rows,
+                            registry,
+                            scope_registry_cache=scope_registry_cache,
+                        )
+                    else:
+                        plan = self._plan_from_rows(conn, rows, registry)
+                    plans.append(plan)
             return plans, locked_ids
         except BaseException:
             if locked_ids:
@@ -1131,8 +1235,10 @@ class MilvusSyncWorker:
         self,
         conn: Connection[Any],
         chunk_ids: Sequence[str],
-        registry: Mapping[str, Any],
+        registry: Mapping[str, Any] | None,
         summary: SyncBatchSummary,
+        *,
+        scope_registry_cache: dict[str, dict[str, list[str]]] | None = None,
     ) -> None:
         for chunk_id in chunk_ids:
             seq_ids: list[int] = []
@@ -1146,6 +1252,7 @@ class MilvusSyncWorker:
                     [chunk_id],
                     registry,
                     collected_seq_ids=seq_ids,
+                    scope_registry_cache=scope_registry_cache,
                 )
                 if not plans:
                     continue
@@ -1242,7 +1349,9 @@ class MilvusSyncWorker:
         self,
         conn: Connection[Any],
         rows: Sequence[Mapping[str, Any]],
-        registry: Mapping[str, Any],
+        registry: Mapping[str, Any] | None,
+        *,
+        scope_registry_cache: dict[str, dict[str, list[str]]] | None = None,
     ) -> _ChunkPlan:
         latest = max(rows, key=lambda row: int(row["seq_id"]))
         max_seq = int(latest["seq_id"])
@@ -1266,10 +1375,22 @@ class MilvusSyncWorker:
         }
         if doc is not None and str(doc["parse_status"]) in _NOT_READY:
             return _ChunkPlan(action="defer", chunk=None, **base)
+        doc_scope = str((doc.get("scope_tag") if doc is not None else None) or "public")
+        effective_registry: Mapping[str, Any]
+        if scope_registry_cache is not None:
+            cached_registry = scope_registry_cache.get(doc_scope)
+            if cached_registry is None:
+                cached_registry = load_approved_alias_registry(conn, scope_tag=doc_scope)
+                scope_registry_cache[doc_scope] = cached_registry
+            effective_registry = cached_registry
+        elif registry is None:
+            effective_registry = load_approved_alias_registry(conn, scope_tag=doc_scope)
+        else:
+            effective_registry = registry
         is_v2 = self._is_v2_cached()
         if kind == "parsed_chunk":
             if is_v2:
-                v2_chunks = load_admissible_parsed_chunks_v2(conn, chunk_id, registry)
+                v2_chunks = load_admissible_parsed_chunks_v2(conn, chunk_id, effective_registry)
                 if not v2_chunks:
                     return _ChunkPlan(action="delete_parsed", chunk=None, **base)
                 return _ChunkPlan(
@@ -1278,7 +1399,7 @@ class MilvusSyncWorker:
                     chunks=tuple(v2_chunks),
                     **base,
                 )
-            chunk = load_admissible_parsed_chunk(conn, chunk_id, registry)
+            chunk = load_admissible_parsed_chunk(conn, chunk_id, effective_registry)
             if chunk is None:
                 return _ChunkPlan(action="delete_parsed", chunk=None, **base)
             return _ChunkPlan(
@@ -1293,7 +1414,7 @@ class MilvusSyncWorker:
                     conn,
                     grade_id=grade_text,
                     doc_id=doc_id,
-                    alias_registry=registry,
+                    alias_registry=effective_registry,
                 )
                 if not v2_cards:
                     return _ChunkPlan(action="delete_card", chunk=None, **base)
@@ -1307,7 +1428,7 @@ class MilvusSyncWorker:
                 conn,
                 grade_id=grade_text,
                 doc_id=doc_id,
-                alias_registry=registry,
+                alias_registry=effective_registry,
             )
             if card is None:
                 return _ChunkPlan(action="delete_card", chunk=None, **base)

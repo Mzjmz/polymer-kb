@@ -113,11 +113,11 @@ _SUBFAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 # Specific tokens precede the broad resin they would otherwise swallow.
 _ALLOY_TOKEN_ALT = (
     r"PA\s*6[.,/\-]?12|PA\s*10T|PA\s*9T|PA\s*6[.,/\-]?6|PA\s*4[.,/\-]?6|PA\s*12|PA\s*11|PA\s*6|"
-    r"PPA|PPSU|PES|PSU|PPS|TPU|PU|PBAT|PBT|PLA|PEEK|PEI|LCP|ABS|ASA|POM|PMMA|PTFE|PVDF|"
-    r"PDMS|PI|PET|HDPE|LDPE|LLDPE|UHMWPE|PE|PP|PC|EPOXY|SAN|HIPS|PPE|PPO|SEBS|EPDM|EVA"
+    r"PPA|PPSU|PES|PSU|PPS|TPU|PU|PBAT|PBT|PLA|PEEK|PEI|LCP|ABS|ASA|POM|PMMA|PTFE|PVDF|PVC|"
+    r"PDMS|PI|PET|HDPE|LDPE|LLDPE|UHMWPE|PE|PP|PC|PS|EPOXY|SAN|HIPS|PPE|PPO|SEBS|EPDM|EVA"
 )
-_SLASH_ALLOY_RE = re.compile(
-    rf"(?<![A-Za-z0-9])(?P<left>{_ALLOY_TOKEN_ALT})\s*/\s*(?P<right>{_ALLOY_TOKEN_ALT})(?![A-Za-z0-9])"
+_ALLOY_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(?P<left>{_ALLOY_TOKEN_ALT})\s*[/+\-]\s*(?P<right>{_ALLOY_TOKEN_ALT})(?![A-Za-z0-9])"
 )
 
 
@@ -398,7 +398,7 @@ def infer_polymer_family(
     """
 
     text = f"{title}\n{file_name}"
-    for match in _SLASH_ALLOY_RE.finditer(text):
+    for match in _ALLOY_RE.finditer(text):
         left = _canonical_alloy_member(match.group("left"))
         right = _canonical_alloy_member(match.group("right"))
         if left != right:

@@ -248,6 +248,7 @@ def create_app(
     redis_url: str | None = None,
     metrics_registry: GatewayMetricsRegistry | None = None,
     audit_log_enabled: bool | None = None,
+    audit_log_per_worker: bool | None = None,
     mcp_stateless_http: bool = True,
     web_dist_dir: Path | str | None = None,
     probe_token: str | None = None,
@@ -342,12 +343,32 @@ def create_app(
             if raw_cache_dir is not None:
                 with suppress(Exception):
                     cache_root = Path(raw_cache_dir)
-                    if (cache_root / "_uploads").is_dir():
-                        await asyncio.to_thread(
-                            cleanup_orphan_upload_dirs,
-                            cache_root,
-                            active_job_ids=upload_manager.active_local_job_ids(),
-                        )
+                    uploads_dir = cache_root / "_uploads"
+                    if uploads_dir.is_dir():
+                        def _has_aged_dir(target: Path, min_age_s: float = 600.0) -> bool:
+                            import time as _time
+
+                            now_ts = _time.time()
+                            for entry in target.iterdir():
+                                try:
+                                    if entry.is_symlink() or not entry.is_dir():
+                                        continue
+                                    if (now_ts - entry.stat(follow_symlinks=False).st_mtime) >= min_age_s:
+                                        return True
+                                except OSError:
+                                    continue
+                            return False
+
+                        if await asyncio.to_thread(_has_aged_dir, uploads_dir):
+                            cluster_active = await asyncio.to_thread(
+                                upload_manager.active_cluster_job_ids
+                            )
+                            if cluster_active is not None:
+                                await asyncio.to_thread(
+                                    cleanup_orphan_upload_dirs,
+                                    cache_root,
+                                    active_job_ids=cluster_active,
+                                )
 
             # 2) Periodic stale upload job reaper (only with active non-frozen PG persistence)
             eff_reap_interval = (
@@ -524,6 +545,7 @@ def create_app(
         ("probe_allow_cidrs", probe_allow_cidrs),
         ("metrics_token", metrics_token),
         ("feedback_rate_limit_per_min", feedback_rate_limit_per_min),
+        ("audit_log_per_worker", audit_log_per_worker),
     ):
         if _accepts_kwarg(install_gateway_middleware, opt_name):
             mw_kwargs[opt_name] = opt_val

@@ -220,7 +220,35 @@ def _insert_grade(conn: Any, grade_id: str, canonical: str) -> None:
     )
 
 
-def _insert_alias(conn: Any, grade_id: str, alias: str, *, approved: bool) -> None:
+def _insert_alias(
+    conn: Any,
+    grade_id: str,
+    alias: str,
+    *,
+    approved: bool,
+    scope_tag: str = "public",
+) -> None:
+    has_scope_row = conn.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = ANY(current_schemas(false))
+              AND table_name = 'entity_aliases'
+              AND column_name = 'scope_tag'
+        )
+        """
+    ).fetchone()
+    if has_scope_row and bool(has_scope_row[0]):
+        conn.execute(
+            """
+            INSERT INTO entity_aliases (
+                grade_id, alias_text, alias_normalized, alias_type, approved, scope_tag
+            ) VALUES (%s, %s, %s, 'grade_alias', %s, %s)
+            """,
+            (grade_id, alias, alias.upper(), approved, scope_tag),
+        )
+        return
     conn.execute(
         """
         INSERT INTO entity_aliases (
@@ -1124,6 +1152,13 @@ def test_exact_tokens_do_not_match_grade_prefixes(milvus_store: MilvusIndexStore
             _enqueue_parsed(conn, f"{doc_id}-b", doc_id)
         _insert_grade(conn, "s302-g-alias", "s302-Zytel 70G33L")
         _insert_grade(conn, "s302-g-hidden", "s302-Hidden 99Z99")
+        _insert_property(
+            conn,
+            prop_id="s302-p-alias",
+            doc_id=alias_doc,
+            block_id=alias_block,
+            grade_id="s302-g-alias",
+        )
         _insert_alias(conn, "s302-g-alias", "s302-foo", approved=True)
         _insert_alias(conn, "s302-g-hidden", "s302-secret", approved=False)
     _worker(milvus_store).drain()
@@ -1152,7 +1187,7 @@ def test_exact_tokens_do_not_match_grade_prefixes(milvus_store: MilvusIndexStore
     assert long_block not in short_hits
     assert alias_block not in short_hits
     with connect() as conn:
-        registry = load_approved_alias_registry(conn)
+        registry = load_approved_alias_registry(conn, scope_tag="public")
     stored = milvus_store.get_chunks([alias_block])[0]
     assert stored.exact_tokens == " ".join(
         extract_exact_tokens(stored.searchable_text, registry)

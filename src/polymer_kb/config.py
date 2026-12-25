@@ -137,6 +137,7 @@ class Settings(BaseSettings):
     gateway_circuit_breaker_reset_s: float = Field(default=30.0, ge=1.0, le=600.0)
     gateway_audit_log_enabled: bool = True
     gateway_audit_log_file: Path = Path("data/logs/audit.jsonl")
+    gateway_audit_log_per_worker: bool = False
     gateway_audit_log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
     gateway_audit_log_backup_count: int = Field(default=5, ge=1, le=50)
     gateway_web_dist_dir: Path = Path("web/dist")

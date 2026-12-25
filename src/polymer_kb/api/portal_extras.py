@@ -610,7 +610,8 @@ def create_portal_extras_router(
 
         client_role = principal.role if principal is not None else "anonymous"
         caller_id = principal.caller_id if principal is not None else "anonymous"
-        server_request_id = get_current_request_id() or f"fb_{uuid.uuid4().hex[:16]}"
+        http_request_id = get_current_request_id()
+        server_request_id = f"fb_{uuid.uuid4().hex[:16]}"
         client_correlation_id: str | None = None
         if isinstance(body.request_id, str):
             raw_corr = body.request_id.strip()
@@ -729,6 +730,8 @@ def create_portal_extras_router(
         }
         if client_correlation_id is not None:
             audit_payload["client_correlation_id"] = client_correlation_id
+        if http_request_id is not None:
+            audit_payload["http_request_id"] = http_request_id
         _FEEDBACK_AUDIT_LOGGER.info(json.dumps(audit_payload, ensure_ascii=False))
 
         return AnswerFeedbackCreateResponse(

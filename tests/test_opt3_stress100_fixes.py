@@ -386,7 +386,7 @@ def test_mineru_retries_transient_failures_and_trust_env() -> None:
         max_retries=3,
         retry_backoff_s=0.25,
         trust_env=False,
-        allowed_download_hosts=("cdn.test", "mineru.test"),
+        allowed_download_hosts=("cdn.test", "mineru.test", "upload.test"),
     )
     assert client._trust_env is False
     assert client._client._trust_env is False
@@ -413,6 +413,7 @@ def test_mineru_retries_transient_failures_and_trust_env() -> None:
         transport=httpx.MockTransport(bad),
         sleep_fn=sleeps.append,
         max_retries=3,
+        allowed_download_hosts=("upload.test",),
     ) as closed:
         response = closed._api("GET", "https://mineru.test/nope")
         assert response.status_code == 400

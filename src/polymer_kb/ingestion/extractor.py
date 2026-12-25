@@ -13,7 +13,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from polymer_kb.clients.dashscope import (
     CacheMissInOfflineModeError,
@@ -40,6 +47,8 @@ _CANDIDATE_FIELDS = (
     "condition_frequency_hz",
     "condition_thickness_mm",
     "condition_load_mpa",
+    "condition_load_kg",
+    "condition_direction",
     "source_row_idx",
     "source_col_idx",
     "bound_col_header",
@@ -69,10 +78,11 @@ _DIRECTION_NORMALIZE_MAP: dict[str, str] = {
 
 
 def _vocabulary_clause() -> str:
-    """Spell the 17 standard names and the units the verifier will accept."""
+    """Spell all standard names and the units the verifier will accept."""
 
+    vocab_count = len(PROPERTY_VOCABULARY)
     lines = [
-        "property_name_std must be copied exactly from this 17-name vocabulary.",
+        f"property_name_std must be copied exactly from this {vocab_count}-name vocabulary.",
         "Do not invent synonyms, translations, abbreviations, or camelCase.",
     ]
     for name, spec in PROPERTY_VOCABULARY.items():
@@ -105,6 +115,8 @@ def _vocabulary_clause() -> str:
             "For melt_flow_rate record optional condition_load_kg (e.g. 2.16 or 5.0)",
             "when stated; for mold_shrinkage record optional condition_direction as",
             "MD, TD, or ISO when stated.",
+            "Strictly reject volume flow rate MVR (cm³/10min, cm3/10min, ml/10min);",
+            "never map MVR into melt_flow_rate.",
         ]
     )
     return "\n".join(lines)
@@ -138,10 +150,15 @@ _SYSTEM_PROMPT = "\n".join(
         "bound_footnote_markers lists only markers printed on the value cell",
         "or its row and column headers.",
         "evidence_quote is the value-cell text. evidence_page is the 1-based page.",
-        "Extract only properties that genuinely match one of the 17 standard properties.",
+        f"Extract only properties that genuinely match one of the {len(PROPERTY_VOCABULARY)} standard properties.",
+        "This includes limiting_oxygen_index (LOI), melt_flow_rate (MFR/MFI mass flow only),",
+        "comparative_tracking_index (CTI), glow_wire_ignition_temp (GWIT),",
+        "glow_wire_flammability_index (GWFI), vicat_softening_temp (VST),",
+        "flexural_strain, compressive_strength, and dissipation_factor.",
         "Never force-map an out-of-vocabulary measurement into an unrelated property.",
-        "Omit Limiting Oxygen Index (LOI), TGA temperatures (T5%, T10%, Tmax, Tp),",
-        "char residue or char yield (Yc), Melt Flow Rate (MFR/MFI),",
+        "Reject Melt Volume Rate MVR (cm³/10min, cm3/10min, ml/10min) — never map it to melt_flow_rate.",
+        "Omit TGA temperatures (T5%, T10%, Tmax, Tp),",
+        "char residue or char yield (Yc),",
         "cone calorimetry (PHRR, THR, TTI), and relative change columns such as",
         "Tensile strength change (%) or Young's modulus change (%).",
         _vocabulary_clause(),
@@ -257,6 +274,18 @@ class ExtractedPropertyCandidate(BaseModel):
         if isinstance(value, dict):
             return value
         return {}
+
+    @model_validator(mode="after")
+    def _fallback_extra_conditions(self) -> ExtractedPropertyCandidate:
+        if self.condition_load_kg is None and self.condition_extra_json:
+            raw_load = self.condition_extra_json.get("load_kg")
+            parsed = self._optional_load_kg(raw_load)
+            if parsed is not None and parsed > 0:
+                self.condition_load_kg = parsed
+        if self.condition_direction is None and self.condition_extra_json:
+            raw_dir = self.condition_extra_json.get("direction")
+            self.condition_direction = self._optional_direction(raw_dir)
+        return self
 
 
 class BlockExtractionResult(BaseModel):

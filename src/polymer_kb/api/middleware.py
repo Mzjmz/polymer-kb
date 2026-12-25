@@ -16,6 +16,7 @@ import json
 import logging
 import logging.handlers
 import math
+import os
 import re
 import threading
 import time
@@ -258,20 +259,89 @@ _CORS_EXPOSE_HEADERS = (
 _EMPTY_SETTINGS = object()
 
 _audit_logger = logging.getLogger(AUDIT_LOGGER_NAME)
+_ACTIVE_REDIS_LIMITERS_LOCK = threading.Lock()
+_ACTIVE_REDIS_LIMITERS: dict[str, weakref.WeakSet[Any]] = {}
 
 
-def configure_audit_logger(settings: Any | None = None) -> logging.Handler | None:
+def _register_redis_limiter(name: str, limiter: Any) -> None:
+    label = (name or "rate_limiter").strip() or "rate_limiter"
+    with _ACTIVE_REDIS_LIMITERS_LOCK:
+        bucket = _ACTIVE_REDIS_LIMITERS.get(label)
+        if bucket is None:
+            bucket = weakref.WeakSet()
+            _ACTIVE_REDIS_LIMITERS[label] = bucket
+        bucket.add(limiter)
+
+
+def get_redis_fallback_status() -> dict[str, int]:
+    """Return ``{limiter_name: 1|0}`` for active Redis rate limiters in fallback mode."""
+
+    snapshot: dict[str, int] = {}
+    with _ACTIVE_REDIS_LIMITERS_LOCK:
+        empty_keys: list[str] = []
+        for label, bucket in _ACTIVE_REDIS_LIMITERS.items():
+            members = list(bucket)
+            if not members:
+                empty_keys.append(label)
+                continue
+            snapshot[label] = 1 if any(bool(getattr(lim, "using_fallback", False)) for lim in members) else 0
+        for key in empty_keys:
+            _ACTIVE_REDIS_LIMITERS.pop(key, None)
+    return snapshot
+
+
+def _resolve_audit_log_file(log_file: Path, *, per_worker: bool) -> Path:
+    if not per_worker:
+        return log_file
+    pid_suffix = f".{os.getpid()}{log_file.suffix}"
+    if log_file.name.endswith(pid_suffix):
+        return log_file
+    return log_file.with_name(f"{log_file.stem}{pid_suffix}")
+
+
+def configure_audit_logger(
+    settings: Any | None = None,
+    *,
+    per_worker: bool | None = None,
+) -> logging.Handler | None:
     """Attach an idempotent UTF-8 rotating JSONL file handler for audit logs.
 
     Preserves ``logger.propagate = True`` so pytest ``caplog`` continues to
-    capture audit records alongside disk persistence.
+    capture audit records alongside disk persistence. When
+    ``per_worker=True``, ``gateway_audit_log_per_worker`` is enabled, or
+    ``gateway_workers > 1``, automatically derives ``<stem>.<pid><suffix>`` so
+    multiple uvicorn workers never race on ``RotatingFileHandler`` rollover.
     """
 
     active = settings if settings is not None else get_settings()
     if not bool(getattr(active, "gateway_audit_log_enabled", True)):
         return None
     raw_log_file = getattr(active, "gateway_audit_log_file", None)
-    log_file = Path(raw_log_file) if raw_log_file else Path("data/logs/audit.jsonl")
+    base_log_file = Path(raw_log_file) if raw_log_file else Path("data/logs/audit.jsonl")
+    if per_worker is not None:
+        effective_per_worker = bool(per_worker)
+    else:
+        has_explicit_scope = settings is not None and (
+            hasattr(settings, "gateway_audit_log_per_worker")
+            or hasattr(settings, "gateway_workers")
+        )
+        env_per_worker = (
+            False
+            if has_explicit_scope
+            else os.environ.get("GATEWAY_AUDIT_LOG_PER_WORKER", "").strip().lower()
+            in {"1", "true", "yes"}
+        )
+        raw_workers = getattr(active, "gateway_workers", 1)
+        try:
+            workers_count = int(raw_workers or 1)
+        except (TypeError, ValueError):
+            workers_count = 1
+        effective_per_worker = (
+            bool(getattr(active, "gateway_audit_log_per_worker", False))
+            or workers_count > 1
+            or env_per_worker
+        )
+    log_file = _resolve_audit_log_file(base_log_file, per_worker=effective_per_worker)
     max_bytes = int(getattr(active, "gateway_audit_log_max_bytes", 10 * 1024 * 1024))
     backup_count = int(getattr(active, "gateway_audit_log_backup_count", 5))
     resolved_target = str(log_file.resolve())
@@ -873,6 +943,7 @@ class RedisTokenBucketRateLimiter:
         connect_timeout_s: float = 1.0,
         reconnect_cooldown_s: float = 30.0,
         clock: Callable[[], float] | None = None,
+        limiter_name: str = "rate_limiter",
     ) -> None:
         self._fallback = TokenBucketRateLimiter(
             rate_per_min=rate_per_min,
@@ -883,6 +954,7 @@ class RedisTokenBucketRateLimiter:
         self._rate_per_s = self._rate_per_min / 60.0
         self._capacity = self._fallback.capacity
         self._key_prefix = key_prefix
+        self._limiter_name = (limiter_name or "rate_limiter").strip() or "rate_limiter"
         self._redis_url = (redis_url or "").strip()
         self._redis_client: Any = None
         self._fallback_warned = False
@@ -905,6 +977,7 @@ class RedisTokenBucketRateLimiter:
             except Exception as exc:  # noqa: BLE001 - graceful fallback required
                 self._redis_client = None
                 self._enter_cooldown(exc)
+        _register_redis_limiter(self._limiter_name, self)
 
     def _in_cooldown(self) -> bool:
         with self._lock:
@@ -1135,6 +1208,7 @@ class GatewayGovernanceMiddleware:
         redis_url: str | None = None,
         metrics_registry: GatewayMetricsRegistry | None = None,
         audit_log_enabled: bool | None = None,
+        audit_log_per_worker: bool | None = None,
         acquire_timeout_s: float | None = None,
     ) -> None:
         self.app = app
@@ -1155,6 +1229,7 @@ class GatewayGovernanceMiddleware:
         self._explicit_metrics_token = metrics_token
         self._explicit_redis_url = redis_url
         self._explicit_audit_log_enabled = audit_log_enabled
+        self._explicit_audit_log_per_worker = audit_log_per_worker
         # Legacy acquire_timeout_s overrides llm_queue_timeout_s when explicitly passed.
         self._explicit_acquire_timeout_s = acquire_timeout_s
         self._metrics_registry: GatewayMetricsRegistry | None = metrics_registry
@@ -1334,6 +1409,7 @@ class GatewayGovernanceMiddleware:
                         burst=burst,
                         redis_url=redis_url,
                         key_prefix="polymer_kb:fbrl:",
+                        limiter_name="feedback_rate_limiter",
                     )
                 else:
                     self._feedback_rate_limiter_cache = TokenBucketRateLimiter(
@@ -1377,6 +1453,7 @@ class GatewayGovernanceMiddleware:
                         rate_per_min=rate_per_min,
                         burst=burst,
                         redis_url=redis_url.strip(),
+                        limiter_name="rate_limiter",
                     )
                 else:
                     self._rate_limiter_cache = TokenBucketRateLimiter(
@@ -1427,6 +1504,7 @@ class GatewayGovernanceMiddleware:
                         redis_url=redis_url,
                         key_prefix="polymer_kb:authfail:",
                         max_keys=_DEFAULT_AUTH_FAIL_MAX_KEYS,
+                        limiter_name="auth_fail_limiter",
                     )
                 else:
                     self._auth_fail_limiter_cache = TokenBucketRateLimiter(
@@ -1576,8 +1654,20 @@ class GatewayGovernanceMiddleware:
                 active_settings = self._get_settings_lazy()
                 configured_ok = True
                 if getattr(active_settings, "gateway_audit_log_file", None) is not None:
+                    effective_per_worker = self._explicit_audit_log_per_worker
+                    if effective_per_worker is None:
+                        raw_serve_workers = os.environ.get("POLYMER_KB_SERVE_WORKERS")
+                        if raw_serve_workers:
+                            try:
+                                if int(raw_serve_workers) > 1:
+                                    effective_per_worker = True
+                            except (TypeError, ValueError):
+                                effective_per_worker = None
                     try:
-                        configure_audit_logger(active_settings)
+                        configure_audit_logger(
+                            active_settings,
+                            per_worker=effective_per_worker,
+                        )
                     except OSError:
                         configured_ok = False
                 if configured_ok:
@@ -2266,6 +2356,7 @@ def install_gateway_middleware(
     redis_url: str | None = None,
     metrics_registry: GatewayMetricsRegistry | None = None,
     audit_log_enabled: bool | None = None,
+    audit_log_per_worker: bool | None = None,
     acquire_timeout_s: float | None = None,
 ) -> None:
     """Attach :class:`GatewayGovernanceMiddleware` to a FastAPI app."""
@@ -2295,6 +2386,7 @@ def install_gateway_middleware(
         redis_url=redis_url,
         metrics_registry=metrics_registry,
         audit_log_enabled=audit_log_enabled,
+        audit_log_per_worker=audit_log_per_worker,
         acquire_timeout_s=acquire_timeout_s,
     )
 
@@ -2308,6 +2400,7 @@ __all__ = [
     "_resolve_client_ip",
     "configure_audit_logger",
     "error_envelope",
+    "get_redis_fallback_status",
     "install_gateway_middleware",
     "is_heavy_llm_path",
 ]

@@ -837,10 +837,12 @@ class MinerUClient:
         return batch_id, file_urls[0]
 
     def _upload_pdf(self, upload_url: str, pdf_bytes: bytes) -> None:
-        """PUT the PDF bytes with no Content-Type and no Authorization."""
+        """PUT the PDF bytes with SSRF validation, no Content-Type, and no Authorization."""
+
+        safe_url = self._validate_download_url(upload_url)
 
         def build() -> httpx.Request:
-            request = self._client.build_request("PUT", upload_url, content=pdf_bytes)
+            request = self._client.build_request("PUT", safe_url, content=pdf_bytes)
             for banned in ("content-type", "authorization"):
                 if banned in request.headers:
                     del request.headers[banned]

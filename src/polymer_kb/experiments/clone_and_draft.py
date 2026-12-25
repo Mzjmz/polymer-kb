@@ -37,7 +37,14 @@ from polymer_kb.domain.properties import (
 )
 from polymer_kb.domain.standards import normalize_test_standard
 from polymer_kb.experiments.analytics import load_project_snapshot
-from polymer_kb.experiments.importer import _execute_import
+from polymer_kb.experiments.importer import (
+    CrossTenantOverwriteError,
+    _acquire_advisory_locks,
+    _assert_upsert_updated,
+    _execute_import,
+    _extract_scope_tag,
+    _fetchall_safe,
+)
 from polymer_kb.experiments.models import (
     COMPONENT_ROLES,
     FAILURE_CATEGORIES,
@@ -1719,7 +1726,28 @@ def stage_report_draft_for_review(
     raw_excerpt = report_text[:_RAW_EXCERPT_CHARS]
 
     # 1. Upsert raw_documents as PROJECT_REPORT (isolated by project scope_tag)
-    conn.execute(
+    _acquire_advisory_locks(
+        conn,
+        [f"raw_doc_upsert:id:{doc_id}", f"raw_doc_upsert:sha:{doc_sha256}"],
+    )
+    existing_doc_cur = conn.execute(
+        """
+        SELECT doc_id, scope_tag
+        FROM raw_documents
+        WHERE doc_id = %(doc_id)s OR sha256 = %(sha256)s
+        FOR UPDATE
+        """,
+        {"doc_id": doc_id, "sha256": doc_sha256},
+    )
+    for existing_doc in _fetchall_safe(existing_doc_cur):
+        existing_scope = _extract_scope_tag(existing_doc, scope_index=1)
+        if existing_scope is not None and existing_scope != scope_tag:
+            raise CrossTenantOverwriteError(
+                f"refusing cross-tenant overwrite for raw_documents doc_id={doc_id!r}: "
+                f"existing scope_tag={existing_scope!r} != requested scope_tag={scope_tag!r}"
+            )
+
+    raw_doc_cur = conn.execute(
         """
         INSERT INTO raw_documents (
             doc_id, sha256, revision_group_key, doc_revision, is_latest_revision,
@@ -1741,6 +1769,8 @@ def stage_report_draft_for_review(
             parse_status = 'parsed',
             file_name = EXCLUDED.file_name,
             updated_at = NOW()
+        WHERE raw_documents.scope_tag = EXCLUDED.scope_tag
+        RETURNING doc_id
         """,
         {
             "doc_id": doc_id,
@@ -1752,6 +1782,7 @@ def stage_report_draft_for_review(
             "file_name": safe_name,
         },
     )
+    _assert_upsert_updated(conn, raw_doc_cur, label=f"raw_documents doc_id={doc_id!r}")
 
     # 2. Upsert parsed_blocks row (required non-NULL block_id for review_queue chk_rq_has_target)
     conn.execute(

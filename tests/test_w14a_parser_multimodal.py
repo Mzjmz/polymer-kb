@@ -425,7 +425,7 @@ def test_candidate_optional_load_kg_and_direction_compat() -> None:
         )
         assert cand.condition_direction == expected
 
-    # Prompt mentions the new optional condition keys without breaking _CANDIDATE_FIELDS contract.
-    assert len(_CANDIDATE_FIELDS) == 19
+    # Prompt includes the new optional condition keys (21 total fields with condition_load_kg & condition_direction).
+    assert len(_CANDIDATE_FIELDS) == 21
     assert "condition_load_kg" in _SYSTEM_PROMPT
     assert "condition_direction" in _SYSTEM_PROMPT

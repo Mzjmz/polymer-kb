@@ -55,7 +55,7 @@ _EN_IEC_ADOPT_RE = re.compile(
     re.IGNORECASE,
 )
 # Sub-part-sensitive families where distinct parts measure physically different protocols.
-_ISO_SUBPART_FAMILIES = frozenset({"1133"})
+_ISO_SUBPART_FAMILIES = frozenset({"1133", "60695"})
 _IEC_SUBPART_FAMILIES = frozenset({"60695"})
 _GB_RE = re.compile(
     r"""
@@ -156,14 +156,18 @@ def normalize_test_standard(raw: str | None) -> NormalizedStandard:
         num = iso.group("num")
         parts = iso.group("parts") or ""
         specimen = iso.group("paren") or iso.group("slash")
-        if num in _ISO_SUBPART_FAMILIES and re.fullmatch(r"-\d+", parts):
+        if num in _ISO_SUBPART_FAMILIES and re.fullmatch(r"(?:-\d+)+", parts):
             return NormalizedStandard(text, f"ISO {num}{parts}", specimen)
         return NormalizedStandard(text, f"ISO {num}", specimen)
 
     adopted_iso = _ADOPTED_ISO_RE.fullmatch(text)
     if adopted_iso is not None:
+        num = adopted_iso.group("num")
+        parts = adopted_iso.group("parts") or ""
         specimen = adopted_iso.group("paren") or adopted_iso.group("slash")
-        return NormalizedStandard(text, f"ISO {adopted_iso.group('num')}", specimen)
+        if num in _ISO_SUBPART_FAMILIES and re.fullmatch(r"(?:-\d+)+", parts):
+            return NormalizedStandard(text, f"ISO {num}{parts}", specimen)
+        return NormalizedStandard(text, f"ISO {num}", specimen)
 
     gb = _GB_RE.fullmatch(text)
     if gb is not None:

@@ -179,7 +179,7 @@ def test_system_prompt_lists_vocabulary_units_and_candidate_fields() -> None:
     for name in core_17 | added_9:
         assert name in _SYSTEM_PROMPT
     assert len(PROPERTY_VOCABULARY) == 26
-    assert len(_CANDIDATE_FIELDS) == 19
+    assert len(_CANDIDATE_FIELDS) == 21
 
 
 def test_pipeline_help_does_not_warn_about_a_double_import() -> None:

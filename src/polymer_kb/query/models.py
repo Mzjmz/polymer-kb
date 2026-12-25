@@ -56,6 +56,8 @@ class PropertyPredicate(BaseModel):
     condition_humidity_tol_pct: float = 5.0
     condition_load_mpa: float | None = None
     condition_load_tol_mpa: float = 0.05
+    condition_load_kg: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    condition_direction: Literal["MD", "TD", "ISO"] | None = None
     condition_thickness_mm: float | None = None
     condition_thickness_tol_mm: float = 0.05
     condition_frequency_hz: float | None = None
@@ -212,6 +214,8 @@ class ConditionEcho(BaseModel):
     condition_temp_c: float | None = None
     condition_humidity_pct: float | None = None
     condition_load_mpa: float | None = None
+    condition_load_kg: float | None = None
+    condition_direction: str | None = None
     condition_thickness_mm: float | None = None
     condition_frequency_hz: float | None = None
     condition_extra_json: dict[str, Any] = Field(default_factory=dict)

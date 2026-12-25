@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import inspect
 import logging
 import math
 import re
@@ -1162,6 +1163,18 @@ def merge_cross_lingual_hits(
                 if floor_val > 0.0 and conf_b < floor_val:
                     floor_scale = max(0.0, conf_b) / floor_val
                     branch_scale = min(branch_scale, floor_scale)
+            else:
+                # Pure-BM25 / non-dense branch lacks calibrated dense confidence.
+                # Conservatively cap at <= 0.5 and apply relative/floor scaling
+                # so weak lexical noise can never leapfrog a strong dense branch.
+                branch_scale = 0.5
+                if num_non_empty_branches > 1 and global_hi > 1e-9:
+                    rel_ratio = max(0.0, hi) / global_hi
+                    if rel_ratio < 0.5:
+                        branch_scale = min(branch_scale, rel_ratio / 0.5)
+                if floor_val > 0.0 and hi < floor_val:
+                    floor_scale = max(0.0, hi) / floor_val
+                    branch_scale = min(branch_scale, floor_scale)
         else:
             if num_non_empty_branches > 1 and global_hi > 1e-9:
                 rel_ratio = max(0.0, hi) / global_hi
@@ -2269,14 +2282,15 @@ class HybridRetriever:
     bilingual_rewriter: BilingualRewriteFn | None = None
     query_planner: QueryPlanFn | None = None
     alias_cache_ttl_s: float = 30.0
+    alias_cache_max_entries: int = 64
     _alias_lock: threading.Lock = field(
         default_factory=threading.Lock,
         init=False,
         repr=False,
         compare=False,
     )
-    _alias_cache: tuple[float, dict[str, list[str]]] | None = field(
-        default=None,
+    _alias_cache: dict[str, tuple[float, dict[str, list[str]]]] = field(
+        default_factory=dict,
         init=False,
         repr=False,
         compare=False,
@@ -2286,7 +2300,10 @@ class HybridRetriever:
         """Drop the database-url alias registry so the next lookup reloads it."""
 
         with self._alias_lock:
-            self._alias_cache = None
+            if isinstance(self._alias_cache, dict):
+                self._alias_cache.clear()
+            else:
+                self._alias_cache = {}
 
     def query(
         self,
@@ -2321,7 +2338,7 @@ class HybridRetriever:
             raise TypeError("query_text must be a string")
         cfg = config if config is not None else (self.config or RetrievalConfig())
         _emit_stage(on_stage, "routing")
-        aliases = self._resolve_aliases(alias_registry)
+        aliases = self._resolve_aliases(alias_registry, scope_tag=caller_scope_filter)
         decision = route_query(
             query_text,
             enable_mode_a_routing=cfg.enable_mode_a_routing,
@@ -3531,7 +3548,7 @@ class HybridRetriever:
         cfg = config if config is not None else (self.config or RetrievalConfig())
         if emit_retrieving:
             _emit_stage(on_stage, "retrieving", {"mode": "B", "trigger_reasons": []})
-        aliases = self._resolve_aliases(alias_registry)
+        aliases = self._resolve_aliases(alias_registry, scope_tag=caller_scope_filter)
         kinds = ("parsed_chunk", "property_card") if cfg.include_property_cards else ("parsed_chunk",)
         retrieval_filter = RetrievalFilter(
             is_searchable=True,
@@ -3814,33 +3831,79 @@ class HybridRetriever:
     def _resolve_aliases(
         self,
         alias_registry: Mapping[str, Any] | None,
+        *,
+        scope_tag: str | None = None,
     ) -> Mapping[str, Any] | None:
         if alias_registry is not None:
             return alias_registry
+        cache_key = scope_tag if scope_tag is not None else "public"
         if self.conn is not None:
-            return load_approved_alias_registry(self.conn)
+            return self._call_load_aliases(self.conn, scope_tag=cache_key)
         if not self.database_url:
             return None
         if self.alias_cache_ttl_s <= 0:
-            return self._load_aliases_from_database()
+            return self._load_aliases_from_database(scope_tag=cache_key)
         now = time.monotonic()
         with self._alias_lock:
-            cached = self._alias_cache
+            if not isinstance(self._alias_cache, dict):
+                self._alias_cache = {}
+            cached = self._alias_cache.get(cache_key)
             if cached is not None and now < cached[0]:
+                # Refresh LRU recency order.
+                self._alias_cache.pop(cache_key, None)
+                self._alias_cache[cache_key] = cached
                 return cached[1]
-        loaded = self._load_aliases_from_database()
+        loaded = self._load_aliases_from_database(scope_tag=cache_key)
         expires_at = time.monotonic() + self.alias_cache_ttl_s
         with self._alias_lock:
-            cached = self._alias_cache
+            if not isinstance(self._alias_cache, dict):
+                self._alias_cache = {}
+            cached = self._alias_cache.get(cache_key)
             now = time.monotonic()
             if cached is not None and now < cached[0]:
+                self._alias_cache.pop(cache_key, None)
+                self._alias_cache[cache_key] = cached
                 return cached[1]
-            self._alias_cache = (expires_at, loaded)
+            self._alias_cache.pop(cache_key, None)
+            max_entries = max(1, int(self.alias_cache_max_entries))
+            if len(self._alias_cache) >= max_entries:
+                expired_keys = [
+                    k for k, (exp, _val) in self._alias_cache.items() if now >= exp
+                ]
+                for k in expired_keys:
+                    self._alias_cache.pop(k, None)
+                while len(self._alias_cache) >= max_entries:
+                    oldest_key = next(iter(self._alias_cache))
+                    self._alias_cache.pop(oldest_key, None)
+            self._alias_cache[cache_key] = (expires_at, loaded)
             return loaded
 
-    def _load_aliases_from_database(self) -> dict[str, list[str]]:
+    def _call_load_aliases(
+        self,
+        conn: Any,
+        *,
+        scope_tag: str | None = None,
+    ) -> dict[str, list[str]]:
+        fn = load_approved_alias_registry
+        if scope_tag is not None:
+            try:
+                sig = inspect.signature(fn)
+                params = sig.parameters
+                if "scope_tag" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                ):
+                    return fn(conn, scope_tag=scope_tag)
+            except (TypeError, ValueError):
+                pass
+        return fn(conn)
+
+    def _load_aliases_from_database(
+        self,
+        *,
+        scope_tag: str | None = None,
+    ) -> dict[str, list[str]]:
         with connect(self.database_url) as conn:
-            return load_approved_alias_registry(conn)
+            return self._call_load_aliases(conn, scope_tag=scope_tag)
 
     def _filter_literature_noise(
         self,

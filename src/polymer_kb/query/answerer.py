@@ -252,7 +252,7 @@ _UNTRUSTED_TAG_RE = re.compile(
     r"system|instructions?|prompt|passages?|question|"
     r"draft_answer|draft|pre_check_alerts|assistant|user|developer|context|"
     r"tool_call|tool_response|tool|function_call|function|role|im_start|im_end"
-    r")\b([^>\r\n]*)(>?)",
+    r")\b([^>]*)(>?)",
     re.IGNORECASE,
 )
 _UNTRUSTED_SPECIAL_TOKEN_RE = re.compile(r"<\|([^|\r\n]{1,64})\|>")
@@ -279,7 +279,7 @@ _LINT_UNIT_STR = (
     r"GPa|MPa|kPa|Pa|psi|吉帕|兆帕|千帕|帕"
     r"|kJ/m(?:²|2)|J/m(?:²|2)|kJ/m|J/m"
     r"|g/cm(?:³|3)|kg/m(?:³|3)|g/10[ \t]*min"
-    r"|ppm/K|Ω[\*·⋅]cm|Ohm[\*·⋅]cm|Ω[\*·⋅]m|Ohm[\*·⋅]m"
+    r"|ppm/K|(?:[TGMkm]?Ω|[TGMkm]?Ohm)[\*·⋅](?:cm|m)"
     r"|kV/mm|MV/m|kV|(?-i:V)(?!-\d)"
     r"|wt\.?[ \t]*%|vol\.?[ \t]*%|phr|质量分数|体积分数"
     r"|rad/min|rpm|kg/h|°C|℃|°F|℉|(?-i:K)(?!-[A-Za-z])"
@@ -999,8 +999,55 @@ def _to_si_value(raw_unit: str, val: float, factor: float) -> float:
     return val * factor
 
 
+_RESISTIVITY_CASE_SENSITIVE_RE = re.compile(
+    r"^([TGMkm]?)(?:Ω|Ohm)\*(cm|m)$"
+)
+_RESISTIVITY_PREFIX_FACTOR: dict[str, float] = {
+    "T": 1e12,
+    "G": 1e9,
+    "M": 1e6,
+    "k": 1e3,
+    "": 1.0,
+    "m": 1e-3,
+}
+
+
+def _normalize_resistivity_key(raw_unit: str) -> str | None:
+    cleaned = (
+        re.sub(r"[.\s]+", "", raw_unit.strip())
+        .replace("⋅", "*")
+        .replace("·", "*")
+        .replace("ω", "Ω")
+    )
+    cleaned = re.sub(r"(?i)ohm\*", "Ohm*", cleaned)
+    if cleaned.endswith("*CM"):
+        cleaned = cleaned[:-3] + "*cm"
+    elif cleaned.endswith("*M"):
+        cleaned = cleaned[:-2] + "*m"
+    m = _RESISTIVITY_CASE_SENSITIVE_RE.match(cleaned)
+    if m is None:
+        return None
+    prefix, length = m.group(1), m.group(2)
+    return f"{prefix}Ohm*{length}"
+
+
 def _unit_spec(raw_unit: str) -> tuple[str, str, float] | None:
+    res_key = _normalize_resistivity_key(raw_unit)
+    if res_key is not None:
+        m = _RESISTIVITY_CASE_SENSITIVE_RE.match(res_key)
+        if m is not None:
+            factor = _RESISTIVITY_PREFIX_FACTOR[m.group(1)]
+            if m.group(2) == "m":
+                factor *= 100.0
+            return ("Ohm*cm", "resistivity", factor)
     return _SI_UNIT_TABLE.get(_normalize_unit_key(raw_unit))
+
+
+def _unit_compare_key(raw_unit: str) -> str:
+    res_key = _normalize_resistivity_key(raw_unit)
+    if res_key is not None:
+        return res_key
+    return _normalize_unit_key(raw_unit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1134,6 +1181,63 @@ def _grade_mentioned(grade_lower: str, text_lower: str) -> bool:
     return re.search(pattern, text_lower) is not None
 
 
+_PRONOUN_OR_GENERIC_GRADE_REF_RE = re.compile(
+    r"(?:该牌号|该材料|该树脂|本牌号|上述牌号|上述材料|此牌号|此材料|这一牌号|这一材料"
+    r"|前者|后者|(?<![尤极及与其对])其(?![中他它次余实])|它"
+    r"|\b(?:this|that|the)\s+(?:grade|material|resin|product)\b"
+    r"|\bthe\s+(?:former|latter)\b|\bit\b)",
+    re.IGNORECASE,
+)
+_RANGE_SUMMARY_CUE_RE = re.compile(
+    r"(?:范围|区间|之间|不等|分布在|\b(?:range|ranges|ranging|between|from\s+\d)\b)",
+    re.IGNORECASE,
+)
+_NUMERIC_RANGE_EXPR_RE = re.compile(
+    rf"(?<![A-Za-z0-9.,]){_LINT_SCALAR_STR}\s*(?:[-–—~～至]|到|\bto\b|\band\b)\s*{_LINT_SCALAR_STR}",
+    re.IGNORECASE,
+)
+_NUMERIC_RANGE_WITH_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9.,]){_LINT_SCALAR_STR}\s*(?:[-–—~～至]|到|\bto\b)\s*{_LINT_SCALAR_STR}\s*(?:{_LINT_UNIT_STR})",
+    re.IGNORECASE,
+)
+
+
+def _is_range_summary_segment(clean_seg: str) -> bool:
+    return bool(
+        _NUMERIC_RANGE_WITH_UNIT_RE.search(clean_seg)
+        or (
+            _NUMERIC_RANGE_EXPR_RE.search(clean_seg)
+            and _RANGE_SUMMARY_CUE_RE.search(clean_seg)
+        )
+    )
+
+
+def _bridge_has_conflicting_dim_values(
+    bridge_entries: Sequence[tuple[str, list[_Measurement]]],
+    *,
+    dims: set[str] | None = None,
+) -> bool:
+    if dims is not None and not dims:
+        return False
+    by_dim: dict[str, list[list[float]]] = {}
+    for _grade, meas in bridge_entries:
+        grade_dims: dict[str, list[float]] = {}
+        for m in meas:
+            if dims is not None and m.dimension not in dims:
+                continue
+            grade_dims.setdefault(m.dimension, []).append(m.si_value)
+        for dim, vals in grade_dims.items():
+            by_dim.setdefault(dim, []).append(vals)
+    for grade_val_lists in by_dim.values():
+        if len(grade_val_lists) < 2:
+            continue
+        first = grade_val_lists[0]
+        for other in grade_val_lists[1:]:
+            if not any(_rel_close(a, b) for a in first for b in other):
+                return True
+    return False
+
+
 def _select_bridge_measurements_for_segment(
     clean_seg: str,
     bridge_entries: Sequence[tuple[str, list[_Measurement]]],
@@ -1151,13 +1255,27 @@ def _select_bridge_measurements_for_segment(
         return matched
     # If segment names a foreign grade code not present in the bridge, do NOT borrow
     # another grade's verified Mode A values.
+    has_family_stopword = False
     for tok_match in _FOREIGN_GRADE_TOKEN_RE.finditer(clean_seg):
         tok = tok_match.group(0).strip().lower()
         if tok in _BRIDGE_GRADE_STOPWORDS:
+            has_family_stopword = True
             continue
         if any(tok == g or tok in g for g, _ in bridge_entries):
             continue
         return []
+    # When multiple distinct grades share the bridge and their values conflict on
+    # a dimension claimed by this segment, do NOT silently merge all grades to
+    # wave through a pronoun/generic single-grade claim.
+    distinct_grades = {g for g, _ in bridge_entries}
+    if (
+        len(distinct_grades) >= 2
+        and not _is_range_summary_segment(clean_seg)
+        and (has_family_stopword or _PRONOUN_OR_GENERIC_GRADE_REF_RE.search(clean_seg))
+    ):
+        claimed_dims = {m.dimension for m in _extract_measurements(clean_seg)}
+        if _bridge_has_conflicting_dim_values(bridge_entries, dims=claimed_dims):
+            return []
     out: list[_Measurement] = []
     for _grade_lower, meas in bridge_entries:
         out.extend(meas)
@@ -1258,9 +1376,9 @@ def _check_segment_measurements(
                 # (matching mantissa, e.g. 50 GPa / 0.05e3 GPa / 50 吉帕 vs 50 MPa)
                 # or exact power-of-10 shifts (e.g. 500 MPa / 50,000 MPa / 5×10^4 MPa vs 50 MPa)
                 # when no same-unit passage measurement sits within 5x of the value.
-                draft_unit_key = _normalize_unit_key(raw_unit)
+                draft_unit_key = _unit_compare_key(raw_unit)
                 has_nearby_same_unit = any(
-                    _normalize_unit_key(m2.raw_unit) == draft_unit_key
+                    _unit_compare_key(m2.raw_unit) == draft_unit_key
                     and m2.si_value > 0
                     and si_val > 0
                     and max(m2.si_value, si_val) / min(m2.si_value, si_val) <= 5.0
@@ -1271,7 +1389,7 @@ def _check_segment_measurements(
                     if (
                         dimension == "temperature"
                         and _rel_close(m.value, val)
-                        and _normalize_unit_key(m.raw_unit) != draft_unit_key
+                        and _unit_compare_key(m.raw_unit) != draft_unit_key
                         and abs(m.si_value - si_val) >= 5.0
                     ):
                         scaled_hit = m

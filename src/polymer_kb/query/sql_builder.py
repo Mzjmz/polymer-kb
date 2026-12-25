@@ -70,6 +70,16 @@ _VIEW_COLUMNS = (
 )
 
 
+_VIEW_COLUMNS_009 = (
+    "condition_load_kg",
+    "condition_direction",
+)
+_LOAD_KG_TOL = 0.05
+_EXTRA_JSON_NUM_RE = (
+    r"^[+-]?([0-9]{1,15}(\.[0-9]{0,15})?|\.[0-9]{1,15})([eE][+-]?[0-9]{1,2})?$"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class BuiltQuery:
     """SQL text plus the bound parameter mapping."""
@@ -82,19 +92,28 @@ def build_multi_property_query(
     query: MultiPropertyFilterQuery,
     *,
     alias_scope_column: bool = False,
+    condition_009_columns: bool = False,
 ) -> BuiltQuery:
     """Build a same-document, or explicit cross-document, AND query.
 
     Each predicate is its own CTE. ``allow_cross_doc_join`` is false by
     default, so the intersection key is ``(grade_id, doc_id)``. When
     ``alias_scope_column`` is true (post-``sql/009`` schema), approved alias
-    lookups are strictly bound to ``ea.scope_tag = v.scope_tag``.
+    lookups are strictly bound to ``ea.scope_tag = v.scope_tag``. When
+    ``condition_009_columns`` is true (post-``sql/009`` view), SELECT projects
+    and filters ``v.condition_load_kg`` / ``v.condition_direction`` directly;
+    otherwise pre-009 queries fall back to ``v.condition_extra_json``.
     """
 
     params: dict[str, Any] = {}
     shared = _shared_clauses(query, params, alias_scope_column=alias_scope_column)
+    view_cols = (
+        (*_VIEW_COLUMNS, *_VIEW_COLUMNS_009)
+        if condition_009_columns
+        else _VIEW_COLUMNS
+    )
     if not query.predicates:
-        columns = ",\n    ".join(f"v.{name}" for name in _VIEW_COLUMNS)
+        columns = ",\n    ".join(f"v.{name}" for name in view_cols)
         where = "\n  AND ".join(shared)
         sql = (
             "SELECT\n"
@@ -107,7 +126,13 @@ def build_multi_property_query(
         )
         return BuiltQuery(sql=sql, params=params)
     ctes = [
-        _predicate_cte(index, predicate, shared, params)
+        _predicate_cte(
+            index,
+            predicate,
+            shared,
+            params,
+            condition_009_columns=condition_009_columns,
+        )
         for index, predicate in enumerate(query.predicates)
     ]
     count = len(query.predicates)
@@ -319,13 +344,27 @@ def _predicate_cte(
     predicate: PropertyPredicate,
     shared: list[str],
     params: dict[str, Any],
+    *,
+    condition_009_columns: bool = False,
 ) -> str:
     certainty = _CERTAINTY[predicate.range_match_policy]
     if not re.fullmatch(r"[a-z_]+", certainty):
         raise ValueError(f"refusing to embed match certainty {certainty!r}")
     clauses = list(shared)
-    clauses.extend(_predicate_clauses(index, predicate, params))
-    columns = ",\n        ".join(f"v.{name}" for name in _VIEW_COLUMNS)
+    clauses.extend(
+        _predicate_clauses(
+            index,
+            predicate,
+            params,
+            condition_009_columns=condition_009_columns,
+        )
+    )
+    view_cols = (
+        (*_VIEW_COLUMNS, *_VIEW_COLUMNS_009)
+        if condition_009_columns
+        else _VIEW_COLUMNS
+    )
+    columns = ",\n        ".join(f"v.{name}" for name in view_cols)
     where = "\n      AND ".join(clauses)
     return (
         f"pred_{index} AS (\n"
@@ -343,6 +382,8 @@ def _predicate_clauses(
     index: int,
     predicate: PropertyPredicate,
     params: dict[str, Any],
+    *,
+    condition_009_columns: bool = False,
 ) -> list[str]:
     prefix = f"p{index}"
     params[f"{prefix}_prop"] = predicate.property_name_std
@@ -390,7 +431,14 @@ def _predicate_clauses(
     numeric = _numeric_clause(index, predicate, params)
     if numeric is not None:
         clauses.append(numeric)
-    clauses.extend(_condition_clauses(index, predicate, params))
+    clauses.extend(
+        _condition_clauses(
+            index,
+            predicate,
+            params,
+            condition_009_columns=condition_009_columns,
+        )
+    )
     return clauses
 
 
@@ -583,6 +631,8 @@ def _condition_clauses(
     index: int,
     predicate: PropertyPredicate,
     params: dict[str, Any],
+    *,
+    condition_009_columns: bool = False,
 ) -> list[str]:
     prefix = f"p{index}"
     clauses: list[str] = []
@@ -667,6 +717,44 @@ def _condition_clauses(
             ") + 1e-12)"
             ")"
         )
+    if predicate.condition_load_kg is not None:
+        lo_name = f"{prefix}_load_kg_lo"
+        hi_name = f"{prefix}_load_kg_hi"
+        params[lo_name] = float(predicate.condition_load_kg) - _LOAD_KG_TOL
+        params[hi_name] = float(predicate.condition_load_kg) + _LOAD_KG_TOL
+        if condition_009_columns:
+            clauses.append(
+                "("
+                "v.condition_load_kg IS NOT NULL"
+                f" AND v.condition_load_kg BETWEEN %({lo_name})s AND %({hi_name})s"
+                ")"
+            )
+        else:
+            clauses.append(
+                "("
+                "v.condition_extra_json->>'load_kg' IS NOT NULL"
+                f" AND (CASE WHEN v.condition_extra_json->>'load_kg' ~ '{_EXTRA_JSON_NUM_RE}'"
+                " THEN (v.condition_extra_json->>'load_kg')::double precision END)"
+                f" BETWEEN %({lo_name})s AND %({hi_name})s"
+                ")"
+            )
+    if predicate.condition_direction is not None:
+        dir_name = f"{prefix}_direction"
+        params[dir_name] = predicate.condition_direction
+        if condition_009_columns:
+            clauses.append(
+                "("
+                "v.condition_direction IS NOT NULL"
+                f" AND UPPER(v.condition_direction) = UPPER(%({dir_name})s)"
+                ")"
+            )
+        else:
+            clauses.append(
+                "("
+                "v.condition_extra_json->>'direction' IS NOT NULL"
+                f" AND UPPER(v.condition_extra_json->>'direction') = UPPER(%({dir_name})s)"
+                ")"
+            )
     return clauses
 
 

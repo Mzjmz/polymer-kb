@@ -144,6 +144,26 @@ def _get_circuit_breaker_snapshots() -> list[dict[str, Any]]:
     return [item for item in raw if isinstance(item, dict)]
 
 
+def _get_redis_fallback_status() -> dict[str, int]:
+    mw_mod = sys.modules.get("polymer_kb.api.middleware")
+    if mw_mod is None:
+        return {}
+    getter = getattr(mw_mod, "get_redis_fallback_status", None)
+    if not callable(getter):
+        return {}
+    try:
+        raw = getter()
+    except Exception:  # noqa: BLE001 - metrics rendering must never fail
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, int] = {}
+    for key, val in raw.items():
+        label = _sanitize_bounded_label(str(key), fallback="rate_limiter")
+        result[label] = 1 if bool(val) else 0
+    return result
+
+
 def _normalize_path_group(path: str) -> str:
     """Collapse dynamic route parameters to bound Prometheus label cardinality."""
 
@@ -797,6 +817,20 @@ class GatewayMetricsRegistry:
                         "# TYPE polymer_kb_circuit_breaker_state gauge",
                         *cb_lines,
                     ]
+                )
+
+        redis_fallback = _get_redis_fallback_status()
+        if redis_fallback:
+            lines.extend(
+                [
+                    "# HELP polymer_kb_redis_fallback_active Whether a Redis rate limiter is in local fallback mode (1=fallback, 0=redis).",
+                    "# TYPE polymer_kb_redis_fallback_active gauge",
+                ]
+            )
+            for limiter_name in sorted(redis_fallback):
+                labels = _format_labels({"limiter": limiter_name})
+                lines.append(
+                    f"polymer_kb_redis_fallback_active{labels} {redis_fallback[limiter_name]}"
                 )
 
         return "\n".join(lines) + "\n"

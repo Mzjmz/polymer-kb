@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -280,7 +281,11 @@ def test_cleanup_orphan_upload_dirs_and_queue_metrics_snapshot(tmp_path: Path) -
     (orphan / "part.pdf").write_bytes(_MINIMAL_PDF)
     (active / "part.pdf").write_bytes(_MINIMAL_PDF)
 
-    removed = cleanup_orphan_upload_dirs(tmp_path, active_job_ids=["job_active"])
+    removed = cleanup_orphan_upload_dirs(
+        tmp_path,
+        active_job_ids=["job_active"],
+        min_age_seconds=0.0,
+    )
     assert removed == 1
     assert not orphan.exists()
     assert active.exists()
@@ -335,6 +340,8 @@ def test_lifespan_shutdown_order_reaper_and_bg_outbox_worker(
 ) -> None:
     orphan = tmp_path / "_uploads" / "job_stale_crash"
     orphan.mkdir(parents=True)
+    old_ts = time.time() - 1200.0
+    os.utime(orphan, (old_ts, old_ts))
     events: list[str] = []
 
     fake_settings = SimpleNamespace(
@@ -361,6 +368,9 @@ def test_lifespan_shutdown_order_reaper_and_bg_outbox_worker(
             events.append("service_close")
 
     class _SpyManager(DocumentUploadJobManager):
+        def active_cluster_job_ids(self) -> set[str]:
+            return set()
+
         def reap_stale_jobs(self, *, stale_after_s: float | None = None) -> int:
             events.append("reap")
             return 0

@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict, deque
@@ -1319,6 +1320,24 @@ def _build_plan_from_payload(
     )
 
 
+def _active_cache_scope_prefix() -> str:
+    """Return the active tenant cache scope string for process-local LRU keys."""
+
+    dashscope_mod = sys.modules.get("polymer_kb.clients.dashscope")
+    getter = (
+        getattr(dashscope_mod, "get_active_cache_scope", None)
+        if dashscope_mod is not None
+        else None
+    )
+    if not callable(getter):
+        return ""
+    try:
+        scope = getter()
+    except Exception:  # noqa: BLE001 - cache scoping must never fail query planning
+        return ""
+    return scope.strip() if isinstance(scope, str) else ""
+
+
 def dashscope_query_planner(
     client: DashScopeClient,
     *,
@@ -1353,7 +1372,7 @@ def dashscope_query_planner(
     accepts_timeout = _client_accepts_kwarg(client.extract_structured, "timeout")
     accepts_max_retries = _client_accepts_kwarg(client.extract_structured, "max_retries")
     lock = threading.Lock()
-    lru: OrderedDict[str, QueryPlan] = OrderedDict()
+    lru: OrderedDict[tuple[str, str, str, str, str], QueryPlan] = OrderedDict()
 
     def _plan(
         query: str,
@@ -1367,7 +1386,14 @@ def dashscope_query_planner(
 
         normalized_query = " ".join(query[:_MAX_QUERY_CHARS].split())
         compact_history, history_digest = _compact_history(conversation_history)
-        cache_key = f"{prompt_version}|{primary_model}|{history_digest}|{normalized_query}"
+        scope_prefix = _active_cache_scope_prefix()
+        cache_key = (
+            scope_prefix,
+            prompt_version,
+            primary_model,
+            history_digest,
+            normalized_query,
+        )
 
         if max_cache_size > 0:
             with lock:
@@ -1533,7 +1559,7 @@ def dashscope_bilingual_query_rewriter(
         extract_fn, "max_retries"
     )
     lock = threading.Lock()
-    lru: OrderedDict[str, str] = OrderedDict()
+    lru: OrderedDict[tuple[str, str, str], str] = OrderedDict()
 
     def _rewrite(query_text: str) -> str | None:
         if not isinstance(query_text, str) or not is_chinese_dominant(query_text):
@@ -1549,7 +1575,8 @@ def dashscope_bilingual_query_rewriter(
             if en_terms
         ]
         must_use_digest = json.dumps(must_use_terms, ensure_ascii=False, separators=(",", ":"))
-        cache_key = f"{normalized_query}|{must_use_digest}"
+        scope_prefix = _active_cache_scope_prefix()
+        cache_key = (scope_prefix, normalized_query, must_use_digest)
 
         if cache_max_size > 0:
             with lock:

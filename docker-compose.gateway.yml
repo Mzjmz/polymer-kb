@@ -135,8 +135,10 @@ services:
     restart: unless-stopped
 
   # Opt-in Redis service for multi-node shared rate limiting.
-  # Enable with:
-  #   GATEWAY_REDIS_URL=redis://redis:6379/0 docker compose -f docker-compose.yml -f docker-compose.gateway.yml --profile redis up -d
+  # Production MUST set a strong REDIS_PASSWORD and configure:
+  #   REDIS_PASSWORD=<strong-unique-secret> \
+  #   GATEWAY_REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0 \
+  #   docker compose -f docker-compose.yml -f docker-compose.gateway.yml --profile redis up -d
   redis:
     image: redis:7-alpine
     container_name: polymer-kb-redis

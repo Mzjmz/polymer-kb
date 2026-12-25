@@ -86,6 +86,20 @@ class ReconcileReport:
         }
 
 
+def _get_scoped_alias_registry(
+    conn: Connection[Any],
+    scope_tag: str | None,
+    cache: dict[str, dict[str, list[str]]],
+) -> dict[str, list[str]]:
+    normalized = str(scope_tag or "public")
+    cached = cache.get(normalized)
+    if cached is not None:
+        return cached
+    loaded = load_approved_alias_registry(conn, scope_tag=normalized)
+    cache[normalized] = loaded
+    return loaded
+
+
 def check_reconcile(
     conn: Connection[Any],
     index_store: VectorIndexBackend,
@@ -97,9 +111,13 @@ def check_reconcile(
 
     ids, prefix = normalize_doc_scope(doc_ids, doc_id_prefix)
     if _is_v2_store(index_store):
-        registry = load_approved_alias_registry(conn)
-        expected_parsed = set(_expected_parsed_v2(conn, ids, prefix, registry))
-        expected_cards = set(_expected_cards_v2(conn, ids, prefix, registry))
+        scope_cache: dict[str, dict[str, list[str]]] = {}
+        expected_parsed = set(
+            _expected_parsed_v2(conn, ids, prefix, None, scope_registry_cache=scope_cache)
+        )
+        expected_cards = set(
+            _expected_cards_v2(conn, ids, prefix, None, scope_registry_cache=scope_cache)
+        )
     else:
         expected_parsed = set(_expected_parsed(conn, ids, prefix))
         expected_cards = set(_expected_cards(conn, ids, prefix))
@@ -139,10 +157,22 @@ def repair_reconcile(
     """Delete extras, upsert missings, and return the post-repair report."""
 
     ids, prefix = normalize_doc_scope(doc_ids, doc_id_prefix)
-    registry = load_approved_alias_registry(conn)
+    scope_cache: dict[str, dict[str, list[str]]] = {}
     if _is_v2_store(index_store):
-        expected_parsed_map = _expected_parsed_v2(conn, ids, prefix, registry)
-        expected_cards_map = _expected_cards_v2(conn, ids, prefix, registry)
+        expected_parsed_map = _expected_parsed_v2(
+            conn,
+            ids,
+            prefix,
+            None,
+            scope_registry_cache=scope_cache,
+        )
+        expected_cards_map = _expected_cards_v2(
+            conn,
+            ids,
+            prefix,
+            None,
+            scope_registry_cache=scope_cache,
+        )
         actual_parsed = _actual_ids(
             index_store,
             chunk_kind="parsed_chunk",
@@ -172,7 +202,13 @@ def repair_reconcile(
             doc_id_prefix=doc_id_prefix,
         )
         extras = [*before.extra_parsed_chunks, *before.extra_property_cards]
-        built = _build_missing(conn, before, _expected_cards(conn, ids, prefix), registry)
+        built = _build_missing(
+            conn,
+            before,
+            _expected_cards(conn, ids, prefix),
+            None,
+            scope_registry_cache=scope_cache,
+        )
     embedded = attach_dense_vectors(embed_fn, built, batch_size=embed_batch_size)
     if extras:
         index_store.delete_chunks(extras)
@@ -234,7 +270,9 @@ def _expected_parsed_v2(
     conn: Connection[Any],
     doc_ids: tuple[str, ...] | None,
     doc_id_prefix: str | None,
-    registry: dict[str, list[str]],
+    registry: dict[str, list[str]] | None = None,
+    *,
+    scope_registry_cache: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict[str, ChunkDocument]:
     scope_sql, scope_params = document_scope_clause(doc_ids, doc_id_prefix, "rd.doc_id")
     rows = _fetchall(
@@ -256,9 +294,15 @@ def _expected_parsed_v2(
         """,
         scope_params,
     )
+    cache = scope_registry_cache if scope_registry_cache is not None else {}
     expected: dict[str, ChunkDocument] = {}
     for row in rows:
-        for chunk in build_v2_parsed_chunks(row, row, alias_registry=registry):
+        effective_registry = (
+            registry
+            if registry is not None
+            else _get_scoped_alias_registry(conn, row.get("scope_tag"), cache)
+        )
+        for chunk in build_v2_parsed_chunks(row, row, alias_registry=effective_registry):
             expected[chunk.chunk_id] = chunk
     return expected
 
@@ -267,7 +311,9 @@ def _expected_cards_v2(
     conn: Connection[Any],
     doc_ids: tuple[str, ...] | None,
     doc_id_prefix: str | None,
-    registry: dict[str, list[str]],
+    registry: dict[str, list[str]] | None = None,
+    *,
+    scope_registry_cache: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict[str, ChunkDocument]:
     scope_sql, scope_params = document_scope_clause(doc_ids, doc_id_prefix, "rd.doc_id")
     rows = _fetchall(
@@ -294,9 +340,16 @@ def _expected_cards_v2(
     for row in rows:
         key = (str(row["grade_id"]), str(row["doc_id"]))
         grouped.setdefault(key, []).append(row)
+    cache = scope_registry_cache if scope_registry_cache is not None else {}
     expected: dict[str, ChunkDocument] = {}
     for (grade_id, doc_id), group_rows in grouped.items():
         first = group_rows[0]
+        doc_scope = str(first["_rd_scope_tag"] or "public")
+        effective_registry = (
+            registry
+            if registry is not None
+            else _get_scoped_alias_registry(conn, doc_scope, cache)
+        )
         manufacturer = first["_mg_manufacturer"]
         cards = build_v2_property_card_chunks(
             group_rows,
@@ -305,8 +358,8 @@ def _expected_cards_v2(
             canonical_grade=str(first["_mg_canonical_grade"]),
             doc_type=str(first["_rd_doc_type"]),
             polymer_family=str(first["_mg_polymer_family"]),
-            scope_tag=str(first["_rd_scope_tag"] or "public"),
-            alias_registry=registry,
+            scope_tag=doc_scope,
+            alias_registry=effective_registry,
             manufacturer=None if manufacturer is None else str(manufacturer),
         )
         for card in cards:
@@ -437,11 +490,55 @@ def _build_missing(
     conn: Connection[Any],
     report: ReconcileReport,
     card_pairs: dict[str, tuple[str, str]],
-    registry: dict[str, list[str]],
+    registry: dict[str, list[str]] | None = None,
+    *,
+    scope_registry_cache: dict[str, dict[str, list[str]]] | None = None,
 ) -> list[ChunkDocument]:
+    cache = scope_registry_cache if scope_registry_cache is not None else {}
+    block_scopes: dict[str, str] = {}
+    doc_scopes: dict[str, str] = {}
+    if registry is None and report.missing_parsed_chunks:
+        scope_rows = _fetchall(
+            conn,
+            """
+            SELECT pb.block_id, rd.scope_tag
+            FROM parsed_blocks pb
+            JOIN raw_documents rd ON rd.doc_id = pb.doc_id
+            WHERE pb.block_id = ANY(%(block_ids)s)
+            """,
+            {"block_ids": list(report.missing_parsed_chunks)},
+        )
+        for row in scope_rows:
+            block_scopes[str(row["block_id"])] = str(row.get("scope_tag") or "public")
+    if registry is None and report.missing_property_cards:
+        missing_doc_ids = sorted(
+            {
+                card_pairs[cid][1]
+                for cid in report.missing_property_cards
+                if cid in card_pairs
+            }
+        )
+        if missing_doc_ids:
+            doc_rows = _fetchall(
+                conn,
+                """
+                SELECT doc_id, scope_tag
+                FROM raw_documents
+                WHERE doc_id = ANY(%(doc_ids)s)
+                """,
+                {"doc_ids": missing_doc_ids},
+            )
+            for row in doc_rows:
+                doc_scopes[str(row["doc_id"])] = str(row.get("scope_tag") or "public")
+
     chunks: list[ChunkDocument] = []
     for chunk_id in report.missing_parsed_chunks:
-        chunk = load_admissible_parsed_chunk(conn, chunk_id, registry)
+        effective_registry = (
+            registry
+            if registry is not None
+            else _get_scoped_alias_registry(conn, block_scopes.get(chunk_id), cache)
+        )
+        chunk = load_admissible_parsed_chunk(conn, chunk_id, effective_registry)
         if chunk is not None:
             chunks.append(chunk)
     for chunk_id in report.missing_property_cards:
@@ -449,11 +546,16 @@ def _build_missing(
         if pair is None:
             continue
         grade_id, doc_id = pair
+        effective_registry = (
+            registry
+            if registry is not None
+            else _get_scoped_alias_registry(conn, doc_scopes.get(doc_id), cache)
+        )
         card = load_admissible_property_card(
             conn,
             grade_id=grade_id,
             doc_id=doc_id,
-            alias_registry=registry,
+            alias_registry=effective_registry,
         )
         if card is not None:
             chunks.append(card)

@@ -1905,6 +1905,7 @@ def validate_public_bind_policy(
     has_auth_credentials: bool | None = None,
     trusted_proxies: str | None = None,
     minio_secret_key: str | None = None,
+    redis_url: str | None = None,
 ) -> None:
     """Reject insecure binds, production loopback bypasses, and empty api_key auth."""
 
@@ -1960,6 +1961,38 @@ def validate_public_bind_policy(
                 "Set a strong MINIO_SECRET_KEY or pass --allow-insecure-public to override."
             )
         if profile == "production":
+            if redis_url is not None and redis_url.strip() != "":
+                try:
+                    parsed_redis = urlsplit(redis_url.strip())
+                    _ = parsed_redis.port
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Refusing {scope_label} with invalid GATEWAY_REDIS_URL format."
+                    ) from exc
+                redis_scheme = (parsed_redis.scheme or "").lower()
+                if redis_scheme not in {"redis", "rediss", "unix"}:
+                    raise ValueError(
+                        f"Refusing {scope_label} with unsupported Redis URL scheme {redis_scheme!r}."
+                    )
+                if redis_scheme != "unix" and not (parsed_redis.hostname or "").strip():
+                    raise ValueError(
+                        f"Refusing {scope_label} with missing hostname in GATEWAY_REDIS_URL."
+                    )
+                raw_redis_password = parsed_redis.password or ""
+                redis_password = unquote_plus(raw_redis_password)
+                weak_redis_passwords = _WEAK_DB_PASSWORDS | {"redis", "secret"}
+                if (
+                    not redis_password.strip()
+                    or len(redis_password) < 8
+                    or raw_redis_password in weak_redis_passwords
+                    or raw_redis_password.strip().lower() in weak_redis_passwords
+                    or redis_password in weak_redis_passwords
+                    or redis_password.strip().lower() in weak_redis_passwords
+                ):
+                    raise ValueError(
+                        f"Refusing {scope_label} with unauthenticated or weak Redis URL password. "
+                        "Configure a strong REDIS_PASSWORD in GATEWAY_REDIS_URL."
+                    )
             _validate_trusted_proxies(
                 trusted_proxies,
                 require_non_empty=is_loopback_host(host),

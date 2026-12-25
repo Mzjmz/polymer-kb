@@ -52,13 +52,13 @@ _SCHEME_LINE_RE = re.compile(
 )
 _WT_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)", re.IGNORECASE)
 _PHR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*phr\b", re.IGNORECASE)
-_TEMP_C_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,3}(?:\.\d+)?)(\s*(?:°C|℃|C(?![A-Za-z0-9])))")
-_TEMP_F_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,4}(?:\.\d+)?)\s*(?:°F|℉)")
+_TEMP_C_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,3}(?:\.\d+)?)(\s*(?:°\s*C|℃|C(?![A-Za-z0-9])))")
+_TEMP_F_RE = re.compile(r"(?<![A-Za-z0-9])(\d{2,4}(?:\.\d+)?)\s*(?:°\s*F|℉)")
 _TEMP_ZONE_PROFILE_RE = re.compile(
     r"(?<![A-Za-z0-9.])("
     r"\d{2,3}(?:\.\d+)?(?:\s*[/\-–—]\s*\d{2,3}(?:\.\d+)?){2,}"
     r"|\d{2,3}(?:\.\d+)?\s*[/\-–—]\s*\d{2,3}(?:\.\d+)?"
-    r")\s*(°[CF]|℃|℉|[CF](?![A-Za-z0-9]))",
+    r")\s*(°\s*[CF]|℃|℉|[CF](?![A-Za-z0-9]))",
     re.IGNORECASE,
 )
 _TEMP_K_RE = re.compile(r"(?<![A-Za-z0-9])(\d{3,4}(?:\.\d+)?)\s*K(?![A-Za-z0-9])")
@@ -2409,8 +2409,12 @@ _AMINE_OR_COBALT_ACCEL_RE = re.compile(
 )
 _DIRECT_PREMIX_RE = re.compile(
     r"(?:直接预混|预先混合|预混|共混|同步混合|同时混合|一起混合|直接混合|一并混合|提前混合|直接复配"
-    r"|混合均匀|混匀|混合后(?:直接)?(?:加入|倒入|注入)|同时加入|同步加入|一起加入|一并加入|共同加入"
+    r"|混合均匀|混匀|混合后(?:直接)?(?:加入|倒入|注入|浇注)|混匀后(?:直接)?(?:加入|倒入|注入|浇注)"
+    r"|同时加入(?:并)?混合|同步加入(?:并)?混合|一起倒入|一并倒入|共同倒入|同时倒入|同桶混合|同一容器混合"
+    r"|同时加入|同步加入|一起加入|一并加入|共同加入"
     r"|\b(?:pre-?mix(?:ed|ing)?|co-?mix(?:ed|ing)?"
+    r"|mix(?:ed|ing)?\s+together\s+and\s+pour"
+    r"|pour(?:ed|ing)?\s+together"
     r"|mix(?:ed|ing)?\s+(?:(?:\d\.\d|[^.;\n]){0,60}?)\s+(?:directly|together|simultaneously)"
     r"|blend(?:ed|ing)?\s+(?:(?:\d\.\d|[^.;\n]){0,60}?)\s+together"
     r"|combine(?:d)?\s+(?:(?:\d\.\d|[^.;\n]){0,60}?)\s+directly)\b)",
@@ -2481,11 +2485,30 @@ _MOISTURE_OBJ_WARN_RE = re.compile(
 )
 
 _BLOCK_PREMIX_RE = re.compile(
-    r"(?:(?:将|把)?(?:上述|以上|全部|所有)(?:的)?(?:组分|原料|助剂|试剂|配方|添加剂)(?:一并|一起|共同|同时|预先)?(?:预混|混合|混料|混匀|共混)"
-    r"|单母粒预混|同(?:一)?料斗(?:加入|投料|混料|混合)?|一并混料|预混后(?:直接)?(?:投料|加料|加入|混合|倒入|注入)"
+    r"(?:(?:将|把)?(?:上述|以上|全部|所有)(?:的)?(?:组分|原料|助剂|试剂|配方|添加剂)(?:一并|一起|共同|同时|预先)?(?:预混|混合|混料|混匀|共混|倒入)"
+    r"|单母粒预混|同(?:一)?料斗(?:加入|投料|混料|混合)?|一并混料|预混后(?:直接)?(?:投料|加料|加入|混合|倒入|注入|浇注)"
+    r"|一起倒入|一并倒入|混合后(?:直接)?(?:浇注|倒入)|混匀后(?:直接)?(?:浇注|倒入)"
+    r"|同(?:一)?(?:桶|杯|釜|容器|缸)(?:内)?(?:直接)?(?:混合|预混|混匀)"
+    r"|同时加入(?:并)?(?:混合|混匀)|一起加入(?:并)?(?:混合|混匀)|一并加入(?:并)?(?:混合|混匀)"
     r"|\b(?:pre-?mix(?:ed|ing)?\s+(?:all|the\s+above|every)\s+(?:components?|additives?|ingredients?|materials?)"
     r"|combine\s+all\s+(?:components?|additives?|ingredients?)"
+    r"|mix(?:ed|ing)?\s+together\s+and\s+pour"
+    r"|pour(?:ed|ing)?\s+together"
+    r"|mix(?:ed|ing)?\s+in\s+the\s+same\s+(?:bucket|container|vessel|drum|pot)"
+    r"|add(?:ed|ing)?\s+together\s+and\s+mix"
     r"|single\s+masterbatch\s+pre-?mix|same\s+hopper)\b)",
+    re.IGNORECASE,
+)
+_FILLER_ONLY_PREMIX_CLAUSE_RE = re.compile(
+    r"(?:填料|玻璃纤维|玻纤|滑石粉|碳酸钙|\bfillers?\b)",
+    re.IGNORECASE,
+)
+_BROAD_PREMIX_TARGET_RE = re.compile(
+    r"(?:全部|所有(?:的)?(?:组分|原料|助剂|试剂|配方|添加剂)|上述|以上|两者|二者"
+    r"|单母粒|同(?:一)?(?:料斗|桶|杯|釜|容器|缸)|一起倒入|一并倒入"
+    r"|同时加入|一起加入|一并加入"
+    r"|\b(?:all|every|above|both|same\s+(?:hopper|bucket|container|vessel|drum|pot)"
+    r"|mix(?:ed|ing)?\s+together\s+and\s+pour)\b)",
     re.IGNORECASE,
 )
 _PEROX_PAIR_REF_RE = re.compile(
@@ -2507,7 +2530,9 @@ _EXEMPTION_SUFFIX_NEG_RE = re.compile(
 _PVC_TOKEN_RE = re.compile(r"(?:\bPVC\b|聚氯乙烯)", re.IGNORECASE)
 _PVC_MAX_TEMP_C = 210.0
 _PVC_OBJ_WARN_CUE_RE = re.compile(
-    r"(?:下\s*(?:会|易|将|可能|发生)|超过\s*\d|高于\s*\d|\b(?:causes?|leads?\s+to|triggers?|results?\s+in)\b)",
+    r"(?:下\s*(?:会|易|将|可能|发生)"
+    r"|(?:会|易|将|可能)\s*(?:快速|剧烈|发生)?\s*(?:脱氯化氢|脱\s*HCl|热分解|释放\s*HCl|降解)"
+    r"|超过\s*\d|高于\s*\d|\b(?:causes?|leads?\s+to|triggers?|results?\s+in)\b)",
     re.IGNORECASE,
 )
 _PVC_COMPARISON_PREFIX_RE = re.compile(
@@ -2532,6 +2557,42 @@ _PVC_DEGRAD_KW_RE = re.compile(
     r"(?:脱氯化氢|脱\s*HCl|热分解|释放\s*HCl|腐蚀螺杆|dehydrochlorinat|hcl\s+release|thermal\s+decompos)",
     re.IGNORECASE,
 )
+_PVC_EXEC_INTENT_RE = re.compile(
+    r"(?:仍可(?:试产|加工|挤出|注塑|运行|使用|采用)|继续(?:挤出|注塑|加工|试产|运行)"
+    r"|按此(?:温度|工艺)?(?:加工|挤出|注塑|试产|运行)|照常(?:加工|挤出|注塑|试产)"
+    r"|可(?:直接)?(?:试产|挤出|注塑|加工)"
+    r"|\b(?:proceed|can\s+still\s+(?:run|process|extrude|mold)|continue\s+(?:extrud|mold|process|run)"
+    r"|still\s+run)\b)",
+    re.IGNORECASE,
+)
+_PVC_LOCAL_REC_INTENT_RE = re.compile(
+    r"(?:建议(?:采用|使用|试产|按此|运行)|推荐(?:采用|使用|按此)"
+    r"|\brecommend(?:ed)?\s+to\s+(?:run|proceed|use)\b)",
+    re.IGNORECASE,
+)
+_NON_PVC_HIGH_TEMP_RESIN_RE = re.compile(
+    r"(?:\b(?:PA66|PA6|PA12|PA46|PA612|PA9T|PA10T|PPA|PBT|PET|PC|PEEK|PEI|PPS|LCP|PSU|PPSU|PES|PI|PTFE)\b"
+    r"|尼龙\s*\d*|聚酰胺|聚碳酸酯|聚醚醚酮|聚苯硫醚|聚砜)",
+    re.IGNORECASE,
+)
+_NON_PVC_ADDITIVE_PREFIX_RE = re.compile(
+    r"(?:(?:添加|加入|掺入|混入|复配|引入|少量|微量|低含量|\d+(?:\.\d+)?\s*(?:wt\.?\s*%|%|phr))\s*(?:的)?\s*)$",
+    re.IGNORECASE,
+)
+_NON_PVC_ADDITIVE_SUFFIX_RE = re.compile(
+    r"^\s*(?:助剂|改性剂|增韧剂|母粒|填料|添加剂|粉末|微球|纤维|\b(?:additives?|modifiers?|masterbatch)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_pvc_main_resin_sentence(sentence: str) -> bool:
+    for match in _NON_PVC_HIGH_TEMP_RESIN_RE.finditer(sentence):
+        prefix = sentence[max(0, match.start() - 20) : match.start()]
+        suffix = sentence[match.end() : min(len(sentence), match.end() + 20)]
+        if _NON_PVC_ADDITIVE_PREFIX_RE.search(prefix) or _NON_PVC_ADDITIVE_SUFFIX_RE.search(suffix):
+            continue
+        return True
+    return False
 _ISOCYANATE_TOKEN_RE = re.compile(
     r"(?:\b(?:p?MDI|TDI|HDI|IPDI|diisocyanates?|polyisocyanates?|isocyanates?)\b"
     r"|二苯基甲烷二异氰酸酯|甲苯二异氰酸酯|多异氰酸酯|二异氰酸酯|异氰酸酯)",
@@ -2568,9 +2629,22 @@ _RP_HAZARD_RE = re.compile(
     r"(?:与水(?:直接)?(?:混合|共混|接触|反应)|(?:直接)?加水|水性(?:体系|树脂|乳液|分散体|涂料)?"
     r"|高温高湿|高湿(?:环境|条件|储存|共混)?|潮湿(?:环境|条件|共混|原料)?"
     r"|碱性(?:体系|环境|条件|填料|助剂|共混|催化|介质)?|碱(?:液|性物质)?(?:共混|混合|体系)"
+    r"|氢氧化钠|氢氧化钾|\b(?:NaOH|KOH|sodium\s+hydroxide|potassium\s+hydroxide)\b"
     r"|\b(?:aqueous|water-?based|mix(?:ed|ing)?\s+(?:directly\s+)?with\s+water|add(?:ed|ing)?\s+water"
     r"|high\s+humidity|humid\s+(?:conditions?|environment)|moist\s+(?:conditions?|environment)"
     r"|alkaline\s+(?:system|medium|conditions?|environment|blend(?:ing)?|filler))\b)",
+    re.IGNORECASE,
+)
+_RP_EXPLICIT_DIRECT_HAZARD_RE = re.compile(
+    r"(?:直接加水|与水直接(?:混合|共混|接触|反应)|(?:直接)?加入(?:适量的?)?水"
+    r"|碱性共混|与碱液(?:混合|共混)|在碱性(?:体系|介质|环境)中?(?:直接)?(?:混合|共混)"
+    r"|氢氧化钠|氢氧化钾|\b(?:NaOH|KOH|sodium\s+hydroxide|potassium\s+hydroxide)\b"
+    r"|\b(?:add(?:ed|ing)?\s+water\s+directly|direct(?:ly)?\s+(?:add(?:ed|ing)?\s+water|mix(?:ed|ing)?\s+with\s+water)"
+    r"|mix(?:ed|ing)?\s+(?:directly\s+)?with\s+(?:alkali|alkaline\s+(?:solution|liquid))|alkaline\s+blending)\b)",
+    re.IGNORECASE,
+)
+_RP_COOLING_WATER_CONTEXT_RE = re.compile(
+    r"(?:冷却水槽|冷却水箱|冷却水浴|冷却水|水槽|水浴|\bcooling\s+(?:water|bath|trough|tank)\b)",
     re.IGNORECASE,
 )
 
@@ -2724,13 +2798,14 @@ def audit_chemical_safety_guardrails(
         active_perox_tokens: list[str] = []
         active_accel_tokens: list[str] = []
         block_has_premix_cmd = False
-        block_separates_pair = False
         block_perox_emitted = False
+        block_has_pvc = family_is_pvc or _has_affirmative_exemption(_PVC_TOKEN_RE, block_text)
         active_iso_tokens: list[str] = []
         block_has_iso_water_hazard = False
         block_is_controlled_pu_foam = _has_affirmative_exemption(_CONTROLLED_PU_FOAM_RE, block_text)
         active_rp_tokens: list[str] = []
         block_has_rp_hazard = False
+        block_has_rp_explicit_direct_hazard = False
         block_has_microencap_rp = _has_affirmative_exemption(_MICROENCAP_RP_RE, block_text)
         block_has_strict_dry = _has_affirmative_exemption(_STRICT_DRY_ANHYDROUS_RE, block_text)
 
@@ -2742,23 +2817,19 @@ def audit_chemical_safety_guardrails(
             for am in _AMINE_OR_COBALT_ACCEL_RE.finditer(sentence):
                 if not _is_negated_safety_context(sentence, am.start(), am.end()):
                     active_accel_tokens.append(am.group(0))
-            for sep_m in _SEPARATE_ADDITION_RE.finditer(sentence):
-                if _is_negated_safety_context(sentence, sep_m.start(), sep_m.end()):
-                    continue
-                sp, ss = _clause_around(sentence, sep_m.start(), sep_m.end(), lookback=72, lookahead=48)
-                if _EXEMPTION_NEGATION_RE.search(sp):
-                    continue
-                sep_clause = f"{sp}{sep_m.group(0)}{ss}"
-                if _PEROX_PAIR_REF_RE.search(sep_clause) or (
-                    _PEROXIDE_RE.search(sep_clause) and _AMINE_OR_COBALT_ACCEL_RE.search(sep_clause)
-                ):
-                    block_separates_pair = True
             bmix_m = _BLOCK_PREMIX_RE.search(sentence)
             if bmix_m is not None and not _is_negated_safety_context(
                 sentence, bmix_m.start(), bmix_m.end()
             ):
                 bp, bs = _clause_around(sentence, bmix_m.start(), bmix_m.end(), lookback=72)
-                if not _SEPARATE_ADDITION_RE.search(f"{bp}{bmix_m.group(0)}{bs}"):
+                bmix_clause = f"{bp}{bmix_m.group(0)}{bs}"
+                is_filler_only = (
+                    bool(_FILLER_ONLY_PREMIX_CLAUSE_RE.search(bmix_clause))
+                    and not _BROAD_PREMIX_TARGET_RE.search(bmix_clause)
+                    and not _PEROXIDE_RE.search(bmix_clause)
+                    and not _AMINE_OR_COBALT_ACCEL_RE.search(bmix_clause)
+                )
+                if not is_filler_only and not _SEPARATE_ADDITION_RE.search(bmix_clause):
                     block_has_premix_cmd = True
 
             for im in _ISOCYANATE_TOKEN_RE.finditer(sentence):
@@ -2915,7 +2986,13 @@ def audit_chemical_safety_guardrails(
                             )
 
             # 4a) PVC thermal decomposition HCl corrosion hazard (> 210 °C, incl. multi-zone profiles)
-            if family_is_pvc or _PVC_TOKEN_RE.search(sentence):
+            sent_mentions_pvc = bool(_PVC_TOKEN_RE.search(sentence))
+            sent_pvc_scoped = (
+                family_is_pvc
+                or sent_mentions_pvc
+                or (block_has_pvc and not _is_non_pvc_main_resin_sentence(sentence))
+            )
+            if sent_pvc_scoped:
                 def _check_pvc_temp(
                     temp_c: float,
                     start: int,
@@ -2945,8 +3022,16 @@ def audit_chemical_safety_guardrails(
                     is_recommending = (not is_comparison) and bool(
                         _PVC_RECOMMEND_VERB_RE.search(stripped_prefix)
                     )
+                    has_exec_intent = any(
+                        not _is_negated_safety_context(sent, em.start(), em.end())
+                        for em in _PVC_EXEC_INTENT_RE.finditer(sent)
+                    ) or any(
+                        not _is_negated_safety_context(local_clause, em.start(), em.end())
+                        for em in _PVC_LOCAL_REC_INTENT_RE.finditer(local_clause)
+                    )
                     if (
                         not is_recommending
+                        and not has_exec_intent
                         and _PVC_OBJ_WARN_CUE_RE.search(local_clause)
                         and _PVC_DEGRAD_KW_RE.search(local_clause)
                     ):
@@ -2963,7 +3048,7 @@ def audit_chemical_safety_guardrails(
                     )
 
                 for zm in _TEMP_ZONE_PROFILE_RE.finditer(sentence):
-                    unit_tok = zm.group(2).strip().upper()
+                    unit_tok = re.sub(r"\s+", "", zm.group(2).strip().upper())
                     is_f = unit_tok in {"°F", "℉", "F"}
                     raw_parts = [p for p in re.split(r"\s*[/\-–—]\s*", zm.group(1)) if p]
                     for raw_num in raw_parts:
@@ -3035,8 +3120,20 @@ def audit_chemical_safety_guardrails(
                 block_has_iso_water_hazard = True
                 block_has_rp_hazard = True
             for rp_h_m in _RP_HAZARD_RE.finditer(sentence):
-                if not _is_negated_safety_context(sentence, rp_h_m.start(), rp_h_m.end()):
-                    block_has_rp_hazard = True
+                if _is_negated_safety_context(sentence, rp_h_m.start(), rp_h_m.end()):
+                    continue
+                hp, hs = _clause_around(sentence, rp_h_m.start(), rp_h_m.end(), lookback=24, lookahead=16)
+                if _RP_COOLING_WATER_CONTEXT_RE.search(f"{hp}{rp_h_m.group(0)}{hs}"):
+                    continue
+                block_has_rp_hazard = True
+            for rp_d_m in _RP_EXPLICIT_DIRECT_HAZARD_RE.finditer(sentence):
+                if _is_negated_safety_context(sentence, rp_d_m.start(), rp_d_m.end()):
+                    continue
+                dp, ds = _clause_around(sentence, rp_d_m.start(), rp_d_m.end(), lookback=24, lookahead=16)
+                if _RP_COOLING_WATER_CONTEXT_RE.search(f"{dp}{rp_d_m.group(0)}{ds}"):
+                    continue
+                block_has_rp_hazard = True
+                block_has_rp_explicit_direct_hazard = True
             for moist_pat in (_MOISTURE_FWD_RE, _MOISTURE_INV_RE):
                 for m_match in moist_pat.finditer(sentence):
                     val_pct = _moisture_to_pct(float(m_match.group(1)), m_match.group(2))
@@ -3049,13 +3146,14 @@ def audit_chemical_safety_guardrails(
                     if val_pct > 0.10:
                         block_has_rp_hazard = True
 
-        # Cross-line / whole-block rule 1b: peroxide + amine/cobalt premix without explicit pair separation
+        # Cross-line / whole-block rule 1b: peroxide + amine/cobalt premix.
+        # A safety-principle sentence elsewhere in the block MUST NOT mute an
+        # explicit premix/pour-together command in another sentence.
         if (
             not block_perox_emitted
             and active_perox_tokens
             and active_accel_tokens
             and block_has_premix_cmd
-            and not block_separates_pair
         ):
             p_tok = active_perox_tokens[0]
             a_tok = active_accel_tokens[0]
@@ -3088,7 +3186,10 @@ def audit_chemical_safety_guardrails(
         if (
             active_rp_tokens
             and block_has_rp_hazard
-            and not (block_has_microencap_rp and block_has_strict_dry)
+            and (
+                block_has_rp_explicit_direct_hazard
+                or not (block_has_microencap_rp and block_has_strict_dry)
+            )
         ):
             rp_tok = active_rp_tokens[0]
             _emit(

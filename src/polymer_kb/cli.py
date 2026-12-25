@@ -766,6 +766,27 @@ def create_serve_app_from_env() -> Any:
         enable_openai_override or getattr(settings, "gateway_enable_openai_compat", False)
     )
     auth_policy = AuthPolicy.from_settings(settings, auth_mode=auth_mode)
+    raw_worker_count = os.environ.get("POLYMER_KB_SERVE_WORKERS") or getattr(
+        settings, "gateway_workers", 1
+    )
+    try:
+        effective_workers = max(1, int(raw_worker_count or 1))
+    except (TypeError, ValueError):
+        effective_workers = 1
+    if effective_workers > 1:
+        from polymer_kb.api.middleware import configure_audit_logger
+
+        worker_settings = (
+            settings.model_copy(
+                update={
+                    "gateway_audit_log_per_worker": True,
+                    "gateway_workers": effective_workers,
+                }
+            )
+            if hasattr(settings, "model_copy")
+            else settings
+        )
+        configure_audit_logger(worker_settings, per_worker=True)
     service, close_all = build_cli_service(
         target,
         direct=direct,
@@ -778,6 +799,12 @@ def create_serve_app_from_env() -> Any:
         enable_mcp=enable_mcp,
         enable_openai=enable_openai,
     )
+    if effective_workers > 1:
+        create_params = inspect.signature(create_app).parameters
+        if "audit_log_per_worker" in create_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in create_params.values()
+        ):
+            app_kwargs["audit_log_per_worker"] = True
     app = create_app(service, **app_kwargs)
     router = getattr(app, "router", None)
     orig_lifespan = getattr(router, "lifespan_context", None)
@@ -846,6 +873,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             has_auth_credentials=bool(auth_policy.has_credentials),
             trusted_proxies=getattr(settings, "gateway_trusted_proxies", None),
             minio_secret_key=getattr(settings, "minio_secret_key", None),
+            redis_url=getattr(settings, "gateway_redis_url", None),
         )
     except ValueError as exc:
         print(redact_secrets(str(exc)), file=sys.stderr)
@@ -860,7 +888,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         uvicorn_kwargs["timeout_graceful_shutdown"] = timeout_graceful_shutdown
 
     if workers > 1:
+        prev_serve_workers = os.environ.get("POLYMER_KB_SERVE_WORKERS")
+        prev_audit_per_worker = os.environ.get("GATEWAY_AUDIT_LOG_PER_WORKER")
         os.environ["POLYMER_KB_SERVE_PROFILE"] = str(target.profile)
+        os.environ["POLYMER_KB_SERVE_WORKERS"] = str(workers)
+        os.environ["GATEWAY_AUDIT_LOG_PER_WORKER"] = "1"
         if args.db_name:
             os.environ["POLYMER_KB_SERVE_DB_NAME"] = str(args.db_name)
         else:
@@ -899,6 +931,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
             _print_error(exc)
             return 1
+        finally:
+            if prev_serve_workers is None:
+                os.environ.pop("POLYMER_KB_SERVE_WORKERS", None)
+            else:
+                os.environ["POLYMER_KB_SERVE_WORKERS"] = prev_serve_workers
+            if prev_audit_per_worker is None:
+                os.environ.pop("GATEWAY_AUDIT_LOG_PER_WORKER", None)
+            else:
+                os.environ["GATEWAY_AUDIT_LOG_PER_WORKER"] = prev_audit_per_worker
 
     close_all: Callable[[], None] | None = None
     try:
@@ -997,6 +1038,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
                 has_auth_credentials=bool(auth_policy.has_credentials),
                 trusted_proxies=getattr(settings, "gateway_trusted_proxies", None),
                 minio_secret_key=getattr(settings, "minio_secret_key", None),
+                redis_url=getattr(settings, "gateway_redis_url", None),
             )
         except ValueError as exc:
             print(redact_secrets(str(exc)), file=sys.stderr)

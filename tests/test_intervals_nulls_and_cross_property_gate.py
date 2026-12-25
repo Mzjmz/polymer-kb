@@ -76,6 +76,8 @@ CONDITION_KEYS = {
     "condition_temp_c",
     "condition_humidity_pct",
     "condition_load_mpa",
+    "condition_load_kg",
+    "condition_direction",
     "condition_thickness_mm",
     "condition_frequency_hz",
     "condition_extra_json",

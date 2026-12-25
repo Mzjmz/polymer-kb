@@ -19,6 +19,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterator, Mapping
@@ -75,6 +76,7 @@ _MAX_SCOPE_LEN = 64
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PYPDF_FALLBACK_FINGERPRINT = "pypdf_fallback:v1"
+_PYPDF_FALLBACK_REVIEW_REASON = "pypdf_fallback_degraded"
 _PYPDF_FALLBACK_WARNING = (
     "MinerU 未配置或离线，已自动降级为 pypdf 文本抽取"
     "（仅提取正文文本块，不含复杂表格/公式版面识别）"
@@ -202,6 +204,11 @@ SELECT COUNT(*)::int AS active_count
 FROM document_upload_jobs
 WHERE status IN ('queued', 'parsing', 'ingesting', 'syncing')
   AND updated_at >= NOW() - make_interval(secs => %(stale_s)s)
+"""
+_LIST_ACTIVE_CLUSTER_JOB_IDS_SQL = """
+SELECT job_id
+FROM document_upload_jobs
+WHERE status IN ('queued', 'parsing', 'ingesting', 'syncing')
 """
 _REAP_STALE_JOBS_SQL = """
 UPDATE document_upload_jobs
@@ -1559,6 +1566,46 @@ class DocumentUploadJobManager:
                 if record.status.status not in _TERMINAL_STATES
             ]
 
+    def active_cluster_job_ids(self) -> set[str] | None:
+        """Return union of local and PG active job IDs, or ``None`` on DB failure (fail-closed)."""
+
+        active: set[str] = set(self.active_local_job_ids())
+        if not (self._has_persistence() and not self._is_frozen_v1_dsn()):
+            return active
+        try:
+            with self._open_db() as conn:
+                if conn is None or self._is_frozen_v1_conn(conn):
+                    return active
+                try:
+                    with _open_cursor(conn) as cursor:
+                        cursor.execute(_LIST_ACTIVE_CLUSTER_JOB_IDS_SQL)
+                        rows = cursor.fetchall() or []
+                        for row in rows:
+                            raw_id: Any = None
+                            if isinstance(row, Mapping):
+                                raw_id = row.get("job_id")
+                            elif isinstance(row, (tuple, list)) and row:
+                                raw_id = row[0]
+                            if raw_id is not None:
+                                job_id = str(raw_id).strip()
+                                if job_id:
+                                    active.add(job_id)
+                finally:
+                    _safe_rollback(conn)
+            return active
+        except Exception as exc:  # noqa: BLE001 - fail-closed on cluster query error
+            if _is_undefined_table_error(exc):
+                _logger.warning(
+                    "document_upload_jobs table is absent during startup orphan check; "
+                    "using local active job IDs only."
+                )
+                return active
+            _logger.warning(
+                "Failed to query active cluster upload jobs (%s); skipping startup orphan cleanup.",
+                _safe_redact(f"{type(exc).__name__}: {exc}"),
+            )
+            return None
+
     def shutdown(
         self,
         *,
@@ -1598,17 +1645,22 @@ def cleanup_orphan_upload_dirs(
     cache_root: Path,
     *,
     active_job_ids: Collection[str] = (),
+    min_age_seconds: float = 600.0,
 ) -> int:
     """Safely remove orphaned temporary upload directories under ``cache_root/_uploads``.
 
     Performs zero directory creation when ``_uploads/`` does not exist. Enforces
-    strict ``is_relative_to`` containment and never follows symlinks.
+    strict ``is_relative_to`` containment, never follows symlinks, and skips any
+    directory whose ``mtime`` is newer than ``min_age_seconds`` so concurrent
+    multi-worker streaming uploads are never deleted before PG registration.
     """
 
     resolved_root = cache_root.resolve()
     uploads_root = (resolved_root / "_uploads").resolve()
     if not uploads_root.is_relative_to(resolved_root) or not uploads_root.is_dir():
         return 0
+    min_age = max(0.0, float(min_age_seconds)) if math.isfinite(min_age_seconds) else 600.0
+    now_ts = time.time()
     active_set = {str(jid).strip() for jid in active_job_ids if str(jid).strip()}
     removed = 0
     for entry in list(uploads_root.iterdir()):
@@ -1620,15 +1672,161 @@ def cleanup_orphan_upload_dirs(
                 continue
             if entry.name in active_set:
                 continue
-            if entry.is_dir():
-                shutil.rmtree(resolved_entry, ignore_errors=False)
-                removed += 1
+            if not entry.is_dir():
+                continue
+            if min_age > 0.0:
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+                if (now_ts - mtime) < min_age:
+                    continue
+            shutil.rmtree(resolved_entry, ignore_errors=False)
+            removed += 1
         except OSError:
             _logger.warning(
                 "Failed to remove orphan upload directory %s",
                 _safe_redact(entry.name),
             )
     return removed
+
+
+def _record_pypdf_fallback_review(
+    conn: Any,
+    *,
+    doc_id: str,
+    sha256: str,
+    scope_tag: str,
+    file_name: str,
+    blocks_count: int,
+    warnings: Collection[str],
+) -> bool:
+    """Idempotently enqueue a human review reminder for ``pypdf_fallback`` ingestions.
+
+    Runs inside a ``SAVEPOINT`` when called on an active psycopg transaction so
+    test mocks or legacy schemas lacking ``review_queue`` never roll back the
+    committed document ingestion.
+    """
+
+    cursor_fn = getattr(conn, "cursor", None)
+    if not doc_id or not callable(cursor_fn):
+        return False
+    is_real_pg = _is_psycopg_connection(conn)
+    sp_name = "_polymer_kb_pypdf_review_sp"
+    use_sp = False
+    use_tx = False
+    if is_real_pg:
+        info = getattr(conn, "info", None)
+        tx_status = getattr(info, "transaction_status", None)
+        autocommit = bool(getattr(conn, "autocommit", False))
+        status_name = (
+            str(getattr(tx_status, "name", tx_status)).upper()
+            if tx_status is not None
+            else ""
+        )
+        use_sp = status_name == "INTRANS" or tx_status == 2
+        use_tx = (not use_sp) and (not autocommit) and (status_name == "IDLE" or tx_status == 0)
+
+    def _open_cur() -> Any:
+        try:
+            return cursor_fn(row_factory=dict_row)
+        except TypeError:
+            if is_real_pg:
+                raise
+            return cursor_fn()
+
+    def _run_body() -> bool:
+        with _open_cur() as cursor:
+            if is_real_pg:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%(lock_key)s, 0))",
+                    {"lock_key": f"pypdf_review:{doc_id}"},
+                )
+            cursor.execute(
+                """
+                SELECT 1
+                FROM review_queue
+                WHERE doc_id = %(doc_id)s
+                  AND reason_code = %(reason_code)s
+                  AND status = 'open'
+                LIMIT 1
+                """,
+                {"doc_id": doc_id, "reason_code": _PYPDF_FALLBACK_REVIEW_REASON},
+            )
+            if cursor.fetchone() is not None:
+                return False
+
+            cursor.execute(
+                """
+                SELECT block_id
+                FROM parsed_blocks
+                WHERE doc_id = %(doc_id)s
+                  AND is_active_parse IS TRUE
+                ORDER BY reading_order_idx ASC, block_id ASC
+                LIMIT 1
+                """,
+                {"doc_id": doc_id},
+            )
+            block_row = cursor.fetchone()
+            block_id: str | None = None
+            if isinstance(block_row, Mapping) and block_row.get("block_id"):
+                block_id = str(block_row["block_id"])
+            elif isinstance(block_row, (tuple, list)) and block_row and block_row[0]:
+                block_id = str(block_row[0])
+            if not block_id:
+                return False
+
+            payload_json = json.dumps(
+                {
+                    "parser_backend": "pypdf_fallback",
+                    "scope_tag": scope_tag,
+                    "file_name": file_name,
+                    "sha256": sha256,
+                    "blocks_count": int(blocks_count),
+                    "zero_text_scanned": int(blocks_count) == 0,
+                    "warnings": [str(w) for w in warnings][:10],
+                },
+                ensure_ascii=False,
+            )
+            cursor.execute(
+                """
+                INSERT INTO review_queue (
+                    prop_id, block_id, doc_id, reason_code, is_safe_deferral,
+                    status, payload_json
+                ) VALUES (
+                    NULL, %(block_id)s, %(doc_id)s, %(reason_code)s, TRUE,
+                    'open', %(payload_json)s::jsonb
+                )
+                """,
+                {
+                    "block_id": block_id,
+                    "doc_id": doc_id,
+                    "reason_code": _PYPDF_FALLBACK_REVIEW_REASON,
+                    "payload_json": payload_json,
+                },
+            )
+            return True
+
+    try:
+        if use_sp:
+            with _open_cur() as sp_cur:
+                sp_cur.execute(f"SAVEPOINT {sp_name}")
+            inserted = _run_body()
+            with suppress(Exception), _open_cur() as sp_cur:
+                sp_cur.execute(f"RELEASE SAVEPOINT {sp_name}")
+            return inserted
+        if use_tx and callable(getattr(conn, "transaction", None)):
+            with conn.transaction():
+                return _run_body()
+        return _run_body()
+    except Exception as exc:  # noqa: BLE001 - best-effort review reminder
+        if use_sp:
+            with suppress(Exception), _open_cur() as sp_cur:
+                sp_cur.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                sp_cur.execute(f"RELEASE SAVEPOINT {sp_name}")
+        _logger.warning(
+            "Failed to enqueue pypdf_fallback review reminder for %s (%s).",
+            doc_id,
+            _safe_redact(type(exc).__name__),
+        )
+        return False
 
 
 def _assert_no_cross_tenant_conflict(
@@ -1965,6 +2163,16 @@ def _run_upload_pipeline(
                             metadata,
                             dashscope_client=dashscope_client,
                             extract_text_blocks=extract_mode,
+                        )
+                    if parser_backend == "pypdf_fallback" and result.doc_id:
+                        _record_pypdf_fallback_review(
+                            conn,
+                            doc_id=result.doc_id,
+                            sha256=sha256,
+                            scope_tag=scope_tag,
+                            file_name=file_name,
+                            blocks_count=int(result.blocks_total),
+                            warnings=warnings,
                         )
         finally:
             if owned_client is not None:

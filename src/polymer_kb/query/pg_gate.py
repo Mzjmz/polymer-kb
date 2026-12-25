@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any
@@ -45,6 +46,31 @@ SELECT EXISTS (
       AND column_name = 'scope_tag'
 ) AS has_col
 """
+_V_SEARCHABLE_009_COLS_SQL = """
+SELECT COUNT(DISTINCT column_name) AS col_count
+FROM information_schema.columns
+WHERE table_schema = current_schema()
+  AND table_name = 'v_searchable_properties'
+  AND column_name IN ('condition_load_kg', 'condition_direction')
+"""
+_COMBINED_009_PROBE_SQL = """
+SELECT
+    EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'entity_aliases'
+          AND column_name = 'scope_tag'
+    ) AS has_col,
+    (
+        SELECT COUNT(DISTINCT column_name)
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'v_searchable_properties'
+          AND column_name IN ('condition_load_kg', 'condition_direction')
+    ) AS v_009_count
+"""
+_LOAD_KG_TOL = 0.05
 _COMPARATOR_SYM = {
     "eq": "=",
     "gt": ">",
@@ -55,43 +81,37 @@ _COMPARATOR_SYM = {
 }
 
 
-def _has_entity_alias_scope_column(conn: Any) -> bool:
-    """Safely detect ``entity_aliases.scope_tag`` without leaving IDLE connections open."""
+def _probe_009_metadata(conn: Any, sql: str, sp_name: str) -> Any:
+    """Run a metadata probe safely on IDLE/INTRANS connections without leaking transactions."""
 
     if not callable(getattr(conn, "execute", None)):
-        return False
+        return None
     info = getattr(conn, "info", None)
     tx_status = getattr(info, "transaction_status", None)
     autocommit = bool(getattr(conn, "autocommit", False))
-    status_name = (
-        str(getattr(tx_status, "name", tx_status)).upper()
-        if tx_status is not None
-        else ""
-    )
-    was_idle = status_name == "IDLE"
-    use_sp = status_name == "INTRANS"
-    sp_name = "_polymer_kb_ea_scope_sp"
+    if isinstance(tx_status, int) and not isinstance(tx_status, bool):
+        was_idle = tx_status == 0
+        use_sp = tx_status == 2
+    else:
+        status_name = (
+            str(getattr(tx_status, "name", tx_status)).upper()
+            if tx_status is not None
+            else ""
+        )
+        was_idle = status_name == "IDLE"
+        use_sp = status_name == "INTRANS"
     try:
         if use_sp:
             conn.execute(f"SAVEPOINT {sp_name}")
-        cur = conn.execute(_EA_SCOPE_COL_SQL)
+        cur = conn.execute(sql)
         row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
-        raw: Any = None
-        if isinstance(row, Mapping):
-            if "has_col" in row:
-                raw = row["has_col"]
-            elif "exists" in row:
-                raw = row["exists"]
-        elif isinstance(row, (tuple, list)) and row:
-            raw = row[0]
-        exists = raw if isinstance(raw, bool) else False
         if use_sp:
             with suppress(Exception):
                 conn.execute(f"RELEASE SAVEPOINT {sp_name}")
         elif was_idle and not autocommit:
             with suppress(Exception):
                 conn.rollback()
-        return exists
+        return row
     except Exception:  # noqa: BLE001 - safe fallback to pre-009 compatibility
         if use_sp:
             with suppress(Exception):
@@ -100,7 +120,59 @@ def _has_entity_alias_scope_column(conn: Any) -> bool:
         elif was_idle and not autocommit:
             with suppress(Exception):
                 conn.rollback()
+        return None
+
+
+def _has_entity_alias_scope_column(conn: Any) -> bool:
+    """Safely detect ``entity_aliases.scope_tag`` without leaving IDLE connections open."""
+
+    row = _probe_009_metadata(conn, _EA_SCOPE_COL_SQL, "_polymer_kb_ea_scope_sp")
+    raw: Any = None
+    if isinstance(row, Mapping):
+        if "has_col" in row:
+            raw = row["has_col"]
+        elif "exists" in row:
+            raw = row["exists"]
+    elif isinstance(row, (tuple, list)) and row:
+        raw = row[0]
+    return raw if isinstance(raw, bool) else False
+
+
+def _has_v_searchable_009_columns(conn: Any) -> bool:
+    """Safely detect ``condition_load_kg`` and ``condition_direction`` on ``v_searchable_properties``."""
+
+    row = _probe_009_metadata(conn, _V_SEARCHABLE_009_COLS_SQL, "_polymer_kb_v_009_cols_sp")
+    raw: Any = None
+    if isinstance(row, Mapping):
+        if "col_count" in row:
+            raw = row["col_count"]
+        elif "count" in row:
+            raw = row["count"]
+    elif isinstance(row, (tuple, list)) and row:
+        raw = row[0]
+    if isinstance(raw, bool) or not isinstance(raw, int):
         return False
+    return raw >= 2
+
+
+def _probe_009_schema(conn: Any) -> tuple[bool, bool]:
+    """Detect ``entity_aliases.scope_tag`` and 009 view columns in ONE round-trip/rollback."""
+
+    row = _probe_009_metadata(conn, _COMBINED_009_PROBE_SQL, "_polymer_kb_009_probe_sp")
+    has_alias_scope = False
+    has_v_009_cols = False
+    if isinstance(row, Mapping):
+        raw_alias: Any = row.get("has_col") if "has_col" in row else row.get("exists")
+        has_alias_scope = raw_alias if isinstance(raw_alias, bool) else False
+        raw_count: Any = row.get("v_009_count")
+        if not isinstance(raw_count, bool) and isinstance(raw_count, int):
+            has_v_009_cols = raw_count >= 2
+    elif isinstance(row, (tuple, list)):
+        if len(row) >= 1 and isinstance(row[0], bool):
+            has_alias_scope = row[0]
+        if len(row) >= 2 and not isinstance(row[1], bool) and isinstance(row[1], int):
+            has_v_009_cols = row[1] >= 2
+    return has_alias_scope, has_v_009_cols
 
 
 def execute_pg_gate(
@@ -112,24 +184,42 @@ def execute_pg_gate(
     """Run the hard gate. ``conn`` is used as-is when the caller passes one."""
 
     if conn is not None:
-        has_alias_scope = _has_entity_alias_scope_column(conn)
-        built = build_multi_property_query(query, alias_scope_column=has_alias_scope)
+        has_alias_scope, has_009_cond = _probe_009_schema(conn)
+        built = build_multi_property_query(
+            query,
+            alias_scope_column=has_alias_scope,
+            condition_009_columns=has_009_cond,
+        )
         records = _fetch(conn, built)
         if not records:
             near_miss = (
-                _diagnose_near_miss(query, conn, alias_scope_column=has_alias_scope)
+                _diagnose_near_miss(
+                    query,
+                    conn,
+                    alias_scope_column=has_alias_scope,
+                    condition_009_columns=has_009_cond,
+                )
                 if query.enable_near_miss and query.predicates
                 else []
             )
             return _empty_result(query, near_miss_candidates=near_miss)
     else:
         with connect(database_url) as owned:
-            has_alias_scope = _has_entity_alias_scope_column(owned)
-            built = build_multi_property_query(query, alias_scope_column=has_alias_scope)
+            has_alias_scope, has_009_cond = _probe_009_schema(owned)
+            built = build_multi_property_query(
+                query,
+                alias_scope_column=has_alias_scope,
+                condition_009_columns=has_009_cond,
+            )
             records = _fetch(owned, built)
             if not records:
                 near_miss = (
-                    _diagnose_near_miss(query, owned, alias_scope_column=has_alias_scope)
+                    _diagnose_near_miss(
+                        query,
+                        owned,
+                        alias_scope_column=has_alias_scope,
+                        condition_009_columns=has_009_cond,
+                    )
                     if query.enable_near_miss and query.predicates
                     else []
                 )
@@ -186,10 +276,32 @@ def _fact_from_row(row: dict[str, Any]) -> GatedPropertyFact:
     # Note: entity_aliases.scope_tag (added by sql/009) is reserved for Wave 14-C
     # multi-tenant alias query filtering.
     extra = _as_object(row["condition_extra_json"])
-    if row.get("condition_load_kg") is not None and "load_kg" not in extra:
-        extra["load_kg"] = float(row["condition_load_kg"])
-    if row.get("condition_direction") is not None and "direction" not in extra:
-        extra["direction"] = str(row["condition_direction"]).strip().upper()
+    raw_load_kg = row.get("condition_load_kg")
+    if raw_load_kg is not None and not isinstance(raw_load_kg, bool):
+        with suppress(TypeError, ValueError):
+            parsed_raw_load = float(raw_load_kg)
+            if (
+                math.isfinite(parsed_raw_load)
+                and parsed_raw_load > 0
+                and "load_kg" not in extra
+            ):
+                extra["load_kg"] = parsed_raw_load
+    raw_direction = row.get("condition_direction")
+    if raw_direction is not None and "direction" not in extra:
+        extra["direction"] = str(raw_direction).strip().upper()
+    load_kg_val: float | None = None
+    candidate_load_kg = raw_load_kg if raw_load_kg is not None else extra.get("load_kg")
+    if candidate_load_kg is not None and not isinstance(candidate_load_kg, bool):
+        with suppress(TypeError, ValueError):
+            parsed_load_kg = float(candidate_load_kg)
+            if math.isfinite(parsed_load_kg) and parsed_load_kg > 0:
+                load_kg_val = parsed_load_kg
+    direction_val: str | None = None
+    candidate_dir = raw_direction if raw_direction is not None else extra.get("direction")
+    if candidate_dir is not None:
+        dir_text = str(candidate_dir).strip().upper()
+        if dir_text:
+            direction_val = dir_text
     conditions = ConditionEcho(
         test_standard_raw=row["test_standard_raw"],
         test_standard_family=row["test_standard_family"],
@@ -198,6 +310,8 @@ def _fact_from_row(row: dict[str, Any]) -> GatedPropertyFact:
         condition_temp_c=row["condition_temp_c"],
         condition_humidity_pct=row["condition_humidity_pct"],
         condition_load_mpa=row["condition_load_mpa"],
+        condition_load_kg=load_kg_val,
+        condition_direction=direction_val,
         condition_thickness_mm=row["condition_thickness_mm"],
         condition_frequency_hz=row["condition_frequency_hz"],
         condition_extra_json=extra,
@@ -247,7 +361,11 @@ def _fact_from_row(row: dict[str, Any]) -> GatedPropertyFact:
 
 
 def _extract_direction(echo: ConditionEcho) -> str | None:
-    raw = echo.condition_extra_json.get("direction") if echo.condition_extra_json else None
+    raw = (
+        echo.condition_direction
+        if echo.condition_direction is not None
+        else (echo.condition_extra_json.get("direction") if echo.condition_extra_json else None)
+    )
     if raw is None:
         return None
     text = str(raw).strip().upper()
@@ -255,14 +373,18 @@ def _extract_direction(echo: ConditionEcho) -> str | None:
 
 
 def _extract_load_kg(echo: ConditionEcho) -> float | None:
-    raw = echo.condition_extra_json.get("load_kg") if echo.condition_extra_json else None
-    if raw is None:
+    raw = (
+        echo.condition_load_kg
+        if echo.condition_load_kg is not None
+        else (echo.condition_extra_json.get("load_kg") if echo.condition_extra_json else None)
+    )
+    if raw is None or isinstance(raw, bool):
         return None
     try:
         val = float(raw)
     except (TypeError, ValueError):
         return None
-    return val if val > 0 else None
+    return val if math.isfinite(val) and val > 0 else None
 
 
 def _test_condition_echo(echo: ConditionEcho) -> TestCondition:
@@ -627,6 +749,7 @@ def _diagnose_near_miss(
     conn: Any,
     *,
     alias_scope_column: bool = False,
+    condition_009_columns: bool = False,
 ) -> list[dict[str, Any]]:
     """Read-only diagnostic ranking closest grades when hard gate returns 0 rows.
 
@@ -643,12 +766,18 @@ def _diagnose_near_miss(
         params[name] = prop
         placeholders.append(f"%({name})s")
     clauses.append(f"v.property_name_std IN ({', '.join(placeholders)})")
+    extra_009_select = (
+        "v.condition_load_kg, v.condition_direction, "
+        if condition_009_columns
+        else ""
+    )
     sql = (
         "SELECT v.grade_id, v.canonical_grade, v.polymer_family, v.doc_id, "
         "v.property_name_std, v.value_role, v.value_relation, "
         "v.si_lower, v.si_upper, v.si_unit, v.enum_value_std, v.is_approximate, "
         "v.condition_state, v.condition_temp_c, v.condition_humidity_pct, "
         "v.condition_thickness_mm, v.condition_load_mpa, v.condition_frequency_hz, "
+        f"{extra_009_select}v.condition_extra_json, "
         "v.test_standard_family, v.test_standard_raw, v.specimen_code "
         "FROM v_searchable_properties v "
         f"WHERE {' AND '.join(clauses)} "
@@ -807,6 +936,32 @@ def _condition_mismatch_reasons(pred: PropertyPredicate, row: dict[str, Any]) ->
             scale = max(abs(aval), abs(req))
             if abs(aval - req) > float(pred.condition_frequency_rel_tol) * scale + 1e-12:
                 reasons.append(f"condition_frequency_hz {_fmt_num(aval)} Hz vs required {_fmt_num(req)} Hz")
+
+    extra = _as_object(row.get("condition_extra_json")) if row.get("condition_extra_json") is not None else {}
+    if pred.condition_load_kg is not None:
+        actual = row.get("condition_load_kg")
+        if actual is None:
+            actual = extra.get("load_kg")
+        req = float(pred.condition_load_kg)
+        if actual is None:
+            reasons.append(f"condition_load_kg missing vs required {_fmt_num(req)} kg")
+        else:
+            try:
+                aval = float(actual)
+            except (TypeError, ValueError):
+                reasons.append(f"condition_load_kg {actual!r} vs required {_fmt_num(req)} kg")
+            else:
+                if not math.isfinite(aval) or aval <= 0:
+                    reasons.append(f"condition_load_kg {actual!r} vs required {_fmt_num(req)} kg")
+                elif abs(aval - req) > _LOAD_KG_TOL + 1e-9:
+                    reasons.append(f"condition_load_kg {_fmt_num(aval)} kg vs required {_fmt_num(req)} kg")
+
+    if pred.condition_direction is not None:
+        actual_dir = row.get("condition_direction")
+        if actual_dir is None:
+            actual_dir = extra.get("direction")
+        if actual_dir is None or str(actual_dir).strip().upper() != pred.condition_direction.upper():
+            reasons.append(f"condition_direction {actual_dir!r} vs required {pred.condition_direction!r}")
     return reasons
 
 
