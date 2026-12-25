@@ -318,6 +318,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 host=args.host,
                 auth_mode=effective_auth_mode,
                 allow_insecure_public_bind=allow_insecure,
+                database_url=getattr(settings, "database_url", None),
+                pg_password=getattr(settings, "pg_password", None),
             )
             auth_policy = AuthPolicy.from_settings(settings, auth_mode=effective_auth_mode)
         except ValueError as exc:

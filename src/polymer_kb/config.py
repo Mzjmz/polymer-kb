@@ -86,6 +86,16 @@ class Settings(BaseSettings):
     gateway_auth_mode: Literal["none", "api_key"] = "none"
     gateway_api_keys_json: str = Field(default="", repr=False)
     gateway_api_keys_file: Path | None = None
+    gateway_oidc_issuer: str = ""
+    gateway_oidc_audience: str = ""
+    gateway_oidc_hs256_secret: str = Field(default="", repr=False)
+    gateway_oidc_jwks_json: str = Field(default="", repr=False)
+    gateway_oidc_jwks_file: Path | None = None
+    gateway_oidc_jwks_url: str = ""
+    gateway_oidc_role_claim: str = "role"
+    gateway_oidc_scopes_claim: str = "scopes"
+    gateway_oidc_default_role: Literal["reader", "reviewer", "admin"] = "reader"
+    gateway_oidc_leeway_s: int = Field(default=60, ge=0, le=600)
     gateway_allow_insecure_public_bind: bool = False
     gateway_cors_origins: str = ""
     gateway_trusted_proxies: str = ""
@@ -140,7 +150,7 @@ class Settings(BaseSettings):
             )
         return stripped
 
-    @field_validator("gateway_api_keys_file", mode="before")
+    @field_validator("gateway_api_keys_file", "gateway_oidc_jwks_file", mode="before")
     @classmethod
     def _blank_api_keys_file_to_none(cls, value: Any) -> Any:
         if value is None:
@@ -149,6 +159,20 @@ class Settings(BaseSettings):
             return None
         if isinstance(value, Path) and value == Path(""):
             return None
+        return value
+
+    @field_validator("gateway_oidc_default_role", mode="before")
+    @classmethod
+    def _blank_oidc_default_role(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "reader"
+        return value
+
+    @field_validator("gateway_oidc_leeway_s", mode="before")
+    @classmethod
+    def _blank_oidc_leeway_s(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 60
         return value
 
     @model_validator(mode="after")
@@ -169,6 +193,10 @@ class Settings(BaseSettings):
         if self.gateway_api_keys_file is not None:
             object.__setattr__(
                 self, "gateway_api_keys_file", _under_root(root, self.gateway_api_keys_file)
+            )
+        if self.gateway_oidc_jwks_file is not None:
+            object.__setattr__(
+                self, "gateway_oidc_jwks_file", _under_root(root, self.gateway_oidc_jwks_file)
             )
         return self
 

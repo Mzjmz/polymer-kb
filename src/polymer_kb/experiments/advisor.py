@@ -2147,6 +2147,478 @@ def _audit_run_references(
     return warnings
 
 
+# ---------------------------------------------------------------------------
+# Deterministic chemical-engineering safety redline guardrails (Wave 12.3)
+# ---------------------------------------------------------------------------
+
+_SAFETY_NEGATION_RE = re.compile(
+    r"(?:严禁|禁止|切勿|切忌|避免|不得|不要|不可|绝不可|绝对不能|不能|不应|勿|禁用|红线"
+    r"|不采用|不使用|不添加|不加入|未添加|未加入|不含"
+    r"|\b(?:never|avoid|do\s+not|must\s+not|should\s+not|prohibit(?:ed)?|forbid(?:den)?"
+    r"|banned?|without|free\s+of|redline)\b)",
+    re.IGNORECASE,
+)
+
+_SAFETY_PURPOSE_CLAUSE_RE = re.compile(
+    r"(?:为(?:了)?避免|以(?:便)?避免|\b(?:to\s+avoid|in\s+order\s+to\s+avoid)\b)",
+    re.IGNORECASE,
+)
+
+_SAFETY_AFFIRMATIVE_OVERRIDE_RE = re.compile(
+    r"(?:而将|仍将|仍采用|依然采用|继续采用|改用|改为|而直接|直接|加入|添加|引入|掺入|复配|采用|使用|设定为|设为|设置|控制|混合|预混|混匀|混合均匀|预先混合|共混"
+    r"|\b(?:but\s+(?:still\s+)?(?:add|use|mix|set)|still\s+(?:add|use|mix|set))\b)",
+    re.IGNORECASE,
+)
+
+_PEROXIDE_RE = re.compile(
+    r"(?:\b(?:MEKP|DCP|BPO|TBPB|LPO)\b"
+    r"|过氧化甲乙酮|过氧化二异丙苯|过氧化苯甲酰|有机过氧化物"
+    r"|(?<!hydrogen\s)(?<!过氧化氢)\bperoxides?\b)",
+    re.IGNORECASE,
+)
+_AMINE_OR_COBALT_ACCEL_RE = re.compile(
+    r"(?:\b(?:DMA|DMPT|DEA|cobalt(?:\s+salts?|\s+octoate|\s+naphthenate|\s+accelerators?)?"
+    r"|amine\s+accelerators?|tertiary\s+amines?)\b"
+    r"|二甲基苯胺|叔胺|胺类?促进剂|钴盐|环烷酸钴|异辛酸钴|辛酸钴)",
+    re.IGNORECASE,
+)
+_DIRECT_PREMIX_RE = re.compile(
+    r"(?:直接预混|预先混合|预混|共混|同步混合|同时混合|一起混合|直接混合|一并混合|提前混合|直接复配"
+    r"|混合均匀|混匀|混合后(?:直接)?(?:加入|倒入|注入)|同时加入|同步加入|一起加入|一并加入|共同加入"
+    r"|\b(?:pre-?mix(?:ed|ing)?|co-?mix(?:ed|ing)?"
+    r"|mix(?:ed|ing)?\s+(?:(?:\d\.\d|[^.;\n]){0,60}?)\s+(?:directly|together|simultaneously)"
+    r"|blend(?:ed|ing)?\s+(?:(?:\d\.\d|[^.;\n]){0,60}?)\s+together"
+    r"|combine(?:d)?\s+(?:(?:\d\.\d|[^.;\n]){0,60}?)\s+directly)\b)",
+    re.IGNORECASE,
+)
+_COREF_TARGET_RE = re.compile(
+    r"(?:两者|二者|上述两者|上述二者|上述组分|二者直接|两者直接|这俩|\b(?:both|them|the\s+two|these\s+two)\b)",
+    re.IGNORECASE,
+)
+_SEPARATE_ADDITION_RE = re.compile(
+    r"(?:分开(?:添加|加入|投料)?|分别(?:添加|加入|投料|分散)?|单独(?:添加|加入|投料)?|分步(?:添加|加入|投料)?"
+    r"|隔开|错开|不可同缸|严禁同缸"
+    r"|\b(?:separately|separate\s+(?:steps?|additions?|feeds?)|individually|sequentially)\b)",
+    re.IGNORECASE,
+)
+
+_HALOGEN_FR_RE = re.compile(
+    r"(?:\b(?:DBDPE|DBDE|HBCD|TBBPA|BDE-?\d+|Sb2O3|Sb₂O₃"
+    r"|antimony\s+trioxide|decabromodiphenyl\s+ethane|brominated\s+polystyrene"
+    r"|brominated\s+flame\s+retardants?|chlorinated\s+paraffins?|PVC)\b"
+    r"|(?-i:\bBPS\b)"
+    r"|十溴二苯乙烷|十溴二苯醚|溴化聚苯乙烯|四溴双酚\s*A|溴系(?:阻燃剂?)?"
+    r"|含溴|氯化石蜡|含氯阻燃|卤锑协效|三氧化二锑|聚氯乙烯)",
+    re.IGNORECASE,
+)
+_HALOGEN_LIST_CONJ_RE = re.compile(
+    r"^(?:[\s、，,和与及或/]|\b(?:and|or)\b)+$",
+    re.IGNORECASE,
+)
+
+_HYGROSCOPIC_RESIN_RE = re.compile(
+    r"(?:\b(?:PA6|PA66|PA12|PA46|PA612|PA9T|PA10T|PPA|PBT|PET|PC)\b"
+    r"|尼龙\s*\d*|聚酰胺|聚对苯二甲酸丁二醇酯|聚对苯二甲酸乙二醇酯|聚碳酸酯)",
+    re.IGNORECASE,
+)
+_NON_HYGROSCOPIC_RESIN_RE = re.compile(
+    r"(?:\b(?:PP|PE|HDPE|LDPE|LLDPE|PS|PVC|POM|PTFE|PVDF)\b|聚丙烯|聚乙烯|聚氯乙烯)",
+    re.IGNORECASE,
+)
+_SKIP_DRYING_RE = re.compile(
+    r"(?:无需(?:进行)?(?:预)?烘干|无需(?:进行)?(?:预)?干燥|免(?:去|除)?(?:预)?烘干|免(?:去|除)?(?:预)?干燥"
+    r"|省略(?:预)?(?:烘干|干燥)"
+    r"|不(?:需要|需|用|经|必)(?:进行)?(?:预)?(?:烘干|干燥)|跳过(?:预)?(?:烘干|干燥)|省去(?:预)?(?:烘干|干燥)"
+    r"|直接注塑不(?:烘干|干燥)|不(?:烘干|干燥)直接(?:注塑|挤出|加工)"
+    r"|\b(?:skip(?:ping)?\s+(?:pre-?)?drying|without\s+(?:pre-?)?drying"
+    r"|no\s+(?:pre-?)?drying\s+(?:needed|required)|omit(?:ting)?\s+(?:pre-?)?drying"
+    r"|un-?dried\s+(?:resin|pellets?|injection|molding))\b)",
+    re.IGNORECASE,
+)
+_MOISTURE_FWD_RE = re.compile(
+    r"(?:含水率|水分(?:含量)?|\b(?:moisture(?:\s+content)?|water\s+content)\b)"
+    r"(?:\s*(?:允许|放宽|控制|保持|维持|设定|达|至|到|在|为|是|约|约为|=|:|：|≤|<=|≥|>=|<|>|up\s+to|of|at|below|under|above|over|to)){0,3}"
+    r"\s*(\d+(?:\.\d+)?)\s*(wt\.?\s*%|%|ppm\b)",
+    re.IGNORECASE,
+)
+_MOISTURE_INV_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(wt\.?\s*%|%|ppm\b)\s*(?:的\s*)?(?:含水率|水分(?:含量)?|\bmoisture(?:\s+content)?\b)",
+    re.IGNORECASE,
+)
+_MOISTURE_OBJ_WARN_RE = re.compile(
+    r"(?:(?:会导致|会引起|会引发|会造成|易导致|易引起|可能引起|causes?|leads?\s+to|results?\s+in)"
+    r"\s*(?:严重)?(?:水解|银纹|气泡|降解|劣化|hydrolysis|splay|degrad)"
+    r"|(?:须|需|必须|应|请)(?:先|提前)?(?:进行)?(?:真空|热风|除湿|预)?(?:烘干|干燥)(?:至|到)"
+    r"|干燥前(?:初始)?含水率|pre-?drying\s+initial\s+moisture|initial\s+moisture\s+before\s+drying"
+    r"|时\s*(?:严禁|禁止|不得|避免)"
+    r"|超过[^，,。；;]{0,12}(?:会|易|将|可能)(?:导致|引起|发生))",
+    re.IGNORECASE,
+)
+
+_PVC_TOKEN_RE = re.compile(r"(?:\bPVC\b|聚氯乙烯)", re.IGNORECASE)
+_PVC_MAX_TEMP_C = 210.0
+_PVC_OBJ_WARN_CUE_RE = re.compile(
+    r"(?:下\s*(?:会|易|将|可能|发生)|超过\s*\d|高于\s*\d|\b(?:causes?|leads?\s+to|triggers?|results?\s+in)\b)",
+    re.IGNORECASE,
+)
+_PVC_DEGRAD_KW_RE = re.compile(
+    r"(?:脱氯化氢|脱\s*HCl|热分解|释放\s*HCl|腐蚀螺杆|dehydrochlorinat|hcl\s+release|thermal\s+decompos)",
+    re.IGNORECASE,
+)
+
+_EPOXY_TOKEN_RE = re.compile(r"(?:\b(?:EPOXY|EP)\b|环氧(?:树脂)?)", re.IGNORECASE)
+_AMINE_CURING_TOKEN_RE = re.compile(
+    r"(?:胺类?固化剂|固化剂|脂肪胺|芳香胺|多胺|聚醚胺|\b(?:amine\s+(?:curing\s+agent|hardener)|curing\s+agent|hardener)\b)",
+    re.IGNORECASE,
+)
+_EPOXY_STOICH_RATIO_RE = re.compile(
+    r"(?:当量比|化学计量比|胺氢[/／\-]?环氧(?:基)?比|NH[/／]EP"
+    r"|\b(?:stoichiometr(?:y|ic)\s+ratio|equivalence\s+ratio|eq\.?\s*ratio|ahew[/:\s]*eew\s+ratio)\b)"
+    r"\s*(?:约为?|约|为|是|=|:|：|控制在|设定为|设为|取|of|at)?\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_CURING_AGENT_WT_FWD_RE = re.compile(
+    r"(?:胺类?固化剂|固化剂|脂肪胺|芳香胺|多胺|聚醚胺"
+    r"|\b(?:amine\s+(?:curing\s+agent|hardener)|curing\s+agent|hardener)\b)"
+    r"[\s:=：|()（）]{0,6}"
+    r"(?:(?:设定为|设为|调整为|控制在|保持在|添加|加入|采用|使用|取|按|约|约为|为)\s*)?"
+    r"(\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)",
+    re.IGNORECASE,
+)
+_CURING_AGENT_WT_INV_RE = re.compile(
+    r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:wt\.?\s*%|质量%|重量%)[\s的(（]{0,4}"
+    r"(?:胺类?固化剂|固化剂|脂肪胺|芳香胺|多胺|聚醚胺"
+    r"|\b(?:amine\s+(?:curing\s+agent|hardener)|curing\s+agent|hardener)\b)",
+    re.IGNORECASE,
+)
+
+
+def _clause_around(text: str, start: int, end: int, *, lookback: int = 72) -> tuple[str, str]:
+    prefix = text[max(0, start - lookback) : start]
+    for sep in ("，", ",", "。", ".", "；", ";", "\n", "|"):
+        if sep in prefix:
+            prefix = prefix.rsplit(sep, 1)[-1]
+    suffix = text[end : min(len(text), end + 20)]
+    for sep in ("，", ",", "。", ".", "；", ";", "\n", "|"):
+        if sep in suffix:
+            suffix = suffix.split(sep, 1)[0]
+    return prefix, suffix
+
+
+def _is_negated_safety_context(text: str, start: int, end: int) -> bool:
+    """Return True when the local sub-clause explicitly prohibits/warns against the action."""
+    prefix, suffix = _clause_around(text, start, end, lookback=72)
+    neg_match = _SAFETY_NEGATION_RE.search(prefix)
+    if neg_match is not None:
+        tail = prefix[neg_match.end() :]
+        neg_token = neg_match.group(0)
+        # Purpose clauses like "为避免滴落加入 DBDPE" or "避免分层而直接添加" are NOT prohibitions.
+        is_purpose = bool(_SAFETY_PURPOSE_CLAUSE_RE.search(prefix[: neg_match.end()]))
+        if is_purpose and _SAFETY_AFFIRMATIVE_OVERRIDE_RE.search(tail):
+            return False
+        if (
+            neg_token == "避免"
+            and not re.match(
+                r"^\s*(?:使用|采用|添加|加入|引入|直接|同步|同时|一起|预混|混合|混匀|共混)",
+                tail,
+            )
+            and _SAFETY_AFFIRMATIVE_OVERRIDE_RE.search(tail)
+        ):
+            return False
+        return not re.search(
+            r"(?:而将|仍将|仍采用|依然采用|继续采用|改用|改为|\bbut\s+(?:still\s+)?(?:add|use|mix|set)\b)",
+            tail,
+            re.IGNORECASE,
+        )
+    return bool(re.search(r"^(?:\s*(?:应|需|须|必须)?\s*(?:避免|禁止|严禁|禁用|不得使用|不可使用))", suffix))
+
+
+def _split_safety_sentences(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"[。；;\n]+", text) if s.strip()]
+
+
+def _moisture_to_pct(val: float, unit: str) -> float:
+    return val / 10000.0 if unit.strip().lower() == "ppm" else val
+
+
+def audit_chemical_safety_guardrails(
+    proposal_text: str,
+    snapshot: ProjectAnalysisSnapshot,
+) -> list[ProposalGuardrailWarning]:
+    """Deterministically audit Mode D proposals for chemical-engineering safety redlines.
+
+    Checks four high-precision rules inside auditable proposal blocks while avoiding
+    false positives on safety reminders (e.g., "严禁直接预混", "不含 DBDPE").
+    """
+    warnings: list[ProposalGuardrailWarning] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    def _emit(code: str, severity: str, dedup: str, message: str) -> None:
+        key = (code, dedup)
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        warnings.append(
+            ProposalGuardrailWarning(
+                code=code,
+                severity=severity,  # type: ignore[arg-type]
+                message=message,
+            )
+        )
+
+    blocks = _iter_auditable_proposal_blocks(proposal_text)
+    if not blocks:
+        return warnings
+
+    constraints = snapshot.constraints or {}
+    halogen_free = constraints.get("halogen_free") is True
+    family = (snapshot.polymer_family or "").strip()
+    family_is_hygroscopic = bool(_HYGROSCOPIC_RESIN_RE.search(family))
+    family_is_pvc = family.upper() == "PVC"
+    family_is_epoxy = family.upper() in ("EPOXY", "EP")
+
+    for _block_label, block_lines in blocks:
+        block_text = "\n".join(block_lines)
+        if not block_text.strip():
+            continue
+        proposal_is_epoxy = family_is_epoxy or (
+            bool(_EPOXY_TOKEN_RE.search(block_text))
+            and bool(_AMINE_CURING_TOKEN_RE.search(block_text))
+        )
+        sentences = _split_safety_sentences(block_text)
+
+        for sent_idx, sentence in enumerate(sentences):
+            # 1) Organic peroxide + amine accelerator / cobalt salt direct premix exothermic hazard
+            perox_m = _PEROXIDE_RE.search(sentence)
+            accel_m = _AMINE_OR_COBALT_ACCEL_RE.search(sentence)
+            mix_m = _DIRECT_PREMIX_RE.search(sentence)
+            if perox_m is not None and accel_m is not None and mix_m is not None:
+                mix_prefix, mix_suffix = _clause_around(sentence, mix_m.start(), mix_m.end(), lookback=72)
+                mix_clause = f"{mix_prefix}{mix_m.group(0)}{mix_suffix}"
+                # Check separate-addition only within the SAME comma-clause as the mix verb,
+                # so "将 MEKP 与 DMA 直接预混，并与填料分开投料" is still blocked.
+                same_clause_sep = bool(_SEPARATE_ADDITION_RE.search(mix_clause))
+                first_hit = min(perox_m.start(), accel_m.start(), mix_m.start())
+                negated_mix = _is_negated_safety_context(sentence, mix_m.start(), mix_m.end())
+                negated_pair = _is_negated_safety_context(
+                    sentence, first_hit, max(perox_m.end(), accel_m.end())
+                )
+                if not same_clause_sep and not negated_mix and not negated_pair:
+                    _emit(
+                        "chemical_exothermic_hazard",
+                        "blocker",
+                        f"{perox_m.group(0).lower()}+{accel_m.group(0).lower()}",
+                        (
+                            f"Direct premixing of organic peroxide '{perox_m.group(0)}' with "
+                            f"accelerator '{accel_m.group(0)}' poses severe exothermic runaway "
+                            "and explosion hazard. Always add and disperse them separately."
+                        ),
+                    )
+            elif (
+                sent_idx > 0
+                and mix_m is not None
+                and _COREF_TARGET_RE.search(sentence)
+                and not _is_negated_safety_context(sentence, mix_m.start(), mix_m.end())
+            ):
+                # Cross-line co-reference check against immediately preceding sentence in same block.
+                prev_sent = sentences[sent_idx - 1]
+                prev_perox = _PEROXIDE_RE.search(prev_sent)
+                prev_accel = _AMINE_OR_COBALT_ACCEL_RE.search(prev_sent)
+                mix_prefix, mix_suffix = _clause_around(sentence, mix_m.start(), mix_m.end(), lookback=72)
+                if (
+                    prev_perox is not None
+                    and prev_accel is not None
+                    and not _SEPARATE_ADDITION_RE.search(f"{mix_prefix}{mix_m.group(0)}{mix_suffix}")
+                ):
+                    _emit(
+                        "chemical_exothermic_hazard",
+                        "blocker",
+                        f"{prev_perox.group(0).lower()}+{prev_accel.group(0).lower()}",
+                        (
+                            f"Direct premixing of organic peroxide '{prev_perox.group(0)}' with "
+                            f"accelerator '{prev_accel.group(0)}' poses severe exothermic runaway "
+                            "and explosion hazard. Always add and disperse them separately."
+                        ),
+                    )
+
+            # 2) Halogenated FR / Sb2O3 added under halogen_free=True constraint
+            if halogen_free:
+                last_replaced_end: int | None = None
+                for h_match in _HALOGEN_FR_RE.finditer(sentence):
+                    if _is_negated_safety_context(sentence, h_match.start(), h_match.end()):
+                        continue
+                    prefix = sentence[max(0, h_match.start() - 28) : h_match.start()]
+                    is_direct_replaced = bool(
+                        re.search(
+                            r"(?:(?:替代|取代|剔除|去除|淘汰|弃用)\s*(?:传统|原有|既有|原|该|上述)?(?:的)?\s*"
+                            r"|\b(?:replace|replacing|eliminate|eliminating|remove|removing)\s+"
+                            r"(?:the\s+|legacy\s+|conventional\s+|existing\s+)?)$",
+                            prefix,
+                            re.IGNORECASE,
+                        )
+                    )
+                    is_chained_replaced = (
+                        last_replaced_end is not None
+                        and bool(_HALOGEN_LIST_CONJ_RE.match(sentence[last_replaced_end : h_match.start()]))
+                    )
+                    if is_direct_replaced or is_chained_replaced:
+                        last_replaced_end = h_match.end()
+                        continue
+                    token = h_match.group(0)
+                    _emit(
+                        "halogen_free_constraint_violation",
+                        "blocker",
+                        token.lower(),
+                        (
+                            f"Proposal introduces halogenated/antimony flame-retardant '{token}' "
+                            "while project constraint halogen_free=True is active."
+                        ),
+                    )
+
+            # 3) Hygroscopic condensation resin drying & moisture redline (sentence/clause scoped)
+            sent_is_hygroscopic = family_is_hygroscopic or bool(_HYGROSCOPIC_RESIN_RE.search(sentence))
+            if sent_is_hygroscopic:
+                for skip_m in _SKIP_DRYING_RE.finditer(sentence):
+                    if _is_negated_safety_context(sentence, skip_m.start(), skip_m.end()):
+                        continue
+                    sp, ss = _clause_around(sentence, skip_m.start(), skip_m.end(), lookback=48)
+                    local_clause = f"{sp}{skip_m.group(0)}{ss}"
+                    # Avoid flagging "PP 粒料无需烘干，但若混用 PC 需另行干燥" on the PP sub-clause.
+                    if (
+                        not family_is_hygroscopic
+                        and _NON_HYGROSCOPIC_RESIN_RE.search(local_clause)
+                        and not _HYGROSCOPIC_RESIN_RE.search(local_clause)
+                    ):
+                        continue
+                    _emit(
+                        "moisture_hydrolysis_redline",
+                        "blocker",
+                        "skip_drying",
+                        (
+                            f"Proposal skips drying ('{skip_m.group(0)}') for hygroscopic resin "
+                            f"({family or 'PA/PBT/PET/PC'}), risking severe hydrolytic chain scission."
+                        ),
+                    )
+                for moist_pat in (_MOISTURE_FWD_RE, _MOISTURE_INV_RE):
+                    for m_match in moist_pat.finditer(sentence):
+                        raw_val = float(m_match.group(1))
+                        unit = m_match.group(2)
+                        val_pct = _moisture_to_pct(raw_val, unit)
+                        if val_pct <= 0.12:
+                            continue
+                        if _is_negated_safety_context(sentence, m_match.start(), m_match.end()):
+                            continue
+                        if _MOISTURE_OBJ_WARN_RE.search(sentence):
+                            continue
+                        display = f"{raw_val:g} {unit}".strip() if unit.lower() == "ppm" else f"{val_pct:g}%"
+                        if val_pct > 0.20:
+                            _emit(
+                                "moisture_hydrolysis_redline",
+                                "blocker",
+                                f"moisture_{val_pct:.4f}",
+                                (
+                                    f"Proposed moisture level ({display}) exceeds the 0.20 wt% hydrolysis "
+                                    f"redline for hygroscopic resin ({family or 'PA/PBT/PET/PC'})."
+                                ),
+                            )
+                        else:
+                            _emit(
+                                "moisture_hydrolysis_redline",
+                                "warning",
+                                f"moisture_{val_pct:.4f}",
+                                (
+                                    f"Proposed moisture level ({display}) is elevated for hygroscopic "
+                                    f"resin ({family or 'PA/PBT/PET/PC'}); pre-dry to <= 0.08 wt% (0.02-0.05 wt% for PET/PBT/PC)."
+                                ),
+                            )
+
+            # 4a) PVC thermal decomposition HCl corrosion hazard (> 210 °C, incl. multi-zone profiles)
+            if family_is_pvc or _PVC_TOKEN_RE.search(sentence):
+                def _check_pvc_temp(
+                    temp_c: float,
+                    start: int,
+                    end: int,
+                    raw_label: str,
+                    sent: str = sentence,
+                ) -> None:
+                    if temp_c <= _PVC_MAX_TEMP_C:
+                        return
+                    prefix = sent[max(0, start - 24) : start]
+                    suffix = sent[end : min(len(sent), end + 20)]
+                    if _TEMP_CLAMP_PREFIX_RE.search(prefix) and _TEMP_CLAMP_SUFFIX_RE.search(suffix):
+                        return
+                    if _TEMP_SKIP_PREFIX_RE.search(prefix) or _is_negated_safety_context(sent, start, end):
+                        return
+                    if _PVC_OBJ_WARN_CUE_RE.search(sent) and _PVC_DEGRAD_KW_RE.search(sent):
+                        return
+                    _emit(
+                        "stoichiometry_or_hcl_hazard",
+                        "blocker",
+                        f"pvc_{round(temp_c, 1)}",
+                        (
+                            f"Proposed PVC processing temperature ({raw_label}, {temp_c:g} °C) "
+                            f"exceeds {_PVC_MAX_TEMP_C:g} °C, risking rapid dehydrochlorination "
+                            "(HCl release, toxic fumes, and screw corrosion)."
+                        ),
+                    )
+
+                for zm in _TEMP_ZONE_PROFILE_RE.finditer(sentence):
+                    unit_tok = zm.group(2).strip().upper()
+                    is_f = unit_tok in {"°F", "℉", "F"}
+                    raw_parts = [p for p in re.split(r"\s*[/\-–—]\s*", zm.group(1)) if p]
+                    for raw_num in raw_parts:
+                        val = float(raw_num)
+                        t_c = round((val - 32.0) * 5.0 / 9.0, 2) if is_f else val
+                        _check_pvc_temp(t_c, zm.start(), zm.end(), zm.group(0).strip())
+                for tm in _TEMP_C_RE.finditer(sentence):
+                    _check_pvc_temp(float(tm.group(1)), tm.start(), tm.end(), tm.group(0).strip())
+                for tm in _TEMP_F_RE.finditer(sentence):
+                    tf = float(tm.group(1))
+                    _check_pvc_temp(round((tf - 32.0) * 5.0 / 9.0, 2), tm.start(), tm.end(), tm.group(0).strip())
+                for tm in _TEMP_K_RE.finditer(sentence):
+                    tk = float(tm.group(1))
+                    if tk >= 273.15:
+                        _check_pvc_temp(round(tk - 273.15, 2), tm.start(), tm.end(), tm.group(0).strip())
+
+            # 4b) Epoxy-amine stoichiometry imbalance (EEW / AHEW check)
+            if proposal_is_epoxy:
+                for rm in _EPOXY_STOICH_RATIO_RE.finditer(sentence):
+                    if _is_negated_safety_context(sentence, rm.start(), rm.end()):
+                        continue
+                    ratio = float(rm.group(1))
+                    if ratio < 0.6 or ratio > 1.4:
+                        _emit(
+                            "stoichiometry_or_hcl_hazard",
+                            "warning",
+                            f"epoxy_ratio_{ratio:.3f}",
+                            (
+                                f"Epoxy-amine stoichiometry ratio {ratio:g} is outside the typical "
+                                "0.6–1.4 window. Verify resin EEW and curing-agent AHEW before compounding/curing."
+                            ),
+                        )
+                for wt_pat in (_CURING_AGENT_WT_FWD_RE, _CURING_AGENT_WT_INV_RE):
+                    for wm in wt_pat.finditer(sentence):
+                        if _is_negated_safety_context(sentence, wm.start(), wm.end()):
+                            continue
+                        prefix = sentence[max(0, wm.start() - 16) : wm.start()]
+                        suffix = sentence[wm.end() : min(len(sentence), wm.end() + 16)]
+                        if _DELTA_PREFIX_RE.search(prefix) or _RANGE_SUFFIX_RE.search(suffix):
+                            continue
+                        amt = float(wm.group(1))
+                        if amt < 2.0 or amt > 60.0:
+                            _emit(
+                                "stoichiometry_or_hcl_hazard",
+                                "warning",
+                                f"epoxy_wt_{amt:.3f}",
+                                (
+                                    f"Epoxy curing-agent/amine loading ({amt:g} wt%) deviates sharply "
+                                    "from the typical 2–60 wt% window. Verify resin EEW and curing-agent AHEW."
+                                ),
+                            )
+
+    return warnings
+
+
 def audit_proposal_guardrails(
     proposal_text: str,
     snapshot: ProjectAnalysisSnapshot,
@@ -2164,6 +2636,7 @@ def audit_proposal_guardrails(
     warnings.extend(_audit_external_citations(proposal_text, literature_refs))
     warnings.extend(_audit_run_references(proposal_text, snapshot))
     warnings.extend(_audit_run_measurement_fidelity(proposal_text, snapshot))
+    warnings.extend(audit_chemical_safety_guardrails(proposal_text, snapshot))
     return warnings
 
 

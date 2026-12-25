@@ -534,6 +534,26 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     cache_migrate.add_argument("--json", action="store_true", help="Print migration report JSON.")
     cache_migrate.set_defaults(handler=_cmd_cache_migrate)
+
+    auth_cmd = subparsers.add_parser("auth", help="Authentication utility commands.")
+    auth_sub = auth_cmd.add_subparsers(dest="auth_command")
+    auth_hash_key = auth_sub.add_parser(
+        "hash-key",
+        help="Hash a plaintext API key for GATEWAY_API_KEYS_FILE / GATEWAY_API_KEYS_JSON.",
+    )
+    auth_hash_key.add_argument(
+        "--algorithm",
+        choices=("pbkdf2_sha256", "sha256"),
+        default="pbkdf2_sha256",
+        help="Hash algorithm (default: pbkdf2_sha256).",
+    )
+    auth_hash_key.add_argument(
+        "--key",
+        default=None,
+        help="Plaintext API key (reads one line from stdin when omitted).",
+    )
+    auth_hash_key.set_defaults(handler=_cmd_auth_hash_key)
+    auth_cmd.set_defaults(handler=lambda _args: _print_subparser_help(auth_cmd))
     return parser
 
 
@@ -670,6 +690,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             host=args.host,
             auth_mode=auth_mode,
             allow_insecure_public_bind=allow_insecure,
+            database_url=getattr(settings, "database_url", None),
+            pg_password=getattr(settings, "pg_password", None),
         )
         auth_policy = AuthPolicy.from_settings(settings, auth_mode=auth_mode)
     except ValueError as exc:
@@ -787,6 +809,8 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
                 host=args.host,
                 auth_mode=effective_auth_mode,
                 allow_insecure_public_bind=allow_insecure,
+                database_url=getattr(settings, "database_url", None),
+                pg_password=getattr(settings, "pg_password", None),
             )
             auth_policy = AuthPolicy.from_settings(settings, auth_mode=effective_auth_mode)
         except ValueError as exc:
@@ -922,6 +946,23 @@ def _cmd_cache_migrate(args: argparse.Namespace) -> int:
         for err in payload["errors"]:
             print(redact_secrets(err), file=sys.stderr)
     return 1 if payload["errors"] else 0
+
+
+def _cmd_auth_hash_key(args: argparse.Namespace) -> int:
+    import getpass
+
+    from polymer_kb.api.auth import hash_api_key
+
+    raw_key = args.key
+    if raw_key is None:
+        raw_key = getpass.getpass("API key: ") if sys.stdin.isatty() else sys.stdin.readline()
+    cleaned = raw_key.strip()
+    if not cleaned:
+        print("API key must be non-empty.", file=sys.stderr)
+        return 2
+    encoded = hash_api_key(cleaned, algorithm=args.algorithm)
+    print(encoded)
+    return 0
 
 
 def _cmd_db_migrate(args: argparse.Namespace) -> int:

@@ -20,7 +20,7 @@ import zipfile
 import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from xml.sax.saxutils import escape, quoteattr
 
 from defusedxml import ElementTree as DET
@@ -280,17 +280,78 @@ def safe_parse_xml_bytes(xml_bytes: bytes, *, label: str = "XML") -> ET.Element:
         raise ValueError(f"malformed XML in {label}: {exc}") from exc
 
 
+class _BoundedSafeXmlStream:
+    """Streaming file-like wrapper enforcing byte quota and cross-chunk DTD/ENTITY scans."""
+
+    def __init__(
+        self,
+        stream: Any,
+        *,
+        label: str = "XML",
+        max_bytes: int = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
+        check_forbidden: bool = True,
+        chunk_bytes: int = _ZIP_STREAM_CHUNK_BYTES,
+    ) -> None:
+        self._stream = stream
+        self._label = label
+        self._max_bytes = max_bytes
+        self._check_forbidden = check_forbidden
+        self._chunk_bytes = max(1, chunk_bytes)
+        self._tail = b""
+        self.bytes_read = 0
+
+    def read(self, size: int = -1) -> bytes:
+        if size == 0:
+            return b""
+        to_read = self._chunk_bytes if (size is None or size < 0) else min(size, self._chunk_bytes)
+        chunk = self._stream.read(to_read)
+        if not chunk:
+            return b""
+        self.bytes_read += len(chunk)
+        if self.bytes_read > self._max_bytes:
+            raise ValueError(
+                f"{self._label} archive exceeds maximum uncompressed size ({self._max_bytes} bytes)"
+            )
+        if self._check_forbidden:
+            combined = self._tail + chunk
+            _check_xml_forbidden_declarations(combined, label=self._label)
+            self._tail = combined[-_XML_DECL_OVERLAP:]
+        return chunk
+
+
 def safe_iterparse_xml(
-    xml_bytes: bytes,
+    xml_bytes: bytes | Any,
     *,
     events: tuple[str, ...] = ("start", "end"),
     label: str = "XML",
+    max_bytes: int = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
 ) -> Iterator[tuple[str, ET.Element]]:
-    """Iteratively parse XML bytes via defusedxml with DTD/entities/externals forbidden."""
-    _check_xml_forbidden_declarations(xml_bytes, label=label)
+    """Iteratively parse XML bytes or streams via defusedxml with DTD/entities/externals forbidden."""
+    source: Any
+    if isinstance(xml_bytes, (bytes, bytearray, memoryview)):
+        raw = bytes(xml_bytes)
+        if len(raw) > max_bytes:
+            raise ValueError(
+                f"{label} archive exceeds maximum uncompressed size ({max_bytes} bytes)"
+            )
+        _check_xml_forbidden_declarations(raw, label=label)
+        source = io.BytesIO(raw)
+    elif isinstance(xml_bytes, _BoundedSafeXmlStream):
+        if not xml_bytes._check_forbidden:
+            raise ValueError(
+                f"unsafe XML stream for {label}: forbidden declaration scan is disabled"
+            )
+        if xml_bytes._max_bytes > max_bytes:
+            raise ValueError(
+                f"{label} stream max_bytes ({xml_bytes._max_bytes}) exceeds allowed limit "
+                f"({max_bytes})"
+            )
+        source = xml_bytes
+    else:
+        source = _BoundedSafeXmlStream(xml_bytes, label=label, max_bytes=max_bytes)
     try:
         yield from DET.iterparse(
-            io.BytesIO(xml_bytes),
+            source,
             events=events,
             forbid_dtd=True,
             forbid_entities=True,
@@ -639,6 +700,13 @@ def _validate_zip_archive(zf: zipfile.ZipFile) -> None:
     )
 
 
+def _resolve_zip_member(name: str, name_map: dict[str, str]) -> str:
+    actual = name if name in name_map.values() else name_map.get(name.lower())
+    if actual is None:
+        raise ValueError(f"missing required xlsx member: {name}")
+    return actual
+
+
 def _read_zip_member(
     zf: zipfile.ZipFile,
     name: str,
@@ -646,9 +714,7 @@ def _read_zip_member(
     *,
     max_bytes: int = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
 ) -> bytes:
-    actual = name if name in name_map.values() else name_map.get(name.lower())
-    if actual is None:
-        raise ValueError(f"missing required xlsx member: {name}")
+    actual = _resolve_zip_member(name, name_map)
     chunks: list[bytes] = []
     total = 0
     with zf.open(actual, mode="r") as stream:
@@ -683,12 +749,30 @@ def _extract_text_skip_phonetic(elem: ET.Element) -> str:
     return "".join(parts)
 
 
-def _parse_shared_strings(xml_bytes: bytes) -> list[str]:
-    root = safe_parse_xml_bytes(xml_bytes, label="xlsx")
+def _parse_shared_strings(
+    xml_source: bytes | Any,
+    *,
+    max_bytes: int = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
+) -> list[str]:
     strings: list[str] = []
-    for elem in root:
+    stack: list[ET.Element] = []
+    for event, elem in safe_iterparse_xml(
+        xml_source,
+        events=("start", "end"),
+        label="xlsx",
+        max_bytes=max_bytes,
+    ):
+        if event == "start":
+            stack.append(elem)
+            continue
+        if stack and stack[-1] is elem:
+            stack.pop()
         if _local_name(elem.tag) == "si":
             strings.append(_extract_text_skip_phonetic(elem))
+            elem.clear()
+            parent = stack[-1] if stack else None
+            if parent is not None and len(parent) and parent[-1] is elem:
+                del parent[-1]
     return strings
 
 
@@ -779,10 +863,25 @@ def _extract_cell_value(cell: ET.Element, shared_strings: Sequence[str]) -> str:
     return v_text.strip()
 
 
-def _parse_worksheet_rows(xml_bytes: bytes, shared_strings: Sequence[str]) -> list[list[str]]:
-    root = safe_parse_xml_bytes(xml_bytes, label="xlsx")
+def _parse_worksheet_rows(
+    xml_source: bytes | Any,
+    shared_strings: Sequence[str],
+    *,
+    max_bytes: int = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
+) -> list[list[str]]:
     rows: list[list[str]] = []
-    for elem in root.iter():
+    stack: list[ET.Element] = []
+    for event, elem in safe_iterparse_xml(
+        xml_source,
+        events=("start", "end"),
+        label="xlsx",
+        max_bytes=max_bytes,
+    ):
+        if event == "start":
+            stack.append(elem)
+            continue
+        if stack and stack[-1] is elem:
+            stack.pop()
         if _local_name(elem.tag) != "row":
             continue
         cells: dict[int, str] = {}
@@ -796,6 +895,10 @@ def _parse_worksheet_rows(xml_bytes: bytes, shared_strings: Sequence[str]) -> li
             val = _extract_cell_value(child, shared_strings)
             cells[col_idx] = val
             max_col = max(max_col, col_idx)
+        elem.clear()
+        parent = stack[-1] if stack else None
+        if parent is not None and len(parent) and parent[-1] is elem:
+            del parent[-1]
         if max_col < 0:
             continue
         rows.append([cells.get(i, "") for i in range(max_col + 1)])
@@ -814,18 +917,46 @@ def read_xlsx_sheets(path: Path) -> dict[str, list[dict[str, str]]]:
             name_map = {n.lower(): n for n in zf.namelist()}
 
             wb_bytes = _read_zip_member(zf, "xl/workbook.xml", name_map)
-            rels_bytes = _read_zip_member(zf, "xl/_rels/workbook.xml.rels", name_map)
+            remaining_budget = max(0, DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES - len(wb_bytes))
+            rels_bytes = _read_zip_member(
+                zf,
+                "xl/_rels/workbook.xml.rels",
+                name_map,
+                max_bytes=remaining_budget,
+            )
+            remaining_budget = max(0, remaining_budget - len(rels_bytes))
             sheet_entries = _parse_workbook_sheets(wb_bytes, rels_bytes)
 
             shared_strings: list[str] = []
             if "xl/sharedstrings.xml" in name_map:
-                ss_bytes = _read_zip_member(zf, "xl/sharedStrings.xml", name_map)
-                shared_strings = _parse_shared_strings(ss_bytes)
+                ss_actual = _resolve_zip_member("xl/sharedStrings.xml", name_map)
+                with zf.open(ss_actual, mode="r") as ss_stream:
+                    bounded_ss = _BoundedSafeXmlStream(
+                        ss_stream,
+                        label="xlsx",
+                        max_bytes=remaining_budget,
+                    )
+                    shared_strings = _parse_shared_strings(
+                        bounded_ss,
+                        max_bytes=remaining_budget,
+                    )
+                    remaining_budget = max(0, remaining_budget - bounded_ss.bytes_read)
 
             result: dict[str, list[dict[str, str]]] = {}
             for sheet_name, sheet_path in sheet_entries:
-                sheet_bytes = _read_zip_member(zf, sheet_path, name_map)
-                raw_rows = _parse_worksheet_rows(sheet_bytes, shared_strings)
+                sheet_actual = _resolve_zip_member(sheet_path, name_map)
+                with zf.open(sheet_actual, mode="r") as sh_stream:
+                    bounded_sh = _BoundedSafeXmlStream(
+                        sh_stream,
+                        label="xlsx",
+                        max_bytes=remaining_budget,
+                    )
+                    raw_rows = _parse_worksheet_rows(
+                        bounded_sh,
+                        shared_strings,
+                        max_bytes=remaining_budget,
+                    )
+                    remaining_budget = max(0, remaining_budget - bounded_sh.bytes_read)
                 result[sheet_name] = _rows_to_dicts(raw_rows)
             return result
     except ValueError:
@@ -1095,10 +1226,283 @@ def _sample_sheet_rows() -> dict[str, list[list[Any]]]:
     }
 
 
-def write_experiment_template_xlsx(path: Path, *, include_sample: bool = True) -> Path:
+def build_gp_bo_demo_sheet_rows() -> dict[str, list[list[Any]]]:
+    """Build a 10-run physically consistent PA66-GF-ADP-POE dataset for GP-BO & ordinal UL94 demos."""
+    # (run_code, parent, date, status, gf, adp, poe, sma, hypothesis, changed_vars, ul94, outcome)
+    ao_wt = 0.5
+    runs_spec: list[tuple[str, str, str, str, float, float, float, float, str, str, str, tuple[str, str, str, str]]] = [
+        (
+            "Run-01",
+            "",
+            "2026-03-01",
+            "partial",
+            20.0,
+            10.0,
+            0.0,
+            0.0,
+            "Low-GF, low-ADP baseline PA66 formulation to map mechanical lower bound",
+            "baseline",
+            "HB",
+            ("observation", "info", "", "Smooth processing and good impact baseline, but continuous flame spread (HB)."),
+        ),
+        (
+            "Run-02",
+            "Run-01",
+            "2026-03-04",
+            "partial",
+            20.0,
+            14.0,
+            4.0,
+            1.0,
+            "Add 4 wt% POE-g-MAH and 1 wt% SMA with 14 wt% ADP to balance toughness and FR",
+            "adp: 10->14; poe: 0->4; sma: 0->1",
+            "V-2",
+            ("observation", "info", "", "Flame self-extinguishes with flaming cotton-igniting drips (V-2); impact markedly improved."),
+        ),
+        (
+            "Run-03",
+            "Run-01",
+            "2026-03-07",
+            "partial",
+            25.0,
+            12.0,
+            2.0,
+            0.5,
+            "Mid-low GF25 reinforcement with mild ADP12 and POE2 toughening",
+            "gf: 20->25; adp: 10->12; poe: 0->2; sma: 0->0.5",
+            "V-2",
+            ("observation", "info", "", "Tensile and HDT rise with GF25; UL94 reaches V-2 due to residual melt dripping."),
+        ),
+        (
+            "Run-04",
+            "Run-03",
+            "2026-03-10",
+            "partial",
+            25.0,
+            16.0,
+            6.0,
+            1.5,
+            "Raise ADP to 16 wt% while compensating brittleness via POE6 + SMA1.5",
+            "adp: 12->16; poe: 2->6; sma: 0.5->1.5",
+            "V-1",
+            ("observation", "info", "", "Reached UL94 V-1 with no cotton ignition; elastomer lowers HDT and tensile slightly."),
+        ),
+        (
+            "Run-05",
+            "Run-03",
+            "2026-03-13",
+            "partial",
+            30.0,
+            11.0,
+            8.0,
+            2.0,
+            "High-elastomer toughening probe at GF30 with low ADP11 and SMA2",
+            "gf: 25->30; adp: 12->11; poe: 2->8; sma: 0.5->2",
+            "HB",
+            ("observation", "info", "", "Highest notched impact across DOE, but low ADP combined with 8 wt% POE yields HB."),
+        ),
+        (
+            "Run-06",
+            "Run-05",
+            "2026-03-16",
+            "partial",
+            30.0,
+            15.0,
+            4.0,
+            1.0,
+            "Balanced PA66-GF30 FR window: 15 wt% ADP, 4 wt% POE-g-MAH, 1 wt% SMA",
+            "adp: 11->15; poe: 8->4; sma: 2->1",
+            "V-1",
+            ("observation", "info", "", "Strong balance of tensile, HDT, and impact; second flame afterglow sits near V-1/V-0 boundary."),
+        ),
+        (
+            "Run-07",
+            "Run-06",
+            "2026-03-19",
+            "failed",
+            30.0,
+            18.0,
+            0.0,
+            0.0,
+            "Maximize ADP to 18 wt% without toughener to force UL94 V-0",
+            "adp: 15->18; poe: 4->0; sma: 1->0",
+            "V-0",
+            (
+                "failure_mode",
+                "blocker",
+                "brittle_fracture",
+                "18 wt% ADP without elastomer achieved UL94 V-0 but triggered severe brittle fracture (脆性断裂): notched impact collapsed below 6 kJ/m^2.",
+            ),
+        ),
+        (
+            "Run-08",
+            "Run-03",
+            "2026-03-22",
+            "partial",
+            35.0,
+            12.0,
+            6.0,
+            1.0,
+            "High-GF35 modulus probe with moderate ADP12 and POE6",
+            "gf: 25->35; poe: 2->6; sma: 0.5->1",
+            "V-2",
+            ("observation", "info", "", "GF35 strongly lifts HDT and tensile despite 6 wt% POE; UL94 remains V-2."),
+        ),
+        (
+            "Run-09",
+            "Run-06",
+            "2026-03-25",
+            "partial",
+            35.0,
+            16.0,
+            2.0,
+            2.0,
+            "Pair GF35 with ADP16, light POE2 toughening, and SMA2 compatibilizer for V-0 + stiffness",
+            "gf: 30->35; adp: 15->16; poe: 4->2; sma: 1->2",
+            "V-0",
+            ("observation", "info", "", "Achieved UL94 V-0 with tensile > 135 MPa and high HDT; notched impact sits slightly below 10 kJ/m^2."),
+        ),
+        (
+            "Run-10",
+            "Run-08",
+            "2026-03-28",
+            "partial",
+            35.0,
+            14.0,
+            8.0,
+            0.5,
+            "High-GF35 + high-POE8 corner check with ADP14",
+            "adp: 12->14; poe: 6->8; sma: 1->0.5",
+            "V-2",
+            ("observation", "info", "", "Impact stays above target at GF35, but high POE8 offsets ADP14 and regresses UL94 to V-2."),
+        ),
+    ]
+
+    run_rows: list[list[Any]] = [list(SHEET_HEADERS[SHEET_RUNS])]
+    form_rows: list[list[Any]] = [list(SHEET_HEADERS[SHEET_FORMULATION])]
+    proc_rows: list[list[Any]] = [list(SHEET_HEADERS[SHEET_PROCESS])]
+    res_rows: list[list[Any]] = [list(SHEET_HEADERS[SHEET_RESULTS])]
+    out_rows: list[list[Any]] = [list(SHEET_HEADERS[SHEET_OUTCOMES])]
+
+    for idx, (
+        run_code,
+        parent_code,
+        run_date,
+        status,
+        gf,
+        adp,
+        poe,
+        sma,
+        hypothesis,
+        changed_vars,
+        ul94,
+        outcome,
+    ) in enumerate(runs_spec, start=1):
+        pa66 = round(100.0 - gf - adp - poe - sma - ao_wt, 2)
+        tensile = round(118.0 + 3.2 * (gf - 25.0) - 4.0 * (adp - 12.0) - 4.2 * (poe - 2.0) + 3.0 * sma, 1)
+        impact = round(9.2 - 0.14 * (gf - 25.0) - 0.55 * (adp - 12.0) + 0.95 * poe + 0.6 * sma, 1)
+        hdt = round(232.0 + 2.4 * (gf - 25.0) - 0.9 * (adp - 12.0) - 1.8 * (poe - 2.0) + 0.5 * sma, 1)
+        operator = "Li Ming" if idx % 2 == 1 else "Chen Wei"
+
+        run_rows.append(
+            [run_code, parent_code, run_date, operator, status, hypothesis, changed_vars]
+        )
+
+        form_rows.append(
+            [run_code, "matrix", "PA66 Neat Resin", pa66, "wt%", "PA66-RV27", "L2601A", "Pre-dried < 0.08% moisture"]
+        )
+        form_rows.append(
+            [run_code, "filler", "Chopped E-Glass Fiber (4.5 mm)", gf, "wt%", "GF-PA-450", "GF2602", "PA-compatible sizing"]
+        )
+        form_rows.append(
+            [run_code, "flame_retardant", "Aluminum Diethylphosphinate (ADP)", adp, "wt%", "ADP-1230", "FR2601", "Halogen-free phosphinate"]
+        )
+        if poe > 0:
+            form_rows.append(
+                [run_code, "toughener", "POE-g-MAH", poe, "wt%", "POE-MAH-01", "TG2603", "Elastomer impact modifier"]
+            )
+        if sma > 0:
+            form_rows.append(
+                [run_code, "compatibilizer", "SMA Compatibilizer", sma, "wt%", "SMA-200", "CP2601", "Improves ADP/GF dispersion"]
+            )
+        form_rows.append(
+            [run_code, "antioxidant", "Irganox 1098", ao_wt, "wt%", "AO-1098", "AO2511", "Primary phenolic antioxidant"]
+        )
+
+        proc_rows.extend(
+            [
+                [run_code, "compounding", "melt_temp", "285 C", 285, "C", "Die Melt Temp"],
+                [run_code, "compounding", "screw_speed", "320 rpm", 320, "rpm", "Twin-Screw Speed"],
+                [run_code, "injection", "melt_temp", "290 C", 290, "C", "Nozzle Temp"],
+                [run_code, "injection", "mold_temp", "90 C", 90, "C", "Mold Temperature"],
+            ]
+        )
+
+        res_rows.extend(
+            [
+                [run_code, "tensile_strength", str(tensile), "MPa", "dry", "ISO 527-2", "S1", 23, 50, "", 4.0, "typical"],
+                [run_code, "notched_impact_kj_m2", str(impact), "kJ/m^2", "dry", "ISO 179-1eA", "S2", 23, 50, "", 4.0, "typical"],
+                [run_code, "hdt", str(hdt), "C", "dry", "ISO 75-2", "S3", "", "", 1.8, 4.0, "typical"],
+                [run_code, "ul94_rating", ul94, "", "unspecified", "UL 94", "S4", 23, 50, "", 1.6, "nominal"],
+            ]
+        )
+
+        out_type, severity, fail_cat, summary_text = outcome
+        out_rows.append([run_code, out_type, severity, fail_cat, summary_text])
+
+    return {
+        SHEET_PROJECT: [
+            list(SHEET_HEADERS[SHEET_PROJECT]),
+            ["project_code", "pa66_fr_gp_demo", "GP-BO 10-run demo project identifier"],
+            [
+                "title",
+                "PA66-GF-ADP-POE 10-Run GP-BO Demo / 高斯过程多目标贝叶斯优化示范",
+                "10-run space-filling DOE with ordinal UL94 progression (HB..V-0) and 1 blocker run",
+            ],
+            ["polymer_family", "PA66", "Polyamide 66"],
+            ["status", "active", "active | completed | archived"],
+            [
+                "constraints_json",
+                '{"max_melt_temp_c": 300, "halogen_free": true}',
+                "Process & regulatory constraints",
+            ],
+            [
+                "notes",
+                "Target: UL94 V-0 @ 1.6 mm while keeping tensile >= 135 MPa, impact >= 10 kJ/m^2, HDT >= 230 C.",
+                "All 10 run formulations sum strictly to 100.0 wt%.",
+            ],
+        ],
+        SHEET_TARGETS: [
+            list(SHEET_HEADERS[SHEET_TARGETS]),
+            ["tensile_strength", ">=", 135, "", "MPa", "", "dry", "must", "ISO 527-2 dry-as-molded"],
+            ["notched_impact_kj_m2", ">=", 10, "", "kJ/m^2", "", "dry", "must", "ISO 179-1eA at 23 C"],
+            ["hdt", ">=", 230, "", "C", "", "dry", "should", "ISO 75-2 Method A (1.8 MPa)"],
+            ["ul94_rating", "==", "", "", "", "V-0", "unspecified", "must", "UL 94 vertical burn at 1.6 mm"],
+        ],
+        SHEET_RUNS: run_rows,
+        SHEET_FORMULATION: form_rows,
+        SHEET_PROCESS: proc_rows,
+        SHEET_RESULTS: res_rows,
+        SHEET_OUTCOMES: out_rows,
+    }
+
+
+def write_experiment_template_xlsx(
+    path: Path,
+    *,
+    include_sample: bool = True,
+    sample_profile: Literal["default", "gp_bo_demo"] = "default",
+) -> Path:
     """Create a 7-sheet experiment template `.xlsx` workbook."""
     if include_sample:
-        sheets = _sample_sheet_rows()
+        if sample_profile == "default":
+            sheets = _sample_sheet_rows()
+        elif sample_profile == "gp_bo_demo":
+            sheets = build_gp_bo_demo_sheet_rows()
+        else:
+            raise ValueError(
+                f"unsupported sample_profile {sample_profile!r}: expected 'default' or 'gp_bo_demo'"
+            )
     else:
         sheets = {name: [list(SHEET_HEADERS[name])] for name in STANDARD_SHEETS}
     return write_xlsx_sheets(Path(path), sheets)
@@ -1116,6 +1520,7 @@ __all__ = [
     "SHEET_RUNS",
     "SHEET_TARGETS",
     "STANDARD_SHEETS",
+    "build_gp_bo_demo_sheet_rows",
     "read_experiment_tables",
     "read_xlsx_sheets",
     "safe_iterparse_xml",

@@ -824,7 +824,19 @@ def test_cli_serve_public_bind_guardrails_and_mcp_banner(
         assert calls["create_kwargs"][-1]["enable_mcp_http"] is True
         assert calls["create_kwargs"][-1]["auth_policy"].mode == "none"
 
-        # 3) --auth-mode api_key allows non-loopback bind and passes AuthPolicy(mode="api_key").
+        # 3) --auth-mode api_key still fails closed on default weak DB password,
+        #    and allows non-loopback bind once a strong PG_PASSWORD is configured.
+        monkeypatch.setenv("PG_PASSWORD", "polymer_local_dev")
+        get_settings.cache_clear()
+        code_weak = cli_mod.main(["serve", "--host", "0.0.0.0", "--auth-mode", "api_key"])
+        err_weak = capsys.readouterr().err
+        assert code_weak == 2
+        assert "weak database password" in err_weak
+        assert calls["build"] == 1
+        assert calls["run"] == 1
+
+        monkeypatch.setenv("PG_PASSWORD", "Strong_Test_Pg_Pass_2026!")
+        get_settings.cache_clear()
         code_key = cli_mod.main(["serve", "--host", "0.0.0.0", "--auth-mode", "api_key"])
         out_key = capsys.readouterr().out
         assert code_key == 0
@@ -925,7 +937,32 @@ def test_standalone_mcp_http_bind_guardrails_and_auth(
         assert mod_calls["build"] == 0
         assert mod_calls["uvicorn_apps"] == []
 
-        # 2) With --auth-mode api_key, both wrap the HTTP app with GatewayGovernanceMiddleware.
+        # 2) With --auth-mode api_key, CLI fails closed on default weak DB password,
+        #    then both wrap the HTTP app with GatewayGovernanceMiddleware once strong PG_PASSWORD is set.
+        monkeypatch.setenv("PG_PASSWORD", "polymer_local_dev")
+        get_settings.cache_clear()
+        assert (
+            cli_mod.main(
+                [
+                    "mcp",
+                    "--transport",
+                    "http",
+                    "--host",
+                    "0.0.0.0",
+                    "--port",
+                    "8015",
+                    "--auth-mode",
+                    "api_key",
+                ]
+            )
+            == 2
+        )
+        assert "weak database password" in capsys.readouterr().err
+        assert cli_calls["build"] == 0
+        assert cli_calls["uvicorn_apps"] == []
+
+        monkeypatch.setenv("PG_PASSWORD", "Strong_Test_Pg_Pass_2026!")
+        get_settings.cache_clear()
         assert (
             cli_mod.main(
                 [
