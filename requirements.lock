@@ -62,6 +62,7 @@ python-dotenv==1.2.4
 python-multipart==0.0.34
 PyYAML==6.0.4
 rank-bm25==0.2.2
+redis==5.3.1
 referencing==0.37.0
 requests==2.34.2
 rich==15.0.0

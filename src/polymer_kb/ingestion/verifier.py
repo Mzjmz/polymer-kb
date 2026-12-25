@@ -88,6 +88,30 @@ _ROLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("typical", re.compile(r"(?i)(?<![A-Za-z])(?:typical|typ\.?|典型值)(?![A-Za-z])")),
     ("nominal", re.compile(r"(?i)(?<![A-Za-z])(?:nominal|nom\.?|标称值)(?![A-Za-z])")),
 )
+# Exclude rate/duration unit tokens (e.g. "g/10min", "g/10 min", "g/10-min",
+# "dg/min", "cm³/10min", "mm/min", "° C/min", "deg C/min", "K/min", "µL/min",
+# "mPa/min", "psi/min", "lb/min", "kJ/min", "%/min", "kN/min") from the "min"
+# statistical-role regex. Slash must be tight (no spaces around "/") and the
+# numerator is case-sensitive so headers such as "Lot L / Min", "Sample K / Min",
+# "Batch G / Min", "Run In / Min", "Max / 10 Min", "Max/Min", and "Typical/Min"
+# are preserved verbatim.
+_MIN_RATE_UNIT_RE = re.compile(
+    r"(?:"
+    r"(?<![A-Za-z])(?:[ckmµμun]?g|dg|cm[3³]?|dm[3³]?|cc|m[3³lL]|[µμu][lL]|n[lL]|[lL])"
+    r"/\d+(?:\.\d+)?(?:\s*-\s*|\s*)min\.?"
+    r"|(?<![A-Za-z])(?:[ckmµμun]?g|dg|cm[3³]?|dm[3³]?|cc|m[3³lL]|[µμu][lL]|n[lL]|[lL]|mm|cm|m|in|ft|µm|μm|um|nm|"
+    r"°\s*[CF]|℃|℉|deg\s*[CF]|K|rad|deg|rev|cycles?|mol|bar|[mkMG]?Pa|psi|lb|[kM]?N|[kM]?J|vol|wt|%)"
+    r"/min\.?"
+    r")(?![A-Za-z])"
+)
+# Only strip explicit duration-context phrases; NEVER strip bare "<num> min"
+# such as specification minimums "50 min", "100 min.", or "10 min. strength".
+_MIN_DURATION_CONTEXT_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:for|after|at|hold(?:ing)?|soak|dwell|burn(?:ing)?|immersion)\s+\d+(?:\.\d+)?\s*min(?:ute)?s?\.?"
+    r"|\b\d+(?:\.\d+)?\s*min(?:ute)?s?\.?\s+(?:hold|soak|dwell|aging|cure|curing|test|immersion)\b"
+    r")(?![A-Za-z])"
+)
 _DECLARED_ROLES = {
     "typical": "typical",
     "typ": "typical",
@@ -655,8 +679,13 @@ def _roles_in(*texts: str) -> list[str]:
     for text in texts:
         if not text:
             continue
+        cleaned_for_min = _MIN_DURATION_CONTEXT_RE.sub(
+            " ",
+            _MIN_RATE_UNIT_RE.sub(" ", text),
+        )
         for role, pattern in _ROLE_PATTERNS:
-            if role not in found and pattern.search(text):
+            target = cleaned_for_min if role == "min" else text
+            if role not in found and pattern.search(target):
                 found.append(role)
     return found
 

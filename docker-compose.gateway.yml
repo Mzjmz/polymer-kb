@@ -62,6 +62,8 @@ services:
       GATEWAY_CORS_ORIGINS: ${GATEWAY_CORS_ORIGINS:-}
       GATEWAY_TRUSTED_PROXIES: ${GATEWAY_TRUSTED_PROXIES:-}
       GATEWAY_REDIS_URL: ${GATEWAY_REDIS_URL:-}
+      GATEWAY_AUTH_FAIL_RATE_LIMIT_RPM: ${GATEWAY_AUTH_FAIL_RATE_LIMIT_RPM:-30}
+      GATEWAY_AUTH_CONCURRENCY_LIMIT: ${GATEWAY_AUTH_CONCURRENCY_LIMIT:-8}
       GATEWAY_MAX_CONCURRENT_LLM: ${GATEWAY_MAX_CONCURRENT_LLM:-12}
       GATEWAY_LLM_QUEUE_TIMEOUT_S: ${GATEWAY_LLM_QUEUE_TIMEOUT_S:-15}
       GATEWAY_MAX_QUEUE_DEPTH: ${GATEWAY_MAX_QUEUE_DEPTH:-64}
@@ -76,12 +78,17 @@ services:
       GATEWAY_AUDIT_LOG_FILE: ${GATEWAY_AUDIT_LOG_FILE:-data/logs/audit.jsonl}
       GATEWAY_AUDIT_LOG_MAX_BYTES: ${GATEWAY_AUDIT_LOG_MAX_BYTES:-10485760}
       GATEWAY_AUDIT_LOG_BACKUP_COUNT: ${GATEWAY_AUDIT_LOG_BACKUP_COUNT:-5}
+      LLM_CACHE_DIR: ${LLM_CACHE_DIR:-/app/data/llm_cache}
+      PARSED_CACHE_DIR: ${PARSED_CACHE_DIR:-/app/data/parsed_cache}
       LLM_CACHE_MAX_MB: ${LLM_CACHE_MAX_MB:-500}
       LLM_CACHE_TTL_DAYS: ${LLM_CACHE_TTL_DAYS:-30}
       LLM_CACHE_TENANT_PREFIX: ${LLM_CACHE_TENANT_PREFIX:-}
       GATEWAY_WEB_DIST_DIR: /app/web/dist
     volumes:
       # On Linux hosts, pre-create these bind dirs owned by UID/GID 10001 if needed.
+      # Local dev stores caches under ./data/{llm_cache,parsed_cache}, while the
+      # compose stack binds ./volumes/... into /app/data/...; adjust source paths
+      # locally if you want to reuse host ./data/ caches directly.
       - ./volumes/llm_cache:/app/data/llm_cache
       - ./volumes/parsed_cache:/app/data/parsed_cache
       - ./volumes/logs:/app/data/logs
@@ -104,4 +111,31 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+    restart: unless-stopped
+
+  # Opt-in Redis service for multi-node shared rate limiting.
+  # Enable with:
+  #   GATEWAY_REDIS_URL=redis://redis:6379/0 docker compose -f docker-compose.yml -f docker-compose.gateway.yml --profile redis up -d
+  redis:
+    image: redis:7-alpine
+    container_name: polymer-kb-redis
+    profiles: ["redis"]
+    mem_limit: "256m"
+    command:
+      [
+        "redis-server",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--maxmemory",
+        "192mb",
+        "--maxmemory-policy",
+        "allkeys-lru",
+      ]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
     restart: unless-stopped

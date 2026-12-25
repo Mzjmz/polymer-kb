@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
+import logging
+import math
 import os
 import re
 import shutil
+import socket
 import tempfile
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -26,6 +30,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
+from psycopg.errors import UndefinedTable
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
@@ -38,6 +43,7 @@ from polymer_kb.api.auth import (
 from polymer_kb.api.middleware import error_envelope
 from polymer_kb.api.workflows import (
     _check_conn_frozen_v1_write,
+    _extract_dbname_from_dsn,
     _frozen_db_names,
     _frozen_v1_blocked_response,
     _is_psycopg_connection,
@@ -74,9 +80,138 @@ _PYPDF_FALLBACK_WARNING = (
 )
 _NO_DASHSCOPE_WARNING = "未配置 DashScope API Key，已跳过 LLM 属性抽取（仅入库原文文本块供检索）"
 _TERMINAL_STATES: frozenset[str] = frozenset({"completed", "failed"})
+_STATUS_RANK: dict[str, int] = {
+    "queued": 0,
+    "parsing": 1,
+    "ingesting": 2,
+    "syncing": 3,
+    "completed": 4,
+    "failed": 4,
+}
+_DEFAULT_STALE_JOB_TIMEOUT_S = 1800.0
+_STALE_JOB_ERROR = "Worker terminated or timed out before completing job."
+_FROZEN_V1_DB_NAMES: frozenset[str] = frozenset({"polymer_kb"})
+_DB_WRITE_STRIPES = 32
+_MIN_DISCARD_TOMBSTONES = 1024
 _CROSS_TENANT_CONFLICT_MSG = (
     "Document upload rejected due to a storage or workspace scope conflict."
 )
+
+_logger = logging.getLogger(__name__)
+
+
+def _sql_status_rank(column: str) -> str:
+    return (
+        f"CASE {column} "
+        "WHEN 'queued' THEN 0 "
+        "WHEN 'parsing' THEN 1 "
+        "WHEN 'ingesting' THEN 2 "
+        "WHEN 'syncing' THEN 3 "
+        "WHEN 'completed' THEN 4 "
+        "WHEN 'failed' THEN 4 "
+        "ELSE -1 END"
+    )
+
+
+_JOB_SELECT_COLUMNS = (
+    "job_id, status, file_name, doc_type, polymer_family, scope_tag, "
+    "parser_backend, doc_id, blocks_count, properties_count, "
+    "outbox_enqueued, synced_chunks, warnings_json, error, "
+    "worker_id, created_at, updated_at, completed_at"
+)
+_UPSERT_JOB_SQL = f"""
+INSERT INTO document_upload_jobs (
+    job_id, status, file_name, doc_type, polymer_family, scope_tag,
+    parser_backend, doc_id, blocks_count, properties_count,
+    outbox_enqueued, synced_chunks, warnings_json, error,
+    worker_id, created_at, updated_at, completed_at
+) VALUES (
+    %(job_id)s, %(status)s, %(file_name)s, %(doc_type)s, %(polymer_family)s, %(scope_tag)s,
+    %(parser_backend)s, %(doc_id)s, %(blocks_count)s, %(properties_count)s,
+    %(outbox_enqueued)s, %(synced_chunks)s, %(warnings_json)s::jsonb, %(error)s,
+    %(worker_id)s, NOW(), NOW(),
+    CASE WHEN %(is_terminal)s THEN NOW() ELSE NULL END
+)
+ON CONFLICT (job_id) DO UPDATE SET
+    status = EXCLUDED.status,
+    file_name = EXCLUDED.file_name,
+    doc_type = EXCLUDED.doc_type,
+    polymer_family = EXCLUDED.polymer_family,
+    scope_tag = EXCLUDED.scope_tag,
+    parser_backend = EXCLUDED.parser_backend,
+    doc_id = EXCLUDED.doc_id,
+    blocks_count = EXCLUDED.blocks_count,
+    properties_count = EXCLUDED.properties_count,
+    outbox_enqueued = EXCLUDED.outbox_enqueued,
+    synced_chunks = EXCLUDED.synced_chunks,
+    warnings_json = EXCLUDED.warnings_json,
+    error = EXCLUDED.error,
+    worker_id = EXCLUDED.worker_id,
+    updated_at = NOW(),
+    completed_at = EXCLUDED.completed_at
+WHERE document_upload_jobs.status NOT IN ('completed', 'failed')
+  AND ({_sql_status_rank("EXCLUDED.status")}) >= ({_sql_status_rank("document_upload_jobs.status")})
+"""
+_UPDATE_JOB_SQL = f"""
+UPDATE document_upload_jobs
+SET status = %(status)s,
+    parser_backend = %(parser_backend)s,
+    doc_id = %(doc_id)s,
+    blocks_count = %(blocks_count)s,
+    properties_count = %(properties_count)s,
+    outbox_enqueued = %(outbox_enqueued)s,
+    synced_chunks = %(synced_chunks)s,
+    warnings_json = %(warnings_json)s::jsonb,
+    error = %(error)s,
+    worker_id = %(worker_id)s,
+    updated_at = NOW(),
+    completed_at = CASE
+        WHEN %(is_terminal)s THEN COALESCE(completed_at, NOW())
+        ELSE NULL
+    END
+WHERE job_id = %(job_id)s
+  AND status NOT IN ('completed', 'failed')
+  AND %(status_rank)s >= ({_sql_status_rank("status")})
+"""
+_ADMISSION_LOCK_SQL = (
+    "SELECT pg_advisory_xact_lock(hashtextextended('doc_upload_jobs:admission', 0))"
+)
+_COUNT_ACTIVE_EXCLUDING_SQL = """
+SELECT COUNT(*)::int AS active_count
+FROM document_upload_jobs
+WHERE status IN ('queued', 'parsing', 'ingesting', 'syncing')
+  AND updated_at >= NOW() - make_interval(secs => %(stale_s)s)
+  AND job_id <> %(job_id)s
+"""
+_DELETE_JOB_SQL = "DELETE FROM document_upload_jobs WHERE job_id = %(job_id)s"
+_SELECT_JOB_SQL = f"""
+SELECT {_JOB_SELECT_COLUMNS}
+FROM document_upload_jobs
+WHERE job_id = %(job_id)s
+"""
+_LIST_JOBS_SQL = f"""
+SELECT {_JOB_SELECT_COLUMNS}
+FROM document_upload_jobs
+WHERE scope_tag = %(scope_tag)s
+ORDER BY created_at DESC
+LIMIT %(limit)s
+"""
+_COUNT_ACTIVE_JOBS_SQL = """
+SELECT COUNT(*)::int AS active_count
+FROM document_upload_jobs
+WHERE status IN ('queued', 'parsing', 'ingesting', 'syncing')
+  AND updated_at >= NOW() - make_interval(secs => %(stale_s)s)
+"""
+_REAP_STALE_JOBS_SQL = """
+UPDATE document_upload_jobs
+SET status = 'failed',
+    error = %(error)s,
+    updated_at = NOW(),
+    completed_at = NOW()
+WHERE status IN ('queued', 'parsing', 'ingesting', 'syncing')
+  AND updated_at < NOW() - make_interval(secs => %(stale_s)s)
+RETURNING job_id
+"""
 
 
 class UploadQueueFullError(RuntimeError):
@@ -149,6 +284,175 @@ class _OfflineNoopDashScopeClient:
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _default_worker_id() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}"[:128]
+
+
+def _validate_custom_job_id(job_id: str | None) -> str:
+    if job_id is None:
+        return f"job_{uuid.uuid4().hex}"
+    if not isinstance(job_id, str):
+        raise TypeError("job_id must be a string")
+    cleaned = job_id.strip()
+    if not cleaned or len(cleaned) > 64 or _CONTROL_CHARS_RE.search(cleaned):
+        raise ValueError(
+            "job_id must be non-empty, <= 64 characters, and contain no control characters"
+        )
+    return cleaned
+
+
+def _frozen_job_store_db_names() -> frozenset[str] | None:
+    """Return explicit frozen v1 baseline database names for the upload job ledger.
+
+    Unlike ``workflows._frozen_db_names``, never adds an active non-``polymer_kb``
+    ``settings.pg_database`` (e.g. ``polymer_kb_stress100`` or ``polymer_kb_v2``)
+    so real multi-worker deployments keep PG job persistence enabled.
+    Returns ``None`` (fail-closed) if settings cannot be loaded.
+    """
+
+    try:
+        settings = get_settings()
+    except Exception:  # noqa: BLE001 - fail closed when settings cannot be loaded
+        return None
+    names: set[str] = set(_FROZEN_V1_DB_NAMES)
+    explicit = getattr(settings, "frozen_v1_db_names", None)
+    if isinstance(explicit, (list, tuple, set, frozenset)):
+        for item in explicit:
+            cleaned = str(item or "").strip().rstrip("/").lower()
+            if cleaned:
+                names.add(cleaned)
+    return frozenset(names)
+
+
+def _is_frozen_v1_target_db(db_name: str | None) -> bool:
+    frozen = _frozen_job_store_db_names()
+    if frozen is None:
+        return True
+    if not db_name:
+        return False
+    return db_name.strip().rstrip("/").lower() in frozen
+
+
+def _iso_from_db(value: Any) -> str:
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return dt.astimezone(UTC).isoformat()
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return _utc_now_iso()
+
+
+def _parse_iso_dt(value: str) -> datetime:
+    try:
+        normalized = value.replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(normalized)
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=UTC)
+
+
+def _is_undefined_table_error(exc: BaseException) -> bool:
+    if isinstance(exc, UndefinedTable):
+        return True
+    if getattr(exc, "sqlstate", None) == "42P01":
+        return True
+    msg = str(exc).lower()
+    return "document_upload_jobs" in msg and (
+        "does not exist" in msg or "undefined" in msg
+    )
+
+
+def _decode_warnings(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [str(item) for item in raw]
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return [raw] if raw else []
+        if isinstance(parsed, list):
+            return [str(item) for item in parsed]
+    return []
+
+
+def _row_to_job_status(row: Mapping[str, Any]) -> DocumentUploadJobStatus:
+    return DocumentUploadJobStatus(
+        job_id=str(row["job_id"]),
+        status=str(row["status"]),  # type: ignore[arg-type]
+        file_name=str(row["file_name"]),
+        doc_type=str(row["doc_type"]),  # type: ignore[arg-type]
+        polymer_family=str(row["polymer_family"]),
+        scope_tag=str(row["scope_tag"]),
+        parser_backend=(
+            str(row["parser_backend"])  # type: ignore[arg-type]
+            if row.get("parser_backend") is not None
+            else None
+        ),
+        doc_id=str(row["doc_id"]) if row.get("doc_id") is not None else None,
+        blocks_count=max(0, int(row.get("blocks_count") or 0)),
+        properties_count=max(0, int(row.get("properties_count") or 0)),
+        outbox_enqueued=max(0, int(row.get("outbox_enqueued") or 0)),
+        synced_chunks=max(0, int(row.get("synced_chunks") or 0)),
+        warnings=_decode_warnings(row.get("warnings_json")),
+        error=str(row["error"]) if row.get("error") is not None else None,
+        created_at=_iso_from_db(row.get("created_at")),
+        updated_at=_iso_from_db(row.get("updated_at")),
+    )
+
+
+def _merge_job_status(
+    local: DocumentUploadJobStatus,
+    remote: DocumentUploadJobStatus,
+) -> DocumentUploadJobStatus:
+    local_terminal = local.status in _TERMINAL_STATES
+    remote_terminal = remote.status in _TERMINAL_STATES
+    if remote_terminal and not local_terminal:
+        return remote
+    if local_terminal and not remote_terminal:
+        return local
+    local_ts = _parse_iso_dt(local.updated_at)
+    remote_ts = _parse_iso_dt(remote.updated_at)
+    if remote_ts > local_ts:
+        return remote
+    if local_ts > remote_ts:
+        return local
+    if _STATUS_RANK.get(remote.status, -1) > _STATUS_RANK.get(local.status, -1):
+        return remote
+    return local
+
+
+def _open_cursor(conn: Any) -> Any:
+    cursor_fn = getattr(conn, "cursor", None)
+    if not callable(cursor_fn):
+        raise TypeError("Database connection does not provide cursor().")
+    is_real_pg = _is_psycopg_connection(conn)
+    try:
+        return cursor_fn(row_factory=dict_row)
+    except TypeError:
+        if is_real_pg:
+            raise
+        return cursor_fn()
+
+
+def _safe_rollback(conn: Any) -> None:
+    if bool(getattr(conn, "autocommit", False)):
+        return
+    rollback_fn = getattr(conn, "rollback", None)
+    if callable(rollback_fn):
+        with suppress(Exception):
+            rollback_fn()
+
+
+def _safe_commit(conn: Any) -> None:
+    if bool(getattr(conn, "autocommit", False)):
+        return
+    commit_fn = getattr(conn, "commit", None)
+    if callable(commit_fn):
+        commit_fn()
 
 
 def _sanitize_pdf_filename(filename: str | None) -> str | None:
@@ -349,7 +653,7 @@ def _coerce_mineru_result(raw: Any) -> tuple[Any, str]:
 
 
 class DocumentUploadJobManager:
-    """Thread-safe, memory-bounded async job manager for online PDF ingestion."""
+    """Thread-safe, memory-bounded async job manager with optional PG persistence."""
 
     def __init__(
         self,
@@ -360,6 +664,10 @@ class DocumentUploadJobManager:
         mineru_parse_fn: MineruParseFn | None = None,
         sync_fn: ScopedSyncFn | None = None,
         dashscope_client_factory: Callable[[Any], Any] | None = None,
+        database_url: str | None = None,
+        conn_provider: Callable[[], Any] | None = None,
+        worker_id: str | None = None,
+        stale_job_timeout_s: float = _DEFAULT_STALE_JOB_TIMEOUT_S,
     ) -> None:
         if max_jobs < 1:
             raise ValueError("max_jobs must be >= 1")
@@ -367,19 +675,409 @@ class DocumentUploadJobManager:
             raise ValueError("max_active_jobs must be >= 1")
         if max_workers < 1:
             raise ValueError("max_workers must be >= 1")
+        if not math.isfinite(stale_job_timeout_s) or stale_job_timeout_s <= 0:
+            raise ValueError("stale_job_timeout_s must be a positive finite number")
         self._max_jobs = int(max_jobs)
         self._max_active_jobs = int(max_active_jobs)
         self._max_workers = int(max_workers)
         self._mineru_parse_fn = mineru_parse_fn
         self._sync_fn = sync_fn
         self._dashscope_client_factory = dashscope_client_factory
+        self._database_url = database_url.strip() if isinstance(database_url, str) and database_url.strip() else None
+        self._conn_provider = conn_provider
+        self._worker_id = (
+            worker_id.strip() if isinstance(worker_id, str) and worker_id.strip() else _default_worker_id()
+        )[:128]
+        self._stale_job_timeout_s = float(stale_job_timeout_s)
+        self._table_missing_logged = False
 
         self._lock = threading.RLock()
+        self._db_write_stripes: tuple[threading.Lock, ...] = tuple(
+            threading.Lock() for _ in range(_DB_WRITE_STRIPES)
+        )
         self._jobs: OrderedDict[str, _JobRecord] = OrderedDict()
+        self._discarded_ids: OrderedDict[str, None] = OrderedDict()
+        self._max_discard_tombstones = max(self._max_jobs * 4, _MIN_DISCARD_TOMBSTONES)
         self._reserved_slots = 0
         self._seq = 0
         self._executor: ThreadPoolExecutor | None = None
         self._closed = False
+
+    def _job_write_lock(self, job_id: str) -> threading.Lock:
+        return self._db_write_stripes[hash(job_id) % _DB_WRITE_STRIPES]
+
+    def _mark_discarded_locked(self, job_id: str) -> None:
+        self._discarded_ids[job_id] = None
+        self._discarded_ids.move_to_end(job_id)
+        while len(self._discarded_ids) > self._max_discard_tombstones:
+            self._discarded_ids.popitem(last=False)
+
+    def _is_discarded(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._discarded_ids
+
+    @property
+    def worker_id(self) -> str:
+        return self._worker_id
+
+    def _has_persistence(self) -> bool:
+        return self._conn_provider is not None or bool(self._database_url)
+
+    def _is_frozen_v1_dsn(self) -> bool:
+        if not self._database_url:
+            return False
+        dsn_db = _extract_dbname_from_dsn(self._database_url)
+        return _is_frozen_v1_target_db(dsn_db)
+
+    def _is_frozen_v1_conn(self, conn: Any) -> bool:
+        if self._is_frozen_v1_dsn():
+            return True
+        info = getattr(conn, "info", None)
+        live_db = getattr(info, "dbname", None)
+        if isinstance(live_db, str) and live_db.strip():
+            return _is_frozen_v1_target_db(live_db)
+        return False
+
+    @contextmanager
+    def _open_db(self) -> Iterator[Any]:
+        """Yield a dedicated PG connection for one short operation.
+
+        Contract for ``conn_provider``:
+        - Preferred: return a context manager (e.g. ``polymer_kb.db.connection.connect``)
+          whose ``__exit__`` returns the connection to its pool or closes it.
+        - Compatible fallback: return a connection-like object directly (caller retains
+          ownership of pooling/closing it).
+        When only ``database_url`` is configured, ``connect(self._database_url)`` checks
+        out a pooled connection and always returns/closes it on exit.
+        """
+
+        if self._conn_provider is not None:
+            provided = self._conn_provider()
+            if (
+                hasattr(provided, "__enter__")
+                and hasattr(provided, "__exit__")
+                and not callable(getattr(provided, "cursor", None))
+            ):
+                with provided as conn:
+                    yield conn
+                return
+            yield provided
+            return
+        if self._database_url:
+            from polymer_kb.db.connection import connect
+
+            with connect(self._database_url) as conn:
+                yield conn
+            return
+        yield None
+
+    def _log_db_error(self, op: str, exc: BaseException) -> None:
+        if _is_undefined_table_error(exc):
+            if not self._table_missing_logged:
+                self._table_missing_logged = True
+                _logger.info(
+                    "document_upload_jobs table is absent; falling back to in-memory job tracking."
+                )
+            return
+        _logger.debug(
+            "document_upload_jobs %s failed (%s); continuing with in-memory state.",
+            op,
+            _safe_redact(f"{type(exc).__name__}: {exc}"),
+        )
+
+    def _job_db_params(self, status: DocumentUploadJobStatus) -> dict[str, Any]:
+        is_terminal = status.status in _TERMINAL_STATES
+        return {
+            "job_id": status.job_id,
+            "status": status.status,
+            "status_rank": _STATUS_RANK.get(status.status, -1),
+            "file_name": status.file_name[:256],
+            "doc_type": status.doc_type,
+            "polymer_family": status.polymer_family[:32],
+            "scope_tag": status.scope_tag[:128],
+            "parser_backend": status.parser_backend,
+            "doc_id": status.doc_id[:64] if status.doc_id else None,
+            "blocks_count": max(0, int(status.blocks_count)),
+            "properties_count": max(0, int(status.properties_count)),
+            "outbox_enqueued": max(0, int(status.outbox_enqueued)),
+            "synced_chunks": max(0, int(status.synced_chunks)),
+            "warnings_json": json.dumps(list(status.warnings), ensure_ascii=False),
+            "error": status.error,
+            "worker_id": self._worker_id,
+            "is_terminal": is_terminal,
+        }
+
+    def _persist_upsert_job(
+        self,
+        status: DocumentUploadJobStatus,
+        *,
+        enforce_admission: bool = False,
+    ) -> None:
+        if not self._has_persistence() or self._is_frozen_v1_dsn():
+            return
+        with self._job_write_lock(status.job_id):
+            if self._is_discarded(status.job_id):
+                return
+            try:
+                with self._open_db() as conn:
+                    if conn is None or self._is_frozen_v1_conn(conn):
+                        return
+                    try:
+                        with _open_cursor(conn) as cursor:
+                            if enforce_admission and _is_psycopg_connection(conn):
+                                cursor.execute(_ADMISSION_LOCK_SQL)
+                                cursor.execute(
+                                    _COUNT_ACTIVE_EXCLUDING_SQL,
+                                    {
+                                        "stale_s": self._stale_job_timeout_s,
+                                        "job_id": status.job_id,
+                                    },
+                                )
+                                row = cursor.fetchone()
+                                active_count = (
+                                    int(row.get("active_count") or 0)
+                                    if isinstance(row, Mapping)
+                                    else int(row[0] or 0)
+                                    if isinstance(row, (tuple, list)) and row
+                                    else 0
+                                )
+                                if active_count >= self._max_active_jobs:
+                                    _safe_rollback(conn)
+                                    raise UploadQueueFullError(
+                                        "Document upload queue is full. Please retry shortly."
+                                    )
+                            cursor.execute(_UPSERT_JOB_SQL, self._job_db_params(status))
+                        _safe_commit(conn)
+                    except UploadQueueFullError:
+                        raise
+                    except Exception:
+                        _safe_rollback(conn)
+                        raise
+            except UploadQueueFullError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - best-effort persistence
+                self._log_db_error("upsert", exc)
+
+    def _persist_update_job(self, status: DocumentUploadJobStatus) -> None:
+        if not self._has_persistence() or self._is_frozen_v1_dsn():
+            return
+        with self._job_write_lock(status.job_id):
+            if self._is_discarded(status.job_id):
+                return
+            try:
+                with self._open_db() as conn:
+                    if conn is None or self._is_frozen_v1_conn(conn):
+                        return
+                    try:
+                        with _open_cursor(conn) as cursor:
+                            cursor.execute(_UPDATE_JOB_SQL, self._job_db_params(status))
+                        _safe_commit(conn)
+                    except Exception:
+                        _safe_rollback(conn)
+                        raise
+            except Exception as exc:  # noqa: BLE001 - best-effort persistence
+                self._log_db_error("update", exc)
+
+    def _persist_delete_job(self, job_id: str) -> None:
+        if not self._has_persistence() or self._is_frozen_v1_dsn():
+            return
+        try:
+            with self._open_db() as conn:
+                if conn is None or self._is_frozen_v1_conn(conn):
+                    return
+                try:
+                    with _open_cursor(conn) as cursor:
+                        cursor.execute(_DELETE_JOB_SQL, {"job_id": job_id})
+                    _safe_commit(conn)
+                except Exception:
+                    _safe_rollback(conn)
+                    raise
+        except Exception as exc:  # noqa: BLE001 - best-effort persistence
+            self._log_db_error("delete", exc)
+
+    def _fetch_job_from_db(self, job_id: str) -> DocumentUploadJobStatus | None:
+        if not self._has_persistence() or self._is_frozen_v1_dsn():
+            return None
+        try:
+            with self._open_db() as conn:
+                if conn is None or self._is_frozen_v1_conn(conn):
+                    return None
+                try:
+                    with _open_cursor(conn) as cursor:
+                        cursor.execute(_SELECT_JOB_SQL, {"job_id": job_id})
+                        row = cursor.fetchone()
+                    _safe_rollback(conn)
+                except Exception:
+                    _safe_rollback(conn)
+                    raise
+        except Exception as exc:  # noqa: BLE001 - best-effort read fallback
+            self._log_db_error("select", exc)
+            return None
+        if not row or not isinstance(row, Mapping):
+            return None
+        try:
+            return _row_to_job_status(row)
+        except Exception as exc:  # noqa: BLE001 - guard against malformed row
+            self._log_db_error("decode_row", exc)
+            return None
+
+    def _fetch_jobs_from_db(
+        self,
+        scope_tag: str,
+        *,
+        limit: int,
+    ) -> list[DocumentUploadJobStatus]:
+        if not self._has_persistence() or self._is_frozen_v1_dsn():
+            return []
+        try:
+            with self._open_db() as conn:
+                if conn is None or self._is_frozen_v1_conn(conn):
+                    return []
+                try:
+                    with _open_cursor(conn) as cursor:
+                        cursor.execute(
+                            _LIST_JOBS_SQL,
+                            {"scope_tag": scope_tag, "limit": int(limit)},
+                        )
+                        fetchall_fn = getattr(cursor, "fetchall", None)
+                        rows = fetchall_fn() if callable(fetchall_fn) else []
+                    _safe_rollback(conn)
+                except Exception:
+                    _safe_rollback(conn)
+                    raise
+        except Exception as exc:  # noqa: BLE001 - best-effort read fallback
+            self._log_db_error("list", exc)
+            return []
+        results: list[DocumentUploadJobStatus] = []
+        for row in rows or []:
+            if not isinstance(row, Mapping):
+                continue
+            try:
+                job = _row_to_job_status(row)
+            except Exception as exc:  # noqa: BLE001 - isolate bad row
+                self._log_db_error("decode_row", exc)
+                continue
+            if job.scope_tag == scope_tag:
+                results.append(job)
+        return results
+
+    def _query_cluster_active_jobs_or_none(
+        self,
+        *,
+        stale_after_s: float | None = None,
+    ) -> int | None:
+        if not self._has_persistence() or self._is_frozen_v1_dsn():
+            return None
+        effective_stale = float(
+            self._stale_job_timeout_s if stale_after_s is None else stale_after_s
+        )
+        try:
+            with self._open_db() as conn:
+                if conn is None or self._is_frozen_v1_conn(conn):
+                    return None
+                try:
+                    with _open_cursor(conn) as cursor:
+                        cursor.execute(
+                            _COUNT_ACTIVE_JOBS_SQL,
+                            {"stale_s": effective_stale},
+                        )
+                        row = cursor.fetchone()
+                    _safe_rollback(conn)
+                except Exception:
+                    _safe_rollback(conn)
+                    raise
+        except Exception as exc:  # noqa: BLE001 - never block queue on transient PG errors
+            self._log_db_error("count_active", exc)
+            return None
+        if isinstance(row, Mapping):
+            return max(0, int(row.get("active_count") or 0))
+        if isinstance(row, (tuple, list)) and row:
+            return max(0, int(row[0] or 0))
+        return None
+
+    def count_cluster_active_jobs(
+        self,
+        *,
+        stale_after_s: float | None = None,
+    ) -> int:
+        """Return active (non-terminal, non-stale) job count across the cluster."""
+
+        if stale_after_s is not None and (
+            not math.isfinite(stale_after_s) or stale_after_s <= 0
+        ):
+            raise ValueError("stale_after_s must be a positive finite number")
+        remote = self._query_cluster_active_jobs_or_none(stale_after_s=stale_after_s)
+        if remote is not None:
+            return remote
+        with self._lock:
+            return self._active_count_locked()
+
+    def reap_stale_jobs(self, *, stale_after_s: float | None = None) -> int:
+        """Mark stale active jobs as failed and free cluster capacity."""
+
+        effective_stale = float(
+            self._stale_job_timeout_s if stale_after_s is None else stale_after_s
+        )
+        if not math.isfinite(effective_stale) or effective_stale <= 0:
+            raise ValueError("stale_after_s must be a positive finite number")
+
+        reaped_db_ids: set[str] = set()
+        reaped_db_rowcount = 0
+        if self._has_persistence() and not self._is_frozen_v1_dsn():
+            try:
+                with self._open_db() as conn:
+                    if conn is not None and not self._is_frozen_v1_conn(conn):
+                        try:
+                            with _open_cursor(conn) as cursor:
+                                cursor.execute(
+                                    _REAP_STALE_JOBS_SQL,
+                                    {
+                                        "error": _STALE_JOB_ERROR,
+                                        "stale_s": effective_stale,
+                                    },
+                                )
+                                fetchall_fn = getattr(cursor, "fetchall", None)
+                                if callable(fetchall_fn):
+                                    with suppress(Exception):
+                                        rows = fetchall_fn() or []
+                                        for row in rows:
+                                            if isinstance(row, Mapping) and row.get("job_id"):
+                                                reaped_db_ids.add(str(row["job_id"]))
+                                            elif isinstance(row, (tuple, list)) and row:
+                                                reaped_db_ids.add(str(row[0]))
+                                reaped_db_rowcount = max(
+                                    0, int(getattr(cursor, "rowcount", 0) or 0)
+                                )
+                            _safe_commit(conn)
+                        except Exception:
+                            _safe_rollback(conn)
+                            raise
+            except Exception as exc:  # noqa: BLE001 - best-effort stale reaper
+                self._log_db_error("reap_stale", exc)
+
+        now_dt = datetime.now(UTC)
+        now_iso = now_dt.isoformat()
+        reaped_local_ids: set[str] = set()
+        with self._lock:
+            for job_id, record in self._jobs.items():
+                if record.status.status in _TERMINAL_STATES:
+                    continue
+                is_db_reaped = job_id in reaped_db_ids
+                age_s = (now_dt - _parse_iso_dt(record.status.updated_at)).total_seconds()
+                if is_db_reaped or age_s > effective_stale:
+                    record.status = record.status.model_copy(
+                        update={
+                            "status": "failed",
+                            "error": _STALE_JOB_ERROR,
+                            "updated_at": now_iso,
+                        }
+                    )
+                    record.done.set()
+                    reaped_local_ids.add(job_id)
+
+        if reaped_db_ids:
+            return len(reaped_db_ids | reaped_local_ids)
+        return max(reaped_db_rowcount, len(reaped_local_ids))
 
     def _get_executor_locked(self) -> ThreadPoolExecutor:
         if self._closed:
@@ -416,9 +1114,14 @@ class DocumentUploadJobManager:
             del self._jobs[evict_key]
 
     def reserve_slot(self, *, job_id: str | None = None) -> str:
-        """Reserve an active queue slot without exposing an unvalidated job record."""
+        """Reserve an active queue slot without exposing an unvalidated job record.
 
-        resolved_id = job_id or f"job_{uuid.uuid4().hex}"
+        Performs a fast soft cluster-capacity check outside ``self._lock``; on real
+        PostgreSQL connections, ``commit_reserved_job`` re-verifies admission under
+        ``pg_advisory_xact_lock`` so concurrent workers cannot exceed ``max_active_jobs``.
+        """
+
+        resolved_id = _validate_custom_job_id(job_id)
         with self._lock:
             if self._closed:
                 raise UploadManagerClosedError("DocumentUploadJobManager has been shut down.")
@@ -428,6 +1131,26 @@ class DocumentUploadJobManager:
                     "Document upload queue is full. Please retry shortly."
                 )
             self._reserved_slots += 1
+
+        if self._has_persistence() and not self._is_frozen_v1_dsn():
+            released_on_err = False
+            try:
+                cluster_active = self._query_cluster_active_jobs_or_none()
+                if cluster_active is not None:
+                    with self._lock:
+                        if cluster_active + (self._reserved_slots - 1) >= self._max_active_jobs:
+                            if self._reserved_slots > 0:
+                                self._reserved_slots -= 1
+                            released_on_err = True
+                            raise UploadQueueFullError(
+                                "Document upload queue is full. Please retry shortly."
+                            )
+            except BaseException:
+                if not released_on_err:
+                    with self._lock:
+                        if self._reserved_slots > 0:
+                            self._reserved_slots -= 1
+                raise
         return resolved_id
 
     def release_slot(self) -> None:
@@ -448,9 +1171,10 @@ class DocumentUploadJobManager:
     ) -> DocumentUploadJobStatus:
         """Atomically convert a reserved slot into a visible queued job record."""
 
+        validated_id = _validate_custom_job_id(job_id)
         now = _utc_now_iso()
         status = DocumentUploadJobStatus(
-            job_id=job_id,
+            job_id=validated_id,
             status="queued",
             file_name=file_name,
             doc_type=doc_type,
@@ -468,16 +1192,28 @@ class DocumentUploadJobManager:
             try:
                 self._evict_if_needed_locked()
                 self._seq += 1
-                self._jobs[job_id] = _JobRecord(
+                self._jobs[validated_id] = _JobRecord(
                     status=status,
                     seq=self._seq,
                     done=threading.Event(),
                 )
-                self._jobs.move_to_end(job_id)
+                self._jobs.move_to_end(validated_id)
             except BaseException:
                 self._reserved_slots += 1
                 raise
-        return status.model_copy(deep=True)
+            snapshot = status.model_copy(deep=True)
+        try:
+            self._persist_upsert_job(snapshot, enforce_admission=True)
+        except BaseException:
+            with self._lock:
+                self._mark_discarded_locked(validated_id)
+                record = self._jobs.pop(validated_id, None)
+                if record is not None:
+                    record.done.set()
+                # Preserve caller's reserved slot contract on any commit failure
+                self._reserved_slots += 1
+            raise
+        return snapshot
 
     def create_job(
         self,
@@ -490,7 +1226,7 @@ class DocumentUploadJobManager:
     ) -> DocumentUploadJobStatus:
         """Register a new queued job, evicting oldest terminal entries past ``max_jobs``."""
 
-        resolved_id = job_id or f"job_{uuid.uuid4().hex}"
+        resolved_id = _validate_custom_job_id(job_id)
         now = _utc_now_iso()
         status = DocumentUploadJobStatus(
             job_id=resolved_id,
@@ -513,23 +1249,42 @@ class DocumentUploadJobManager:
                 done=threading.Event(),
             )
             self._jobs.move_to_end(resolved_id)
-        return status.model_copy(deep=True)
+            snapshot = status.model_copy(deep=True)
+        try:
+            self._persist_upsert_job(snapshot, enforce_admission=True)
+        except UploadQueueFullError:
+            self._discard_job_local_only(resolved_id)
+            raise
+        return snapshot
 
-    def discard_job(self, job_id: str) -> None:
-        """Remove a queued job entry if staging or submission fails."""
-
+    def _discard_job_local_only(self, job_id: str) -> None:
         with self._lock:
+            self._mark_discarded_locked(job_id)
             record = self._jobs.pop(job_id, None)
             if record is not None:
                 record.done.set()
 
+    def discard_job(self, job_id: str) -> None:
+        """Remove a queued job entry if staging or submission fails."""
+
+        with self._job_write_lock(job_id):
+            self._discard_job_local_only(job_id)
+            self._persist_delete_job(job_id)
+
     def update_job(self, job_id: str, **updates: Any) -> DocumentUploadJobStatus | None:
-        """Atomically patch fields on an existing job record."""
+        """Atomically patch fields on an existing job record with monotonic state guards."""
 
         with self._lock:
             record = self._jobs.get(job_id)
-            if record is None:
+            if record is None or job_id in self._discarded_ids:
                 return None
+            if record.status.status in _TERMINAL_STATES:
+                return record.status.model_copy(deep=True)
+            if "status" in updates:
+                current_rank = _STATUS_RANK.get(record.status.status, -1)
+                next_rank = _STATUS_RANK.get(str(updates["status"]), -1)
+                if next_rank < current_rank:
+                    return record.status.model_copy(deep=True)
             updates["updated_at"] = _utc_now_iso()
             if "warnings" in updates and isinstance(updates["warnings"], list):
                 updates["warnings"] = list(updates["warnings"])
@@ -538,7 +1293,9 @@ class DocumentUploadJobManager:
             self._jobs.move_to_end(job_id)
             if new_status.status in _TERMINAL_STATES:
                 record.done.set()
-            return new_status.model_copy(deep=True)
+            snapshot = new_status.model_copy(deep=True)
+        self._persist_update_job(snapshot)
+        return snapshot
 
     def append_warning(self, job_id: str, message: str) -> None:
         """Append a redacted warning string to a job's warning list."""
@@ -546,7 +1303,9 @@ class DocumentUploadJobManager:
         safe_msg = _safe_redact(message)
         with self._lock:
             record = self._jobs.get(job_id)
-            if record is None:
+            if record is None or job_id in self._discarded_ids:
+                return
+            if record.status.status in _TERMINAL_STATES:
                 return
             warnings = list(record.status.warnings)
             warnings.append(safe_msg)
@@ -554,15 +1313,52 @@ class DocumentUploadJobManager:
                 update={"warnings": warnings, "updated_at": _utc_now_iso()}
             )
             self._jobs.move_to_end(job_id)
+            snapshot = record.status.model_copy(deep=True)
+        self._persist_update_job(snapshot)
+
+    def _get_or_refresh_job(
+        self,
+        job_id: str,
+        *,
+        touch: bool,
+    ) -> DocumentUploadJobStatus | None:
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is not None:
+                if touch:
+                    self._jobs.move_to_end(job_id)
+                local_snapshot = record.status.model_copy(deep=True)
+            else:
+                local_snapshot = None
+
+        if local_snapshot is not None:
+            if (
+                local_snapshot.status in _TERMINAL_STATES
+                or not self._has_persistence()
+                or self._is_frozen_v1_dsn()
+            ):
+                return local_snapshot
+            remote = self._fetch_job_from_db(job_id)
+            if remote is None:
+                return local_snapshot
+            merged = _merge_job_status(local_snapshot, remote)
+            if merged != local_snapshot:
+                with self._lock:
+                    current = self._jobs.get(job_id)
+                    if current is not None:
+                        re_merged = _merge_job_status(current.status, remote)
+                        current.status = re_merged
+                        if re_merged.status in _TERMINAL_STATES:
+                            current.done.set()
+                        return re_merged.model_copy(deep=True)
+            return merged
+
+        return self._fetch_job_from_db(job_id)
 
     def peek_job(self, job_id: str) -> DocumentUploadJobStatus | None:
         """Return a detached copy of one job status without mutating LRU order."""
 
-        with self._lock:
-            record = self._jobs.get(job_id)
-            if record is None:
-                return None
-            return record.status.model_copy(deep=True)
+        return self._get_or_refresh_job(job_id, touch=False)
 
     def touch_job(self, job_id: str) -> None:
         """Refresh LRU position of ``job_id`` after authorization succeeds."""
@@ -574,12 +1370,7 @@ class DocumentUploadJobManager:
     def get_job(self, job_id: str) -> DocumentUploadJobStatus | None:
         """Return a detached copy of one job status and refresh its LRU position."""
 
-        with self._lock:
-            record = self._jobs.get(job_id)
-            if record is None:
-                return None
-            self._jobs.move_to_end(job_id)
-            return record.status.model_copy(deep=True)
+        return self._get_or_refresh_job(job_id, touch=True)
 
     def list_jobs(
         self,
@@ -590,16 +1381,45 @@ class DocumentUploadJobManager:
         """Return up to ``limit`` jobs strictly matching ``scope_tag``, newest-first."""
 
         with self._lock:
-            matching = [
-                record
+            local_records = [
+                (record.status.model_copy(deep=True), record.seq)
                 for record in self._jobs.values()
                 if record.status.scope_tag == scope_tag
             ]
-            matching.sort(
-                key=lambda rec: (rec.status.created_at, rec.seq),
-                reverse=True,
-            )
-            return [rec.status.model_copy(deep=True) for rec in matching[:limit]]
+
+        merged: dict[str, tuple[DocumentUploadJobStatus, int]] = {
+            status.job_id: (status, seq) for status, seq in local_records
+        }
+        advanced_local: list[DocumentUploadJobStatus] = []
+        if self._has_persistence() and not self._is_frozen_v1_dsn():
+            for remote in self._fetch_jobs_from_db(scope_tag, limit=limit):
+                existing = merged.get(remote.job_id)
+                if existing is None:
+                    merged[remote.job_id] = (remote, -1)
+                else:
+                    local_status, local_seq = existing
+                    combined = _merge_job_status(local_status, remote)
+                    merged[remote.job_id] = (combined, local_seq)
+                    if (
+                        local_status.status not in _TERMINAL_STATES
+                        and combined.status in _TERMINAL_STATES
+                    ):
+                        advanced_local.append(combined)
+
+        if advanced_local:
+            with self._lock:
+                for updated in advanced_local:
+                    rec = self._jobs.get(updated.job_id)
+                    if rec is not None and rec.status.status not in _TERMINAL_STATES:
+                        rec.status = updated
+                        rec.done.set()
+
+        ordered = sorted(
+            merged.values(),
+            key=lambda item: (_parse_iso_dt(item[0].created_at), item[1], item[0].job_id),
+            reverse=True,
+        )
+        return [item[0].model_copy(deep=True) for item in ordered[:limit]]
 
     def submit(self, job_id: str, task_fn: Callable[[], None]) -> Future[None]:
         """Submit background work with guaranteed exception capture and redaction."""
@@ -1018,6 +1838,53 @@ def _check_upload_frozen_v1_sync(
         )
 
 
+def _build_service_conn_provider(
+    service: Any,
+) -> tuple[str | None, Callable[[], Any] | None]:
+    """Derive optional isolated PG persistence bindings without borrowing ``service._conn``.
+
+    Performs no database or network IO. Returns ``(None, None)`` when ``service``
+    has no explicit ``_database_url``, holds a shared ``_conn``, targets a frozen
+    v1 baseline database, or when settings cannot be loaded (fail-closed).
+    """
+
+    raw_db_url = getattr(service, "_database_url", None)
+    db_url = raw_db_url.strip() if isinstance(raw_db_url, str) and raw_db_url.strip() else None
+    if not db_url:
+        return None, None
+    if _is_frozen_v1_target_db(_extract_dbname_from_dsn(db_url)):
+        return None, None
+    # Never share or borrow service._conn across HTTP and background worker threads.
+    if getattr(service, "_conn", None) is not None:
+        return None, None
+
+    conn_factory = getattr(service, "_connection", None)
+    if callable(conn_factory):
+        def _provider() -> Any:
+            return conn_factory()
+
+        return db_url, _provider
+
+    return db_url, None
+
+
+def create_upload_job_manager_for_service(
+    service: Any,
+    **kwargs: Any,
+) -> DocumentUploadJobManager:
+    """Create a ``DocumentUploadJobManager`` bound to ``service`` when non-frozen PG is present.
+
+    Performs no database or network IO. If ``service`` targets a frozen v1 database
+    or has no real PostgreSQL binding, returns an in-memory manager.
+    """
+
+    db_url, conn_provider = _build_service_conn_provider(service)
+    if db_url is not None or conn_provider is not None:
+        kwargs.setdefault("database_url", db_url)
+        kwargs.setdefault("conn_provider", conn_provider)
+    return DocumentUploadJobManager(**kwargs)
+
+
 def create_document_upload_router(
     service: Any,
     *,
@@ -1028,7 +1895,11 @@ def create_document_upload_router(
 ) -> APIRouter:
     """Build an APIRouter exposing async PDF upload and scoped job status routes."""
 
-    manager = job_manager if job_manager is not None else DocumentUploadJobManager()
+    manager = (
+        job_manager
+        if job_manager is not None
+        else create_upload_job_manager_for_service(service)
+    )
     router = APIRouter()
 
     @router.post(
@@ -1135,7 +2006,7 @@ def create_document_upload_router(
 
             # 5. Reserve an active slot BEFORE reading any uploaded file bytes
             try:
-                job_id = manager.reserve_slot()
+                job_id = await run_in_threadpool(manager.reserve_slot)
             except UploadManagerClosedError:
                 return error_envelope(
                     status_code=503,
@@ -1176,7 +2047,7 @@ def create_document_upload_router(
                     upload_dir = None
                     await run_in_threadpool(shutil.rmtree, d, True)
                 if job_committed:
-                    manager.discard_job(job_id)
+                    await run_in_threadpool(manager.discard_job, job_id)
                     job_committed = False
                 elif slot_reserved:
                     manager.release_slot()
@@ -1261,7 +2132,8 @@ def create_document_upload_router(
                 staged_path = upload_path
 
                 # Commit reserved slot into visible job only after full validation succeeds
-                job = manager.commit_reserved_job(
+                job = await run_in_threadpool(
+                    manager.commit_reserved_job,
                     job_id,
                     file_name=safe_file_name,
                     doc_type=doc_type,
@@ -1291,6 +2163,16 @@ def create_document_upload_router(
                     ),
                 )
                 submitted = True
+            except UploadQueueFullError:
+                await _abort_upload()
+                resp = error_envelope(
+                    status_code=429,
+                    code="TOO_MANY_REQUESTS",
+                    message="Document upload queue is full. Please retry shortly.",
+                    request_id=get_current_request_id(),
+                )
+                resp.headers["Retry-After"] = "1"
+                return resp
             except UploadManagerClosedError:
                 await _abort_upload()
                 return error_envelope(
@@ -1309,7 +2191,10 @@ def create_document_upload_router(
                         shutil.rmtree(upload_dir, ignore_errors=True)
                         upload_dir = None
                     if job_committed:
-                        manager.discard_job(job_id)
+                        try:
+                            await run_in_threadpool(manager.discard_job, job_id)
+                        except BaseException:  # noqa: BLE001 - ensure local cleanup on cancel
+                            manager._discard_job_local_only(job_id)
                         job_committed = False
                     elif slot_reserved:
                         manager.release_slot()
@@ -1370,4 +2255,5 @@ __all__ = [
     "UploadManagerClosedError",
     "UploadQueueFullError",
     "create_document_upload_router",
+    "create_upload_job_manager_for_service",
 ]

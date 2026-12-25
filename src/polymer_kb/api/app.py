@@ -29,8 +29,8 @@ from polymer_kb.api.auth import (
     get_current_request_id,
 )
 from polymer_kb.api.document_upload import (
-    DocumentUploadJobManager,
     create_document_upload_router,
+    create_upload_job_manager_for_service,
 )
 from polymer_kb.api.metrics import (
     PROMETHEUS_CONTENT_TYPE,
@@ -168,7 +168,7 @@ def create_app(
             stateless_http=mcp_stateless_http,
         )
 
-    upload_manager = DocumentUploadJobManager()
+    upload_manager = create_upload_job_manager_for_service(resolved)
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:

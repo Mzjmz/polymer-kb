@@ -24,6 +24,7 @@ dependencies = [
     "pillow>=10.0",
     "defusedxml>=0.7.1",
     "python-multipart>=0.0.20",
+    "redis>=5.0",
 ]
 
 [project.optional-dependencies]
