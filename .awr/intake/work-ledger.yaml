@@ -1916,6 +1916,16 @@ work_items:
   "priority": "P1"
   "evidence": [".awr/artifacts/w14-02-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-baea20c9bb612bbad3d548f41a494708"
+  "title": "Wave 14-C: Multi-tenant isolation, anti-DoS/SSRF, multi-node reliability, metrics & 2-worker Redis benchmark"
+  "status": "completed"
+  "acceptance": ["Multi-tenant isolation closed across entity_aliases (dual-compatible pre/post sql/009), request-scoped DashScope llm_cache_dir, pre-MinerU cross-tenant duplicate check, and pipeline/importer cross-tenant overwrite guards.","Anti-DoS, SSRF, and secret redaction hardened: PBKDF2 short-TTL negative cache, Redis-backed auth_fail_limiter, feedback rate-limit + server request_id + role policy, dry_run pre-unzip scope check, MinerU HTTPS/allowlist/non-private-IP SSRF + 200 MiB streaming cap, and redis://:secret@ + OIDC/Redis/probe secret redaction.","Multi-node reliability, observability, and real 2-worker Redis benchmark verified: lifespan stale-job reaper + orphan _uploads cleanup + graceful wait shutdown + optional background Outbox worker, fail-closed 503 on transient PG job-store errors, pooled cancellable DashScope streaming, /readyz probe allowlist/token & /metrics admin/token guard, per-route non-SSE HTTP latency + PG pool/Milvus/Outbox/upload metrics, 2GB multi-worker compose with REDIS_PASSWORD, and passing pytest/ruff/compose/dual-DB reconcile/2-worker Redis benchmark + independent Toxic-Reviewer PASS."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Run independent read-only Toxic-Reviewer-W14C (Gemini Helium XHigh) and fix any Blocker/Major until VERDICT: PASS"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w14-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
