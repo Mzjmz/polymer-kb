@@ -16,10 +16,11 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import os
 import sys
 import time
 from collections.abc import Callable, Sequence
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -351,6 +352,24 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow non-loopback bind with auth_mode=none.",
     )
+    serve.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Number of uvicorn worker processes (defaults to GATEWAY_WORKERS or 1).",
+    )
+    serve.add_argument(
+        "--limit-concurrency",
+        type=int,
+        default=None,
+        help="Uvicorn max concurrent connections (0 disables; defaults to GATEWAY_LIMIT_CONCURRENCY).",
+    )
+    serve.add_argument(
+        "--timeout-graceful-shutdown",
+        type=int,
+        default=None,
+        help="Graceful shutdown timeout in seconds (defaults to GATEWAY_TIMEOUT_GRACEFUL_SHUTDOWN or 30).",
+    )
     serve.set_defaults(handler=_cmd_serve)
 
     status = subparsers.add_parser(
@@ -662,6 +681,120 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         _close_quietly(close_all)
 
 
+def _build_serve_app_kwargs(
+    target: ProfileTarget,
+    settings: Any,
+    *,
+    auth_policy: Any,
+    enable_mcp: bool,
+    enable_openai: bool,
+) -> dict[str, Any]:
+    app_kwargs: dict[str, Any] = {
+        "ui_profile": target.profile,
+        "ui_db_name": target.db_name,
+        "ui_collection_name": target.collection_name,
+    }
+    gateway_kwargs: dict[str, Any] = {
+        "auth_policy": auth_policy,
+        "enable_mcp_http": enable_mcp,
+        "enable_openai_compat": enable_openai,
+        "cors_origins": settings.cors_origins_list,
+        "max_concurrent_llm": settings.gateway_max_concurrent_llm,
+        "llm_queue_timeout_s": getattr(settings, "gateway_llm_queue_timeout_s", 15.0),
+        "max_queue_depth": getattr(settings, "gateway_max_queue_depth", 64),
+        "llm_rate_limit_per_min": getattr(settings, "gateway_llm_rate_limit_per_min", 0),
+        "llm_rate_limit_burst": getattr(settings, "gateway_llm_rate_limit_burst", 0),
+        "trusted_proxies": getattr(settings, "gateway_trusted_proxies", ""),
+        "redis_url": getattr(settings, "gateway_redis_url", ""),
+        "audit_log_enabled": settings.gateway_audit_log_enabled,
+        "mcp_stateless_http": getattr(settings, "gateway_mcp_stateless_http", True),
+        "web_dist_dir": getattr(settings, "gateway_web_dist_dir", None),
+        "probe_token": getattr(settings, "gateway_probe_token", None),
+        "probe_allow_cidrs": getattr(settings, "gateway_probe_allow_cidrs", None),
+        "metrics_token": getattr(settings, "gateway_metrics_token", None),
+        "feedback_rate_limit_per_min": getattr(
+            settings, "gateway_feedback_rate_limit_per_min", None
+        ),
+        "upload_reap_interval_s": getattr(settings, "gateway_upload_reap_interval_s", None),
+        "upload_shutdown_timeout_s": getattr(
+            settings, "gateway_upload_shutdown_timeout_s", None
+        ),
+        "outbox_bg_sync_enabled": getattr(settings, "gateway_outbox_bg_sync_enabled", None),
+        "outbox_bg_sync_interval_s": getattr(
+            settings, "gateway_outbox_bg_sync_interval_s", None
+        ),
+    }
+    params = inspect.signature(create_app).parameters
+    has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
+    for key, value in gateway_kwargs.items():
+        if has_var_kw or key in params:
+            app_kwargs[key] = value
+    return app_kwargs
+
+
+def create_serve_app_from_env() -> Any:
+    """Top-level FastAPI factory used by ``uvicorn --workers N`` child processes."""
+
+    from polymer_kb.api.auth import AuthPolicy
+
+    settings = get_settings()
+    profile = (os.environ.get("POLYMER_KB_SERVE_PROFILE") or "v1").strip() or "v1"
+    db_name = _blank_or_none(os.environ.get("POLYMER_KB_SERVE_DB_NAME"))
+    collection = _blank_or_none(os.environ.get("POLYMER_KB_SERVE_COLLECTION"))
+    direct = os.environ.get("POLYMER_KB_SERVE_DIRECT", "").strip().lower() in {"1", "true", "yes"}
+    no_verify = os.environ.get("POLYMER_KB_SERVE_NO_VERIFY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    auth_mode_override = _blank_or_none(os.environ.get("POLYMER_KB_SERVE_AUTH_MODE"))
+    no_mcp = os.environ.get("POLYMER_KB_SERVE_NO_MCP", "").strip().lower() in {"1", "true", "yes"}
+    enable_openai_override = os.environ.get("POLYMER_KB_SERVE_ENABLE_OPENAI_COMPAT", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+    target = resolve_profile_target(
+        profile=profile,
+        db_name=db_name,
+        collection=collection,
+    )
+    auth_mode = auth_mode_override or settings.gateway_auth_mode
+    enable_mcp = (not no_mcp) and bool(settings.gateway_enable_mcp_http)
+    enable_openai = bool(
+        enable_openai_override or getattr(settings, "gateway_enable_openai_compat", False)
+    )
+    auth_policy = AuthPolicy.from_settings(settings, auth_mode=auth_mode)
+    service, close_all = build_cli_service(
+        target,
+        direct=direct,
+        enable_verification=not no_verify,
+    )
+    app_kwargs = _build_serve_app_kwargs(
+        target,
+        settings,
+        auth_policy=auth_policy,
+        enable_mcp=enable_mcp,
+        enable_openai=enable_openai,
+    )
+    app = create_app(service, **app_kwargs)
+    router = getattr(app, "router", None)
+    orig_lifespan = getattr(router, "lifespan_context", None)
+    if router is not None and callable(orig_lifespan):
+
+        @asynccontextmanager
+        async def _worker_lifespan(fastapi_app: Any) -> Any:
+            try:
+                async with orig_lifespan(fastapi_app):
+                    yield
+            finally:
+                _close_quietly(close_all)
+
+        router.lifespan_context = _worker_lifespan
+    return app
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     from polymer_kb.api.auth import AuthPolicy, validate_public_bind_policy
 
@@ -685,6 +818,22 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         args.enable_openai_compat or getattr(settings, "gateway_enable_openai_compat", False)
     )
 
+    raw_workers = getattr(args, "workers", None)
+    if raw_workers is None:
+        raw_workers = getattr(settings, "gateway_workers", 1)
+    workers = max(1, int(raw_workers or 1))
+
+    raw_limit_concurrency = getattr(args, "limit_concurrency", None)
+    if raw_limit_concurrency is None:
+        raw_limit_concurrency = getattr(settings, "gateway_limit_concurrency", 0)
+    limit_concurrency = int(raw_limit_concurrency or 0)
+
+    raw_graceful = getattr(args, "timeout_graceful_shutdown", None)
+    explicit_graceful = raw_graceful is not None
+    if raw_graceful is None:
+        raw_graceful = getattr(settings, "gateway_timeout_graceful_shutdown", 30)
+    timeout_graceful_shutdown = max(1, int(raw_graceful or 30))
+
     try:
         auth_policy = AuthPolicy.from_settings(settings, auth_mode=auth_mode)
         validate_public_bind_policy(
@@ -702,6 +851,55 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 2
 
+    host = args.host
+    port = args.port
+    uvicorn_kwargs: dict[str, Any] = {"host": host, "port": port}
+    if limit_concurrency > 0:
+        uvicorn_kwargs["limit_concurrency"] = limit_concurrency
+    if workers > 1 or explicit_graceful or timeout_graceful_shutdown != 30:
+        uvicorn_kwargs["timeout_graceful_shutdown"] = timeout_graceful_shutdown
+
+    if workers > 1:
+        os.environ["POLYMER_KB_SERVE_PROFILE"] = str(target.profile)
+        if args.db_name:
+            os.environ["POLYMER_KB_SERVE_DB_NAME"] = str(args.db_name)
+        else:
+            os.environ.pop("POLYMER_KB_SERVE_DB_NAME", None)
+        if args.collection:
+            os.environ["POLYMER_KB_SERVE_COLLECTION"] = str(args.collection)
+        else:
+            os.environ.pop("POLYMER_KB_SERVE_COLLECTION", None)
+        os.environ["POLYMER_KB_SERVE_DIRECT"] = "1" if args.direct else "0"
+        os.environ["POLYMER_KB_SERVE_NO_VERIFY"] = "1" if args.no_verify else "0"
+        if args.auth_mode:
+            os.environ["POLYMER_KB_SERVE_AUTH_MODE"] = str(args.auth_mode)
+        else:
+            os.environ.pop("POLYMER_KB_SERVE_AUTH_MODE", None)
+        os.environ["POLYMER_KB_SERVE_NO_MCP"] = "1" if args.no_mcp else "0"
+        os.environ["POLYMER_KB_SERVE_ENABLE_OPENAI_COMPAT"] = (
+            "1" if args.enable_openai_compat else "0"
+        )
+        print(f"Web UI: http://{host}:{port}/")
+        print(f"Swagger: http://{host}:{port}/docs")
+        if enable_mcp:
+            print(f"MCP HTTP: http://{host}:{port}/mcp")
+        if enable_openai:
+            print(f"OpenAI Compat: http://{host}:{port}/v1")
+        print(f"Auth: {auth_mode}")
+        print(f"Workers: {workers}")
+        print(f"Profile: {target.profile} db={target.db_name} collection={target.collection_name}")
+        try:
+            uvicorn.run(
+                "polymer_kb.cli:create_serve_app_from_env",
+                factory=True,
+                workers=workers,
+                **uvicorn_kwargs,
+            )
+            return 0
+        except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
+            _print_error(exc)
+            return 1
+
     close_all: Callable[[], None] | None = None
     try:
         service, close_all = build_cli_service(
@@ -709,37 +907,14 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             direct=bool(args.direct),
             enable_verification=not args.no_verify,
         )
-        app_kwargs: dict[str, Any] = {
-            "ui_profile": target.profile,
-            "ui_db_name": target.db_name,
-            "ui_collection_name": target.collection_name,
-        }
-        gateway_kwargs: dict[str, Any] = {
-            "auth_policy": auth_policy,
-            "enable_mcp_http": enable_mcp,
-            "enable_openai_compat": enable_openai,
-            "cors_origins": settings.cors_origins_list,
-            "max_concurrent_llm": settings.gateway_max_concurrent_llm,
-            "llm_queue_timeout_s": getattr(settings, "gateway_llm_queue_timeout_s", 15.0),
-            "max_queue_depth": getattr(settings, "gateway_max_queue_depth", 64),
-            "llm_rate_limit_per_min": getattr(settings, "gateway_llm_rate_limit_per_min", 0),
-            "llm_rate_limit_burst": getattr(settings, "gateway_llm_rate_limit_burst", 0),
-            "trusted_proxies": getattr(settings, "gateway_trusted_proxies", ""),
-            "redis_url": getattr(settings, "gateway_redis_url", ""),
-            "audit_log_enabled": settings.gateway_audit_log_enabled,
-            "mcp_stateless_http": getattr(settings, "gateway_mcp_stateless_http", True),
-            "web_dist_dir": getattr(settings, "gateway_web_dist_dir", None),
-        }
-        params = inspect.signature(create_app).parameters
-        has_var_kw = any(
-            param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+        app_kwargs = _build_serve_app_kwargs(
+            target,
+            settings,
+            auth_policy=auth_policy,
+            enable_mcp=enable_mcp,
+            enable_openai=enable_openai,
         )
-        for key, value in gateway_kwargs.items():
-            if has_var_kw or key in params:
-                app_kwargs[key] = value
         app = create_app(service, **app_kwargs)
-        host = args.host
-        port = args.port
         print(f"Web UI: http://{host}:{port}/")
         print(f"Swagger: http://{host}:{port}/docs")
         if enable_mcp:
@@ -748,7 +923,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             print(f"OpenAI Compat: http://{host}:{port}/v1")
         print(f"Auth: {auth_mode}")
         print(f"Profile: {target.profile} db={target.db_name} collection={target.collection_name}")
-        uvicorn.run(app, host=host, port=port)
+        uvicorn.run(app, **uvicorn_kwargs)
         return 0
     except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
         _print_error(exc)

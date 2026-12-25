@@ -26,7 +26,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: polymer-kb-gateway
-    mem_limit: "1g"
+    mem_limit: "2g"
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-8000}:8000"
     environment:
@@ -74,6 +74,15 @@ services:
       GATEWAY_CORS_ORIGINS: ${GATEWAY_CORS_ORIGINS:-}
       GATEWAY_TRUSTED_PROXIES: ${GATEWAY_TRUSTED_PROXIES:-}
       GATEWAY_REDIS_URL: ${GATEWAY_REDIS_URL:-}
+      GATEWAY_WORKERS: ${GATEWAY_WORKERS:-1}
+      GATEWAY_LIMIT_CONCURRENCY: ${GATEWAY_LIMIT_CONCURRENCY:-0}
+      GATEWAY_TIMEOUT_GRACEFUL_SHUTDOWN: ${GATEWAY_TIMEOUT_GRACEFUL_SHUTDOWN:-30}
+      GATEWAY_PROBE_TOKEN: ${GATEWAY_PROBE_TOKEN:-}
+      GATEWAY_PROBE_ALLOW_CIDRS: ${GATEWAY_PROBE_ALLOW_CIDRS:-}
+      GATEWAY_METRICS_TOKEN: ${GATEWAY_METRICS_TOKEN:-}
+      GATEWAY_OUTBOX_BG_SYNC_ENABLED: ${GATEWAY_OUTBOX_BG_SYNC_ENABLED:-false}
+      GATEWAY_FEEDBACK_MIN_ROLE: ${GATEWAY_FEEDBACK_MIN_ROLE:-}
+      GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN: ${GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN:-30}
       GATEWAY_AUTH_FAIL_RATE_LIMIT_RPM: ${GATEWAY_AUTH_FAIL_RATE_LIMIT_RPM:-30}
       GATEWAY_AUTH_CONCURRENCY_LIMIT: ${GATEWAY_AUTH_CONCURRENCY_LIMIT:-8}
       GATEWAY_MAX_CONCURRENT_LLM: ${GATEWAY_MAX_CONCURRENT_LLM:-12}
@@ -133,6 +142,8 @@ services:
     container_name: polymer-kb-redis
     profiles: ["redis"]
     mem_limit: "256m"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     command:
       [
         "redis-server",
@@ -144,9 +155,15 @@ services:
         "192mb",
         "--maxmemory-policy",
         "allkeys-lru",
+        "--requirepass",
+        "${REDIS_PASSWORD:-}",
       ]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        [
+          "CMD-SHELL",
+          "if [ -n \"$$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping; else redis-cli ping; fi",
+        ]
       interval: 15s
       timeout: 3s
       retries: 5

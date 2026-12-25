@@ -18,6 +18,7 @@ Provides:
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import inspect
 import json
@@ -1226,7 +1227,13 @@ def _call_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
             _release_once()
             _INFLIGHT_THREAD_SEMAPHORE.release()
 
-    worker = threading.Thread(target=_runner, name="polymer-kb-query-planner", daemon=True)
+    ctx = contextvars.copy_context()
+    worker = threading.Thread(
+        target=ctx.run,
+        args=(_runner,),
+        name="polymer-kb-query-planner",
+        daemon=True,
+    )
     try:
         worker.start()
     except BaseException:

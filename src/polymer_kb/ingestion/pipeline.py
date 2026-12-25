@@ -14,6 +14,7 @@ import re
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -169,7 +170,103 @@ class IngestionResult:
         return asdict(self)
 
 
-def load_grade_store_from_db(conn: Connection[Any]) -> GradeStore:
+class CrossTenantOverwriteError(ValueError):
+    """Raised when an ingestion attempts to overwrite a document in another tenant scope."""
+
+
+_EA_SCOPE_COL_SQL = """
+SELECT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'entity_aliases'
+      AND column_name = 'scope_tag'
+) AS has_col
+"""
+
+
+def _has_entity_alias_scope_column(conn: Any) -> bool:
+    """Safely detect ``entity_aliases.scope_tag`` without leaving IDLE connections open."""
+
+    if not callable(getattr(conn, "execute", None)):
+        return False
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    status_name = (
+        str(getattr(tx_status, "name", tx_status)).upper()
+        if tx_status is not None
+        else ""
+    )
+    was_idle = status_name == "IDLE"
+    use_sp = status_name == "INTRANS"
+    sp_name = "_polymer_kb_pipe_ea_scope_sp"
+    try:
+        if use_sp:
+            conn.execute(f"SAVEPOINT {sp_name}")
+        cur = conn.execute(_EA_SCOPE_COL_SQL)
+        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
+        raw: Any = None
+        if isinstance(row, Mapping):
+            if "has_col" in row:
+                raw = row["has_col"]
+            elif "exists" in row:
+                raw = row["exists"]
+        elif isinstance(row, (tuple, list)) and row:
+            raw = row[0]
+        exists = raw if isinstance(raw, bool) else False
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return exists
+    except Exception:  # noqa: BLE001 - safe fallback to pre-009 compatibility
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return False
+
+
+def _assert_no_cross_tenant_document_overwrite(
+    conn: Connection[Any],
+    *,
+    doc_id: str,
+    sha256: str,
+    scope_tag: str,
+) -> None:
+    """Block overwriting an existing ``raw_documents`` row owned by another ``scope_tag``."""
+
+    rows = _fetchall(
+        conn,
+        """
+        SELECT doc_id, sha256, scope_tag
+        FROM raw_documents
+        WHERE doc_id = %(doc_id)s OR sha256 = %(sha256)s
+        FOR UPDATE
+        """,
+        {"doc_id": doc_id, "sha256": sha256},
+    )
+    for existing in rows:
+        existing_scope = existing.get("scope_tag")
+        if existing_scope is not None and str(existing_scope) != scope_tag:
+            raise CrossTenantOverwriteError(
+                f"refusing cross-tenant overwrite for doc_id={doc_id!r} / "
+                f"sha256={sha256[:12]!r}: existing scope_tag={existing_scope!r} "
+                f"!= requested scope_tag={scope_tag!r}"
+            )
+
+
+def load_grade_store_from_db(
+    conn: Connection[Any],
+    *,
+    scope_tag: str | None = None,
+) -> GradeStore:
     """Hydrate grades and aliases already stored in PostgreSQL."""
 
     store = GradeStore()
@@ -191,26 +288,52 @@ def load_grade_store_from_db(conn: Connection[Any]) -> GradeStore:
             color_variant_code=row["color_variant_code"],
             exact_tokens=row["exact_tokens"],
         )
-    for row in _fetchall(
-        conn,
-        """
-        SELECT alias_text, grade_id, alias_type, approved
-        FROM entity_aliases
-        ORDER BY alias_id
-        """,
-    ):
+    has_scope_col = scope_tag is not None and _has_entity_alias_scope_column(conn)
+    if has_scope_col:
+        alias_rows = _fetchall(
+            conn,
+            """
+            SELECT alias_text, grade_id, alias_type, approved, scope_tag
+            FROM entity_aliases
+            WHERE scope_tag = %(scope_tag)s
+            ORDER BY alias_id
+            """,
+            {"scope_tag": scope_tag},
+        )
+    else:
+        alias_rows = _fetchall(
+            conn,
+            """
+            SELECT alias_text, grade_id, alias_type, approved
+            FROM entity_aliases
+            ORDER BY alias_id
+            """,
+        )
+    for row in alias_rows:
         if store.get(row["grade_id"]) is None:
             continue
+        raw_alias_scope = row.get("scope_tag")
+        alias_scope = (
+            str(raw_alias_scope).strip() or None
+            if raw_alias_scope is not None
+            else (scope_tag if has_scope_col else None)
+        )
         store.register_alias(
             row["alias_text"],
             row["grade_id"],
             approved=bool(row["approved"]),
             alias_type=row["alias_type"] or "grade_alias",
+            scope_tag=alias_scope,
         )
     return store
 
 
-def sync_grade_store_to_db(conn: Connection[Any], store: GradeStore) -> list[str]:
+def sync_grade_store_to_db(
+    conn: Connection[Any],
+    store: GradeStore,
+    *,
+    scope_tag: str = "public",
+) -> list[str]:
     """Insert grades and aliases that are not already stored.
 
     Existing ``grade_id`` or ``canonical_grade`` rows are left in place.
@@ -219,7 +342,8 @@ def sync_grade_store_to_db(conn: Connection[Any], store: GradeStore) -> list[str
     Returns the ``grade_id`` values inserted by this call.
     """
 
-    exported = store.export_rows()
+    clean_scope = str(scope_tag or "public").strip() or "public"
+    exported = store.export_rows(scope_tag=clean_scope)
     grades = exported["material_grades"]
     inserted: list[str] = []
     if grades:
@@ -252,8 +376,13 @@ def sync_grade_store_to_db(conn: Connection[Any], store: GradeStore) -> list[str
                 inserted.append(new_id)
                 by_id[new_id] = row
                 by_name[row["canonical_grade"]] = row
+    has_scope_col = _has_entity_alias_scope_column(conn)
     for alias in exported["entity_aliases"]:
-        _insert_alias(conn, alias)
+        row = dict(alias)
+        raw_scope = row.get("scope_tag")
+        if not (isinstance(raw_scope, str) and raw_scope.strip()):
+            row["scope_tag"] = clean_scope
+        _insert_alias(conn, row, has_scope_col=has_scope_col)
     return inserted
 
 
@@ -293,7 +422,8 @@ def ingest_mineru_payload(
         mineru_payload,
         enable_headerless_table_merge=merge_headerless,
     )
-    store = load_grade_store_from_db(conn)
+    clean_scope_tag = _optional_text(metadata.scope_tag, limit=64)
+    store = load_grade_store_from_db(conn, scope_tag=clean_scope_tag)
     primary_id = _register_primary(store, metadata)
     drafts, extracted, candidates, parse_failures = _extract_documents_blocks(
         blocks,
@@ -487,7 +617,7 @@ def _ingest_mineru_payload(
             payload=dict(failure),
         )
     _set_status(conn, doc_id, "extracted")
-    created = sync_grade_store_to_db(conn, store)
+    created = sync_grade_store_to_db(conn, store, scope_tag=clean_scope_tag)
     persistable = [draft for draft in drafts if draft.grade_id]
     gradeless = [draft for draft in drafts if not draft.grade_id]
     snapshots = persist_verified_properties(conn, persistable) if persistable else []
@@ -756,8 +886,33 @@ def _optional_text(value: str | None, *, limit: int | None = None) -> str | None
     return text
 
 
+def _acquire_advisory_locks(conn: Any, keys: Sequence[str]) -> None:
+    """Acquire sorted transaction-scoped advisory locks on real psycopg connections."""
+
+    if not isinstance(conn, Connection):
+        return
+    for key in sorted(set(keys)):
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%(k)s, 0))",
+            {"k": key},
+        )
+
+
 def _upsert_document(conn: Connection[Any], **row: Any) -> None:
-    conn.execute(
+    doc_id = str(row["doc_id"])
+    sha256 = str(row["sha256"])
+    scope_tag = str(row["scope_tag"])
+    _acquire_advisory_locks(
+        conn,
+        (f"doc_upsert:id:{doc_id}", f"doc_upsert:sha:{sha256}"),
+    )
+    _assert_no_cross_tenant_document_overwrite(
+        conn,
+        doc_id=doc_id,
+        sha256=sha256,
+        scope_tag=scope_tag,
+    )
+    cur = conn.execute(
         """
         INSERT INTO raw_documents (
             doc_id, sha256, revision_group_key, doc_revision, is_latest_revision,
@@ -782,9 +937,24 @@ def _upsert_document(conn: Connection[Any], **row: Any) -> None:
             source_url = EXCLUDED.source_url,
             file_name = EXCLUDED.file_name,
             updated_at = NOW()
+        WHERE raw_documents.scope_tag = EXCLUDED.scope_tag
+        RETURNING doc_id
         """,
         row,
     )
+    if isinstance(conn, Connection):
+        if cur is None or cur.fetchone() is None:
+            raise CrossTenantOverwriteError(
+                f"refusing cross-tenant overwrite for doc_id={doc_id!r} "
+                f"(scope_tag={scope_tag!r})"
+            )
+    elif cur is not None:
+        rowcount = getattr(cur, "rowcount", None)
+        if type(rowcount) is int and rowcount == 0:
+            raise CrossTenantOverwriteError(
+                f"refusing cross-tenant overwrite for doc_id={doc_id!r} "
+                f"(scope_tag={scope_tag!r})"
+            )
 
 
 def _set_status(conn: Connection[Any], doc_id: str, status: str) -> None:
@@ -1188,7 +1358,28 @@ def _insert_grade(conn: Connection[Any], row: Mapping[str, Any]) -> str | None:
     return str(found[0])
 
 
-def _insert_alias(conn: Connection[Any], row: Mapping[str, Any]) -> None:
+def _insert_alias(
+    conn: Connection[Any],
+    row: Mapping[str, Any],
+    *,
+    has_scope_col: bool = False,
+) -> None:
+    payload = dict(row)
+    if has_scope_col:
+        payload.setdefault("scope_tag", "public")
+        conn.execute(
+            """
+            INSERT INTO entity_aliases (
+                grade_id, alias_text, alias_normalized, alias_type, approved, scope_tag
+            ) VALUES (
+                %(grade_id)s, %(alias_text)s, %(alias_normalized)s, %(alias_type)s,
+                %(approved)s, %(scope_tag)s
+            )
+            ON CONFLICT (alias_normalized, grade_id) DO NOTHING
+            """,
+            payload,
+        )
+        return
     conn.execute(
         """
         INSERT INTO entity_aliases (
@@ -1198,7 +1389,7 @@ def _insert_alias(conn: Connection[Any], row: Mapping[str, Any]) -> None:
         )
         ON CONFLICT (alias_normalized, grade_id) DO NOTHING
         """,
-        dict(row),
+        payload,
     )
 
 

@@ -16,6 +16,7 @@ import os
 import queue
 import random
 import re
+import socket
 import tempfile
 import threading
 import time
@@ -69,6 +70,63 @@ _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _CACHE_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 _CACHE_FILENAME_RE = re.compile(r"^([0-9a-f]{64})\.json$")
 _TENANT_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
+_SCOPE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_SCOPE_DIR_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+ACTIVE_LLM_CACHE_SCOPE: ContextVar[str | None] = ContextVar(
+    "polymer_kb_llm_cache_scope",
+    default=None,
+)
+
+
+def get_active_cache_scope() -> str | None:
+    """Return the active per-request LLM cache scope, or ``None`` if unset."""
+
+    return ACTIVE_LLM_CACHE_SCOPE.get()
+
+
+def scope_to_cache_prefix(scope: str) -> str:
+    """Deterministically map a tenant/project scope string to a safe directory name."""
+
+    if not isinstance(scope, str):
+        raise TypeError("cache scope must be a string")
+    if "\x00" in scope:
+        raise ValueError("cache scope must not contain NUL bytes")
+    cleaned = scope.strip()
+    if not cleaned:
+        raise ValueError("cache scope must not be empty")
+    if cleaned == "public":
+        return "scope_public"
+    slug = _SCOPE_SLUG_RE.sub("_", cleaned).strip("._-") or "tenant"
+    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
+    max_slug_len = 64 - len("scope_") - 1 - len(digest)
+    slug = slug[:max_slug_len].rstrip("._-") or "t"
+    prefix = f"scope_{slug}_{digest}"
+    if not _SCOPE_DIR_RE.fullmatch(prefix):
+        raise ValueError("generated cache scope prefix failed validation")
+    return prefix
+
+
+@contextmanager
+def scoped_llm_cache(scope: str | None) -> Iterator[None]:
+    """Bind ``ACTIVE_LLM_CACHE_SCOPE`` for the duration of a request block."""
+
+    if scope is None:
+        yield
+        return
+    if not isinstance(scope, str):
+        raise TypeError("cache scope must be a string or None")
+    if "\x00" in scope:
+        raise ValueError("cache scope must not contain NUL bytes")
+    cleaned = scope.strip()
+    if not cleaned:
+        raise ValueError("cache scope must not be empty")
+    scope_to_cache_prefix(cleaned)
+    token = ACTIVE_LLM_CACHE_SCOPE.set(cleaned)
+    try:
+        yield
+    finally:
+        ACTIVE_LLM_CACHE_SCOPE.reset(token)
 _CACHE_IO_LOCK = threading.RLock()
 _CACHE_IO_MAX_ATTEMPTS = 5
 _CACHE_IO_BASE_DELAY_S = 0.01
@@ -76,6 +134,7 @@ _CACHE_IO_MAX_DELAY_S = 0.16
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _RETRY_AFTER_STATUS = frozenset({429, 503})
 _RETRY_AFTER_CAP_S = 10.0
+_CANCEL_READ_TIMEOUT_CAP_S = 60.0
 _TRANSIENT_HTTPX = (
     httpx.TimeoutException,
     httpx.ConnectError,
@@ -857,6 +916,67 @@ def _validate_enable_thinking(
             )
 
 
+def _bounded_cancel_timeout(timeout: Any) -> httpx.Timeout:
+    """Keep connect/write/pool timeouts while bounding read timeout for cancellable calls."""
+
+    if isinstance(timeout, httpx.Timeout):
+        read = timeout.read
+        if read is None or read > _CANCEL_READ_TIMEOUT_CAP_S:
+            read = _CANCEL_READ_TIMEOUT_CAP_S
+        return httpx.Timeout(
+            connect=timeout.connect,
+            read=read,
+            write=timeout.write,
+            pool=timeout.pool,
+        )
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+        val = float(timeout)
+        read = min(val, _CANCEL_READ_TIMEOUT_CAP_S)
+        return httpx.Timeout(connect=val, read=read, write=val, pool=val)
+    return httpx.Timeout(connect=15.0, read=_CANCEL_READ_TIMEOUT_CAP_S, write=30.0, pool=15.0)
+
+
+def _shutdown_response_socket(response: Any) -> None:
+    """Wake a blocked reader via OS-level ``socket.shutdown(SHUT_RDWR)``.
+
+    Never touches ``httpcore`` pool state or calls ``self._client.close()``;
+    the worker thread exits ``with self._client.stream(...)`` itself and
+    discards the closed connection cleanly.
+    """
+
+    if response is None:
+        return
+    candidates: list[Any] = []
+    extensions = getattr(response, "extensions", None)
+    if isinstance(extensions, Mapping):
+        net_stream = extensions.get("network_stream")
+        if net_stream is not None:
+            candidates.append(net_stream)
+    stream = getattr(response, "stream", None)
+    if stream is not None:
+        hc_stream = getattr(stream, "_httpcore_stream", None)
+        conn = getattr(hc_stream, "_connection", None)
+        net_stream = getattr(conn, "_network_stream", None)
+        if net_stream is not None:
+            candidates.append(net_stream)
+        direct_net = getattr(hc_stream, "_network_stream", None)
+        if direct_net is not None:
+            candidates.append(direct_net)
+
+    for net in candidates:
+        sock: Any = None
+        get_extra = getattr(net, "get_extra_info", None)
+        if callable(get_extra):
+            with suppress(Exception):
+                sock = get_extra("socket")
+        if sock is None:
+            sock = getattr(net, "_sock", None)
+        if isinstance(sock, socket.socket):
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            return
+
+
 def _retry_after_delay(response: httpx.Response) -> float | None:
     """Return a numeric Retry-After delay capped at 10 seconds."""
 
@@ -1356,8 +1476,8 @@ class DashScopeClient:
                 timeout=timeout,
                 trust_env=trust_env,
                 limits=httpx.Limits(
-                    max_keepalive_connections=16,
-                    max_connections=32,
+                    max_connections=64,
+                    max_keepalive_connections=32,
                     keepalive_expiry=60.0,
                 ),
             )
@@ -1858,38 +1978,29 @@ class DashScopeClient:
         )
         events: queue.Queue[tuple[str, Any]] = queue.Queue()
         aborted = threading.Event()
-        holder: dict[str, Any] = {"response": None, "isolated_client": None}
-        use_isolated = self._owns_client and self._transport is None
+        holder: dict[str, Any] = {"response": None}
+        req_timeout = _bounded_cancel_timeout(self._default_timeout)
 
         def _abort_transport() -> None:
+            # Cooperative cancel + OS-level socket shutdown wakes a blocked recv()
+            # immediately without closing self._client or touching pool state.
             aborted.set()
-            resp = holder.get("response")
-            if resp is not None:
-                with suppress(Exception):
-                    resp.close()
-            iso = holder.get("isolated_client")
-            if iso is not None:
-                with suppress(Exception):
-                    iso.close()
+            _shutdown_response_socket(holder.get("response"))
 
         def _worker() -> None:
-            req_client: httpx.Client | None = None
             try:
-                if use_isolated:
-                    req_client = httpx.Client(
-                        timeout=self._default_timeout,
-                        trust_env=self._trust_env,
-                    )
-                    holder["isolated_client"] = req_client
-                else:
-                    req_client = self._client
                 if aborted.is_set():
                     return
-                with req_client.stream(
-                    "POST", url, content=payload_bytes, headers=dict(headers)
+                with self._client.stream(
+                    "POST",
+                    url,
+                    content=payload_bytes,
+                    headers=dict(headers),
+                    timeout=req_timeout,
                 ) as response:
                     holder["response"] = response
                     if aborted.is_set():
+                        _shutdown_response_socket(response)
                         return
                     if response.status_code >= 400:
                         response.read()
@@ -1912,9 +2023,7 @@ class DashScopeClient:
                 if not aborted.is_set():
                     events.put(("exc", exc))
             finally:
-                if use_isolated and req_client is not None:
-                    with suppress(Exception):
-                        req_client.close()
+                holder["response"] = None
                 events.put(("done", None))
 
         worker = threading.Thread(target=_worker, daemon=True)
@@ -2368,14 +2477,24 @@ class DashScopeClient:
         if not _CACHE_KEY_RE.fullmatch(cache_key):
             raise DashScopeError("invalid cache key")
 
+    def _effective_cache_base(self) -> Path:
+        base = self._cache_dir / self._tenant_prefix if self._tenant_prefix else self._cache_dir
+        active_scope = ACTIVE_LLM_CACHE_SCOPE.get()
+        if active_scope is not None:
+            return base / scope_to_cache_prefix(active_scope)
+        return base
+
     def _sharded_cache_path(self, namespace: str, cache_key: str) -> Path:
         self._validate_cache_key(namespace, cache_key)
-        base = self._cache_dir / self._tenant_prefix if self._tenant_prefix else self._cache_dir
+        base = self._effective_cache_base()
         return base / namespace / cache_key[:2] / cache_key[2:4] / f"{cache_key}.json"
 
     def _legacy_flat_cache_path(self, namespace: str, cache_key: str) -> Path | None:
         self._validate_cache_key(namespace, cache_key)
         if self._tenant_prefix:
+            return None
+        active_scope = ACTIVE_LLM_CACHE_SCOPE.get()
+        if active_scope is not None and active_scope != "public":
             return None
         return self._cache_dir / namespace / f"{cache_key}.json"
 
@@ -2383,7 +2502,7 @@ class DashScopeClient:
         if self._sharded_cache:
             return self._sharded_cache_path(namespace, cache_key)
         self._validate_cache_key(namespace, cache_key)
-        base = self._cache_dir / self._tenant_prefix if self._tenant_prefix else self._cache_dir
+        base = self._effective_cache_base()
         return base / namespace / f"{cache_key}.json"
 
     def _read_cache_file(self, path: Path, cache_key: str) -> dict[str, Any] | None:
@@ -2418,6 +2537,9 @@ class DashScopeClient:
         data = self._read_cache_file(primary, cache_key)
         if data is not None:
             return data
+        active_scope = ACTIVE_LLM_CACHE_SCOPE.get()
+        if active_scope is not None and active_scope != "public":
+            return None
         if self._sharded_cache and not self._tenant_prefix:
             legacy = self._legacy_flat_cache_path(namespace, cache_key)
             if legacy is not None:
@@ -2586,7 +2708,7 @@ class DashScopeClient:
         post_kwargs: Mapping[str, Any],
         cancel_event: threading.Event,
     ) -> httpx.Response:
-        """Execute one POST so ``cancel_event`` aborts both sockets and slow mocks."""
+        """Execute one pooled POST with cooperative ``cancel_event`` abort."""
 
         if cancel_event.is_set():
             raise DashScopeCancelledError("DashScope request cancelled by caller")
@@ -2596,56 +2718,52 @@ class DashScopeClient:
             "response": None,
             "result": None,
             "exc": None,
-            "isolated_client": None,
         }
-        use_isolated = self._owns_client and self._transport is None
+        stream_kwargs = dict(post_kwargs)
+        stream_kwargs["timeout"] = _bounded_cancel_timeout(
+            stream_kwargs.get("timeout", self._default_timeout)
+        )
 
         def _abort() -> None:
+            # Cooperative cancel + OS-level socket shutdown wakes a blocked recv()
+            # immediately without closing self._client or touching pool state.
             aborted.set()
-            resp = holder.get("response")
-            if resp is not None:
-                with suppress(Exception):
-                    resp.close()
-            iso = holder.get("isolated_client")
-            if iso is not None:
-                with suppress(Exception):
-                    iso.close()
+            _shutdown_response_socket(holder.get("response"))
 
         def _worker() -> None:
-            req_client: httpx.Client | None = None
             try:
-                if use_isolated:
-                    eff_timeout = post_kwargs.get("timeout", self._default_timeout)
-                    req_client = httpx.Client(
-                        timeout=eff_timeout,
-                        trust_env=self._trust_env,
-                    )
-                    holder["isolated_client"] = req_client
-                    if aborted.is_set():
-                        return
-                    with req_client.stream("POST", url, **dict(post_kwargs)) as resp:
-                        holder["response"] = resp
-                        if aborted.is_set():
-                            return
-                        resp.read()
-                        holder["result"] = resp
-                else:
-                    if aborted.is_set():
-                        return
-                    resp = self._client.post(url, **dict(post_kwargs))
+                if aborted.is_set():
+                    return
+                with self._client.stream("POST", url, **stream_kwargs) as resp:
                     holder["response"] = resp
                     if aborted.is_set():
-                        with suppress(Exception):
-                            resp.close()
+                        _shutdown_response_socket(resp)
                         return
-                    holder["result"] = resp
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes():
+                        if aborted.is_set():
+                            return
+                        buf.extend(chunk)
+                    if aborted.is_set():
+                        return
+                    clean_headers = [
+                        (k, v)
+                        for k, v in resp.headers.raw
+                        if k.lower()
+                        not in {b"content-encoding", b"content-length", b"transfer-encoding"}
+                    ]
+                    buffered = httpx.Response(
+                        status_code=resp.status_code,
+                        headers=clean_headers,
+                        content=bytes(buf),
+                        request=resp.request,
+                    )
+                    holder["result"] = buffered
             except BaseException as exc:  # noqa: BLE001 - marshalled back to caller thread
                 if not aborted.is_set():
                     holder["exc"] = exc
             finally:
-                if use_isolated and req_client is not None:
-                    with suppress(Exception):
-                        req_client.close()
+                holder["response"] = None
                 done.set()
 
         worker = threading.Thread(target=_worker, daemon=True)
@@ -2801,3 +2919,43 @@ class DashScopeClient:
         )
         vectors = _align_embeddings(_embedding_rows(payload), len(texts))
         return vectors, _usage(payload)
+
+
+__all__ = [
+    "ACTIVE_LLM_CACHE_SCOPE",
+    "DEFAULT_BASE_URL",
+    "DEFAULT_EMBEDDING_DIMENSIONS",
+    "DEFAULT_EMBEDDING_MODEL",
+    "DEFAULT_RERANK_MODEL",
+    "DEFAULT_RERANK_URL",
+    "CacheMigrateReport",
+    "CacheMissInOfflineModeError",
+    "DashScopeCancelledError",
+    "DashScopeCircuitOpenError",
+    "DashScopeClient",
+    "DashScopeConfigError",
+    "DashScopeError",
+    "DashScopeHTTPError",
+    "EmbeddingDimensionError",
+    "EmbeddingResponse",
+    "ExtractionResponse",
+    "NonZeroTemperatureError",
+    "RerankItem",
+    "RerankResponse",
+    "TokenUsageRecord",
+    "UpstreamCircuitBreaker",
+    "UsageAccumulator",
+    "capture_usage",
+    "compute_embedding_cache_key",
+    "compute_extraction_cache_key",
+    "compute_rerank_cache_key",
+    "gc_llm_cache",
+    "get_active_cache_scope",
+    "get_circuit_breaker_snapshots",
+    "get_shared_circuit_breaker",
+    "migrate_llm_cache_to_sharded",
+    "register_usage_observer",
+    "reset_shared_circuit_breakers",
+    "scope_to_cache_prefix",
+    "scoped_llm_cache",
+]

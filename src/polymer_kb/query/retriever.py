@@ -14,6 +14,7 @@ without blocking when the gate abstains.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import logging
 import math
 import re
@@ -103,6 +104,18 @@ def _swallow_detached(future: Future[Any]) -> None:
     with contextlib.suppress(BaseException):
         if not future.cancelled():
             future.exception()
+
+
+def _submit_with_context(
+    pool: ThreadPoolExecutor,
+    fn: Callable[..., Any],
+    *args: Any,
+    **kwargs: Any,
+) -> Future[Any]:
+    """Submit ``fn`` to ``pool`` preserving the caller's ``contextvars`` snapshot."""
+
+    ctx = contextvars.copy_context()
+    return pool.submit(ctx.run, fn, *args, **kwargs)
 
 
 logger = logging.getLogger(__name__)
@@ -2477,7 +2490,8 @@ class HybridRetriever:
                 if live:
                     _stage_once(stage, detail)
 
-            lit_future = _MODE_C_SPECULATIVE_POOL.submit(
+            lit_future = _submit_with_context(
+                _MODE_C_SPECULATIVE_POOL,
                 _run_mode_c_literature,
                 _speculative_stage,
             )
@@ -3007,7 +3021,8 @@ class HybridRetriever:
         )
         if use_threads:
             futures = [
-                _BILINGUAL_POOL.submit(_recall_branch, bq) for bq in branch_queries
+                _submit_with_context(_BILINGUAL_POOL, _recall_branch, bq)
+                for bq in branch_queries
             ]
             for fut in futures:
                 fut.add_done_callback(_swallow_detached)
@@ -3248,8 +3263,8 @@ class HybridRetriever:
 
         use_threads = getattr(self.index_store, "_conn", None) is None
         if use_threads:
-            zh_future = _BILINGUAL_POOL.submit(_recall_one, query_text, zh_vec)
-            en_future = _BILINGUAL_POOL.submit(_recall_one, en_query, en_vec)
+            zh_future = _submit_with_context(_BILINGUAL_POOL, _recall_one, query_text, zh_vec)
+            en_future = _submit_with_context(_BILINGUAL_POOL, _recall_one, en_query, en_vec)
             zh_future.add_done_callback(_swallow_detached)
             en_future.add_done_callback(_swallow_detached)
             try:
@@ -3420,8 +3435,12 @@ class HybridRetriever:
             ]
 
         if zh_indexed and en_indexed:
-            zh_rerank_future = _BILINGUAL_POOL.submit(_rerank_bucket, query_text, zh_indexed)
-            en_rerank_future = _BILINGUAL_POOL.submit(_rerank_bucket, en_query, en_indexed)
+            zh_rerank_future = _submit_with_context(
+                _BILINGUAL_POOL, _rerank_bucket, query_text, zh_indexed
+            )
+            en_rerank_future = _submit_with_context(
+                _BILINGUAL_POOL, _rerank_bucket, en_query, en_indexed
+            )
             zh_rerank_future.add_done_callback(_swallow_detached)
             en_rerank_future.add_done_callback(_swallow_detached)
             zh_scored: list[tuple[int, SearchHit, float]] = []

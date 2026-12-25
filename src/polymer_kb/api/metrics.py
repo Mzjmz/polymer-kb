@@ -10,6 +10,7 @@ import math
 import re
 import sys
 import threading
+import time
 import weakref
 from collections import defaultdict
 from collections.abc import Callable
@@ -91,7 +92,17 @@ _CIRCUIT_BREAKER_SEVERITY: dict[str, int] = {
     "open": 2,
 }
 _MAX_CIRCUIT_BREAKER_ENDPOINTS = 32
+_MAX_ROUTE_HISTOGRAMS = 128
+_MAX_MILVUS_OPERATIONS = 16
 _MAX_LABEL_LEN = 64
+_DEFAULT_PROVIDER_TTL_S = 5.0
+
+_SSE_PATH_GROUPS: frozenset[str] = frozenset(
+    {
+        "/api/v1/answer/stream",
+        "/api/v1/projects/{code}/advise/stream",
+    }
+)
 
 
 def _sanitize_bounded_label(raw: str, *, fallback: str = "unknown") -> str:
@@ -99,6 +110,22 @@ def _sanitize_bounded_label(raw: str, *, fallback: str = "unknown") -> str:
     if not cleaned:
         return fallback
     return cleaned[:_MAX_LABEL_LEN]
+
+
+def _get_pg_pool_stats() -> dict[str, Any] | None:
+    conn_mod = sys.modules.get("polymer_kb.db.connection")
+    if conn_mod is None:
+        return None
+    stats_fn = getattr(conn_mod, "pool_stats", None)
+    if not callable(stats_fn):
+        return None
+    try:
+        raw = stats_fn()
+    except Exception:  # noqa: BLE001 - metrics rendering must never fail
+        return None
+    if not isinstance(raw, dict):
+        return None
+    return raw
 
 
 def _get_circuit_breaker_snapshots() -> list[dict[str, Any]]:
@@ -231,7 +258,8 @@ class GatewayMetricsRegistry:
         self._lock = threading.Lock()
         self._buckets = tuple(sorted(buckets))
         self._http_requests_total: dict[tuple[str, str, str], int] = defaultdict(int)
-        self._http_request_duration = _HistogramState(self._buckets)
+        self._http_request_duration_by_route: dict[tuple[str, str], _HistogramState] = {}
+        self._sse_stream_duration_by_route: dict[tuple[str, str], _HistogramState] = {}
         self._llm_queue_wait = _HistogramState(self._buckets)
         self._llm_active_slots = 0
         self._llm_queue_rejected_total = 0
@@ -239,13 +267,24 @@ class GatewayMetricsRegistry:
         self._tokens_total: dict[tuple[str, str], int] = defaultdict(int)
         self._estimated_cost_rmb_total: dict[str, float] = defaultdict(float)
         self._errors_total: dict[str, int] = defaultdict(int)
+        self._milvus_search_duration: dict[str, _HistogramState] = {}
+        self._milvus_errors_total: dict[tuple[str, str], int] = defaultdict(int)
+        self._upload_metrics_provider: Callable[[], dict[str, int]] | None = None
+        self._upload_metrics_ttl_s: float = _DEFAULT_PROVIDER_TTL_S
+        self._upload_metrics_cache: tuple[float, dict[str, int]] | None = None
+        self._upload_metrics_refresh_lock = threading.Lock()
+        self._outbox_metrics_provider: Callable[[], dict[str, int]] | None = None
+        self._outbox_metrics_ttl_s: float = _DEFAULT_PROVIDER_TTL_S
+        self._outbox_metrics_cache: tuple[float, dict[str, int]] | None = None
+        self._outbox_metrics_refresh_lock = threading.Lock()
 
     def reset(self) -> None:
         """Clear all accumulated metrics (intended for tests)."""
 
         with self._lock:
             self._http_requests_total.clear()
-            self._http_request_duration.reset()
+            self._http_request_duration_by_route.clear()
+            self._sse_stream_duration_by_route.clear()
             self._llm_queue_wait.reset()
             self._llm_active_slots = 0
             self._llm_queue_rejected_total = 0
@@ -253,6 +292,10 @@ class GatewayMetricsRegistry:
             self._tokens_total.clear()
             self._estimated_cost_rmb_total.clear()
             self._errors_total.clear()
+            self._milvus_search_duration.clear()
+            self._milvus_errors_total.clear()
+            self._upload_metrics_cache = None
+            self._outbox_metrics_cache = None
 
     def record_http_request(
         self,
@@ -260,16 +303,153 @@ class GatewayMetricsRegistry:
         path: str,
         status_code: int,
         duration_s: float,
+        *,
+        is_sse: bool = False,
     ) -> None:
-        """Record one completed HTTP request."""
+        """Record one completed HTTP request with per-route latency histograms.
+
+        Long-lived SSE streaming endpoints (either known SSE path groups or
+        explicitly flagged via ``is_sse=True``, such as streaming
+        ``/v1/chat/completions``) are excluded from
+        ``polymer_kb_http_request_duration_seconds`` and recorded in
+        ``polymer_kb_sse_stream_duration_seconds`` instead.
+        """
 
         raw_method = (method or "").strip().upper() or "GET"
         norm_method = raw_method if raw_method in _ALLOWED_HTTP_METHODS else "OTHER"
         path_group = _normalize_path_group(path)
         s_class = _status_class(int(status_code))
+        effective_is_sse = bool(is_sse) or path_group in _SSE_PATH_GROUPS
         with self._lock:
             self._http_requests_total[(norm_method, path_group, s_class)] += 1
-            self._http_request_duration.observe(duration_s)
+            if effective_is_sse:
+                hist_map = self._sse_stream_duration_by_route
+            else:
+                hist_map = self._http_request_duration_by_route
+            key = (norm_method, path_group)
+            hist = hist_map.get(key)
+            if hist is None:
+                if len(hist_map) >= _MAX_ROUTE_HISTOGRAMS:
+                    key = (norm_method, "/other")
+                    hist = hist_map.get(key)
+                if hist is None:
+                    hist = _HistogramState(self._buckets)
+                    hist_map[key] = hist
+            hist.observe(duration_s)
+
+    def observe_milvus_search(
+        self,
+        operation: str,
+        duration_s: float,
+        *,
+        error_type: str | None = None,
+    ) -> None:
+        """Record one Milvus search operation latency and optional error type."""
+
+        op_label = _sanitize_bounded_label(operation, fallback="search")
+        err_label = (
+            _sanitize_bounded_label(error_type, fallback="error")
+            if error_type
+            else None
+        )
+        with self._lock:
+            hist = self._milvus_search_duration.get(op_label)
+            if hist is None:
+                if len(self._milvus_search_duration) >= _MAX_MILVUS_OPERATIONS:
+                    op_label = "other"
+                    hist = self._milvus_search_duration.get(op_label)
+                if hist is None:
+                    hist = _HistogramState(self._buckets)
+                    self._milvus_search_duration[op_label] = hist
+            hist.observe(duration_s)
+            if err_label is not None:
+                self._milvus_errors_total[(op_label, err_label)] += 1
+
+    def register_upload_metrics_provider(
+        self,
+        provider: Callable[[], dict[str, int]] | None,
+        *,
+        ttl_s: float = _DEFAULT_PROVIDER_TTL_S,
+    ) -> None:
+        """Register a TTL-cached provider returning ``active``, ``reserved``, ``stale`` counts."""
+
+        safe_ttl = max(0.0, float(ttl_s)) if math.isfinite(ttl_s) else _DEFAULT_PROVIDER_TTL_S
+        with self._lock:
+            self._upload_metrics_provider = provider
+            self._upload_metrics_ttl_s = safe_ttl
+            self._upload_metrics_cache = None
+
+    def register_outbox_metrics_provider(
+        self,
+        provider: Callable[[], dict[str, int]] | None,
+        *,
+        ttl_s: float = _DEFAULT_PROVIDER_TTL_S,
+    ) -> None:
+        """Register a TTL-cached provider returning ``pending`` and ``failed`` outbox counts."""
+
+        safe_ttl = max(0.0, float(ttl_s)) if math.isfinite(ttl_s) else _DEFAULT_PROVIDER_TTL_S
+        with self._lock:
+            self._outbox_metrics_provider = provider
+            self._outbox_metrics_ttl_s = safe_ttl
+            self._outbox_metrics_cache = None
+
+    def _poll_cached_provider(self, kind: str) -> dict[str, int]:
+        refresh_lock = (
+            self._upload_metrics_refresh_lock
+            if kind == "upload"
+            else self._outbox_metrics_refresh_lock
+        )
+        now = time.monotonic()
+        with self._lock:
+            if kind == "upload":
+                provider = self._upload_metrics_provider
+                ttl_s = self._upload_metrics_ttl_s
+                cache = self._upload_metrics_cache
+            else:
+                provider = self._outbox_metrics_provider
+                ttl_s = self._outbox_metrics_ttl_s
+                cache = self._outbox_metrics_cache
+            if provider is None:
+                return {}
+            if cache is not None and (now - cache[0]) < ttl_s:
+                return dict(cache[1])
+
+        # Single-flight refresh lock prevents thundering-herd DB scrapes on TTL expiry.
+        with refresh_lock:
+            now = time.monotonic()
+            with self._lock:
+                if kind == "upload":
+                    provider = self._upload_metrics_provider
+                    ttl_s = self._upload_metrics_ttl_s
+                    cache = self._upload_metrics_cache
+                else:
+                    provider = self._outbox_metrics_provider
+                    ttl_s = self._outbox_metrics_ttl_s
+                    cache = self._outbox_metrics_cache
+                if provider is None:
+                    return {}
+                if cache is not None and (now - cache[0]) < ttl_s:
+                    return dict(cache[1])
+            try:
+                raw = provider()
+            except Exception:  # noqa: BLE001 - metrics provider must never fail scrape
+                return dict(cache[1]) if cache is not None else {}
+            if not isinstance(raw, dict):
+                return dict(cache[1]) if cache is not None else {}
+            cleaned: dict[str, int] = {}
+            for key, value in raw.items():
+                if isinstance(value, bool):
+                    continue
+                if isinstance(value, (int, float)) and math.isfinite(value):
+                    cleaned[str(key)] = max(0, int(value))
+            with self._lock:
+                if kind == "upload":
+                    if self._upload_metrics_provider is provider:
+                        self._upload_metrics_cache = (time.monotonic(), cleaned)
+                else:
+                    if self._outbox_metrics_provider is provider:
+                        self._outbox_metrics_cache = (time.monotonic(), cleaned)
+            return dict(cleaned)
 
     def observe_llm_queue_wait(self, wait_s: float) -> None:
         """Record wait time spent acquiring an LLM concurrency slot."""
@@ -341,9 +521,24 @@ class GatewayMetricsRegistry:
 
         with self._lock:
             http_reqs = sorted(self._http_requests_total.items())
-            http_buckets = tuple(zip(self._http_request_duration.buckets, self._http_request_duration.counts, strict=True))
-            http_sum = self._http_request_duration.sum_value
-            http_count = self._http_request_duration.total_count
+            http_dur_series = [
+                (
+                    key,
+                    tuple(zip(state.buckets, state.counts, strict=True)),
+                    state.sum_value,
+                    state.total_count,
+                )
+                for key, state in sorted(self._http_request_duration_by_route.items())
+            ]
+            sse_dur_series = [
+                (
+                    key,
+                    tuple(zip(state.buckets, state.counts, strict=True)),
+                    state.sum_value,
+                    state.total_count,
+                )
+                for key, state in sorted(self._sse_stream_duration_by_route.items())
+            ]
             queue_buckets = tuple(zip(self._llm_queue_wait.buckets, self._llm_queue_wait.counts, strict=True))
             queue_sum = self._llm_queue_wait.sum_value
             queue_count = self._llm_queue_wait.total_count
@@ -353,6 +548,16 @@ class GatewayMetricsRegistry:
             tokens = sorted(self._tokens_total.items())
             costs = sorted(self._estimated_cost_rmb_total.items())
             errors = sorted(self._errors_total.items())
+            milvus_dur_series = [
+                (
+                    op,
+                    tuple(zip(state.buckets, state.counts, strict=True)),
+                    state.sum_value,
+                    state.total_count,
+                )
+                for op, state in sorted(self._milvus_search_duration.items())
+            ]
+            milvus_errors = sorted(self._milvus_errors_total.items())
 
         lines: list[str] = [
             "# HELP polymer_kb_http_requests_total Total HTTP requests handled by the gateway.",
@@ -366,17 +571,55 @@ class GatewayMetricsRegistry:
 
         lines.extend(
             [
-                "# HELP polymer_kb_http_request_duration_seconds HTTP request latency in seconds.",
+                "# HELP polymer_kb_http_request_duration_seconds HTTP request latency in seconds (excludes SSE streams).",
                 "# TYPE polymer_kb_http_request_duration_seconds histogram",
             ]
         )
-        for bound, count in http_buckets:
-            lines.append(
-                f'polymer_kb_http_request_duration_seconds_bucket{{le="{_format_float(bound)}"}} {count}'
+        for (method, path_group), buckets, total_sum, total_count in http_dur_series:
+            for bound, count in buckets:
+                labels = _format_labels(
+                    {"le": _format_float(bound), "method": method, "path_group": path_group}
+                )
+                lines.append(f"polymer_kb_http_request_duration_seconds_bucket{labels} {count}")
+            inf_labels = _format_labels(
+                {"le": "+Inf", "method": method, "path_group": path_group}
             )
-        lines.append(f'polymer_kb_http_request_duration_seconds_bucket{{le="+Inf"}} {http_count}')
-        lines.append(f"polymer_kb_http_request_duration_seconds_sum {_format_float(http_sum)}")
-        lines.append(f"polymer_kb_http_request_duration_seconds_count {http_count}")
+            base_labels = _format_labels({"method": method, "path_group": path_group})
+            lines.append(
+                f"polymer_kb_http_request_duration_seconds_bucket{inf_labels} {total_count}"
+            )
+            lines.append(
+                f"polymer_kb_http_request_duration_seconds_sum{base_labels} {_format_float(total_sum)}"
+            )
+            lines.append(
+                f"polymer_kb_http_request_duration_seconds_count{base_labels} {total_count}"
+            )
+
+        lines.extend(
+            [
+                "# HELP polymer_kb_sse_stream_duration_seconds SSE streaming endpoint lifetime in seconds.",
+                "# TYPE polymer_kb_sse_stream_duration_seconds histogram",
+            ]
+        )
+        for (method, path_group), buckets, total_sum, total_count in sse_dur_series:
+            for bound, count in buckets:
+                labels = _format_labels(
+                    {"le": _format_float(bound), "method": method, "path_group": path_group}
+                )
+                lines.append(f"polymer_kb_sse_stream_duration_seconds_bucket{labels} {count}")
+            inf_labels = _format_labels(
+                {"le": "+Inf", "method": method, "path_group": path_group}
+            )
+            base_labels = _format_labels({"method": method, "path_group": path_group})
+            lines.append(
+                f"polymer_kb_sse_stream_duration_seconds_bucket{inf_labels} {total_count}"
+            )
+            lines.append(
+                f"polymer_kb_sse_stream_duration_seconds_sum{base_labels} {_format_float(total_sum)}"
+            )
+            lines.append(
+                f"polymer_kb_sse_stream_duration_seconds_count{base_labels} {total_count}"
+            )
 
         lines.extend(
             [
@@ -437,6 +680,90 @@ class GatewayMetricsRegistry:
         for code, value in errors:
             labels = _format_labels({"code": code})
             lines.append(f"polymer_kb_errors_total{labels} {value}")
+
+        if milvus_dur_series:
+            lines.extend(
+                [
+                    "# HELP polymer_kb_milvus_search_duration_seconds Milvus search operation latency in seconds.",
+                    "# TYPE polymer_kb_milvus_search_duration_seconds histogram",
+                ]
+            )
+            for op, buckets, total_sum, total_count in milvus_dur_series:
+                for bound, count in buckets:
+                    labels = _format_labels({"le": _format_float(bound), "operation": op})
+                    lines.append(f"polymer_kb_milvus_search_duration_seconds_bucket{labels} {count}")
+                inf_labels = _format_labels({"le": "+Inf", "operation": op})
+                base_labels = _format_labels({"operation": op})
+                lines.append(f"polymer_kb_milvus_search_duration_seconds_bucket{inf_labels} {total_count}")
+                lines.append(
+                    f"polymer_kb_milvus_search_duration_seconds_sum{base_labels} {_format_float(total_sum)}"
+                )
+                lines.append(f"polymer_kb_milvus_search_duration_seconds_count{base_labels} {total_count}")
+
+        if milvus_errors:
+            lines.extend(
+                [
+                    "# HELP polymer_kb_milvus_errors_total Total Milvus search errors by operation and error type.",
+                    "# TYPE polymer_kb_milvus_errors_total counter",
+                ]
+            )
+            for (op, err_type), value in milvus_errors:
+                labels = _format_labels({"operation": op, "error_type": err_type})
+                lines.append(f"polymer_kb_milvus_errors_total{labels} {value}")
+
+        pg_stats = _get_pg_pool_stats()
+        if pg_stats is not None and (
+            bool(pg_stats.get("pool_enabled"))
+            or int(pg_stats.get("active") or 0) > 0
+            or int(pg_stats.get("idle") or 0) > 0
+            or int(pg_stats.get("created") or 0) > 0
+        ):
+            lines.extend(
+                [
+                    "# HELP polymer_kb_pg_pool_connections PostgreSQL connection pool size by state.",
+                    "# TYPE polymer_kb_pg_pool_connections gauge",
+                ]
+            )
+            for state_key in ("active", "idle", "max_size"):
+                val = max(0, int(pg_stats.get(state_key) or 0))
+                labels = _format_labels({"state": state_key})
+                lines.append(f"polymer_kb_pg_pool_connections{labels} {val}")
+            lines.extend(
+                [
+                    "# HELP polymer_kb_pg_pool_events_total Cumulative PostgreSQL connection pool lifecycle events.",
+                    "# TYPE polymer_kb_pg_pool_events_total counter",
+                ]
+            )
+            for event_key in ("created", "reused", "discarded"):
+                val = max(0, int(pg_stats.get(event_key) or 0))
+                labels = _format_labels({"event": event_key})
+                lines.append(f"polymer_kb_pg_pool_events_total{labels} {val}")
+
+        upload_snap = self._poll_cached_provider("upload")
+        if upload_snap:
+            lines.extend(
+                [
+                    "# HELP polymer_kb_upload_queue_jobs Current document upload queue jobs by state.",
+                    "# TYPE polymer_kb_upload_queue_jobs gauge",
+                ]
+            )
+            for state_key in ("active", "reserved", "stale"):
+                if state_key in upload_snap:
+                    labels = _format_labels({"state": state_key})
+                    lines.append(f"polymer_kb_upload_queue_jobs{labels} {upload_snap[state_key]}")
+
+        outbox_snap = self._poll_cached_provider("outbox")
+        if outbox_snap:
+            lines.extend(
+                [
+                    "# HELP polymer_kb_outbox_events Current Milvus sync outbox rows by status.",
+                    "# TYPE polymer_kb_outbox_events gauge",
+                ]
+            )
+            for status_key in ("pending", "failed"):
+                if status_key in outbox_snap:
+                    labels = _format_labels({"status": status_key})
+                    lines.append(f"polymer_kb_outbox_events{labels} {outbox_snap[status_key]}")
 
         cb_snapshots = _get_circuit_breaker_snapshots()
         if cb_snapshots:
@@ -549,6 +876,52 @@ def attach_dashscope_usage_observer(registry: GatewayMetricsRegistry) -> bool:
         return True
 
 
+_MILVUS_OBSERVER_LOCK = threading.Lock()
+_MILVUS_OBSERVED_REGISTRIES: weakref.WeakKeyDictionary[
+    GatewayMetricsRegistry, weakref.finalize | None
+] = weakref.WeakKeyDictionary()
+
+
+def attach_milvus_metrics_observer(registry: GatewayMetricsRegistry) -> bool:
+    """Idempotently attach a Milvus search latency/error observer to ``registry``.
+
+    Uses ``weakref.finalize`` to unregister cleanly when ``registry`` is collected.
+    """
+
+    with _MILVUS_OBSERVER_LOCK:
+        if registry in _MILVUS_OBSERVED_REGISTRIES:
+            return True
+
+    milvus_mod = sys.modules.get("polymer_kb.sync.milvus_store")
+    if milvus_mod is None:
+        return False
+
+    register_fn = getattr(milvus_mod, "register_milvus_metrics_observer", None)
+    if not callable(register_fn):
+        return False
+
+    registry_ref = weakref.ref(registry)
+
+    def _on_milvus(operation: str, duration_s: float, error_type: str | None = None) -> None:
+        target = registry_ref()
+        if target is None:
+            return
+        target.observe_milvus_search(operation, duration_s, error_type=error_type)
+
+    with _MILVUS_OBSERVER_LOCK:
+        if registry in _MILVUS_OBSERVED_REGISTRIES:
+            return True
+        try:
+            unregister = register_fn(_on_milvus)
+        except Exception:  # noqa: BLE001 - observer registration must not crash app creation
+            return False
+        finalizer: weakref.finalize | None = None
+        if callable(unregister):
+            finalizer = weakref.finalize(registry, _safe_invoke_unregister, unregister)
+        _MILVUS_OBSERVED_REGISTRIES[registry] = finalizer
+        return True
+
+
 _DEFAULT_REGISTRY_LOCK = threading.Lock()
 _DEFAULT_REGISTRY: GatewayMetricsRegistry | None = None
 
@@ -579,6 +952,7 @@ __all__ = [
     "GatewayMetricsRegistry",
     "_normalize_path_group",
     "attach_dashscope_usage_observer",
+    "attach_milvus_metrics_observer",
     "estimate_cost_rmb",
     "estimate_token_count",
     "get_metrics_registry",

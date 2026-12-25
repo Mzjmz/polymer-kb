@@ -48,6 +48,7 @@ from polymer_kb.api.workflows import (
     _safe_source_name,
     _service_connection,
 )
+from polymer_kb.clients.dashscope import scoped_llm_cache
 from polymer_kb.config import get_settings
 from polymer_kb.experiments.advisor import advise_next_experiment as run_experiment_advisor
 from polymer_kb.experiments.advisor import dashscope_experiment_stream_advisor
@@ -765,33 +766,34 @@ def create_wave6d_router(
                 )
 
                 items: Sequence[Any]
-                if (
-                    isinstance(service, PolymerKBService)
-                    and type(service).search_literature_evidence
-                    is PolymerKBService.search_literature_evidence
-                ):
-                    retriever = service._require_retriever()
-                    base_cfg = getattr(retriever, "config", None)
-                    config = build_mode_d_literature_retrieval_config(
-                        base_cfg if isinstance(base_cfg, RetrievalConfig) else None,
-                        top_k=body.top_k,
-                    )
-                    lit_result = retriever.search_literature(
-                        lit_q,
-                        caller_scope_filter="public",
-                        config=config,
-                    )
-                    items = lit_result.items
-                else:
-                    lit_resp = service.search_literature_evidence(
-                        LiteratureSearchRequest(
-                            query=lit_q,
-                            caller_scope_filter="public",
+                with scoped_llm_cache("public"):
+                    if (
+                        isinstance(service, PolymerKBService)
+                        and type(service).search_literature_evidence
+                        is PolymerKBService.search_literature_evidence
+                    ):
+                        retriever = service._require_retriever()
+                        base_cfg = getattr(retriever, "config", None)
+                        config = build_mode_d_literature_retrieval_config(
+                            base_cfg if isinstance(base_cfg, RetrievalConfig) else None,
                             top_k=body.top_k,
-                            experiment_id="E4b",
                         )
-                    )
-                    items = lit_resp.results
+                        lit_result = retriever.search_literature(
+                            lit_q,
+                            caller_scope_filter="public",
+                            config=config,
+                        )
+                        items = lit_result.items
+                    else:
+                        lit_resp = service.search_literature_evidence(
+                            LiteratureSearchRequest(
+                                query=lit_q,
+                                caller_scope_filter="public",
+                                top_k=body.top_k,
+                                experiment_id="E4b",
+                            )
+                        )
+                        items = lit_resp.results
                 doc_ids = [item.doc_id for item in items if item.doc_id]
                 lookup_fn = getattr(service, "_lookup_doc_file_names", None)
                 file_names = (
@@ -891,16 +893,17 @@ def create_wave6d_router(
                 try:
                     if cancel_event.is_set():
                         return
-                    result = run_experiment_advisor(
-                        snapshot,
-                        body.query,
-                        literature_search_fn=literature_search_fn,
-                        synthesize_fn=synthesize_fn,
-                        on_snapshot=_on_snapshot,
-                        on_literature=_on_literature,
-                        on_token=_on_token,
-                        cancel_event=cancel_event,
-                    )
+                    with scoped_llm_cache(effective_scope):
+                        result = run_experiment_advisor(
+                            snapshot,
+                            body.query,
+                            literature_search_fn=literature_search_fn,
+                            synthesize_fn=synthesize_fn,
+                            on_snapshot=_on_snapshot,
+                            on_literature=_on_literature,
+                            on_token=_on_token,
+                            cancel_event=cancel_event,
+                        )
                     if cancel_event.is_set():
                         return
                     _push("done", result)

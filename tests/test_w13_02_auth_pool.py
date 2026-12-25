@@ -298,19 +298,25 @@ def test_preauth_ip_failure_flood_guard_blocks_before_pbkdf2() -> None:
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             with patch.object(auth_mod, "verify_api_key_hash", side_effect=_counting_verify):
-                for _ in range(3):
+                for i in range(3):
                     resp = await client.get(
                         "/api/v1/projects",
-                        headers={"X-API-Key": _TEST_BAD_KEY, "X-Forwarded-For": "10.0.0.1"},
+                        headers={
+                            "X-API-Key": f"{_TEST_BAD_KEY}-{i}",
+                            "X-Forwarded-For": "10.0.0.1",
+                        },
                     )
                     assert resp.status_code == 401
                 assert verify_calls == 3
 
                 # 4th and 5th attempts from blocked IP must return 429 with 0 new PBKDF2 calls.
-                for _ in range(2):
+                for i in range(2):
                     blocked = await client.get(
                         "/api/v1/projects",
-                        headers={"X-API-Key": _TEST_BAD_KEY, "X-Forwarded-For": "10.0.0.1"},
+                        headers={
+                            "X-API-Key": f"{_TEST_BAD_KEY}-blocked-{i}",
+                            "X-Forwarded-For": "10.0.0.1",
+                        },
                     )
                     assert blocked.status_code == 429
                     assert blocked.json()["error"]["code"] == "TOO_MANY_REQUESTS"

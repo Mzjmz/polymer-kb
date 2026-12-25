@@ -78,15 +78,21 @@ class BuiltQuery:
     params: dict[str, Any]
 
 
-def build_multi_property_query(query: MultiPropertyFilterQuery) -> BuiltQuery:
+def build_multi_property_query(
+    query: MultiPropertyFilterQuery,
+    *,
+    alias_scope_column: bool = False,
+) -> BuiltQuery:
     """Build a same-document, or explicit cross-document, AND query.
 
     Each predicate is its own CTE. ``allow_cross_doc_join`` is false by
-    default, so the intersection key is ``(grade_id, doc_id)``.
+    default, so the intersection key is ``(grade_id, doc_id)``. When
+    ``alias_scope_column`` is true (post-``sql/009`` schema), approved alias
+    lookups are strictly bound to ``ea.scope_tag = v.scope_tag``.
     """
 
     params: dict[str, Any] = {}
-    shared = _shared_clauses(query, params)
+    shared = _shared_clauses(query, params, alias_scope_column=alias_scope_column)
     if not query.predicates:
         columns = ",\n    ".join(f"v.{name}" for name in _VIEW_COLUMNS)
         where = "\n  AND ".join(shared)
@@ -129,9 +135,15 @@ def _grade_norm(grade: str) -> str:
     return " ".join(cleaned.split())
 
 
-def _one_grade_clause(grade_name: str, norm_name: str) -> str:
+def _one_grade_clause(
+    grade_name: str,
+    norm_name: str,
+    *,
+    alias_scope_column: bool = False,
+) -> str:
     """One grade match. ``grade`` / ``grade_norm`` keep the single-grade SQL."""
 
+    alias_scope_sql = " AND ea.scope_tag = v.scope_tag" if alias_scope_column else ""
     return (
         "("
         f"v.grade_id = %({grade_name})s"
@@ -141,6 +153,7 @@ def _one_grade_clause(grade_name: str, norm_name: str) -> str:
         "SELECT 1 FROM entity_aliases ea"
         " WHERE ea.grade_id = v.grade_id"
         " AND ea.approved = TRUE"
+        f"{alias_scope_sql}"
         f" AND LOWER(ea.alias_normalized) = LOWER(%({norm_name})s)"
         ")"
         ")"
@@ -217,6 +230,8 @@ def _family_targets(query: MultiPropertyFilterQuery) -> list[str]:
 def _shared_clauses(
     query: MultiPropertyFilterQuery,
     params: dict[str, Any],
+    *,
+    alias_scope_column: bool = False,
 ) -> list[str]:
     scopes = _scope_targets(query)
     if len(scopes) == 1:
@@ -274,7 +289,13 @@ def _shared_clauses(
     if len(targets) == 1:
         params["grade"] = targets[0]
         params["grade_norm"] = _grade_norm(targets[0])
-        clauses.append(_one_grade_clause("grade", "grade_norm"))
+        clauses.append(
+            _one_grade_clause(
+                "grade",
+                "grade_norm",
+                alias_scope_column=alias_scope_column,
+            )
+        )
     elif len(targets) >= 2:
         parts: list[str] = []
         for index, target in enumerate(targets):
@@ -282,7 +303,13 @@ def _shared_clauses(
             norm_name = f"grade_norm_{index}"
             params[grade_name] = target
             params[norm_name] = _grade_norm(target)
-            parts.append(_one_grade_clause(grade_name, norm_name))
+            parts.append(
+                _one_grade_clause(
+                    grade_name,
+                    norm_name,
+                    alias_scope_column=alias_scope_column,
+                )
+            )
         clauses.append("(" + " OR ".join(parts) + ")")
     return clauses
 

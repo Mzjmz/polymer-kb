@@ -13,6 +13,7 @@ import logging
 import math
 import re
 import threading
+import uuid
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from datetime import datetime
@@ -29,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 
 from polymer_kb.api.auth import (
     AuthPolicy,
+    GatewayAuthError,
     LazyAuthPolicy,
     get_current_principal,
     get_current_request_id,
@@ -48,6 +50,8 @@ from polymer_kb.api.workflows import (
 from polymer_kb.config import get_settings
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SAFE_CLIENT_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_ROLE_RANK: dict[str, int] = {"reader": 1, "reviewer": 2, "admin": 3}
 _MAX_RENDER_WIDTH = 2400
 _MAX_RENDER_HEIGHT = 3200
 _MAX_CITATIONS_JSON_BYTES = 32 * 1024
@@ -571,15 +575,48 @@ def create_portal_extras_router(
             )
         effective_scope = enforce_scope(body.caller_scope_filter)
         policy = _resolve_policy(policy_provider)
-        if body.allow_v1_write and policy.mode == "api_key":
-            _require_admin_role(policy)
-
+        active_settings = get_settings()
         principal = get_current_principal()
+        if policy.mode == "api_key":
+            configured_min_role = (
+                str(getattr(active_settings, "gateway_feedback_min_role", "") or "")
+                .strip()
+                .lower()
+            )
+            if configured_min_role in _ROLE_RANK:
+                min_role = configured_min_role
+            elif (
+                str(
+                    getattr(active_settings, "gateway_deployment_profile", "local_dev")
+                    or "local_dev"
+                )
+                .strip()
+                .lower()
+                == "production"
+            ):
+                min_role = "reviewer"
+            else:
+                min_role = "reader"
+            if principal is None or not principal.authenticated:
+                raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
+            if _ROLE_RANK.get(principal.role, 0) < _ROLE_RANK[min_role]:
+                raise GatewayAuthError(
+                    403,
+                    "FORBIDDEN_ROLE",
+                    f"Role {min_role!r} or higher is required to submit feedback.",
+                )
+            if body.allow_v1_write:
+                _require_admin_role(policy)
+
         client_role = principal.role if principal is not None else "anonymous"
         caller_id = principal.caller_id if principal is not None else "anonymous"
-        effective_request_id = body.request_id or get_current_request_id()
+        server_request_id = get_current_request_id() or f"fb_{uuid.uuid4().hex[:16]}"
+        client_correlation_id: str | None = None
+        if isinstance(body.request_id, str):
+            raw_corr = body.request_id.strip()
+            if raw_corr and _SAFE_CLIENT_CORRELATION_ID_RE.fullmatch(raw_corr):
+                client_correlation_id = raw_corr
 
-        active_settings = get_settings()
         frozen_dbs = _frozen_db_names(active_settings)
         if not body.allow_v1_write and getattr(service, "_conn", None) is None:
             target_db = _resolve_target_db_name(service, settings=active_settings)
@@ -600,7 +637,7 @@ def create_portal_extras_router(
         """
         insert_params = {
             "scope_tag": effective_scope,
-            "request_id": effective_request_id,
+            "request_id": server_request_id,
             "query": body.query,
             "resolved_query": body.resolved_query,
             "route_mode": body.route_mode,
@@ -680,21 +717,19 @@ def create_portal_extras_router(
                 request_id=get_current_request_id(),
             )
 
-        _FEEDBACK_AUDIT_LOGGER.info(
-            json.dumps(
-                {
-                    "event": "answer_feedback_submitted",
-                    "feedback_id": int(inserted["feedback_id"]),
-                    "request_id": effective_request_id,
-                    "caller_id": caller_id,
-                    "role": client_role,
-                    "scope_tag": effective_scope,
-                    "rating": body.rating,
-                    "category": body.category,
-                },
-                ensure_ascii=False,
-            )
-        )
+        audit_payload: dict[str, Any] = {
+            "event": "answer_feedback_submitted",
+            "feedback_id": int(inserted["feedback_id"]),
+            "request_id": server_request_id,
+            "caller_id": caller_id,
+            "role": client_role,
+            "scope_tag": effective_scope,
+            "rating": body.rating,
+            "category": body.category,
+        }
+        if client_correlation_id is not None:
+            audit_payload["client_correlation_id"] = client_correlation_id
+        _FEEDBACK_AUDIT_LOGGER.info(json.dumps(audit_payload, ensure_ascii=False))
 
         return AnswerFeedbackCreateResponse(
             feedback_id=int(inserted["feedback_id"]),
@@ -702,7 +737,7 @@ def create_portal_extras_router(
             scope_tag=effective_scope,
             rating=body.rating,
             category=body.category,
-            request_id=effective_request_id,
+            request_id=server_request_id,
         )
 
     @router.get(

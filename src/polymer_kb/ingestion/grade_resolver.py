@@ -436,6 +436,7 @@ class AliasRecord:
     grade_id: str
     alias_type: str = "grade_alias"
     approved: bool = True
+    scope_tag: str | None = None
 
     def to_row(self) -> dict[str, Any]:
         return {
@@ -444,6 +445,7 @@ class AliasRecord:
             "alias_normalized": self.alias_normalized,
             "alias_type": self.alias_type,
             "approved": self.approved,
+            "scope_tag": self.scope_tag,
         }
 
 
@@ -548,6 +550,7 @@ class GradeStore:
         *,
         approved: bool = True,
         alias_type: str = "grade_alias",
+        scope_tag: str | None = None,
     ) -> AliasRecord:
         """Map a cleaned alias surface onto an existing ``grade_id``."""
 
@@ -556,27 +559,40 @@ class GradeStore:
         key = alias_key(alias_text)
         if not key:
             raise ValueError("alias_text is empty after cleaning")
+        clean_scope = (
+            scope_tag.strip() or None
+            if isinstance(scope_tag, str)
+            else None
+        )
         record = AliasRecord(
             alias_text=" ".join(str(alias_text).split()),
             alias_normalized=key,
             grade_id=grade_id,
             alias_type=alias_type,
             approved=approved,
+            scope_tag=clean_scope,
         )
         self._aliases[key] = record
         return record
 
-    def export_rows(self) -> dict[str, list[dict[str, Any]]]:
+    def export_rows(self, *, scope_tag: str | None = None) -> dict[str, list[dict[str, Any]]]:
         """Rows shaped for ``material_grades`` and ``entity_aliases``."""
 
         grades = [
             self._grades[grade_id].to_row()
             for grade_id in sorted(self._grades)
         ]
-        aliases = [
-            self._aliases[key].to_row()
-            for key in sorted(self._aliases)
-        ]
+        aliases: list[dict[str, Any]] = []
+        default_scope = (
+            scope_tag.strip() or None
+            if isinstance(scope_tag, str)
+            else None
+        )
+        for key in sorted(self._aliases):
+            row = self._aliases[key].to_row()
+            if not (isinstance(row.get("scope_tag"), str) and row["scope_tag"].strip()):
+                row["scope_tag"] = default_scope
+            aliases.append(row)
         return {"material_grades": grades, "entity_aliases": aliases}
 
 

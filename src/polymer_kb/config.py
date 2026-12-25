@@ -116,6 +116,20 @@ class Settings(BaseSettings):
     gateway_llm_rate_limit_burst: int = Field(default=0, ge=0)
     gateway_auth_fail_rate_limit_rpm: int = Field(default=30, ge=0, le=100_000)
     gateway_auth_concurrency_limit: int = Field(default=8, ge=1, le=256)
+    gateway_auth_neg_cache_ttl_s: float = Field(default=15.0, ge=0.0, le=300.0)
+    gateway_auth_neg_cache_max_size: int = Field(default=2048, ge=0, le=50_000)
+    gateway_probe_token: str = Field(default="", repr=False)
+    gateway_probe_allow_cidrs: str = ""
+    gateway_metrics_token: str = Field(default="", repr=False)
+    gateway_feedback_rate_limit_per_min: int = Field(default=30, ge=0, le=100_000)
+    gateway_feedback_min_role: Literal["", "reader", "reviewer", "admin"] = ""
+    gateway_upload_reap_interval_s: float = Field(default=60.0, ge=0.0, le=3600.0)
+    gateway_upload_shutdown_timeout_s: float = Field(default=15.0, ge=0.0, le=300.0)
+    gateway_outbox_bg_sync_enabled: bool = False
+    gateway_outbox_bg_sync_interval_s: float = Field(default=5.0, ge=0.5, le=300.0)
+    gateway_workers: int = Field(default=1, ge=1, le=32)
+    gateway_limit_concurrency: int = Field(default=0, ge=0, le=10_000)
+    gateway_timeout_graceful_shutdown: int = Field(default=30, ge=1, le=300)
     gateway_enable_mcp_http: bool = True
     gateway_mcp_stateless_http: bool = True
     gateway_enable_openai_compat: bool = False
@@ -212,6 +226,66 @@ class Settings(BaseSettings):
     def _blank_oidc_leeway_s(cls, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
             return 60
+        return value
+
+    @field_validator("gateway_feedback_min_role", mode="before")
+    @classmethod
+    def _blank_feedback_min_role(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return ""
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator(
+        "gateway_feedback_rate_limit_per_min",
+        "gateway_auth_neg_cache_max_size",
+        "gateway_limit_concurrency",
+        mode="before",
+    )
+    @classmethod
+    def _blank_w14c_int_defaults(cls, value: Any, info: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            defaults = {
+                "gateway_feedback_rate_limit_per_min": 30,
+                "gateway_auth_neg_cache_max_size": 2048,
+                "gateway_limit_concurrency": 0,
+            }
+            return defaults[info.field_name]
+        return value
+
+    @field_validator(
+        "gateway_workers",
+        "gateway_timeout_graceful_shutdown",
+        mode="before",
+    )
+    @classmethod
+    def _blank_w14c_pos_int_defaults(cls, value: Any, info: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            defaults = {
+                "gateway_workers": 1,
+                "gateway_timeout_graceful_shutdown": 30,
+            }
+            return defaults[info.field_name]
+        return value
+
+    @field_validator(
+        "gateway_auth_neg_cache_ttl_s",
+        "gateway_upload_reap_interval_s",
+        "gateway_upload_shutdown_timeout_s",
+        "gateway_outbox_bg_sync_interval_s",
+        mode="before",
+    )
+    @classmethod
+    def _blank_w14c_float_defaults(cls, value: Any, info: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            defaults = {
+                "gateway_auth_neg_cache_ttl_s": 15.0,
+                "gateway_upload_reap_interval_s": 60.0,
+                "gateway_upload_shutdown_timeout_s": 15.0,
+                "gateway_outbox_bg_sync_interval_s": 5.0,
+            }
+            return defaults[info.field_name]
         return value
 
     @model_validator(mode="after")

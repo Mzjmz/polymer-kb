@@ -7,10 +7,12 @@ import heapq
 import json
 import math
 import re
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
 
+from psycopg import Connection
 from pydantic import BaseModel
 
 from polymer_kb.db.connection import connect
@@ -119,6 +121,10 @@ _PARSER_RUN_ID = "exp_import_v1"
 # ---------------------------------------------------------------------------
 # Public Result Model
 # ---------------------------------------------------------------------------
+
+
+class CrossTenantOverwriteError(ValueError):
+    """Raised when an experiment import attempts to overwrite another tenant's row."""
 
 
 class ImportResult(BaseModel):
@@ -594,6 +600,39 @@ def _fetchall_safe(cursor: Any) -> list[Any]:
     return []
 
 
+def _extract_scope_tag(row: Any, *, scope_index: int = 2) -> str | None:
+    if isinstance(row, Mapping):
+        val = row.get("scope_tag")
+        return str(val) if val is not None else None
+    if isinstance(row, (tuple, list)) and len(row) > scope_index:
+        val = row[scope_index]
+        return str(val) if val is not None else None
+    return None
+
+
+def _acquire_advisory_locks(conn: Any, keys: list[str]) -> None:
+    """Acquire sorted transaction-scoped advisory locks on real psycopg connections."""
+
+    if not isinstance(conn, Connection):
+        return
+    for key in sorted(set(keys)):
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%(k)s, 0))",
+            {"k": key},
+        )
+
+
+def _assert_upsert_updated(conn: Any, cursor: Any, *, label: str) -> None:
+    if isinstance(conn, Connection):
+        if cursor is None or _fetchone_safe(cursor) is None:
+            raise CrossTenantOverwriteError(f"refusing cross-tenant overwrite for {label}")
+        return
+    if cursor is not None:
+        rowcount = getattr(cursor, "rowcount", None)
+        if type(rowcount) is int and rowcount == 0:
+            raise CrossTenantOverwriteError(f"refusing cross-tenant overwrite for {label}")
+
+
 def _execute_import(
     conn: Any,
     workbook: ExperimentWorkbook,
@@ -612,7 +651,28 @@ def _execute_import(
     )
     constraints_json = json.dumps(project.constraints, ensure_ascii=False)
 
-    conn.execute(
+    _acquire_advisory_locks(
+        conn,
+        [f"proj_upsert:id:{project_id}", f"proj_upsert:code:{project_code}"],
+    )
+    existing_projects_cur = conn.execute(
+        """
+        SELECT project_id, project_code, scope_tag
+        FROM research_projects
+        WHERE project_id = %(project_id)s OR project_code = %(project_code)s
+        FOR UPDATE
+        """,
+        {"project_id": project_id, "project_code": project_code},
+    )
+    for existing_row in _fetchall_safe(existing_projects_cur):
+        existing_scope = _extract_scope_tag(existing_row, scope_index=2)
+        if existing_scope is not None and existing_scope != scope_tag:
+            raise CrossTenantOverwriteError(
+                f"refusing cross-tenant overwrite for project_code={project_code!r}: "
+                f"existing scope_tag={existing_scope!r} != requested scope_tag={scope_tag!r}"
+            )
+
+    proj_cur = conn.execute(
         """
         INSERT INTO research_projects (
             project_id, project_code, scope_tag, title, polymer_family,
@@ -639,6 +699,8 @@ def _execute_import(
             END,
             notes = EXCLUDED.notes,
             updated_at = NOW()
+        WHERE research_projects.scope_tag = EXCLUDED.scope_tag
+        RETURNING project_id
         """,
         {
             "project_id": project_id,
@@ -651,6 +713,9 @@ def _execute_import(
             "constraints_json": constraints_json,
             "notes": project.notes,
         },
+    )
+    _assert_upsert_updated(
+        conn, proj_cur, label=f"project_code={project_code!r} (scope_tag={scope_tag!r})"
     )
 
     ordered_runs = _toposort_runs(workbook.runs)
@@ -684,8 +749,30 @@ def _execute_import(
         )
         doc_sha256 = _sha256_hex(canonical_doc_payload)
 
+        _acquire_advisory_locks(
+            conn,
+            [f"doc_upsert:id:{doc_id}", f"doc_upsert:sha:{doc_sha256}"],
+        )
+        existing_docs_cur = conn.execute(
+            """
+            SELECT doc_id, sha256, scope_tag
+            FROM raw_documents
+            WHERE doc_id = %(doc_id)s OR sha256 = %(sha256)s
+            FOR UPDATE
+            """,
+            {"doc_id": doc_id, "sha256": doc_sha256},
+        )
+        for existing_doc in _fetchall_safe(existing_docs_cur):
+            existing_scope = _extract_scope_tag(existing_doc, scope_index=2)
+            if existing_scope is not None and existing_scope != scope_tag:
+                raise CrossTenantOverwriteError(
+                    f"refusing cross-tenant overwrite for doc_id={doc_id!r} / "
+                    f"sha256={doc_sha256[:12]!r}: existing scope_tag={existing_scope!r} "
+                    f"!= requested scope_tag={scope_tag!r}"
+                )
+
         # 1. Upsert raw_documents
-        conn.execute(
+        doc_cur = conn.execute(
             """
             INSERT INTO raw_documents (
                 doc_id, sha256, revision_group_key, doc_revision, is_latest_revision,
@@ -708,6 +795,8 @@ def _execute_import(
                 parse_status = EXCLUDED.parse_status,
                 file_name = EXCLUDED.file_name,
                 updated_at = NOW()
+            WHERE raw_documents.scope_tag = EXCLUDED.scope_tag
+            RETURNING doc_id
             """,
             {
                 "doc_id": doc_id,
@@ -718,6 +807,9 @@ def _execute_import(
                 "parser_fingerprint": _PARSER_FINGERPRINT,
                 "file_name": file_name,
             },
+        )
+        _assert_upsert_updated(
+            conn, doc_cur, label=f"doc_id={doc_id!r} (scope_tag={scope_tag!r})"
         )
 
         # 2. Upsert synthetic material_grades row
@@ -1232,6 +1324,7 @@ def import_experiment_file(
 
 
 __all__ = [
+    "CrossTenantOverwriteError",
     "ImportResult",
     "import_experiment_file",
     "import_experiment_workbook",

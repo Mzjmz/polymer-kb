@@ -62,6 +62,9 @@ def _client(cache_dir: Path, handler: Any, **kwargs: Any) -> MinerUClient:
         base_url=kwargs.pop("base_url", BASE_URL),
         transport=httpx.MockTransport(handler),
         sleep_fn=kwargs.pop("sleep_fn", lambda _seconds: None),
+        allowed_download_hosts=kwargs.pop(
+            "allowed_download_hosts", ("cdn.test", "oss.test", "mineru.test")
+        ),
         **kwargs,
     )
 

@@ -153,6 +153,38 @@ _EMBEDDING_MODEL_DESC_RE = re.compile(r"embedding_model=([A-Za-z0-9._-]+)")
 _CJK_QUERY_RE = re.compile(r"[\u4e00-\u9fff]")
 _EN_WORD_QUERY_RE = re.compile(r"[A-Za-z]{2,}|\b[A-Za-z]-?\d+\b")
 
+MilvusMetricsObserver = Callable[[str, float, str | None], None]
+_MILVUS_METRICS_LOCK = threading.Lock()
+_MILVUS_METRICS_OBSERVERS: list[MilvusMetricsObserver] = []
+
+
+def register_milvus_metrics_observer(
+    observer: MilvusMetricsObserver,
+) -> Callable[[], None]:
+    """Register a lightweight zero-IO observer for Milvus search latency and errors."""
+
+    with _MILVUS_METRICS_LOCK:
+        _MILVUS_METRICS_OBSERVERS.append(observer)
+
+    def _unregister() -> None:
+        with _MILVUS_METRICS_LOCK, contextlib.suppress(ValueError):
+            _MILVUS_METRICS_OBSERVERS.remove(observer)
+
+    return _unregister
+
+
+def _notify_milvus_metrics(
+    operation: str,
+    duration_s: float,
+    *,
+    error_type: str | None = None,
+) -> None:
+    with _MILVUS_METRICS_LOCK:
+        observers = tuple(_MILVUS_METRICS_OBSERVERS)
+    for observer in observers:
+        with contextlib.suppress(Exception):
+            observer(operation, duration_s, error_type)
+
 
 @dataclass(frozen=True, slots=True)
 class SearchHit:
@@ -791,7 +823,19 @@ class MilvusIndexStore:
                 consistency_level=eff_consistency,
             )
 
-        return self._run_with_ready_retry(_run)
+        started = time.perf_counter()
+        err_type: str | None = None
+        try:
+            return self._run_with_ready_retry(_run)
+        except Exception as exc:
+            err_type = type(exc).__name__
+            raise
+        finally:
+            _notify_milvus_metrics(
+                "hybrid_search",
+                time.perf_counter() - started,
+                error_type=err_type,
+            )
 
     def _effective_filter_expr(
         self,
@@ -991,7 +1035,19 @@ class MilvusIndexStore:
                 exclude_noise=exclude_noise,
             )
 
-        return self._run_with_ready_retry(_run)
+        started = time.perf_counter()
+        err_type: str | None = None
+        try:
+            return self._run_with_ready_retry(_run)
+        except Exception as exc:
+            err_type = type(exc).__name__
+            raise
+        finally:
+            _notify_milvus_metrics(
+                "channel_search",
+                time.perf_counter() - started,
+                error_type=err_type,
+            )
 
     def _channel_search_loaded(
         self,

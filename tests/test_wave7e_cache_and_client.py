@@ -318,8 +318,8 @@ def test_dashscope_owned_client_configures_keepalive_limits(
 
     limits = captured.get("limits")
     assert isinstance(limits, httpx.Limits)
-    assert limits.max_keepalive_connections == 16
-    assert limits.max_connections == 32
+    assert limits.max_keepalive_connections == 32
+    assert limits.max_connections == 64
     assert limits.keepalive_expiry == 60.0
 
 

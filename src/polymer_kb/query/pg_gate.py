@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
+from contextlib import suppress
 from typing import Any
 
 from psycopg.rows import dict_row
@@ -34,6 +36,15 @@ logger = logging.getLogger(__name__)
 _NEAR_MISS_REL_TOL = 0.10
 _NEAR_MISS_MAX_CANDIDATES = 5
 _NEAR_MISS_ROW_LIMIT = 5000
+_EA_SCOPE_COL_SQL = """
+SELECT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'entity_aliases'
+      AND column_name = 'scope_tag'
+) AS has_col
+"""
 _COMPARATOR_SYM = {
     "eq": "=",
     "gt": ">",
@@ -44,6 +55,54 @@ _COMPARATOR_SYM = {
 }
 
 
+def _has_entity_alias_scope_column(conn: Any) -> bool:
+    """Safely detect ``entity_aliases.scope_tag`` without leaving IDLE connections open."""
+
+    if not callable(getattr(conn, "execute", None)):
+        return False
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    status_name = (
+        str(getattr(tx_status, "name", tx_status)).upper()
+        if tx_status is not None
+        else ""
+    )
+    was_idle = status_name == "IDLE"
+    use_sp = status_name == "INTRANS"
+    sp_name = "_polymer_kb_ea_scope_sp"
+    try:
+        if use_sp:
+            conn.execute(f"SAVEPOINT {sp_name}")
+        cur = conn.execute(_EA_SCOPE_COL_SQL)
+        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
+        raw: Any = None
+        if isinstance(row, Mapping):
+            if "has_col" in row:
+                raw = row["has_col"]
+            elif "exists" in row:
+                raw = row["exists"]
+        elif isinstance(row, (tuple, list)) and row:
+            raw = row[0]
+        exists = raw if isinstance(raw, bool) else False
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return exists
+    except Exception:  # noqa: BLE001 - safe fallback to pre-009 compatibility
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return False
+
+
 def execute_pg_gate(
     query: MultiPropertyFilterQuery,
     *,
@@ -52,22 +111,25 @@ def execute_pg_gate(
 ) -> GatedQueryResult:
     """Run the hard gate. ``conn`` is used as-is when the caller passes one."""
 
-    built = build_multi_property_query(query)
     if conn is not None:
+        has_alias_scope = _has_entity_alias_scope_column(conn)
+        built = build_multi_property_query(query, alias_scope_column=has_alias_scope)
         records = _fetch(conn, built)
         if not records:
             near_miss = (
-                _diagnose_near_miss(query, conn)
+                _diagnose_near_miss(query, conn, alias_scope_column=has_alias_scope)
                 if query.enable_near_miss and query.predicates
                 else []
             )
             return _empty_result(query, near_miss_candidates=near_miss)
     else:
         with connect(database_url) as owned:
+            has_alias_scope = _has_entity_alias_scope_column(owned)
+            built = build_multi_property_query(query, alias_scope_column=has_alias_scope)
             records = _fetch(owned, built)
             if not records:
                 near_miss = (
-                    _diagnose_near_miss(query, owned)
+                    _diagnose_near_miss(query, owned, alias_scope_column=has_alias_scope)
                     if query.enable_near_miss and query.predicates
                     else []
                 )
@@ -563,6 +625,8 @@ def _compute_pareto_grade_ids(
 def _diagnose_near_miss(
     query: MultiPropertyFilterQuery,
     conn: Any,
+    *,
+    alias_scope_column: bool = False,
 ) -> list[dict[str, Any]]:
     """Read-only diagnostic ranking closest grades when hard gate returns 0 rows.
 
@@ -572,7 +636,7 @@ def _diagnose_near_miss(
 
     prop_names = sorted({p.property_name_std for p in query.predicates})
     params: dict[str, Any] = {}
-    clauses = _shared_clauses(query, params)
+    clauses = _shared_clauses(query, params, alias_scope_column=alias_scope_column)
     placeholders: list[str] = []
     for idx, prop in enumerate(prop_names):
         name = f"nm_prop_{idx}"

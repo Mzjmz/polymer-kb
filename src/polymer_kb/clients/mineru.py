@@ -16,19 +16,21 @@ from __future__ import annotations
 
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Self
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -42,8 +44,16 @@ from polymer_kb.domain.identity import (
 )
 
 MINERU_DEFAULT_BASE_URL = "https://mineru.net/api/v4"
+MAX_ZIP_DOWNLOAD_BYTES = 200 * 1024 * 1024
 _MAX_ZIP_FILES = 4000
-_MAX_ZIP_BYTES = 200 * 1024 * 1024
+_MAX_ZIP_BYTES = MAX_ZIP_DOWNLOAD_BYTES
+_MAX_DOWNLOAD_REDIRECTS = 5
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_DEFAULT_ALLOWED_DOWNLOAD_HOSTS: tuple[str, ...] = (
+    "mineru.net",
+    "aliyuncs.com",
+    "openxlab.org.cn",
+)
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _SENSITIVE_KEYS = frozenset(
@@ -516,6 +526,60 @@ def _select_item(
     raise MinerUExtractionError("MinerU batch result has no matching file")
 
 
+_DISALLOWED_IPV6_NETS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("::/96"),          # IPv4-compatible (deprecated)
+    ipaddress.IPv6Network("64:ff9b::/96"),   # NAT64 well-known prefix
+    ipaddress.IPv6Network("64:ff9b:1::/48"), # NAT64 local-use prefix
+    ipaddress.IPv6Network("2002::/16"),      # 6to4
+    ipaddress.IPv6Network("2001::/32"),      # Teredo
+)
+
+
+def _is_disallowed_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return _is_disallowed_ip(addr.ipv4_mapped)
+        if addr.sixtofour is not None and _is_disallowed_ip(addr.sixtofour):
+            return True
+        if addr.teredo is not None:
+            server_ip, client_ip = addr.teredo
+            if _is_disallowed_ip(server_ip) or _is_disallowed_ip(client_ip):
+                return True
+        if any(addr in net for net in _DISALLOWED_IPV6_NETS):
+            return True
+    return bool(
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def _normalize_allowed_hosts(hosts: Sequence[str]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for entry in hosts:
+        cleaned = str(entry).strip().lower().lstrip(".").rstrip(".")
+        if not cleaned or any(ch.isspace() or ch in {"/", "\\", "@"} or ord(ch) < 32 for ch in cleaned):
+            raise MinerUConfigError(f"invalid allowed download host: {entry!r}")
+        if cleaned not in seen:
+            seen.add(cleaned)
+            normalized.append(cleaned)
+    return tuple(normalized)
+
+
+def _host_matches_allowlist(host: str, allowlist: tuple[str, ...]) -> bool:
+    normalized = host.strip().lower().rstrip(".")
+    if not normalized:
+        return False
+    for suffix in allowlist:
+        if normalized == suffix or normalized.endswith(f".{suffix}"):
+            return True
+    return False
+
+
 def _read_payload_file(cache_dir: Path, meta: Mapping[str, Any]) -> Any:
     relative = meta.get("payload_file")
     if not isinstance(relative, str) or not relative:
@@ -555,6 +619,9 @@ class MinerUClient:
         max_retries: int = 3,
         retry_backoff_s: float = 1.0,
         trust_env: bool = True,
+        allowed_download_hosts: Sequence[str] | None = None,
+        dns_resolver: Callable[[str, int], Sequence[tuple[Any, ...]]] | None = None,
+        allow_insecure_download_urls: bool = False,
     ) -> None:
         if http_client is not None and transport is not None:
             raise MinerUConfigError("pass only one of http_client or transport")
@@ -592,8 +659,22 @@ class MinerUClient:
                 timeout=timeout,
                 trust_env=trust_env,
             )
+            self._uses_mock_transport = isinstance(transport, httpx.MockTransport)
         else:
             self._client = http_client
+            self._uses_mock_transport = isinstance(
+                getattr(http_client, "_transport", None), httpx.MockTransport
+            )
+        if allowed_download_hosts is None:
+            base_host = urlsplit(self._base_url).hostname or ""
+            defaults = list(_DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
+            if base_host:
+                defaults.append(base_host)
+            self._allowed_download_hosts = _normalize_allowed_hosts(defaults)
+        else:
+            self._allowed_download_hosts = _normalize_allowed_hosts(allowed_download_hosts)
+        self._dns_resolver = dns_resolver
+        self._allow_insecure_download_urls = bool(allow_insecure_download_urls)
         self._closed = False
 
     def __enter__(self) -> Self:
@@ -798,25 +879,151 @@ class MinerUClient:
             f"MinerU batch {batch_id} was not done after {self._max_polls} polls"
         )
 
+    def _validate_download_url(self, url: str) -> str:
+        """Validate a MinerU result download URL against SSRF and host-allowlist rules.
+
+        Note: because synchronous ``httpx`` performs its own socket resolution
+        after this check, a tiny DNS-rebinding window remains against a hostile
+        authoritative DNS server for an allowlisted host.
+        """
+
+        if not isinstance(url, str) or not url:
+            raise MinerUExtractionError("MinerU download URL must be a non-empty string")
+        if "\\" in url or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in url):
+            raise MinerUExtractionError("MinerU download URL contains invalid characters")
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        allowed_schemes = {"https", "http"} if self._allow_insecure_download_urls else {"https"}
+        if scheme not in allowed_schemes:
+            raise MinerUExtractionError(f"MinerU download URL scheme is not allowed: {scheme!r}")
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            raise MinerUExtractionError("MinerU download URL must not contain userinfo")
+        raw_host = parsed.hostname
+        if not raw_host:
+            raise MinerUExtractionError("MinerU download URL is missing a hostname")
+        host = raw_host.strip().lower().rstrip(".")
+        if not host:
+            raise MinerUExtractionError("MinerU download URL is missing a hostname")
+
+        ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+        try:
+            ip_literal = ipaddress.ip_address(host)
+        except ValueError:
+            ip_literal = None
+        if ip_literal is not None and _is_disallowed_ip(ip_literal):
+            raise MinerUExtractionError("MinerU download URL points to a disallowed IP address")
+
+        if not _host_matches_allowlist(host, self._allowed_download_hosts):
+            raise MinerUExtractionError(f"MinerU download host is not allowed: {host}")
+
+        should_resolve = self._dns_resolver is not None or not self._uses_mock_transport
+        if should_resolve and ip_literal is None:
+            resolver = self._dns_resolver or socket.getaddrinfo
+            port = parsed.port or (443 if scheme == "https" else 80)
+            try:
+                infos = resolver(host, port)
+            except OSError:
+                raise MinerUExtractionError(
+                    f"MinerU download host could not be resolved: {host}"
+                ) from None
+            if not infos:
+                raise MinerUExtractionError(
+                    f"MinerU download host resolved to no addresses: {host}"
+                )
+            for info in infos:
+                sockaddr = info[4]
+                if not sockaddr:
+                    continue
+                ip_str = str(sockaddr[0]).split("%", 1)[0]
+                try:
+                    resolved_ip = ipaddress.ip_address(ip_str)
+                except ValueError:
+                    raise MinerUExtractionError(
+                        f"MinerU download host returned invalid IP: {ip_str!r}"
+                    ) from None
+                if _is_disallowed_ip(resolved_ip):
+                    raise MinerUExtractionError(
+                        "MinerU download URL resolves to a disallowed IP address"
+                    )
+        return url
+
     def _download_zip(self, zip_url: str) -> bytes:
-        """GET the result zip. CDN redirects are followed; Authorization is not sent."""
+        """Stream-download the result zip with SSRF validation on every redirect hop."""
 
-        def build() -> httpx.Request:
-            request = self._client.build_request("GET", zip_url)
-            if "authorization" in request.headers:
-                del request.headers["authorization"]
-            return request
-
-        response = self._send_with_retry(build, follow_redirects=True)
-        if response.status_code >= 400:
-            raise MinerUHTTPError(
-                response.status_code,
-                f"MinerU result download failed with HTTP {response.status_code}",
+        if self._offline_only:
+            raise MinerUConfigError(
+                "offline_only is set and this PDF has no frozen MinerU cache"
             )
-        blob = response.content
-        if not blob.startswith(b"PK"):
-            raise MinerUExtractionError("MinerU result is not a zip archive")
-        return blob
+        current_url = self._validate_download_url(zip_url)
+        for hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+            attempt = 0
+            while True:
+                request = self._client.build_request("GET", current_url)
+                if "authorization" in request.headers:
+                    del request.headers["authorization"]
+                try:
+                    response = self._client.send(
+                        request,
+                        stream=True,
+                        follow_redirects=False,
+                    )
+                    try:
+                        if (
+                            response.status_code in _RETRYABLE_HTTP
+                            and attempt < self._max_retries
+                        ):
+                            delay = self._retry_delay(attempt, response)
+                            self._sleep(delay)
+                            attempt += 1
+                            continue
+                        if response.status_code in _REDIRECT_STATUSES:
+                            location = response.headers.get("Location")
+                            if not location:
+                                raise MinerUExtractionError(
+                                    "MinerU download redirect is missing Location header"
+                                )
+                            if hop >= _MAX_DOWNLOAD_REDIRECTS:
+                                raise MinerUExtractionError(
+                                    "MinerU download exceeded maximum redirects"
+                                )
+                            next_url = urljoin(current_url, location.strip())
+                            current_url = self._validate_download_url(next_url)
+                            break
+                        if response.status_code >= 400:
+                            raise MinerUHTTPError(
+                                response.status_code,
+                                f"MinerU result download failed with HTTP {response.status_code}",
+                            )
+                        raw_len = response.headers.get("Content-Length")
+                        if raw_len is not None:
+                            try:
+                                declared_len = int(raw_len.strip())
+                            except ValueError:
+                                declared_len = -1
+                            if declared_len > MAX_ZIP_DOWNLOAD_BYTES:
+                                raise MinerUExtractionError(
+                                    "MinerU result zip exceeds the 200 MiB size limit"
+                                )
+                        buf = bytearray()
+                        for chunk in response.iter_bytes():
+                            if len(buf) + len(chunk) > MAX_ZIP_DOWNLOAD_BYTES:
+                                raise MinerUExtractionError(
+                                    "MinerU result zip exceeds the 200 MiB size limit"
+                                )
+                            buf.extend(chunk)
+                        blob = bytes(buf)
+                        if not blob.startswith(b"PK"):
+                            raise MinerUExtractionError("MinerU result is not a zip archive")
+                        return blob
+                    finally:
+                        response.close()
+                except _TRANSIENT_HTTPX:
+                    if attempt >= self._max_retries:
+                        raise
+                    self._sleep(self._retry_backoff_s * (2 ** attempt))
+                    attempt += 1
+                    continue
+        raise MinerUExtractionError("MinerU download exceeded maximum redirects")
 
     def _api(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         headers = dict(kwargs.pop("headers", {}) or {})

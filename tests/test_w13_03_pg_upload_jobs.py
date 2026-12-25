@@ -485,7 +485,8 @@ def test_cross_worker_http_anti_enumeration_and_list_isolation() -> None:
     assert list_b.status_code == 200
     assert [j["job_id"] for j in list_b.json()["jobs"]] == [job_b.job_id]
 
-    # When PG read fails transiently, endpoints fall back gracefully without 500
+    # When PG read fails transiently, endpoints fail explicitly with HTTP 503
+    # (no silent single-worker memory split-brain).
     local_job = worker_b.create_job(
         file_name="local_only.pdf",
         doc_type="TDS",
@@ -493,12 +494,14 @@ def test_cross_worker_http_anti_enumeration_and_list_isolation() -> None:
         scope_tag="tenant_a",
     )
     store.fail_with = RuntimeError("pg down")
-    assert client_a.get(f"/api/v1/documents/jobs/{local_job.job_id}").status_code == 200
-    list_fallback = client_a.get(
+    r_get_down = client_a.get(f"/api/v1/documents/jobs/{local_job.job_id}")
+    assert r_get_down.status_code == 503
+    assert r_get_down.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    list_down = client_a.get(
         "/api/v1/documents/jobs", params={"caller_scope_filter": "tenant_a"}
     )
-    assert list_fallback.status_code == 200
-    assert [j["job_id"] for j in list_fallback.json()["jobs"]] == [local_job.job_id]
+    assert list_down.status_code == 503
+    assert list_down.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
 
 
 def test_list_jobs_merges_local_and_remote_preferring_newer_terminal_state() -> None:
@@ -583,11 +586,14 @@ def test_cluster_capacity_and_reap_stale_jobs() -> None:
     assert slot.startswith("job_")
     worker_b.release_slot()
 
-    # Transient PG failure on count_active must not deadlock reserve_slot
+    # Transient PG failure on count_active must fail explicitly (no silent split-brain)
+    # and release the reserved slot cleanly.
+    from polymer_kb.api.document_upload import UploadJobStoreUnavailableError
+
     store.fail_with = RuntimeError("network blip")
-    slot2 = worker_b.reserve_slot()
-    assert slot2.startswith("job_")
-    worker_b.release_slot()
+    with pytest.raises(UploadJobStoreUnavailableError):
+        worker_b.reserve_slot()
+    assert worker_b._reserved_slots == 0
 
 
 def test_undefined_table_and_frozen_v1_degrade_safely() -> None:

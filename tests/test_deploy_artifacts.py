@@ -92,7 +92,7 @@ def test_compose_gateway_overlay_is_safe_and_loopback_bound() -> None:
 
     assert gateway["build"] == {"context": ".", "dockerfile": "Dockerfile"}
     assert gateway["container_name"] == "polymer-kb-gateway"
-    assert gateway["mem_limit"] == "1g"
+    assert gateway["mem_limit"] == "2g"
     assert gateway["restart"] == "unless-stopped"
 
     ports = gateway["ports"]

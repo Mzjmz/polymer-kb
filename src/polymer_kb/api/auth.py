@@ -53,6 +53,8 @@ _SHA256_HEX_LEN = 64
 
 _VERIFICATION_CACHE_MAX_SIZE = 512
 _VERIFICATION_CACHE_TTL_S = 30.0
+_NEG_VERIFICATION_CACHE_MAX_SIZE = 2048
+_NEG_VERIFICATION_CACHE_TTL_S = 15.0
 _CACHE_PEPPER_BYTES = 32
 
 _MAX_API_KEY_LENGTH = 16_384
@@ -1268,6 +1270,9 @@ class AuthPolicy:
         "_has_remote_jwks",
         "_jwks_fetcher",
         "_key_records",
+        "_neg_cache_max_size",
+        "_neg_cache_ttl_s",
+        "_neg_verification_cache",
         "_verification_cache",
         "mode",
         "oidc_config",
@@ -1284,6 +1289,8 @@ class AuthPolicy:
         jwks_fetcher: Callable[[str], dict[str, Any]] | None = None,
         verification_cache_ttl_s: float = _VERIFICATION_CACHE_TTL_S,
         verification_cache_max_size: int = _VERIFICATION_CACHE_MAX_SIZE,
+        negative_cache_ttl_s: float = _NEG_VERIFICATION_CACHE_TTL_S,
+        negative_cache_max_size: int = _NEG_VERIFICATION_CACHE_MAX_SIZE,
     ) -> None:
         if mode not in _VALID_AUTH_MODES:
             raise ValueError(
@@ -1302,6 +1309,19 @@ class AuthPolicy:
             or verification_cache_max_size < 0
         ):
             raise ValueError("verification_cache_max_size must be a non-negative integer.")
+        if (
+            not isinstance(negative_cache_ttl_s, (int, float))
+            or isinstance(negative_cache_ttl_s, bool)
+            or not math.isfinite(negative_cache_ttl_s)
+            or negative_cache_ttl_s < 0
+        ):
+            raise ValueError("negative_cache_ttl_s must be a non-negative finite number.")
+        if (
+            not isinstance(negative_cache_max_size, int)
+            or isinstance(negative_cache_max_size, bool)
+            or negative_cache_max_size < 0
+        ):
+            raise ValueError("negative_cache_max_size must be a non-negative integer.")
         self.mode: AuthMode = mode
         plaintext_map: dict[str, AuthPrincipal] = dict(principals_by_key or {})
         records: list[_ApiKeyRecord] = list(key_records) if key_records is not None else []
@@ -1328,6 +1348,9 @@ class AuthPolicy:
         self._cache_ttl_s: float = float(verification_cache_ttl_s)
         self._cache_max_size: int = int(verification_cache_max_size)
         self._verification_cache: OrderedDict[bytes, tuple[tuple[int, ...], float]] = OrderedDict()
+        self._neg_cache_ttl_s: float = float(negative_cache_ttl_s)
+        self._neg_cache_max_size: int = int(negative_cache_max_size)
+        self._neg_verification_cache: OrderedDict[bytes, float] = OrderedDict()
 
     @property
     def has_credentials(self) -> bool:
@@ -1376,10 +1399,11 @@ class AuthPolicy:
         return self._has_remote_jwks and has_bearer_jwt
 
     def clear_verification_cache(self) -> None:
-        """Clear the in-memory salted verification cache for hashed API keys."""
+        """Clear both positive and negative salted verification caches for hashed API keys."""
 
         with self._cache_lock:
             self._verification_cache.clear()
+            self._neg_verification_cache.clear()
 
     def _verification_cache_key(self, token_bytes: bytes) -> bytes:
         return hmac.new(self._cache_pepper, token_bytes, hashlib.sha256).digest()
@@ -1418,6 +1442,40 @@ class AuthPolicy:
                 while len(self._verification_cache) >= self._cache_max_size:
                     self._verification_cache.popitem(last=False)
             self._verification_cache[cache_key] = (indices, mono_now)
+
+    def _lookup_negative_cache(self, cache_key: bytes) -> bool:
+        if self._neg_cache_ttl_s <= 0.0 or self._neg_cache_max_size <= 0:
+            return False
+        mono_now = time.monotonic()
+        with self._cache_lock:
+            cached_mono = self._neg_verification_cache.get(cache_key)
+            if cached_mono is None:
+                return False
+            if (mono_now - cached_mono) >= self._neg_cache_ttl_s:
+                del self._neg_verification_cache[cache_key]
+                return False
+            self._neg_verification_cache.move_to_end(cache_key)
+            return True
+
+    def _store_negative_cache(self, cache_key: bytes) -> None:
+        if self._neg_cache_ttl_s <= 0.0 or self._neg_cache_max_size <= 0:
+            return
+        mono_now = time.monotonic()
+        with self._cache_lock:
+            if cache_key in self._neg_verification_cache:
+                self._neg_verification_cache.move_to_end(cache_key)
+            else:
+                if len(self._neg_verification_cache) >= self._neg_cache_max_size:
+                    expired_keys = [
+                        k
+                        for k, ts in self._neg_verification_cache.items()
+                        if (mono_now - ts) >= self._neg_cache_ttl_s
+                    ]
+                    for k in expired_keys:
+                        del self._neg_verification_cache[k]
+                while len(self._neg_verification_cache) >= self._neg_cache_max_size:
+                    self._neg_verification_cache.popitem(last=False)
+            self._neg_verification_cache[cache_key] = mono_now
 
     def _evict_verification_cache_key(self, cache_key: bytes) -> None:
         with self._cache_lock:
@@ -1486,13 +1544,98 @@ class AuthPolicy:
         effective_oidc = (
             oidc_config if oidc_config is not None else _oidc_config_from_settings(resolved)
         )
+        raw_neg_ttl = getattr(
+            resolved, "gateway_auth_neg_cache_ttl_s", _NEG_VERIFICATION_CACHE_TTL_S
+        )
+        raw_neg_max = getattr(
+            resolved, "gateway_auth_neg_cache_max_size", _NEG_VERIFICATION_CACHE_MAX_SIZE
+        )
+        neg_cache_ttl_s = (
+            _NEG_VERIFICATION_CACHE_TTL_S if raw_neg_ttl is None else float(raw_neg_ttl)
+        )
+        neg_cache_max_size = (
+            _NEG_VERIFICATION_CACHE_MAX_SIZE if raw_neg_max is None else int(raw_neg_max)
+        )
         return cls(
             mode="api_key",
             principals_by_key=principals_by_key,
             key_records=records,
             oidc_config=effective_oidc,
             jwks_fetcher=jwks_fetcher,
+            negative_cache_ttl_s=neg_cache_ttl_s,
+            negative_cache_max_size=neg_cache_max_size,
         )
+
+    def try_authenticate_fast_path(
+        self,
+        headers: Mapping[str, str],
+        *,
+        now: float | None = None,
+    ) -> AuthPrincipal | None:
+        """Pure O(1) authentication fast path without PBKDF2 hashing or remote JWKS IO.
+
+        Returns ``None`` on any miss, ambiguity, revocation/expiration, OIDC JWT,
+        conflicting header, or error so callers fall back to the full guarded
+        ``try_reserve`` + :meth:`authenticate_headers` flow.
+        """
+
+        try:
+            if self.mode != "api_key":
+                return None
+            token, from_bearer = _extract_auth_token_with_source(headers)
+            if not token or len(token) > _MAX_API_KEY_LENGTH:
+                return None
+            if self.oidc_config is not None and from_bearer and _looks_like_jwt(token):
+                return None
+
+            token_bytes = token.encode("utf-8")
+            matched_records: list[_ApiKeyRecord] = []
+            cache_key: bytes | None = None
+            from_cache = False
+
+            if self._has_pbkdf2_keys:
+                if self._cache_ttl_s <= 0.0 or self._cache_max_size <= 0:
+                    return None
+                cache_key = self._verification_cache_key(token_bytes)
+                cached_indices = self._lookup_verified_indices(cache_key)
+                if cached_indices is None:
+                    return None
+                matched_records = [self._key_records[idx] for idx in cached_indices]
+                from_cache = True
+            else:
+                for record in self._key_records:
+                    is_match = False
+                    if record.key_plaintext is not None:
+                        is_match = hmac.compare_digest(
+                            token_bytes, record.key_plaintext.encode("utf-8")
+                        )
+                    elif record.key_hash is not None:
+                        is_match = verify_api_key_hash(token, record.key_hash)
+                    if is_match:
+                        matched_records.append(record)
+
+            if not matched_records:
+                return None
+
+            now_utc = (
+                datetime.now(UTC)
+                if now is None
+                else datetime.fromtimestamp(float(now), tz=UTC)
+            )
+            if any(record.revoked for record in matched_records):
+                if from_cache and cache_key is not None:
+                    self._evict_verification_cache_key(cache_key)
+                return None
+            if any(
+                record.expires_at is not None and record.expires_at <= now_utc
+                for record in matched_records
+            ):
+                if from_cache and cache_key is not None:
+                    self._evict_verification_cache_key(cache_key)
+                return None
+            return matched_records[-1].principal
+        except Exception:  # noqa: BLE001 - fast path must fail closed to full auth path
+            return None
 
     def authenticate_headers(
         self,
@@ -1523,15 +1666,23 @@ class AuthPolicy:
         cache_key: bytes | None = None
         matched_indices: list[int] = []
         matched_records: list[_ApiKeyRecord] = []
-        matched_pbkdf2 = False
         cache_hit = False
 
-        if self._has_pbkdf2_keys and self._cache_ttl_s > 0.0 and self._cache_max_size > 0:
+        pos_cache_enabled = (
+            self._has_pbkdf2_keys and self._cache_ttl_s > 0.0 and self._cache_max_size > 0
+        )
+        neg_cache_enabled = (
+            self._has_pbkdf2_keys and self._neg_cache_ttl_s > 0.0 and self._neg_cache_max_size > 0
+        )
+        if pos_cache_enabled or neg_cache_enabled:
             cache_key = self._verification_cache_key(token_bytes)
-            cached_indices = self._lookup_verified_indices(cache_key)
-            if cached_indices is not None:
-                cache_hit = True
-                matched_records = [self._key_records[idx] for idx in cached_indices]
+            if pos_cache_enabled:
+                cached_indices = self._lookup_verified_indices(cache_key)
+                if cached_indices is not None:
+                    cache_hit = True
+                    matched_records = [self._key_records[idx] for idx in cached_indices]
+            if not cache_hit and neg_cache_enabled and self._lookup_negative_cache(cache_key):
+                raise GatewayAuthError(401, "UNAUTHORIZED", "Missing or invalid API key.")
 
         if not cache_hit:
             for idx, record in enumerate(self._key_records):
@@ -1542,13 +1693,13 @@ class AuthPolicy:
                     )
                 elif record.key_hash is not None:
                     is_match = verify_api_key_hash(token, record.key_hash)
-                    if is_match and record.key_hash.startswith("pbkdf2_sha256$"):
-                        matched_pbkdf2 = True
                 if is_match:
                     matched_indices.append(idx)
                     matched_records.append(record)
 
         if not matched_records:
+            if neg_cache_enabled and cache_key is not None:
+                self._store_negative_cache(cache_key)
             raise GatewayAuthError(401, "UNAUTHORIZED", "Missing or invalid API key.")
 
         now_utc = (
@@ -1569,7 +1720,7 @@ class AuthPolicy:
                 self._evict_verification_cache_key(cache_key)
             raise GatewayAuthError(401, "UNAUTHORIZED", "Missing or invalid API key.")
 
-        if not cache_hit and matched_pbkdf2 and cache_key is not None:
+        if not cache_hit and pos_cache_enabled and cache_key is not None:
             self._store_verified_indices(cache_key, tuple(matched_indices))
         return matched_records[-1].principal
 

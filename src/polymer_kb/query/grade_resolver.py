@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any
 
@@ -329,11 +330,20 @@ _POLYMER_FAMILY_KEYS = frozenset(f.casefold() for f in POLYMER_FAMILIES) | froze
 _CHEMICAL_FORMULA_RE = re.compile(
     r"^(?:(?:Al|Si|Ti|Fe|Zn|Mg|Ca|Cu|Ni|Co|Mn|Tb|La|Ce|Na|K|Li|B|C|N|O|P|S|F|Cl|Br|H)\d*){2,}$"
 )
+_EA_SCOPE_COL_SQL = """
+SELECT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'entity_aliases'
+      AND column_name = 'scope_tag'
+) AS has_col
+"""
 _EXACT_GRADE_SQL = """
 SELECT mg.grade_id, mg.canonical_grade, mg.polymer_family, mg.manufacturer
 FROM material_grades mg
 LEFT JOIN entity_aliases ea
-  ON ea.grade_id = mg.grade_id AND ea.approved IS TRUE
+  ON ea.grade_id = mg.grade_id AND ea.approved IS TRUE{alias_scope_clause}
 WHERE (
     LOWER(BTRIM(mg.canonical_grade)) = LOWER(BTRIM(%(cand)s))
     OR LOWER(BTRIM(COALESCE(ea.alias_text, ''))) = LOWER(BTRIM(%(cand)s))
@@ -657,15 +667,65 @@ def extract_grade_query_candidates(
     return candidates
 
 
+def _has_entity_alias_scope_column(conn: Any) -> bool:
+    """Safely detect ``entity_aliases.scope_tag`` without leaving IDLE connections open."""
+
+    if not callable(getattr(conn, "execute", None)):
+        return False
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    status_name = (
+        str(getattr(tx_status, "name", tx_status)).upper()
+        if tx_status is not None
+        else ""
+    )
+    was_idle = status_name == "IDLE"
+    use_sp = status_name == "INTRANS"
+    savepoint = "_polymer_kb_ea_scope_sp"
+    try:
+        if use_sp:
+            conn.execute(f"SAVEPOINT {savepoint}")
+        cur = conn.execute(_EA_SCOPE_COL_SQL)
+        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
+        raw: Any = None
+        if isinstance(row, Mapping):
+            if "has_col" in row:
+                raw = row["has_col"]
+            elif "exists" in row:
+                raw = row["exists"]
+        elif isinstance(row, (tuple, list)) and row:
+            raw = row[0]
+        exists = raw if isinstance(raw, bool) else False
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return exists
+    except Exception:  # noqa: BLE001 - safe fallback to pre-009 compatibility
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return False
+
+
 def _has_exact_scoped_grade(
     conn: Any,
     candidate: str,
     *,
     scope_tag: str,
     has_experiment_runs: bool,
+    has_alias_scope: bool = False,
 ) -> bool:
     """Return True iff ``candidate`` exactly matches an in-scope grade or approved alias."""
 
+    alias_scope_clause = " AND ea.scope_tag = %(scope_tag)s" if has_alias_scope else ""
     er_clause = ""
     if has_experiment_runs:
         er_clause = (
@@ -675,7 +735,10 @@ def _has_exact_scoped_grade(
             "WHERE er.grade_id = mg.grade_id AND rd.scope_tag = %(scope_tag)s"
             ")"
         )
-    sql = _EXACT_GRADE_SQL.format(er_clause=er_clause)
+    sql = _EXACT_GRADE_SQL.format(
+        alias_scope_clause=alias_scope_clause,
+        er_clause=er_clause,
+    )
     use_sp = False
     try:
         conn.execute(f"SAVEPOINT {_EXACT_SAVEPOINT}")
@@ -699,26 +762,48 @@ def _has_exact_scoped_grade(
 
 
 def _has_experiment_runs_table(conn: Any) -> bool:
+    """Safely detect ``experiment_runs`` without leaving IDLE connections open."""
+
+    if not callable(getattr(conn, "execute", None)):
+        return False
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    status_name = (
+        str(getattr(tx_status, "name", tx_status)).upper()
+        if tx_status is not None
+        else ""
+    )
+    was_idle = status_name == "IDLE"
+    use_sp = status_name == "INTRANS"
     savepoint = "_polymer_kb_has_er_sp"
-    use_sp = False
     try:
-        conn.execute(f"SAVEPOINT {savepoint}")
-        use_sp = True
-    except (psycopg.OperationalError, psycopg.ProgrammingError, AttributeError):
-        use_sp = False
-    try:
-        row = conn.execute("SELECT to_regclass('experiment_runs') IS NOT NULL").fetchone()
-        exists = bool(row and row[0])
+        if use_sp:
+            conn.execute(f"SAVEPOINT {savepoint}")
+        cur = conn.execute("SELECT to_regclass('experiment_runs') IS NOT NULL")
+        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
+        raw: Any = None
+        if isinstance(row, Mapping):
+            raw = next(iter(row.values()), None)
+        elif isinstance(row, (tuple, list)) and row:
+            raw = row[0]
+        exists = bool(raw)
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return exists
     except Exception:  # noqa: BLE001 - treat missing metadata as False
         if use_sp:
             with suppress(Exception):
                 conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                 conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
         return False
-    if use_sp:
-        with suppress(Exception):
-            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-    return exists
 
 
 def _resolve_on_conn(
@@ -731,6 +816,7 @@ def _resolve_on_conn(
     min_similarity: float,
 ) -> list[dict[str, Any]]:
     has_exp_runs = _has_experiment_runs_table(conn)
+    has_alias_scope = _has_entity_alias_scope_column(conn)
     best_by_id: dict[str, dict[str, Any]] = {}
     for span in candidates:
         if _has_exact_scoped_grade(
@@ -738,6 +824,7 @@ def _resolve_on_conn(
             span,
             scope_tag=scope_tag,
             has_experiment_runs=has_exp_runs,
+            has_alias_scope=has_alias_scope,
         ):
             continue
         rows = safe_trgm_fallback(

@@ -6,10 +6,12 @@ Milvus. The default service builds a retriever on the first retrieval call.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import logging
 import math
-from collections.abc import AsyncIterator, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,8 @@ from polymer_kb.api.auth import (
     get_current_request_id,
 )
 from polymer_kb.api.document_upload import (
+    _is_frozen_v1_target_db,
+    cleanup_orphan_upload_dirs,
     create_document_upload_router,
     create_upload_job_manager_for_service,
 )
@@ -36,6 +40,7 @@ from polymer_kb.api.metrics import (
     PROMETHEUS_CONTENT_TYPE,
     GatewayMetricsRegistry,
     attach_dashscope_usage_observer,
+    attach_milvus_metrics_observer,
     get_metrics_registry,
 )
 from polymer_kb.api.middleware import error_envelope, install_gateway_middleware
@@ -65,10 +70,109 @@ from polymer_kb.api.service import PolymerKBService
 from polymer_kb.api.streaming import create_streaming_router
 from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.api.wave6d import create_wave6d_router
-from polymer_kb.api.workflows import create_workflows_router
+from polymer_kb.api.workflows import _extract_dbname_from_dsn, create_workflows_router
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
 _DEFAULT_WEB_DIST_DIR = Path(__file__).resolve().parents[3] / "web" / "dist"
+_logger = logging.getLogger(__name__)
+_OUTBOX_STATUS_METRICS_SQL = """
+SELECT status, COUNT(*)::int AS cnt
+FROM milvus_sync_outbox
+WHERE status IN ('pending', 'failed')
+GROUP BY status
+"""
+
+
+def _safe_get_setting(attr: str, default: Any) -> Any:
+    try:
+        from polymer_kb.config import get_settings
+
+        return getattr(get_settings(), attr, default)
+    except Exception:  # noqa: BLE001 - keep startup/tests resilient
+        return default
+
+
+def _is_service_frozen_db(service: Any, ui_db_name: str | None = None) -> bool:
+    raw_url = getattr(service, "_database_url", None)
+    if isinstance(raw_url, str) and raw_url.strip():
+        return _is_frozen_v1_target_db(_extract_dbname_from_dsn(raw_url))
+    if isinstance(ui_db_name, str) and ui_db_name.strip():
+        return _is_frozen_v1_target_db(ui_db_name)
+    return False
+
+
+def _build_outbox_metrics_provider(
+    service: Any,
+    *,
+    ui_db_name: str | None = None,
+) -> Callable[[], dict[str, int]]:
+    def _provider() -> dict[str, int]:
+        if getattr(service, "_conn", None) is not None:
+            return {}
+        raw_url = getattr(service, "_database_url", None)
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            return {}
+        if _is_service_frozen_db(service, ui_db_name=ui_db_name):
+            return {}
+        try:
+            from polymer_kb.db.connection import connect
+
+            counts: dict[str, int] = {"pending": 0, "failed": 0}
+            with connect(raw_url) as conn:
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(_OUTBOX_STATUS_METRICS_SQL)
+                        rows = cur.fetchall() or []
+                        for row in rows:
+                            if isinstance(row, dict):
+                                st = str(row.get("status") or "")
+                                cnt = int(row.get("cnt") or 0)
+                            elif isinstance(row, (tuple, list)) and len(row) >= 2:
+                                st = str(row[0] or "")
+                                cnt = int(row[1] or 0)
+                            else:
+                                continue
+                            if st in counts:
+                                counts[st] = max(0, cnt)
+                finally:
+                    if not bool(getattr(conn, "autocommit", False)):
+                        with suppress(Exception):
+                            conn.rollback()
+            return counts
+        except Exception:  # noqa: BLE001 - /metrics must never fail on transient DB errors
+            return {}
+
+    return _provider
+
+
+def _run_outbox_sync_once(service: Any, *, ui_db_name: str | None = None) -> int:
+    if _is_service_frozen_db(service, ui_db_name=ui_db_name):
+        return 0
+    raw_url = getattr(service, "_database_url", None)
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return 0
+    retriever = getattr(service, "_retriever", None)
+    if retriever is None and getattr(service, "_conn", None) is None:
+        ensure_fn = (
+            getattr(service, "_ensure_retriever", None)
+            or getattr(service, "_get_retriever", None)
+            or getattr(service, "_require_retriever", None)
+        )
+        if callable(ensure_fn):
+            retriever = ensure_fn()
+    index_store = getattr(retriever, "index_store", None) if retriever is not None else None
+    embed_fn = getattr(retriever, "embed_fn", None) if retriever is not None else None
+    if index_store is None or not callable(embed_fn):
+        return 0
+    from polymer_kb.sync.worker import MilvusSyncWorker
+
+    worker = MilvusSyncWorker(
+        database_url=raw_url,
+        index_store=index_store,
+        embed_fn=embed_fn,
+    )
+    summary = worker.run_once(max_chunks=32)
+    return int(getattr(summary, "claimed_chunks", 0) or 0)
 
 
 def _accepts_kwarg(fn: Any, name: str) -> bool:
@@ -146,6 +250,14 @@ def create_app(
     audit_log_enabled: bool | None = None,
     mcp_stateless_http: bool = True,
     web_dist_dir: Path | str | None = None,
+    probe_token: str | None = None,
+    probe_allow_cidrs: str | Sequence[str] | None = None,
+    metrics_token: str | None = None,
+    feedback_rate_limit_per_min: int | None = None,
+    upload_reap_interval_s: float | None = None,
+    upload_shutdown_timeout_s: float | None = None,
+    outbox_bg_sync_enabled: bool | None = None,
+    outbox_bg_sync_interval_s: float | None = None,
 ) -> FastAPI:
     """Build the REST app (and optional ``/mcp`` Streamable HTTP mount).
 
@@ -172,13 +284,143 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        stop_event = asyncio.Event()
+        reaper_task: asyncio.Task[None] | None = None
+        outbox_task: asyncio.Task[None] | None = None
+        bg_in_flight: set[asyncio.Future[Any]] = set()
+
+        def _on_bg_done(fut: asyncio.Future[Any]) -> None:
+            bg_in_flight.discard(fut)
+            if not fut.cancelled():
+                with suppress(BaseException):
+                    fut.exception()
+
+        async def _run_bg_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+            fut = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+            bg_in_flight.add(fut)
+            fut.add_done_callback(_on_bg_done)
+            return await asyncio.shield(fut)
+
+        async def _reaper_loop(interval_s: float) -> None:
+            while not stop_event.is_set():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=interval_s)
+                    break
+                except TimeoutError:
+                    pass
+                if stop_event.is_set():
+                    break
+                try:
+                    await _run_bg_thread(upload_manager.reap_stale_jobs)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - keep reaper loop alive
+                    _logger.warning("Background upload job reaper failed: %s", type(exc).__name__)
+
+        async def _outbox_sync_loop(interval_s: float) -> None:
+            while not stop_event.is_set():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=interval_s)
+                    break
+                except TimeoutError:
+                    pass
+                if stop_event.is_set():
+                    break
+                try:
+                    await _run_bg_thread(_run_outbox_sync_once, resolved, ui_db_name=ui_db_name)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - keep background sync alive
+                    _logger.warning("Background outbox sync iteration failed: %s", type(exc).__name__)
+
         async with AsyncExitStack() as stack:
             if mcp_http_app is not None:
                 await stack.enter_async_context(mcp_http_app.lifespan(fastapi_app))
+
+            # 1) Best-effort cleanup of orphan _uploads/ dirs (never creates directories)
+            raw_cache_dir = _safe_get_setting("parsed_cache_dir", None)
+            if raw_cache_dir is not None:
+                with suppress(Exception):
+                    cache_root = Path(raw_cache_dir)
+                    if (cache_root / "_uploads").is_dir():
+                        await asyncio.to_thread(
+                            cleanup_orphan_upload_dirs,
+                            cache_root,
+                            active_job_ids=upload_manager.active_local_job_ids(),
+                        )
+
+            # 2) Periodic stale upload job reaper (only with active non-frozen PG persistence)
+            eff_reap_interval = (
+                float(upload_reap_interval_s)
+                if upload_reap_interval_s is not None
+                else float(_safe_get_setting("gateway_upload_reap_interval_s", 60.0) or 0.0)
+            )
+            if (
+                math.isfinite(eff_reap_interval)
+                and eff_reap_interval > 0
+                and upload_manager._has_persistence()
+                and not upload_manager._is_frozen_v1_dsn()
+            ):
+                reaper_task = asyncio.create_task(
+                    _reaper_loop(eff_reap_interval),
+                    name="polymer-kb-upload-reaper",
+                )
+
+            # 3) Optional background Outbox sync worker (non-frozen DB only)
+            eff_bg_enabled = (
+                bool(outbox_bg_sync_enabled)
+                if outbox_bg_sync_enabled is not None
+                else bool(_safe_get_setting("gateway_outbox_bg_sync_enabled", False))
+            )
+            eff_bg_interval = (
+                float(outbox_bg_sync_interval_s)
+                if outbox_bg_sync_interval_s is not None
+                else float(_safe_get_setting("gateway_outbox_bg_sync_interval_s", 5.0) or 0.0)
+            )
+            if (
+                eff_bg_enabled
+                and math.isfinite(eff_bg_interval)
+                and eff_bg_interval > 0
+                and not _is_service_frozen_db(resolved, ui_db_name=ui_db_name)
+            ):
+                outbox_task = asyncio.create_task(
+                    _outbox_sync_loop(eff_bg_interval),
+                    name="polymer-kb-outbox-bg-sync",
+                )
+
             try:
                 yield
             finally:
-                upload_manager.shutdown(wait=False, cancel_futures=True)
+                stop_event.set()
+                for task in (reaper_task, outbox_task):
+                    if task is not None:
+                        task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await task
+                eff_shutdown_timeout = (
+                    float(upload_shutdown_timeout_s)
+                    if upload_shutdown_timeout_s is not None
+                    else float(_safe_get_setting("gateway_upload_shutdown_timeout_s", 15.0) or 15.0)
+                )
+                if bg_in_flight:
+                    wait_bg_timeout = min(5.0, max(0.05, eff_shutdown_timeout))
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.gather(*list(bg_in_flight), return_exceptions=True),
+                            timeout=wait_bg_timeout,
+                        )
+                    except TimeoutError:
+                        _logger.warning(
+                            "Background reaper/outbox thread(s) did not finish within %.2fs; "
+                            "continuing shutdown.",
+                            wait_bg_timeout,
+                        )
+                await asyncio.to_thread(
+                    upload_manager.shutdown,
+                    wait=True,
+                    cancel_futures=True,
+                    timeout_s=eff_shutdown_timeout,
+                )
                 if owns_service:
                     resolved.close()
 
@@ -257,22 +499,36 @@ def create_app(
 
     resolved_metrics = metrics_registry if metrics_registry is not None else get_metrics_registry()
     attach_dashscope_usage_observer(resolved_metrics)
+    attach_milvus_metrics_observer(resolved_metrics)
+    resolved_metrics.register_upload_metrics_provider(upload_manager.queue_metrics_snapshot)
+    resolved_metrics.register_outbox_metrics_provider(
+        _build_outbox_metrics_provider(resolved, ui_db_name=ui_db_name)
+    )
     app.state.metrics_registry = resolved_metrics
 
-    install_gateway_middleware(
-        app,
-        auth_policy=policy_provider,
-        cors_origins=cors_origins,
-        max_concurrent_llm=max_concurrent_llm,
-        llm_queue_timeout_s=llm_queue_timeout_s,
-        max_queue_depth=max_queue_depth,
-        llm_rate_limit_per_min=llm_rate_limit_per_min,
-        llm_rate_limit_burst=llm_rate_limit_burst,
-        trusted_proxies=trusted_proxies,
-        redis_url=redis_url,
-        metrics_registry=resolved_metrics,
-        audit_log_enabled=audit_log_enabled,
-    )
+    mw_kwargs: dict[str, Any] = {
+        "auth_policy": policy_provider,
+        "cors_origins": cors_origins,
+        "max_concurrent_llm": max_concurrent_llm,
+        "llm_queue_timeout_s": llm_queue_timeout_s,
+        "max_queue_depth": max_queue_depth,
+        "llm_rate_limit_per_min": llm_rate_limit_per_min,
+        "llm_rate_limit_burst": llm_rate_limit_burst,
+        "trusted_proxies": trusted_proxies,
+        "redis_url": redis_url,
+        "metrics_registry": resolved_metrics,
+        "audit_log_enabled": audit_log_enabled,
+    }
+    for opt_name, opt_val in (
+        ("probe_token", probe_token),
+        ("probe_allow_cidrs", probe_allow_cidrs),
+        ("metrics_token", metrics_token),
+        ("feedback_rate_limit_per_min", feedback_rate_limit_per_min),
+    ):
+        if _accepts_kwarg(install_gateway_middleware, opt_name):
+            mw_kwargs[opt_name] = opt_val
+
+    install_gateway_middleware(app, **mw_kwargs)
 
     @app.get("/healthz", response_model=HealthResponse)
     def healthz() -> HealthResponse:
@@ -281,6 +537,15 @@ def create_app(
     @app.get("/metrics", include_in_schema=False)
     def metrics() -> Response:
         _require_authenticated()
+        policy = policy_provider.get()
+        if policy.mode == "api_key":
+            principal = get_current_principal()
+            if principal is None or principal.role != "admin":
+                raise GatewayAuthError(
+                    403,
+                    "FORBIDDEN_ROLE",
+                    "Admin role is required to access /metrics.",
+                )
         return Response(
             content=resolved_metrics.render_prometheus(),
             media_type=PROMETHEUS_CONTENT_TYPE,

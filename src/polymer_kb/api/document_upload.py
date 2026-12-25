@@ -16,11 +16,12 @@ import os
 import re
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
@@ -220,6 +221,10 @@ class UploadQueueFullError(RuntimeError):
 
 class UploadManagerClosedError(RuntimeError):
     """Raised when submitting or creating jobs after manager shutdown."""
+
+
+class UploadJobStoreUnavailableError(RuntimeError):
+    """Raised when the persistent upload job store is transiently unavailable."""
 
 
 class _CrossTenantDocumentConflictError(RuntimeError):
@@ -767,7 +772,7 @@ class DocumentUploadJobManager:
             return
         yield None
 
-    def _log_db_error(self, op: str, exc: BaseException) -> None:
+    def _handle_db_error(self, op: str, exc: BaseException, *, raise_on_transient: bool) -> None:
         if _is_undefined_table_error(exc):
             if not self._table_missing_logged:
                 self._table_missing_logged = True
@@ -775,11 +780,24 @@ class DocumentUploadJobManager:
                     "document_upload_jobs table is absent; falling back to in-memory job tracking."
                 )
             return
-        _logger.debug(
-            "document_upload_jobs %s failed (%s); continuing with in-memory state.",
+        safe_detail = _safe_redact(f"{type(exc).__name__}: {exc}")
+        if raise_on_transient:
+            _logger.warning(
+                "document_upload_jobs %s unavailable (%s); failing explicitly to prevent split-brain.",
+                op,
+                safe_detail,
+            )
+            raise UploadJobStoreUnavailableError(
+                f"Document upload job store unavailable during {op}."
+            ) from exc
+        _logger.warning(
+            "document_upload_jobs %s failed (%s); continuing local cleanup.",
             op,
-            _safe_redact(f"{type(exc).__name__}: {exc}"),
+            safe_detail,
         )
+
+    def _log_db_error(self, op: str, exc: BaseException) -> None:
+        self._handle_db_error(op, exc, raise_on_transient=False)
 
     def _job_db_params(self, status: DocumentUploadJobStatus) -> dict[str, Any]:
         is_terminal = status.status in _TERMINAL_STATES
@@ -849,10 +867,10 @@ class DocumentUploadJobManager:
                     except Exception:
                         _safe_rollback(conn)
                         raise
-            except UploadQueueFullError:
+            except (UploadQueueFullError, UploadJobStoreUnavailableError):
                 raise
-            except Exception as exc:  # noqa: BLE001 - best-effort persistence
-                self._log_db_error("upsert", exc)
+            except Exception as exc:  # noqa: BLE001 - fail closed on transient PG errors
+                self._handle_db_error("upsert", exc, raise_on_transient=True)
 
     def _persist_update_job(self, status: DocumentUploadJobStatus) -> None:
         if not self._has_persistence() or self._is_frozen_v1_dsn():
@@ -871,8 +889,10 @@ class DocumentUploadJobManager:
                     except Exception:
                         _safe_rollback(conn)
                         raise
-            except Exception as exc:  # noqa: BLE001 - best-effort persistence
-                self._log_db_error("update", exc)
+            except UploadJobStoreUnavailableError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - fail closed on transient PG errors
+                self._handle_db_error("update", exc, raise_on_transient=True)
 
     def _persist_delete_job(self, job_id: str) -> None:
         if not self._has_persistence() or self._is_frozen_v1_dsn():
@@ -906,8 +926,10 @@ class DocumentUploadJobManager:
                 except Exception:
                     _safe_rollback(conn)
                     raise
-        except Exception as exc:  # noqa: BLE001 - best-effort read fallback
-            self._log_db_error("select", exc)
+        except UploadJobStoreUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed on transient PG errors
+            self._handle_db_error("select", exc, raise_on_transient=True)
             return None
         if not row or not isinstance(row, Mapping):
             return None
@@ -941,8 +963,10 @@ class DocumentUploadJobManager:
                 except Exception:
                     _safe_rollback(conn)
                     raise
-        except Exception as exc:  # noqa: BLE001 - best-effort read fallback
-            self._log_db_error("list", exc)
+        except UploadJobStoreUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed on transient PG errors
+            self._handle_db_error("list", exc, raise_on_transient=True)
             return []
         results: list[DocumentUploadJobStatus] = []
         for row in rows or []:
@@ -982,8 +1006,10 @@ class DocumentUploadJobManager:
                 except Exception:
                     _safe_rollback(conn)
                     raise
-        except Exception as exc:  # noqa: BLE001 - never block queue on transient PG errors
-            self._log_db_error("count_active", exc)
+        except UploadJobStoreUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed on transient PG errors
+            self._handle_db_error("count_active", exc, raise_on_transient=True)
             return None
         if isinstance(row, Mapping):
             return max(0, int(row.get("active_count") or 0))
@@ -1248,7 +1274,7 @@ class DocumentUploadJobManager:
             snapshot = status.model_copy(deep=True)
         try:
             self._persist_upsert_job(snapshot, enforce_admission=True)
-        except UploadQueueFullError:
+        except (UploadQueueFullError, UploadJobStoreUnavailableError):
             self._discard_job_local_only(resolved_id)
             raise
         return snapshot
@@ -1268,7 +1294,12 @@ class DocumentUploadJobManager:
             self._persist_delete_job(job_id)
 
     def update_job(self, job_id: str, **updates: Any) -> DocumentUploadJobStatus | None:
-        """Atomically patch fields on an existing job record with monotonic state guards."""
+        """Atomically patch fields on an existing job record with monotonic state guards.
+
+        When PostgreSQL persistence is active, persists to PG BEFORE mutating
+        in-memory state or signalling ``done`` so transient DB outages never
+        commit a false local terminal state.
+        """
 
         with self._lock:
             record = self._jobs.get(job_id)
@@ -1284,17 +1315,34 @@ class DocumentUploadJobManager:
             updates["updated_at"] = _utc_now_iso()
             if "warnings" in updates and isinstance(updates["warnings"], list):
                 updates["warnings"] = list(updates["warnings"])
-            new_status = record.status.model_copy(update=updates)
-            record.status = new_status
+            candidate = record.status.model_copy(update=updates)
+            candidate_snapshot = candidate.model_copy(deep=True)
+            candidate_rank = _STATUS_RANK.get(candidate_snapshot.status, -1)
+            persist_needed = self._has_persistence() and not self._is_frozen_v1_dsn()
+
+        if persist_needed:
+            self._persist_update_job(candidate_snapshot)
+
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None or job_id in self._discarded_ids:
+                return None
+            if record.status.status in _TERMINAL_STATES:
+                return record.status.model_copy(deep=True)
+            current_rank = _STATUS_RANK.get(record.status.status, -1)
+            if candidate_rank < current_rank:
+                return record.status.model_copy(deep=True)
+            record.status = candidate_snapshot
             self._jobs.move_to_end(job_id)
-            if new_status.status in _TERMINAL_STATES:
+            if candidate_snapshot.status in _TERMINAL_STATES:
                 record.done.set()
-            snapshot = new_status.model_copy(deep=True)
-        self._persist_update_job(snapshot)
-        return snapshot
+            return candidate_snapshot.model_copy(deep=True)
 
     def append_warning(self, job_id: str, message: str) -> None:
-        """Append a redacted warning string to a job's warning list."""
+        """Append a redacted warning string to a job's warning list.
+
+        Persists to PG before mutating local state when persistence is active.
+        """
 
         safe_msg = _safe_redact(message)
         with self._lock:
@@ -1305,12 +1353,26 @@ class DocumentUploadJobManager:
                 return
             warnings = list(record.status.warnings)
             warnings.append(safe_msg)
-            record.status = record.status.model_copy(
+            candidate_snapshot = record.status.model_copy(
                 update={"warnings": warnings, "updated_at": _utc_now_iso()}
-            )
+            ).model_copy(deep=True)
+            candidate_rank = _STATUS_RANK.get(candidate_snapshot.status, -1)
+            persist_needed = self._has_persistence() and not self._is_frozen_v1_dsn()
+
+        if persist_needed:
+            self._persist_update_job(candidate_snapshot)
+
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None or job_id in self._discarded_ids:
+                return
+            if record.status.status in _TERMINAL_STATES:
+                return
+            current_rank = _STATUS_RANK.get(record.status.status, -1)
+            if candidate_rank < current_rank:
+                return
+            record.status = candidate_snapshot
             self._jobs.move_to_end(job_id)
-            snapshot = record.status.model_copy(deep=True)
-        self._persist_update_job(snapshot)
 
     def _get_or_refresh_job(
         self,
@@ -1425,7 +1487,15 @@ class DocumentUploadJobManager:
                 task_fn()
             except BaseException as exc:  # noqa: BLE001 - isolate worker failures
                 safe_error = _safe_redact(f"{type(exc).__name__}: {exc}")
-                self.update_job(job_id, status="failed", error=safe_error)
+                try:
+                    self.update_job(job_id, status="failed", error=safe_error)
+                except UploadJobStoreUnavailableError as store_exc:
+                    _logger.warning(
+                        "Failed to persist terminal failure status for upload job %s (%s); "
+                        "leaving local state non-terminal.",
+                        job_id,
+                        _safe_redact(f"{type(store_exc).__name__}: {store_exc}"),
+                    )
             finally:
                 with self._lock:
                     record = self._jobs.get(job_id)
@@ -1459,15 +1529,106 @@ class DocumentUploadJobManager:
         event.wait(timeout=timeout)
         return self.get_job(job_id)
 
-    def shutdown(self, *, wait: bool = False, cancel_futures: bool = True) -> None:
-        """Shut down the backing thread pool safely."""
+    def queue_metrics_snapshot(self) -> dict[str, int]:
+        """Return a safe, lock-bounded snapshot of local queue counters."""
+
+        try:
+            now_dt = datetime.now(UTC)
+            with self._lock:
+                active = 0
+                stale = 0
+                for record in self._jobs.values():
+                    if record.status.status in _TERMINAL_STATES:
+                        continue
+                    active += 1
+                    age_s = (now_dt - _parse_iso_dt(record.status.updated_at)).total_seconds()
+                    if age_s > self._stale_job_timeout_s:
+                        stale += 1
+                reserved = max(0, int(self._reserved_slots))
+            return {"active": active, "reserved": reserved, "stale": stale}
+        except Exception:  # noqa: BLE001 - metrics provider must never raise
+            return {"active": 0, "reserved": 0, "stale": 0}
+
+    def active_local_job_ids(self) -> list[str]:
+        """Return IDs of non-terminal local jobs (used by orphan upload cleanup)."""
+
+        with self._lock:
+            return [
+                job_id
+                for job_id, record in self._jobs.items()
+                if record.status.status not in _TERMINAL_STATES
+            ]
+
+    def shutdown(
+        self,
+        *,
+        wait: bool = False,
+        cancel_futures: bool = True,
+        timeout_s: float | None = None,
+    ) -> None:
+        """Shut down the backing thread pool safely with optional bounded wait."""
 
         with self._lock:
             self._closed = True
             executor = self._executor
             self._executor = None
-        if executor is not None:
-            executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+        if executor is None:
+            return
+        if wait and timeout_s is not None and math.isfinite(timeout_s) and timeout_s > 0:
+            waiter = threading.Thread(
+                target=executor.shutdown,
+                kwargs={"wait": True, "cancel_futures": cancel_futures},
+                name="polymer-kb-upload-shutdown",
+                daemon=True,
+            )
+            waiter.start()
+            waiter.join(timeout=timeout_s)
+            if waiter.is_alive():
+                _logger.warning(
+                    "DocumentUploadJobManager shutdown timed out after %.2fs; continuing exit.",
+                    timeout_s,
+                )
+                with suppress(Exception):
+                    executor.shutdown(wait=False, cancel_futures=True)
+            return
+        executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+def cleanup_orphan_upload_dirs(
+    cache_root: Path,
+    *,
+    active_job_ids: Collection[str] = (),
+) -> int:
+    """Safely remove orphaned temporary upload directories under ``cache_root/_uploads``.
+
+    Performs zero directory creation when ``_uploads/`` does not exist. Enforces
+    strict ``is_relative_to`` containment and never follows symlinks.
+    """
+
+    resolved_root = cache_root.resolve()
+    uploads_root = (resolved_root / "_uploads").resolve()
+    if not uploads_root.is_relative_to(resolved_root) or not uploads_root.is_dir():
+        return 0
+    active_set = {str(jid).strip() for jid in active_job_ids if str(jid).strip()}
+    removed = 0
+    for entry in list(uploads_root.iterdir()):
+        try:
+            if entry.is_symlink():
+                continue
+            resolved_entry = entry.resolve()
+            if not resolved_entry.is_relative_to(uploads_root):
+                continue
+            if entry.name in active_set:
+                continue
+            if entry.is_dir():
+                shutil.rmtree(resolved_entry, ignore_errors=False)
+                removed += 1
+        except OSError:
+            _logger.warning(
+                "Failed to remove orphan upload directory %s",
+                _safe_redact(entry.name),
+            )
+    return removed
 
 
 def _assert_no_cross_tenant_conflict(
@@ -1476,10 +1637,13 @@ def _assert_no_cross_tenant_conflict(
     sha256: str,
     doc_id: str,
     scope_tag: str,
+    for_update: bool = True,
 ) -> None:
     """Reject uploads colliding with an existing document in another scope.
 
-    Must run inside the same transaction as ``ingest_mineru_payload``.
+    With ``for_update=True``, must run inside the same transaction as
+    ``ingest_mineru_payload``. With ``for_update=False``, performs a fast
+    read-only precheck before invoking external MinerU cloud parsing.
     """
 
     cursor_fn = getattr(conn, "cursor", None)
@@ -1494,17 +1658,17 @@ def _assert_no_cross_tenant_conflict(
         cursor_ctx = cursor_fn()
 
     with cursor_ctx as cursor:
-        if is_real_pg:
+        if for_update and is_real_pg:
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%(lock_key)s, 0))",
                 {"lock_key": f"doc_upload:{sha256}"},
             )
+        lock_clause = " FOR UPDATE" if for_update else ""
         cursor.execute(
-            """
+            f"""
             SELECT doc_id, scope_tag
             FROM raw_documents
-            WHERE sha256 = %(sha256)s OR doc_id = %(doc_id)s
-            FOR UPDATE
+            WHERE sha256 = %(sha256)s OR doc_id = %(doc_id)s{lock_clause}
             """,
             {"sha256": sha256, "doc_id": doc_id},
         )
@@ -1524,6 +1688,77 @@ def _assert_no_cross_tenant_conflict(
             existing_scope = row[1]
         if existing_scope is not None and str(existing_scope) != scope_tag:
             raise _CrossTenantDocumentConflictError(_CROSS_TENANT_CONFLICT_MSG)
+
+
+def _precheck_cross_tenant_conflict(
+    service: Any,
+    *,
+    sha256: str,
+    doc_id: str,
+    scope_tag: str,
+) -> None:
+    """Fast read-only conflict check BEFORE MinerU cloud parsing to avoid quota waste.
+
+    Preserves caller-owned outer transactions: rolls back only when the
+    connection entered in ``IDLE`` (or unknown) non-autocommit state, and uses
+    a ``SAVEPOINT`` when already ``INTRANS``.
+    """
+
+    from psycopg.pq import TransactionStatus
+
+    with _service_connection(service) as conn:
+        autocommit = bool(getattr(conn, "autocommit", False))
+        info = getattr(conn, "info", None)
+        tx_status = getattr(info, "transaction_status", None) if info is not None else None
+        is_intrans = tx_status == TransactionStatus.INTRANS
+        is_idle = tx_status == TransactionStatus.IDLE or tx_status is None
+        if autocommit:
+            _assert_no_cross_tenant_conflict(
+                conn,
+                sha256=sha256,
+                doc_id=doc_id,
+                scope_tag=scope_tag,
+                for_update=False,
+            )
+            return
+        if is_intrans:
+            sp_name = "sp_upload_precheck"
+            sp_created = False
+            with _open_cursor(conn) as sp_cur:
+                try:
+                    sp_cur.execute(f"SAVEPOINT {sp_name}")
+                    sp_created = True
+                except Exception:  # noqa: BLE001 - mock/restricted cursor fallback
+                    sp_created = False
+            try:
+                _assert_no_cross_tenant_conflict(
+                    conn,
+                    sha256=sha256,
+                    doc_id=doc_id,
+                    scope_tag=scope_tag,
+                    for_update=False,
+                )
+            except BaseException:
+                if sp_created:
+                    with suppress(Exception), _open_cursor(conn) as sp_cur:
+                        sp_cur.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                        sp_cur.execute(f"RELEASE SAVEPOINT {sp_name}")
+                raise
+            if sp_created:
+                with suppress(Exception), _open_cursor(conn) as sp_cur:
+                    sp_cur.execute(f"RELEASE SAVEPOINT {sp_name}")
+            return
+        try:
+            _assert_no_cross_tenant_conflict(
+                conn,
+                sha256=sha256,
+                doc_id=doc_id,
+                scope_tag=scope_tag,
+                for_update=False,
+            )
+        finally:
+            if is_idle:
+                _safe_rollback(conn)
 
 
 def _close_quietly(handle: Any) -> None:
@@ -1593,6 +1828,14 @@ def _run_upload_pipeline(
         raw_bytes = resolved_upload_path.read_bytes()
         sha256 = hashlib.sha256(raw_bytes).hexdigest()
         candidate_doc_id = f"doc_{sha256[:12]}"
+
+        # Stage 0: Fast read-only cross-tenant conflict precheck BEFORE calling MinerU
+        _precheck_cross_tenant_conflict(
+            service,
+            sha256=sha256,
+            doc_id=candidate_doc_id,
+            scope_tag=scope_tag,
+        )
 
         # Stage 1: Parse (MinerU if configured/injected, otherwise transparent pypdf fallback)
         manager.update_job(job_id, status="parsing")
@@ -1701,14 +1944,28 @@ def _run_upload_pipeline(
                         sha256=sha256,
                         doc_id=candidate_doc_id,
                         scope_tag=scope_tag,
+                        for_update=True,
                     )
-                    result = ingest_mineru_payload(
-                        conn,
-                        payload,
-                        metadata,
-                        dashscope_client=dashscope_client,
-                        extract_text_blocks=extract_mode,
+                    cache_ctx: Any = nullcontext()
+                    dashscope_mod = sys.modules.get("polymer_kb.clients.dashscope")
+                    if dashscope_mod is None and owned_client is not None:
+                        with suppress(Exception):
+                            from polymer_kb.clients import dashscope as dashscope_mod
+                    scoped_cache_fn = (
+                        getattr(dashscope_mod, "scoped_llm_cache", None)
+                        if dashscope_mod is not None
+                        else None
                     )
+                    if callable(scoped_cache_fn):
+                        cache_ctx = scoped_cache_fn(scope_tag)
+                    with cache_ctx:
+                        result = ingest_mineru_payload(
+                            conn,
+                            payload,
+                            metadata,
+                            dashscope_client=dashscope_client,
+                            extract_text_blocks=extract_mode,
+                        )
         finally:
             if owned_client is not None:
                 with suppress(Exception):
@@ -1751,6 +2008,30 @@ def _run_upload_pipeline(
                     warnings.append(f"sync_failed: {_safe_redact(str(exc))}")
             else:
                 retriever = getattr(service, "_retriever", None)
+                db_url = getattr(service, "_database_url", None) or getattr(
+                    retriever, "database_url", None
+                )
+                if (
+                    retriever is None
+                    and getattr(service, "_conn", None) is None
+                    and isinstance(db_url, str)
+                    and db_url
+                ):
+                    ensure_fn = (
+                        getattr(service, "_ensure_retriever", None)
+                        or getattr(service, "_get_retriever", None)
+                        or getattr(service, "_require_retriever", None)
+                    )
+                    if callable(ensure_fn):
+                        try:
+                            retriever = ensure_fn()
+                        except Exception as exc:  # noqa: BLE001 - defer to background outbox worker
+                            _logger.warning(
+                                "Deferred retriever initialization failed during upload sync (%s); "
+                                "background outbox worker will retry.",
+                                _safe_redact(f"{type(exc).__name__}: {exc}"),
+                            )
+                            retriever = None
                 index_store = (
                     getattr(retriever, "index_store", None) if retriever is not None else None
                 )
@@ -1780,7 +2061,9 @@ def _run_upload_pipeline(
                     except Exception as exc:  # noqa: BLE001 - keep PG commit intact
                         warnings.append(f"sync_failed: {_safe_redact(str(exc))}")
                 else:
-                    warnings.append("sync_skipped: 向量库或 Embedding 未初始化（PG 入库已提交）")
+                    warnings.append(
+                        "sync_skipped: 向量库或 Embedding 未初始化（PG 入库已提交，将由后台 Outbox Worker 接管）"
+                    )
 
         # Remove temporary upload directory before publishing terminal status.
         shutil.rmtree(resolved_upload_dir, ignore_errors=True)
@@ -2010,6 +2293,13 @@ def create_document_upload_router(
                     message="Document upload service is shutting down.",
                     request_id=get_current_request_id(),
                 )
+            except UploadJobStoreUnavailableError:
+                return error_envelope(
+                    status_code=503,
+                    code="SERVICE_UNAVAILABLE",
+                    message="Document upload job store is temporarily unavailable.",
+                    request_id=get_current_request_id(),
+                )
             except UploadQueueFullError:
                 resp = error_envelope(
                     status_code=429,
@@ -2177,6 +2467,14 @@ def create_document_upload_router(
                     message="Document upload service is shutting down.",
                     request_id=get_current_request_id(),
                 )
+            except UploadJobStoreUnavailableError:
+                await _abort_upload()
+                return error_envelope(
+                    status_code=503,
+                    code="SERVICE_UNAVAILABLE",
+                    message="Document upload job store is temporarily unavailable.",
+                    request_id=get_current_request_id(),
+                )
             except BaseException:
                 # 9. Always close handle, delete temp dir, and release slot on error/cancel
                 if not submitted:
@@ -2207,7 +2505,15 @@ def create_document_upload_router(
     )
     def get_document_job(job_id: str) -> DocumentUploadJobStatus | JSONResponse:
         require_authenticated()
-        job = manager.peek_job(job_id)
+        try:
+            job = manager.peek_job(job_id)
+        except UploadJobStoreUnavailableError:
+            return error_envelope(
+                status_code=503,
+                code="SERVICE_UNAVAILABLE",
+                message="Document upload job store is temporarily unavailable.",
+                request_id=get_current_request_id(),
+            )
         if job is None:
             return JSONResponse(status_code=404, content={"detail": "job_not_found"})
         policy = _resolve_policy(policy_provider)
@@ -2227,7 +2533,7 @@ def create_document_upload_router(
     def list_document_jobs(
         caller_scope_filter: str = Query(default="public", max_length=100),
         limit: int = Query(default=20, ge=1, le=100),
-    ) -> DocumentUploadJobListResponse:
+    ) -> DocumentUploadJobListResponse | JSONResponse:
         require_authenticated()
         if "\x00" in caller_scope_filter:
             raise HTTPException(
@@ -2235,9 +2541,18 @@ def create_document_upload_router(
                 detail="caller_scope_filter must not contain NUL bytes",
             )
         effective_scope = enforce_scope(caller_scope_filter)
+        try:
+            jobs = manager.list_jobs(effective_scope, limit=limit)
+        except UploadJobStoreUnavailableError:
+            return error_envelope(
+                status_code=503,
+                code="SERVICE_UNAVAILABLE",
+                message="Document upload job store is temporarily unavailable.",
+                request_id=get_current_request_id(),
+            )
         return DocumentUploadJobListResponse(
             scope_tag=effective_scope,
-            jobs=manager.list_jobs(effective_scope, limit=limit),
+            jobs=jobs,
         )
 
     return router
@@ -2248,8 +2563,10 @@ __all__ = [
     "DocumentUploadJobListResponse",
     "DocumentUploadJobManager",
     "DocumentUploadJobStatus",
+    "UploadJobStoreUnavailableError",
     "UploadManagerClosedError",
     "UploadQueueFullError",
+    "cleanup_orphan_upload_dirs",
     "create_document_upload_router",
     "create_upload_job_manager_for_service",
 ]

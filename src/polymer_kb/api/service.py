@@ -59,7 +59,11 @@ from polymer_kb.api.schemas import (
     RoutedQueryRequest,
     RoutedQueryResponse,
 )
-from polymer_kb.clients.dashscope import DEFAULT_RERANK_URL, DashScopeClient
+from polymer_kb.clients.dashscope import (
+    DEFAULT_RERANK_URL,
+    DashScopeClient,
+    scoped_llm_cache,
+)
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.bilingual import (
@@ -491,14 +495,18 @@ class PolymerKBService:
             has_exp_runs = False
             params: dict[str, Any] = {"polymer_family": family, "manufacturer": maker}
             grade_scope_sql = ""
+            alias_scope_sql = ""
             if scope is not None:
                 has_exp_runs = _has_experiment_runs_table(conn)
+                has_alias_scope = _has_entity_alias_scope_column(conn)
                 params["scope"] = scope
                 grade_scope_sql = " AND " + _grade_scope_clause(
                     "mg",
                     scope=scope,
                     include_experiment_runs=has_exp_runs,
                 )
+                if has_alias_scope:
+                    alias_scope_sql = " AND ea.scope_tag = %(scope)s"
             grades = _fetchall(
                 conn,
                 f"""
@@ -521,6 +529,7 @@ class PolymerKBService:
                 FROM entity_aliases ea
                 JOIN material_grades mg ON mg.grade_id = ea.grade_id
                 WHERE ea.approved IS TRUE
+                {alias_scope_sql}
                   AND (%(polymer_family)s::text IS NULL
                        OR UPPER(mg.polymer_family) = UPPER(%(polymer_family)s))
                   AND (%(manufacturer)s::text IS NULL
@@ -636,14 +645,15 @@ class PolymerKBService:
             fetch_mode_a_supplementary_context=request.fetch_mode_a_supplementary_context,
             base_config=getattr(retriever, "config", None),
         )
-        response = retriever.query(
-            request.query,
-            structured_query=request.structured_query,
-            caller_scope_filter=request.caller_scope_filter,
-            allow_cross_doc_join=request.allow_cross_doc_join,
-            min_trust_level=request.min_trust_level,
-            config=config,
-        )
+        with scoped_llm_cache(request.caller_scope_filter):
+            response = retriever.query(
+                request.query,
+                structured_query=request.structured_query,
+                caller_scope_filter=request.caller_scope_filter,
+                allow_cross_doc_join=request.allow_cross_doc_join,
+                min_trust_level=request.min_trust_level,
+                config=config,
+            )
         return _routed_response(response)
 
     def clear_answer_cache(self) -> None:
@@ -856,51 +866,52 @@ class PolymerKBService:
             query_kwargs["on_stage"] = on_stage
         if on_structured is not None and _accepts_kwarg(retriever.query, "on_structured"):
             query_kwargs["on_structured"] = on_structured
-        response = retriever.query(effective_query, **query_kwargs)
+        with scoped_llm_cache(request.caller_scope_filter):
+            response = retriever.query(effective_query, **query_kwargs)
 
-        mech_doc_names: dict[str, str] = {}
-        if (
-            on_evidence is not None
-            and not response.abstained
-            and response.mechanism_context
-            and (cancel_event is None or not cancel_event.is_set())
-        ):
-            mech_doc_ids = [item.doc_id for item in response.mechanism_context if item.doc_id]
-            mech_doc_names = self._lookup_doc_file_names(
-                mech_doc_ids,
-                caller_scope_filter=request.caller_scope_filter,
-            )
-            mech_query = getattr(response, "mechanism_query", None)
-            highlight_query = (
-                mech_query.strip()
-                if response.route.mode == "C"
-                and isinstance(mech_query, str)
-                and mech_query.strip()
-                else effective_query
-            )
-            highlights = extract_evidence_highlights(
-                response.mechanism_context,
-                highlight_query,
-                en_query=getattr(response, "bilingual_en_query", None),
-                doc_file_names=mech_doc_names,
-            )
-            if highlights:
-                with suppress(Exception):
-                    on_evidence(highlights)
+            mech_doc_names: dict[str, str] = {}
+            if (
+                on_evidence is not None
+                and not response.abstained
+                and response.mechanism_context
+                and (cancel_event is None or not cancel_event.is_set())
+            ):
+                mech_doc_ids = [item.doc_id for item in response.mechanism_context if item.doc_id]
+                mech_doc_names = self._lookup_doc_file_names(
+                    mech_doc_ids,
+                    caller_scope_filter=request.caller_scope_filter,
+                )
+                mech_query = getattr(response, "mechanism_query", None)
+                highlight_query = (
+                    mech_query.strip()
+                    if response.route.mode == "C"
+                    and isinstance(mech_query, str)
+                    and mech_query.strip()
+                    else effective_query
+                )
+                highlights = extract_evidence_highlights(
+                    response.mechanism_context,
+                    highlight_query,
+                    en_query=getattr(response, "bilingual_en_query", None),
+                    doc_file_names=mech_doc_names,
+                )
+                if highlights:
+                    with suppress(Exception):
+                        on_evidence(highlights)
 
-        synth_fn = (
-            self._answer_stream_synthesize_fn()
-            if on_token is not None
-            else self._answer_synthesize_fn()
-        )
-        grounded = synthesize_grounded_answer(
-            response,
-            synthesize_fn=synth_fn,
-            verify_fn=self._resolve_answer_verifier(verify_override=request.verify_answer),
-            on_stage=on_stage,
-            on_token=on_token,
-            cancel_event=cancel_event,
-        )
+            synth_fn = (
+                self._answer_stream_synthesize_fn()
+                if on_token is not None
+                else self._answer_synthesize_fn()
+            )
+            grounded = synthesize_grounded_answer(
+                response,
+                synthesize_fn=synth_fn,
+                verify_fn=self._resolve_answer_verifier(verify_override=request.verify_answer),
+                on_stage=on_stage,
+                on_token=on_token,
+                cancel_event=cancel_event,
+            )
         doc_ids = [item.doc_id for item in grounded.citations if item.doc_id]
         missing_doc_ids = [doc_id for doc_id in doc_ids if doc_id not in mech_doc_names]
         doc_file_names = dict(mech_doc_names)
@@ -942,14 +953,15 @@ class PolymerKBService:
             fetch_mode_a_supplementary_context=None,
             base_config=getattr(retriever, "config", None),
         )
-        result = retriever.search_literature(
-            request.query,
-            caller_scope_filter=request.caller_scope_filter,
-            config=config,
-            polymer_family=_blank_to_none(request.polymer_family),
-            doc_type=request.doc_type,
-            canonical_grade=_blank_to_none(request.grade),
-        )
+        with scoped_llm_cache(request.caller_scope_filter):
+            result = retriever.search_literature(
+                request.query,
+                caller_scope_filter=request.caller_scope_filter,
+                config=config,
+                polymer_family=_blank_to_none(request.polymer_family),
+                doc_type=request.doc_type,
+                canonical_grade=_blank_to_none(request.grade),
+            )
         return LiteratureSearchResponse(
             query=request.query,
             abstained=result.abstained,
@@ -1812,29 +1824,30 @@ class PolymerKBService:
 
             def _search_public_literature(lit_q: str) -> list[ExternalLiteratureRef]:
                 items: Sequence[Any]
-                if type(self).search_literature_evidence is PolymerKBService.search_literature_evidence:
-                    retriever = self._require_retriever()
-                    base_cfg = getattr(retriever, "config", None)
-                    config = build_mode_d_literature_retrieval_config(
-                        base_cfg if isinstance(base_cfg, RetrievalConfig) else None,
-                        top_k=request.top_k,
-                    )
-                    lit_result = retriever.search_literature(
-                        lit_q,
-                        caller_scope_filter="public",
-                        config=config,
-                    )
-                    items = lit_result.items
-                else:
-                    lit_resp = self.search_literature_evidence(
-                        LiteratureSearchRequest(
-                            query=lit_q,
-                            caller_scope_filter="public",
+                with scoped_llm_cache("public"):
+                    if type(self).search_literature_evidence is PolymerKBService.search_literature_evidence:
+                        retriever = self._require_retriever()
+                        base_cfg = getattr(retriever, "config", None)
+                        config = build_mode_d_literature_retrieval_config(
+                            base_cfg if isinstance(base_cfg, RetrievalConfig) else None,
                             top_k=request.top_k,
-                            experiment_id="E4b",
                         )
-                    )
-                    items = lit_resp.results
+                        lit_result = retriever.search_literature(
+                            lit_q,
+                            caller_scope_filter="public",
+                            config=config,
+                        )
+                        items = lit_result.items
+                    else:
+                        lit_resp = self.search_literature_evidence(
+                            LiteratureSearchRequest(
+                                query=lit_q,
+                                caller_scope_filter="public",
+                                top_k=request.top_k,
+                                experiment_id="E4b",
+                            )
+                        )
+                        items = lit_resp.results
                 doc_ids = [item.doc_id for item in items if item.doc_id]
                 file_names = self._lookup_doc_file_names(doc_ids, caller_scope_filter="public")
                 refs: list[ExternalLiteratureRef] = []
@@ -1883,12 +1896,13 @@ class PolymerKBService:
 
         from polymer_kb.experiments.advisor import advise_next_experiment as run_advisor
 
-        return run_advisor(
-            snapshot,
-            request.query,
-            literature_search_fn=literature_search_fn,
-            synthesize_fn=synthesize_fn,
-        )
+        with scoped_llm_cache(request.caller_scope_filter):
+            return run_advisor(
+                snapshot,
+                request.query,
+                literature_search_fn=literature_search_fn,
+                synthesize_fn=synthesize_fn,
+            )
 
     def _require_retriever(self) -> HybridRetriever:
         if self._closed:
@@ -2776,6 +2790,62 @@ def _same_endpoint_origin(url_a: str, url_b: str) -> bool:
         parsed_a.scheme.lower() == parsed_b.scheme.lower()
         and parsed_a.netloc.lower() == parsed_b.netloc.lower()
     )
+
+
+def _has_entity_alias_scope_column(conn: Any) -> bool:
+    """Safely detect ``entity_aliases.scope_tag`` without leaving IDLE connections open."""
+
+    if not callable(getattr(conn, "execute", None)):
+        return False
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    status_name = (
+        str(getattr(tx_status, "name", tx_status)).upper()
+        if tx_status is not None
+        else ""
+    )
+    was_idle = status_name == "IDLE"
+    use_sp = status_name == "INTRANS"
+    sp_name = "_polymer_kb_svc_ea_scope_sp"
+    sql = (
+        "SELECT EXISTS ("
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_schema = current_schema() "
+        "AND table_name = 'entity_aliases' "
+        "AND column_name = 'scope_tag'"
+        ") AS has_col"
+    )
+    try:
+        if use_sp:
+            conn.execute(f"SAVEPOINT {sp_name}")
+        cur = conn.execute(sql)
+        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
+        raw: Any = None
+        if isinstance(row, Mapping):
+            if "has_col" in row:
+                raw = row["has_col"]
+            elif "exists" in row:
+                raw = row["exists"]
+        elif isinstance(row, (tuple, list)) and row:
+            raw = row[0]
+        exists = raw if isinstance(raw, bool) else False
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return exists
+    except Exception:  # noqa: BLE001 - safe fallback to pre-009 compatibility
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return False
 
 
 def _has_experiment_runs_table(conn: Any) -> bool:

@@ -16,7 +16,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
-from urllib.parse import quote, quote_plus, urlparse
+from urllib.parse import quote, quote_plus, unquote, urlparse, urlsplit
 
 from polymer_kb.config import get_settings
 
@@ -31,7 +31,7 @@ STRESS_V2_DEFAULT_RERANK_MODEL: str = "qwen3.7-text-rerank"
 logger = logging.getLogger(__name__)
 
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
-_URL_USERINFO_RE = re.compile(r"://[^:\s/@]+:[^@\s/]+@")
+_URL_USERINFO_RE = re.compile(r"://(?:[^:\s/@]+:[^@\s/]*|:[^@\s/]+|[^:\s/@]+)@")
 _API_KEY_HEADER_RE = re.compile(
     r"(x-api-key['\"]?\s*[:=]\s*['\"]?)([^\s,;'\"]+)",
     re.IGNORECASE,
@@ -215,10 +215,29 @@ def collect_configured_secrets(settings: Any | None = None) -> tuple[str, ...]:
             return ()
 
     secrets: set[str] = set()
-    for attr in ("pg_password", "dashscope_api_key", "mineru_api_key", "verifier_api_key"):
+    for attr in (
+        "pg_password",
+        "dashscope_api_key",
+        "mineru_api_key",
+        "verifier_api_key",
+        "gateway_oidc_hs256_secret",
+        "minio_secret_key",
+        "gateway_probe_token",
+        "gateway_metrics_token",
+    ):
         value = getattr(resolved, attr, "")
         if isinstance(value, str) and value:
             secrets.add(value)
+
+    redis_url = getattr(resolved, "gateway_redis_url", "")
+    if isinstance(redis_url, str) and redis_url.strip():
+        with suppress(Exception):  # malformed redis URL must not break redaction
+            parsed_redis = urlsplit(redis_url.strip())
+            if parsed_redis.password:
+                secrets.add(parsed_redis.password)
+                unquoted = unquote(parsed_redis.password)
+                if unquoted:
+                    secrets.add(unquoted)
 
     raw_json = getattr(resolved, "gateway_api_keys_json", "")
     if isinstance(raw_json, str) and raw_json.strip():

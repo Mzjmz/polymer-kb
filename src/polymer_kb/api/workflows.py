@@ -464,6 +464,8 @@ def create_workflows_router(
         enqueue_outbox: bool,
         sync: bool,
         allow_v1_write: bool,
+        declared_scope: str | None = None,
+        declared_project_code: str | None = None,
     ) -> ProjectImportResponse | JSONResponse:
         if suffix == ".xlsx":
             try:
@@ -516,11 +518,26 @@ def create_workflows_router(
                 )
             project_code = None
 
-        if project_code is not None and policy.mode == "api_key":
+        if project_code is not None:
             expected_scope = project_scope_tag(project_code)
-            enforce_scope(expected_scope)
-            if not dry_run:
-                _require_writer_role(policy)
+            if declared_project_code is not None and project_code != declared_project_code:
+                return error_envelope(
+                    status_code=403,
+                    code="FORBIDDEN_SCOPE",
+                    message="Workbook project_code does not match declared project_code.",
+                    request_id=get_current_request_id(),
+                )
+            if declared_scope is not None and expected_scope != declared_scope:
+                return error_envelope(
+                    status_code=403,
+                    code="FORBIDDEN_SCOPE",
+                    message="Workbook project scope does not match declared caller_scope_filter.",
+                    request_id=get_current_request_id(),
+                )
+            if policy.mode == "api_key":
+                enforce_scope(expected_scope)
+                if not dry_run:
+                    _require_writer_role(policy)
 
         active_settings = get_settings()
         frozen_dbs = _frozen_db_names(active_settings)
@@ -638,14 +655,58 @@ def create_workflows_router(
         enqueue_outbox: bool = Form(True),
         sync: bool = Form(False),
         allow_v1_write: bool = Form(False),
+        caller_scope_filter: str | None = Form(None),
+        project_code: str | None = Form(None),
     ) -> ProjectImportResponse | JSONResponse:
         try:
             require_authenticated()
             policy = _resolve_policy(policy_provider)
+            _reject_nul_fields(
+                {
+                    "caller_scope_filter": caller_scope_filter,
+                    "project_code": project_code,
+                }
+            )
             if not dry_run:
                 _require_writer_role(policy)
                 if allow_v1_write and policy.mode == "api_key":
                     _require_admin_role(policy)
+
+            declared_scope: str | None = None
+            declared_project_code: str | None = None
+            if caller_scope_filter is not None and caller_scope_filter.strip():
+                declared_scope = enforce_scope(caller_scope_filter.strip())
+            if project_code is not None and project_code.strip():
+                try:
+                    declared_project_code = normalize_project_code(project_code.strip())
+                except ValueError as exc:
+                    return error_envelope(
+                        status_code=422,
+                        code="INVALID_PROJECT_CODE",
+                        message=_safe_redact(str(exc)),
+                        request_id=get_current_request_id(),
+                    )
+                expected_declared_scope = project_scope_tag(declared_project_code)
+                if declared_scope is not None and declared_scope != expected_declared_scope:
+                    return error_envelope(
+                        status_code=403,
+                        code="FORBIDDEN_SCOPE",
+                        message=(
+                            "Declared caller_scope_filter does not match declared project_code."
+                        ),
+                        request_id=get_current_request_id(),
+                    )
+                declared_scope = enforce_scope(expected_declared_scope)
+            if policy.mode == "api_key":
+                principal = get_current_principal()
+                if principal is None or not principal.authenticated:
+                    raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
+                if not principal.has_project_scope_access():
+                    raise GatewayAuthError(
+                        403,
+                        "FORBIDDEN_SCOPE",
+                        "Caller has no project scope access required for project import.",
+                    )
 
             raw_filename = file.filename or ""
             suffix = Path(raw_filename).suffix.lower()
@@ -694,6 +755,8 @@ def create_workflows_router(
                 enqueue_outbox=enqueue_outbox,
                 sync=sync,
                 allow_v1_write=allow_v1_write,
+                declared_scope=declared_scope,
+                declared_project_code=declared_project_code,
             )
         finally:
             await file.close()

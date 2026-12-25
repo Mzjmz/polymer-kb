@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect
 import ipaddress
 import json
 import logging
@@ -129,6 +130,27 @@ _DEFAULT_AUTH_CONCURRENCY_LIMIT = 8
 _DEFAULT_AUTH_FAIL_RATE_LIMIT_RPM = 30
 _DEFAULT_AUTH_FAIL_MAX_KEYS = 10_000
 _DEFAULT_AUTH_ACQUIRE_TIMEOUT_S = 1.0
+_DEFAULT_FEEDBACK_RATE_LIMIT_PER_MIN = 30
+
+
+def _extract_dedicated_token(headers: dict[str, str], header_name: str) -> str | None:
+    """Extract a dedicated probe/metrics token from ``header_name`` or Bearer header."""
+
+    direct = headers.get(header_name.lower(), "").strip()
+    if direct:
+        return direct
+    auth_val = headers.get("authorization", "").strip()
+    if auth_val:
+        parts = auth_val.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            return parts[1].strip()
+    return None
+
+
+def _matches_secret_token(candidate: str | None, expected: str) -> bool:
+    if not candidate or not expected:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
 
 
 def _validate_auth_acquire_timeout_s(value: float | None) -> float:
@@ -170,6 +192,48 @@ else
   local retry = (1 - tokens) / rate
   return {0, tostring(retry)}
 end
+"""
+_REDIS_TOKEN_BUCKET_REFUND_LUA = """
+local key = KEYS[1]
+local rate = tonumber(ARGV[1])
+local capacity = tonumber(ARGV[2])
+local now = tonumber(ARGV[3])
+local amount = tonumber(ARGV[4])
+local ttl_ms = tonumber(ARGV[5])
+local data = redis.call('HMGET', key, 'tokens', 'ts')
+local tokens = tonumber(data[1])
+local last_ts = tonumber(data[2])
+if tokens == nil or last_ts == nil then
+  return 0
+end
+local elapsed = math.max(0, now - last_ts)
+tokens = math.min(capacity, tokens + elapsed * rate + amount)
+if tokens >= capacity then
+  redis.call('DEL', key)
+  return 1
+end
+redis.call('HSET', key, 'tokens', tokens, 'ts', now)
+redis.call('PEXPIRE', key, ttl_ms)
+return 1
+"""
+_REDIS_TOKEN_BUCKET_PEEK_LUA = """
+local key = KEYS[1]
+local rate = tonumber(ARGV[1])
+local capacity = tonumber(ARGV[2])
+local now = tonumber(ARGV[3])
+local data = redis.call('HMGET', key, 'tokens', 'ts')
+local tokens = tonumber(data[1])
+local last_ts = tonumber(data[2])
+if tokens == nil or last_ts == nil then
+  return {0, 0}
+end
+local elapsed = math.max(0, now - last_ts)
+tokens = math.min(capacity, tokens + elapsed * rate)
+if tokens >= 1 then
+  return {0, 0}
+end
+local retry = (1 - tokens) / rate
+return {1, tostring(retry)}
 """
 _POST_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
     {
@@ -615,6 +679,31 @@ def _normalize_auth_headers(raw_headers: Any) -> dict[str, str]:
     return normalized
 
 
+def _record_http_request_metric(
+    metrics: GatewayMetricsRegistry,
+    method: str,
+    path: str,
+    status_code: int,
+    duration_s: float,
+    *,
+    is_sse: bool,
+) -> None:
+    """Record HTTP metrics, forwarding ``is_sse`` when supported by the registry."""
+
+    fn = metrics.record_http_request
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        fn(method, path, status_code, duration_s)
+        return
+    if "is_sse" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        fn(method, path, status_code, duration_s, is_sse=is_sse)  # type: ignore[call-arg]
+    else:
+        fn(method, path, status_code, duration_s)
+
+
 def _append_vary_origin(headers: MutableHeaders) -> None:
     existing = headers.get("vary")
     if not existing:
@@ -888,6 +977,107 @@ class RedisTokenBucketRateLimiter:
             return self._fallback.allow(key, now=now)
         return await asyncio.to_thread(self.allow, key, now=now)
 
+    def try_reserve(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        """Atomically reserve one token for ``key`` before async work."""
+
+        return self.allow(key, now=now)
+
+    async def try_reserve_async(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        """Non-blocking async reserve: offloads Redis network I/O to a worker thread."""
+
+        return await self.allow_async(key, now=now)
+
+    def refund(
+        self,
+        key: str,
+        amount: float = 1.0,
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Atomically refund ``amount`` tokens to ``key``, capped at bucket capacity."""
+
+        if (
+            isinstance(amount, bool)
+            or not isinstance(amount, (int, float))
+            or not math.isfinite(amount)
+            or amount <= 0.0
+        ):
+            return
+        client = self._redis_client
+        if client is None or self._in_cooldown():
+            self._fallback.refund(key, amount, now=now)
+            return
+        ts = time.time() if now is None else float(now)
+        try:
+            client.eval(
+                _REDIS_TOKEN_BUCKET_REFUND_LUA,
+                1,
+                f"{self._key_prefix}{key}",
+                str(self._rate_per_s),
+                str(self._capacity),
+                str(ts),
+                str(float(amount)),
+                str(self._ttl_ms),
+            )
+            with self._lock:
+                self._cooldown_until = 0.0
+                self._fallback_warned = False
+        except Exception as exc:  # noqa: BLE001 - never break requests on Redis failure
+            self._enter_cooldown(exc)
+            self._fallback.refund(key, amount, now=now)
+
+    async def refund_async(
+        self,
+        key: str,
+        amount: float = 1.0,
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Non-blocking async refund: offloads Redis network I/O to a worker thread."""
+
+        if self._redis_client is None or self._in_cooldown():
+            self._fallback.refund(key, amount, now=now)
+            return
+        await asyncio.to_thread(self.refund, key, amount, now=now)
+
+    def peek_blocked(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        """Read-only check returning ``(is_blocked, retry_after_s)`` without consuming tokens."""
+
+        client = self._redis_client
+        if client is None or self._in_cooldown():
+            return self._fallback.peek_blocked(key, now=now)
+        ts = time.time() if now is None else float(now)
+        try:
+            res = client.eval(
+                _REDIS_TOKEN_BUCKET_PEEK_LUA,
+                1,
+                f"{self._key_prefix}{key}",
+                str(self._rate_per_s),
+                str(self._capacity),
+                str(ts),
+            )
+            with self._lock:
+                self._cooldown_until = 0.0
+                self._fallback_warned = False
+            blocked = int(res[0]) == 1
+            retry_after_s = max(0.0, float(res[1]))
+            return blocked, retry_after_s
+        except Exception as exc:  # noqa: BLE001 - never break requests on Redis failure
+            self._enter_cooldown(exc)
+            return self._fallback.peek_blocked(key, now=now)
+
+    async def peek_blocked_async(
+        self,
+        key: str,
+        *,
+        now: float | None = None,
+    ) -> tuple[bool, float]:
+        """Non-blocking async read-only peek: offloads Redis network I/O to a worker thread."""
+
+        if self._redis_client is None or self._in_cooldown():
+            return self._fallback.peek_blocked(key, now=now)
+        return await asyncio.to_thread(self.peek_blocked, key, now=now)
+
 
 async def _cleanup_acquire_task(
     task: asyncio.Task[bool],
@@ -934,10 +1124,14 @@ class GatewayGovernanceMiddleware:
         max_queue_depth: int | None = None,
         llm_rate_limit_per_min: int | None = None,
         llm_rate_limit_burst: int | None = None,
+        feedback_rate_limit_per_min: int | None = None,
         auth_fail_rate_limit_rpm: int | None = None,
         auth_concurrency_limit: int | None = None,
         auth_acquire_timeout_s: float | None = None,
         trusted_proxies: str | Sequence[str] | None = None,
+        probe_token: str | None = None,
+        probe_allow_cidrs: str | Sequence[str] | None = None,
+        metrics_token: str | None = None,
         redis_url: str | None = None,
         metrics_registry: GatewayMetricsRegistry | None = None,
         audit_log_enabled: bool | None = None,
@@ -951,10 +1145,14 @@ class GatewayGovernanceMiddleware:
         self._explicit_max_queue_depth = max_queue_depth
         self._explicit_llm_rate_limit_per_min = llm_rate_limit_per_min
         self._explicit_llm_rate_limit_burst = llm_rate_limit_burst
+        self._explicit_feedback_rate_limit_per_min = feedback_rate_limit_per_min
         self._explicit_auth_fail_rate_limit_rpm = auth_fail_rate_limit_rpm
         self._explicit_auth_concurrency_limit = auth_concurrency_limit
         self._explicit_auth_acquire_timeout_s = auth_acquire_timeout_s
         self._explicit_trusted_proxies = trusted_proxies
+        self._explicit_probe_token = probe_token
+        self._explicit_probe_allow_cidrs = probe_allow_cidrs
+        self._explicit_metrics_token = metrics_token
         self._explicit_redis_url = redis_url
         self._explicit_audit_log_enabled = audit_log_enabled
         # Legacy acquire_timeout_s overrides llm_queue_timeout_s when explicitly passed.
@@ -978,10 +1176,24 @@ class GatewayGovernanceMiddleware:
         self._trusted_proxies_cache: tuple[_IPNetwork, ...] = (
             _parse_trusted_proxies(trusted_proxies) if trusted_proxies is not None else ()
         )
+        self._probe_token_loaded = probe_token is not None
+        self._probe_token_cache: str = probe_token.strip() if probe_token is not None else ""
+        self._probe_allow_cidrs_loaded = probe_allow_cidrs is not None
+        self._probe_allow_cidrs_cache: tuple[_IPNetwork, ...] = (
+            _parse_trusted_proxies(probe_allow_cidrs) if probe_allow_cidrs is not None else ()
+        )
+        self._metrics_token_loaded = metrics_token is not None
+        self._metrics_token_cache: str = metrics_token.strip() if metrics_token is not None else ""
         self._rate_limiter_loaded = False
         self._rate_limiter_cache: TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None = None
+        self._feedback_rate_limiter_loaded = False
+        self._feedback_rate_limiter_cache: (
+            TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None
+        ) = None
         self._auth_fail_limiter_loaded = False
-        self._auth_fail_limiter_cache: TokenBucketRateLimiter | None = None
+        self._auth_fail_limiter_cache: (
+            TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None
+        ) = None
         self._auth_concurrency_limit_cache: int | None = (
             max(1, int(auth_concurrency_limit)) if auth_concurrency_limit is not None else None
         )
@@ -1063,6 +1275,74 @@ class GatewayGovernanceMiddleware:
                 self._trusted_proxies_loaded = True
             return self._trusted_proxies_cache
 
+    def _get_probe_token(self) -> str:
+        with self._lock:
+            if not self._probe_token_loaded:
+                raw = getattr(self._get_settings_lazy(), "gateway_probe_token", "")
+                self._probe_token_cache = str(raw or "").strip()
+                self._probe_token_loaded = True
+            return self._probe_token_cache
+
+    def _get_probe_allow_cidrs(self) -> tuple[_IPNetwork, ...]:
+        with self._lock:
+            if not self._probe_allow_cidrs_loaded:
+                raw = getattr(self._get_settings_lazy(), "gateway_probe_allow_cidrs", "")
+                self._probe_allow_cidrs_cache = _parse_trusted_proxies(raw)
+                self._probe_allow_cidrs_loaded = True
+            return self._probe_allow_cidrs_cache
+
+    def _get_metrics_token(self) -> str:
+        with self._lock:
+            if not self._metrics_token_loaded:
+                raw = getattr(self._get_settings_lazy(), "gateway_metrics_token", "")
+                self._metrics_token_cache = str(raw or "").strip()
+                self._metrics_token_loaded = True
+            return self._metrics_token_cache
+
+    def _get_redis_url(self, settings: Any = None) -> str:
+        if self._explicit_redis_url is not None:
+            return str(self._explicit_redis_url).strip()
+        active = settings if settings is not None else self._get_settings_lazy()
+        return str(getattr(active, "gateway_redis_url", "") or "").strip()
+
+    def _get_feedback_rate_limiter(
+        self,
+    ) -> TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None:
+        with self._lock:
+            if self._feedback_rate_limiter_loaded:
+                return self._feedback_rate_limiter_cache
+            settings: Any = None
+            if self._explicit_feedback_rate_limit_per_min is not None:
+                rpm = int(self._explicit_feedback_rate_limit_per_min)
+            else:
+                settings = self._get_settings_lazy()
+                rpm = int(
+                    getattr(
+                        settings,
+                        "gateway_feedback_rate_limit_per_min",
+                        _DEFAULT_FEEDBACK_RATE_LIMIT_PER_MIN,
+                    )
+                )
+            if rpm <= 0:
+                self._feedback_rate_limiter_cache = None
+            else:
+                burst = min(rpm, max(5, rpm // 3))
+                redis_url = self._get_redis_url(settings)
+                if redis_url:
+                    self._feedback_rate_limiter_cache = RedisTokenBucketRateLimiter(
+                        rate_per_min=rpm,
+                        burst=burst,
+                        redis_url=redis_url,
+                        key_prefix="polymer_kb:fbrl:",
+                    )
+                else:
+                    self._feedback_rate_limiter_cache = TokenBucketRateLimiter(
+                        rate_per_min=rpm,
+                        burst=burst,
+                    )
+            self._feedback_rate_limiter_loaded = True
+            return self._feedback_rate_limiter_cache
+
     def _get_rate_limiter(self) -> TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None:
         with self._lock:
             if self._rate_limiter_loaded:
@@ -1117,16 +1397,20 @@ class GatewayGovernanceMiddleware:
             )
             return self._audit_log_enabled_cache
 
-    def _get_auth_fail_limiter(self) -> TokenBucketRateLimiter | None:
+    def _get_auth_fail_limiter(
+        self,
+    ) -> TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None:
         with self._lock:
             if self._auth_fail_limiter_loaded:
                 return self._auth_fail_limiter_cache
+            settings: Any = None
             if self._explicit_auth_fail_rate_limit_rpm is not None:
                 rpm = int(self._explicit_auth_fail_rate_limit_rpm)
             else:
+                settings = self._get_settings_lazy()
                 rpm = int(
                     getattr(
-                        self._get_settings_lazy(),
+                        settings,
                         "gateway_auth_fail_rate_limit_rpm",
                         _DEFAULT_AUTH_FAIL_RATE_LIMIT_RPM,
                     )
@@ -1134,12 +1418,22 @@ class GatewayGovernanceMiddleware:
             if rpm <= 0:
                 self._auth_fail_limiter_cache = None
             else:
+                redis_url = self._get_redis_url(settings)
                 # Set burst == rpm so exact per-IP per-minute failure budgets match config.
-                self._auth_fail_limiter_cache = TokenBucketRateLimiter(
-                    rate_per_min=rpm,
-                    burst=rpm,
-                    max_keys=_DEFAULT_AUTH_FAIL_MAX_KEYS,
-                )
+                if redis_url:
+                    self._auth_fail_limiter_cache = RedisTokenBucketRateLimiter(
+                        rate_per_min=rpm,
+                        burst=rpm,
+                        redis_url=redis_url,
+                        key_prefix="polymer_kb:authfail:",
+                        max_keys=_DEFAULT_AUTH_FAIL_MAX_KEYS,
+                    )
+                else:
+                    self._auth_fail_limiter_cache = TokenBucketRateLimiter(
+                        rate_per_min=rpm,
+                        burst=rpm,
+                        max_keys=_DEFAULT_AUTH_FAIL_MAX_KEYS,
+                    )
             self._auth_fail_limiter_loaded = True
             return self._auth_fail_limiter_cache
 
@@ -1446,6 +1740,7 @@ class GatewayGovernanceMiddleware:
 
         status_code = 500
         response_started = False
+        is_sse_response = False
         principal: AuthPrincipal | None = None
         client_ip: str | None = None
         user_agent = _sanitize_user_agent(headers.get("user-agent"))
@@ -1476,11 +1771,13 @@ class GatewayGovernanceMiddleware:
                 _append_vary_origin(target_headers)
 
         async def send_with_headers(message: Message) -> None:
-            nonlocal response_started, status_code
+            nonlocal response_started, status_code, is_sse_response
             if message["type"] == "http.response.start":
                 response_started = True
                 status_code = int(message["status"])
                 mutable = MutableHeaders(scope=message)
+                if "text/event-stream" in mutable.get("content-type", "").lower():
+                    is_sse_response = True
                 _apply_common_headers(mutable)
             await send(message)
 
@@ -1517,60 +1814,152 @@ class GatewayGovernanceMiddleware:
                 client_ip = _resolve_client_ip(scope, headers, trusted_networks)
                 policy = self._get_auth_policy()
                 if policy.mode == "api_key":
-                    auth_fail_limiter = self._get_auth_fail_limiter()
-                    auth_fail_key = f"authfail:{client_ip}"
-                    auth_fail_reserved = False
-                    auth_fail_keep = False
-                    if auth_fail_limiter is not None:
-                        reserved, retry_after_s = auth_fail_limiter.try_reserve(auth_fail_key)
-                        if not reserved:
-                            metrics = self._get_metrics()
-                            metrics.inc_rate_limited(path)
-                            metrics.inc_error("TOO_MANY_REQUESTS")
-                            error_code_recorded = True
-                            retry_after_header = str(max(1, math.ceil(retry_after_s)))
-                            response = error_envelope(
-                                status_code=429,
-                                code="TOO_MANY_REQUESTS",
-                                message=(
-                                    "Too many failed authentication attempts. "
-                                    "Please retry shortly."
-                                ),
-                                request_id=request_id,
-                            )
-                            response.headers["Retry-After"] = retry_after_header
-                            await response(scope, receive, send_with_headers)
-                            return
-                        auth_fail_reserved = True
-                    try:
-                        auth_headers = _normalize_auth_headers(raw_headers)
-                        if policy.requires_async_offload(auth_headers):
-                            principal = await self._authenticate_with_threadpool(
-                                policy=policy,
-                                auth_headers=auth_headers,
-                                path=path,
-                                request_id=request_id,
-                                scope=scope,
-                                receive=receive,
-                                send_with_headers=send_with_headers,
-                            )
-                            if principal is None:
-                                # Server concurrency limit (429), not a client auth failure.
-                                error_code_recorded = True
-                                return
-                        else:
-                            principal = policy.authenticate_headers(auth_headers)
-                    except GatewayAuthError as exc:
-                        if exc.status_code == 401:
-                            auth_fail_keep = True
-                        raise
-                    finally:
-                        if (
-                            auth_fail_reserved
-                            and not auth_fail_keep
-                            and auth_fail_limiter is not None
+                    is_probe_request = path == "/readyz" and method in {"GET", "HEAD"}
+                    is_metrics_request = path == "/metrics" and method in {"GET", "HEAD"}
+                    dedicated_authenticated = False
+                    if is_probe_request:
+                        probe_tok = self._get_probe_token()
+                        probe_cidrs = self._get_probe_allow_cidrs()
+                        cand_probe = _extract_dedicated_token(headers, "x-probe-token")
+                        if _matches_secret_token(cand_probe, probe_tok) or _is_ip_trusted(
+                            client_ip, probe_cidrs
                         ):
-                            auth_fail_limiter.refund(auth_fail_key)
+                            principal = AuthPrincipal(
+                                caller_id="probe",
+                                role="reader",
+                                allowed_scopes=frozenset(),
+                                authenticated=True,
+                                auth_method="api_key",
+                            )
+                            dedicated_authenticated = True
+                    elif is_metrics_request:
+                        metrics_tok = self._get_metrics_token()
+                        cand_metrics = _extract_dedicated_token(headers, "x-metrics-token")
+                        if _matches_secret_token(cand_metrics, metrics_tok):
+                            principal = AuthPrincipal(
+                                caller_id="metrics_scraper",
+                                role="admin",
+                                allowed_scopes=frozenset(),
+                                authenticated=True,
+                                auth_method="api_key",
+                            )
+                            dedicated_authenticated = True
+
+                    if not dedicated_authenticated:
+                        auth_fail_limiter = self._get_auth_fail_limiter()
+                        auth_fail_key = f"authfail:{client_ip}"
+                        auth_fail_reserved = False
+                        auth_fail_keep = False
+                        if auth_fail_limiter is not None:
+                            if isinstance(auth_fail_limiter, RedisTokenBucketRateLimiter):
+                                is_blocked, retry_after_s = (
+                                    await auth_fail_limiter.peek_blocked_async(auth_fail_key)
+                                )
+                            else:
+                                is_blocked, retry_after_s = auth_fail_limiter.peek_blocked(
+                                    auth_fail_key
+                                )
+                            if is_blocked:
+                                metrics = self._get_metrics()
+                                metrics.inc_rate_limited(path)
+                                metrics.inc_error("TOO_MANY_REQUESTS")
+                                error_code_recorded = True
+                                retry_after_header = str(max(1, math.ceil(retry_after_s)))
+                                response = error_envelope(
+                                    status_code=429,
+                                    code="TOO_MANY_REQUESTS",
+                                    message=(
+                                        "Too many failed authentication attempts. "
+                                        "Please retry shortly."
+                                    ),
+                                    request_id=request_id,
+                                )
+                                response.headers["Retry-After"] = retry_after_header
+                                await response(scope, receive, send_with_headers)
+                                return
+
+                        auth_headers: dict[str, str] | None = None
+                        header_norm_error: GatewayAuthError | None = None
+                        try:
+                            auth_headers = _normalize_auth_headers(raw_headers)
+                        except GatewayAuthError as exc:
+                            header_norm_error = exc
+
+                        if header_norm_error is None and auth_headers is not None:
+                            fast_principal = policy.try_authenticate_fast_path(auth_headers)
+                            if fast_principal is not None:
+                                principal = fast_principal
+
+                        if principal is None:
+                            if auth_fail_limiter is not None:
+                                if isinstance(auth_fail_limiter, RedisTokenBucketRateLimiter):
+                                    reserved, retry_after_s = (
+                                        await auth_fail_limiter.try_reserve_async(auth_fail_key)
+                                    )
+                                else:
+                                    reserved, retry_after_s = auth_fail_limiter.try_reserve(
+                                        auth_fail_key
+                                    )
+                                if not reserved:
+                                    metrics = self._get_metrics()
+                                    metrics.inc_rate_limited(path)
+                                    metrics.inc_error("TOO_MANY_REQUESTS")
+                                    error_code_recorded = True
+                                    retry_after_header = str(max(1, math.ceil(retry_after_s)))
+                                    response = error_envelope(
+                                        status_code=429,
+                                        code="TOO_MANY_REQUESTS",
+                                        message=(
+                                            "Too many failed authentication attempts. "
+                                            "Please retry shortly."
+                                        ),
+                                        request_id=request_id,
+                                    )
+                                    response.headers["Retry-After"] = retry_after_header
+                                    await response(scope, receive, send_with_headers)
+                                    return
+                                auth_fail_reserved = True
+                            try:
+                                if header_norm_error is not None:
+                                    raise header_norm_error
+                                assert auth_headers is not None
+                                if policy.requires_async_offload(auth_headers):
+                                    principal = await self._authenticate_with_threadpool(
+                                        policy=policy,
+                                        auth_headers=auth_headers,
+                                        path=path,
+                                        request_id=request_id,
+                                        scope=scope,
+                                        receive=receive,
+                                        send_with_headers=send_with_headers,
+                                    )
+                                    if principal is None:
+                                        # Server concurrency limit (429), not a client auth failure.
+                                        error_code_recorded = True
+                                        return
+                                else:
+                                    principal = policy.authenticate_headers(auth_headers)
+                            except GatewayAuthError as exc:
+                                if exc.status_code == 401:
+                                    auth_fail_keep = True
+                                raise
+                            finally:
+                                if (
+                                    auth_fail_reserved
+                                    and not auth_fail_keep
+                                    and auth_fail_limiter is not None
+                                ):
+                                    if isinstance(auth_fail_limiter, RedisTokenBucketRateLimiter):
+                                        await auth_fail_limiter.refund_async(auth_fail_key)
+                                    else:
+                                        auth_fail_limiter.refund(auth_fail_key)
+
+                    if is_metrics_request and principal.role != "admin":
+                        raise GatewayAuthError(
+                            403,
+                            "FORBIDDEN_ROLE",
+                            "Admin role or dedicated metrics token is required for /metrics.",
+                        )
                 else:
                     principal = policy.authenticate_headers(headers)
                 CURRENT_PRINCIPAL.set(principal)
@@ -1650,8 +2039,17 @@ class GatewayGovernanceMiddleware:
             metrics = self._get_metrics()
             try:
                 if _is_rate_limited_path(path, method):
-                    limiter = self._get_rate_limiter()
-                    if limiter is not None:
+                    limiters_to_check: list[
+                        TokenBucketRateLimiter | RedisTokenBucketRateLimiter
+                    ] = []
+                    if method == "POST" and path == "/api/v1/feedback":
+                        fb_limiter = self._get_feedback_rate_limiter()
+                        if fb_limiter is not None:
+                            limiters_to_check.append(fb_limiter)
+                    global_limiter = self._get_rate_limiter()
+                    if global_limiter is not None:
+                        limiters_to_check.append(global_limiter)
+                    if limiters_to_check:
                         if principal is not None and principal.authenticated:
                             rate_key = f"caller:{principal.caller_id}"
                         else:
@@ -1660,24 +2058,25 @@ class GatewayGovernanceMiddleware:
                                     scope, headers, self._get_trusted_proxies()
                                 )
                             rate_key = f"ip:{client_ip}"
-                        if isinstance(limiter, RedisTokenBucketRateLimiter):
-                            allowed, retry_after_s = await limiter.allow_async(rate_key)
-                        else:
-                            allowed, retry_after_s = limiter.allow(rate_key)
-                        if not allowed:
-                            metrics.inc_rate_limited(path)
-                            metrics.inc_error("TOO_MANY_REQUESTS")
-                            error_code_recorded = True
-                            retry_after_header = str(max(1, math.ceil(retry_after_s)))
-                            response = error_envelope(
-                                status_code=429,
-                                code="TOO_MANY_REQUESTS",
-                                message="Rate limit exceeded. Please retry shortly.",
-                                request_id=request_id,
-                            )
-                            response.headers["Retry-After"] = retry_after_header
-                            await response(scope, receive_to_use, send_with_headers)
-                            return
+                        for limiter in limiters_to_check:
+                            if isinstance(limiter, RedisTokenBucketRateLimiter):
+                                allowed, retry_after_s = await limiter.allow_async(rate_key)
+                            else:
+                                allowed, retry_after_s = limiter.allow(rate_key)
+                            if not allowed:
+                                metrics.inc_rate_limited(path)
+                                metrics.inc_error("TOO_MANY_REQUESTS")
+                                error_code_recorded = True
+                                retry_after_header = str(max(1, math.ceil(retry_after_s)))
+                                response = error_envelope(
+                                    status_code=429,
+                                    code="TOO_MANY_REQUESTS",
+                                    message="Rate limit exceeded. Please retry shortly.",
+                                    request_id=request_id,
+                                )
+                                response.headers["Retry-After"] = retry_after_header
+                                await response(scope, receive_to_use, send_with_headers)
+                                return
 
                 if is_heavy_llm_path(path, method):
                     limit = self._get_max_concurrent_llm()
@@ -1820,7 +2219,14 @@ class GatewayGovernanceMiddleware:
         finally:
             duration_s = time.perf_counter() - started_at
             metrics = self._get_metrics()
-            metrics.record_http_request(method, path, status_code, duration_s)
+            _record_http_request_metric(
+                metrics,
+                method,
+                path,
+                status_code,
+                duration_s,
+                is_sse=is_sse_response,
+            )
             if status_code >= 400 and not error_code_recorded:
                 metrics.inc_error(f"HTTP_{status_code}")
             self._emit_audit(
@@ -1849,10 +2255,14 @@ def install_gateway_middleware(
     max_queue_depth: int | None = None,
     llm_rate_limit_per_min: int | None = None,
     llm_rate_limit_burst: int | None = None,
+    feedback_rate_limit_per_min: int | None = None,
     auth_fail_rate_limit_rpm: int | None = None,
     auth_concurrency_limit: int | None = None,
     auth_acquire_timeout_s: float | None = None,
     trusted_proxies: str | Sequence[str] | None = None,
+    probe_token: str | None = None,
+    probe_allow_cidrs: str | Sequence[str] | None = None,
+    metrics_token: str | None = None,
     redis_url: str | None = None,
     metrics_registry: GatewayMetricsRegistry | None = None,
     audit_log_enabled: bool | None = None,
@@ -1874,10 +2284,14 @@ def install_gateway_middleware(
         max_queue_depth=max_queue_depth,
         llm_rate_limit_per_min=llm_rate_limit_per_min,
         llm_rate_limit_burst=llm_rate_limit_burst,
+        feedback_rate_limit_per_min=feedback_rate_limit_per_min,
         auth_fail_rate_limit_rpm=auth_fail_rate_limit_rpm,
         auth_concurrency_limit=auth_concurrency_limit,
         auth_acquire_timeout_s=validated_auth_timeout,
         trusted_proxies=trusted_proxies,
+        probe_token=probe_token,
+        probe_allow_cidrs=probe_allow_cidrs,
+        metrics_token=metrics_token,
         redis_url=redis_url,
         metrics_registry=metrics_registry,
         audit_log_enabled=audit_log_enabled,

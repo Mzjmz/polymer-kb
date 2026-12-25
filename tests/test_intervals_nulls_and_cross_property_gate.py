@@ -324,13 +324,44 @@ def _insert_block(conn: Any, block_id: str, doc_id: str, order: int) -> None:
     )
 
 
+def _has_entity_alias_scope_column(conn: Any) -> bool:
+    row = conn.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'entity_aliases'
+              AND column_name = 'scope_tag'
+        )
+        """
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def _insert_alias(
     conn: Any,
     grade_id: str,
     alias_normalized: str,
     *,
     approved: bool,
+    scope_tag: str = "public",
 ) -> None:
+    if _has_entity_alias_scope_column(conn):
+        conn.execute(
+            """
+            INSERT INTO entity_aliases (
+                grade_id, alias_text, alias_normalized, approved, scope_tag
+            ) VALUES (%(grade_id)s, %(alias)s, %(alias)s, %(approved)s, %(scope_tag)s)
+            """,
+            {
+                "grade_id": grade_id,
+                "alias": alias_normalized,
+                "approved": approved,
+                "scope_tag": scope_tag,
+            },
+        )
+        return
     conn.execute(
         """
         INSERT INTO entity_aliases (
@@ -539,8 +570,8 @@ def _seed(conn: Any) -> None:
     )
     for order, (block_id, doc_id) in enumerate(blocks, start=1):
         _insert_block(conn, block_id, doc_id, order)
-    _insert_alias(conn, GRADE_70L, "S104 EXACT ALIAS", approved=True)
-    _insert_alias(conn, GRADE_70L, "S104 HIDDEN ALIAS", approved=False)
+    _insert_alias(conn, GRADE_70L, "S104 EXACT ALIAS", approved=True, scope_tag=SCOPE_PUBLIC)
+    _insert_alias(conn, GRADE_70L, "S104 HIDDEN ALIAS", approved=False, scope_tag=SCOPE_PUBLIC)
 
     for seed in HDT_INTERVALS:
         _insert_interval(

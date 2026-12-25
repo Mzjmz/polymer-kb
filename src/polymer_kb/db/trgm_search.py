@@ -8,6 +8,8 @@ isolation via accessible ``raw_documents`` links in ``material_properties``
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from contextlib import suppress
 from typing import Any
 
 _HAS_PG_TRGM_SQL = """
@@ -17,6 +19,16 @@ SELECT EXISTS (
 """
 
 _HAS_EXPERIMENT_RUNS_SQL = "SELECT to_regclass('experiment_runs') IS NOT NULL"
+
+_HAS_EA_SCOPE_COL_SQL = """
+SELECT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'entity_aliases'
+      AND column_name = 'scope_tag'
+) AS has_col
+"""
 
 
 def _scope_exists_clause(has_experiment_runs: bool) -> str:
@@ -84,8 +96,96 @@ def _has_extension_pg_trgm(conn: Any) -> bool:
 
 
 def _has_table_experiment_runs(conn: Any) -> bool:
-    row = conn.execute(_HAS_EXPERIMENT_RUNS_SQL).fetchone()
-    return bool(row and row[0])
+    """Safely detect ``experiment_runs`` without leaving IDLE connections open."""
+
+    if not callable(getattr(conn, "execute", None)):
+        return False
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    status_name = (
+        str(getattr(tx_status, "name", tx_status)).upper()
+        if tx_status is not None
+        else ""
+    )
+    was_idle = status_name == "IDLE"
+    use_sp = status_name == "INTRANS"
+    sp_name = "_polymer_kb_trgm_has_er_sp"
+    try:
+        if use_sp:
+            conn.execute(f"SAVEPOINT {sp_name}")
+        cur = conn.execute(_HAS_EXPERIMENT_RUNS_SQL)
+        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
+        raw: Any = None
+        if isinstance(row, Mapping):
+            raw = next(iter(row.values()), None)
+        elif isinstance(row, (tuple, list)) and row:
+            raw = row[0]
+        exists = bool(raw)
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return exists
+    except Exception:  # noqa: BLE001 - safe fallback when metadata probe fails
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return False
+
+
+def _has_entity_alias_scope_column(conn: Any) -> bool:
+    """Safely detect ``entity_aliases.scope_tag`` without leaving IDLE connections open."""
+
+    if not callable(getattr(conn, "execute", None)):
+        return False
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    status_name = (
+        str(getattr(tx_status, "name", tx_status)).upper()
+        if tx_status is not None
+        else ""
+    )
+    was_idle = status_name == "IDLE"
+    use_sp = status_name == "INTRANS"
+    sp_name = "_polymer_kb_trgm_ea_scope_sp"
+    try:
+        if use_sp:
+            conn.execute(f"SAVEPOINT {sp_name}")
+        cur = conn.execute(_HAS_EA_SCOPE_COL_SQL)
+        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
+        raw: Any = None
+        if isinstance(row, Mapping):
+            if "has_col" in row:
+                raw = row["has_col"]
+            elif "exists" in row:
+                raw = row["exists"]
+        elif isinstance(row, (tuple, list)) and row:
+            raw = row[0]
+        exists = raw if isinstance(raw, bool) else False
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return exists
+    except Exception:  # noqa: BLE001 - safe fallback to pre-009 compatibility
+        if use_sp:
+            with suppress(Exception):
+                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return False
 
 
 def fuzzy_search_grades_trgm(
@@ -123,6 +223,7 @@ def fuzzy_search_grades_trgm(
         return []
 
     has_experiment_runs = _has_table_experiment_runs(conn)
+    has_alias_scope = _has_entity_alias_scope_column(conn)
     where_sql, params = _build_filter_clauses(
         scope_tag=scope_tag,
         polymer_family=polymer_family,
@@ -134,15 +235,22 @@ def fuzzy_search_grades_trgm(
     params["limit"] = limit
 
     if _has_extension_pg_trgm(conn):
-        return _search_with_pg_trgm(conn, where_sql, params)
-    return _search_with_python_fallback(conn, where_sql, params)
+        return _search_with_pg_trgm(
+            conn, where_sql, params, has_alias_scope=has_alias_scope
+        )
+    return _search_with_python_fallback(
+        conn, where_sql, params, has_alias_scope=has_alias_scope
+    )
 
 
 def _search_with_pg_trgm(
     conn: Any,
     where_sql: str,
     params: dict[str, Any],
+    *,
+    has_alias_scope: bool = False,
 ) -> list[dict[str, Any]]:
+    alias_scope_sql = " AND ea.scope_tag = %(scope_tag)s" if has_alias_scope else ""
     sql = f"""
     WITH scoped_grades AS (
         SELECT
@@ -176,7 +284,7 @@ def _search_with_pg_trgm(
             'alias' AS match_source,
             similarity(ea.alias_text, %(query)s) AS sim
         FROM scoped_grades sg
-        JOIN entity_aliases ea ON ea.grade_id = sg.grade_id
+        JOIN entity_aliases ea ON ea.grade_id = sg.grade_id{alias_scope_sql}
         WHERE ea.approved = TRUE
           AND similarity(ea.alias_text, %(query)s) >= %(min_similarity)s
     ),
@@ -229,10 +337,13 @@ def _search_with_python_fallback(
     conn: Any,
     where_sql: str,
     params: dict[str, Any],
+    *,
+    has_alias_scope: bool = False,
 ) -> list[dict[str, Any]]:
     query = str(params["query"])
     min_sim = float(params["min_similarity"])
     limit = int(params["limit"])
+    alias_scope_sql = " AND ea.scope_tag = %(scope_tag)s" if has_alias_scope else ""
     sql = f"""
     SELECT
         mg.grade_id,
@@ -242,7 +353,7 @@ def _search_with_python_fallback(
         ea.alias_text
     FROM material_grades mg
     LEFT JOIN entity_aliases ea
-        ON ea.grade_id = mg.grade_id AND ea.approved = TRUE
+        ON ea.grade_id = mg.grade_id AND ea.approved = TRUE{alias_scope_sql}
     WHERE {where_sql}
     """
     rows = conn.execute(sql, params).fetchall()
