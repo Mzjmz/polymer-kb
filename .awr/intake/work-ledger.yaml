@@ -1836,6 +1836,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w12-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-994da4ecd1d87fee6e5d45e95e62b079"
+  "title": "Wave 12.2 (W12-02): Online PDF Upload Queue, Wet-Lab PATCH, React Form/XLSX/Feedback Audit & Playwright E2E"
+  "status": "completed"
+  "acceptance": ["New POST /api/v1/documents/upload and GET /api/v1/documents/jobs/{job_id} (include_in_schema=False) validate PDF magic/size/scope/role/live frozen-v1 409 guard and run async MinerU parse with pypdf text-extraction fallback when MinerU is unconfigured/offline, persisting raw_documents + parsed_blocks + milvus_sync_outbox with live status polling.","New PATCH /api/v1/projects/{code}/runs/{run_code} (include_in_schema=False) supports in-place wet-lab result updates on pending_test or existing runs with strict scope/role/frozen-v1 409 guard, physical bounds/NaN validation, and atomic property upsert + DoE/snapshot recomputation.","React V3 portal updates 17->34 families / 17->26 properties labels, adds PDF drag-and-drop upload with live job progress, wet-lab PATCH drawer in CloneRunTab, structured form editor (with JSON toggle) in ImportDraftTab, genuine .xlsx comparison matrix export (OWASP formula-safe, zero CDN), Feedback Audit view consuming GET /api/v1/feedback, and Playwright real-browser E2E suite (rebuilt web/dist).","Independent Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major) and ruff, tsc, vitest, vite build, Playwright E2E, and full offline pytest pass with 15-path OpenAPI and frozen v1 untouched."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Resolve any Blocker/Major from Toxic-Reviewer-W1202 (Gemini Helium XHigh) until VERDICT: PASS, verify full offline pytest & web E2E, and close W12-02."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w12-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
