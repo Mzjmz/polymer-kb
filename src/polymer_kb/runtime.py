@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import os
 import re
 from collections.abc import Sequence
@@ -26,6 +27,8 @@ STRESS_COLLECTION: str = "polymer_knowledge_chunks_stress100"
 STRESS_V2_ALIAS: str = "polymer_stress100_active"
 STRESS_V2_DEFAULT_EMBEDDING_MODEL: str = "qwen3.7-text-embedding"
 STRESS_V2_DEFAULT_RERANK_MODEL: str = "qwen3.7-text-rerank"
+
+logger = logging.getLogger(__name__)
 
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _URL_USERINFO_RE = re.compile(r"://[^:\s/@]+:[^@\s/]+@")
@@ -415,6 +418,9 @@ def build_runtime(
         **client_kwargs,
     )
     store: Any = None
+    probe_expected_model = (
+        None if (not embedding_locked and is_v2_target) else embedding_model
+    )
     try:
         if index_store_cls is not None:
             store_kwargs: dict[str, Any] = {
@@ -428,7 +434,7 @@ def build_runtime(
                 param.kind == inspect.Parameter.VAR_KEYWORD for param in store_params.values()
             )
             if store_has_var_kw or "expected_embedding_model" in store_params:
-                store_kwargs["expected_embedding_model"] = embedding_model
+                store_kwargs["expected_embedding_model"] = probe_expected_model
             store = index_store_cls(
                 resolved_settings.milvus_uri,
                 **store_kwargs,
@@ -451,7 +457,7 @@ def build_runtime(
                 )
                 or "expected_embedding_model" in factory_params
             ):
-                factory_kwargs["expected_embedding_model"] = embedding_model
+                factory_kwargs["expected_embedding_model"] = probe_expected_model
             store = create_index_store(
                 resolved_settings,
                 **factory_kwargs,
@@ -460,9 +466,42 @@ def build_runtime(
         # If target resolves to a V2 collection with stored embedding_model metadata
         # and the caller did not explicitly override embedding_model, align to it.
         if not embedding_locked and is_v2_target:
+            if (
+                getattr(store, "collection_embedding_model", None) is None
+                and callable(getattr(store, "ensure_ready", None))
+                and not getattr(store, "_ready", True)
+            ):
+                try:
+                    store.ensure_ready()
+                except Exception as exc:  # noqa: BLE001 - lazy metadata alignment is best-effort
+                    retry_model = _strip_or_none(
+                        getattr(store, "collection_embedding_model", None)
+                    )
+                    if retry_model is not None and hasattr(store, "expected_embedding_model"):
+                        with suppress(AttributeError, TypeError):
+                            store.expected_embedding_model = retry_model
+                        try:
+                            store.ensure_ready()
+                        except Exception as retry_exc:  # noqa: BLE001
+                            logger.warning(
+                                "Failed to retry store initialization after V2 "
+                                "embedding_model alignment (collection=%s): %s",
+                                target.collection_name,
+                                redact_secrets(str(retry_exc) or retry_exc.__class__.__name__),
+                            )
+                    else:
+                        logger.warning(
+                            "Failed to eagerly initialize store for V2 embedding_model alignment "
+                            "(collection=%s): %s",
+                            target.collection_name,
+                            redact_secrets(str(exc) or exc.__class__.__name__),
+                        )
             stored_model = getattr(store, "collection_embedding_model", None)
             if isinstance(stored_model, str) and stored_model.strip():
                 embedding_model = stored_model.strip()
+            if hasattr(store, "expected_embedding_model"):
+                with suppress(AttributeError, TypeError):
+                    setattr(store, "expected_embedding_model", embedding_model)  # noqa: B010
 
         query_planner = None
         if callable(getattr(client, "extract_structured", None)):
@@ -486,6 +525,9 @@ def build_runtime(
             query_planner=query_planner,
         )
         retriever._owned_dashscope_client = client
+        retriever._runtime_embedding_model = embedding_model
+        retriever._runtime_rerank_model = rerank_model
+        retriever._runtime_rewrite_model = rewrite_model
 
         if service_cls is None:
             from polymer_kb.api.service import PolymerKBService
@@ -499,6 +541,14 @@ def build_runtime(
             retriever=retriever,
             enable_answer_verification=enable_verification,
         )
+        answer_model = _strip_or_none(getattr(resolved_settings, "answer_model", None))
+        verifier_model = _strip_or_none(getattr(resolved_settings, "verifier_model", None))
+        if answer_model is not None:
+            with suppress(AttributeError, TypeError):
+                setattr(service, "_runtime_answer_model", answer_model)  # noqa: B010
+        if verifier_model is not None:
+            with suppress(AttributeError, TypeError):
+                setattr(service, "_runtime_verifier_model", verifier_model)  # noqa: B010
     except BaseException:
         _close_quietly(client)
         _close_quietly(store)

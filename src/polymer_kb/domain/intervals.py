@@ -80,6 +80,10 @@ class InvalidIntervalError(ValueError):
     """Interval is empty, reversed, or otherwise not comparable."""
 
 
+class NumericOverflowError(InvalidIntervalError):
+    """Numeric literal or scientific expression overflows finite float range."""
+
+
 @dataclass(frozen=True, slots=True)
 class NormalizedInterval:
     """Closed, open, or half-bounded SI interval.
@@ -271,6 +275,8 @@ def parse_value_expression(
 
     try:
         value = _parse_number(raw)
+    except NumericOverflowError:
+        raise
     except InvalidIntervalError:
         value = None
     if value is not None:
@@ -595,9 +601,9 @@ def _parse_number(raw: str) -> float:
         try:
             value = mantissa * (10.0 ** exponent)
         except OverflowError as exc:
-            raise InvalidIntervalError(f"numeric overflow: {raw!r}") from exc
+            raise NumericOverflowError(f"numeric overflow: {raw!r}") from exc
         if not math.isfinite(value):
-            raise InvalidIntervalError(f"numeric overflow: {raw!r}")
+            raise NumericOverflowError(f"numeric overflow: {raw!r}")
         return value
     pow10 = _SCI_POW10_RE.fullmatch(text)
     if pow10 is not None:
@@ -605,12 +611,15 @@ def _parse_number(raw: str) -> float:
         try:
             value = sign * (10.0 ** int(pow10.group(2)))
         except OverflowError as exc:
-            raise InvalidIntervalError(f"numeric overflow: {raw!r}") from exc
+            raise NumericOverflowError(f"numeric overflow: {raw!r}") from exc
         if not math.isfinite(value):
-            raise InvalidIntervalError(f"numeric overflow: {raw!r}")
+            raise NumericOverflowError(f"numeric overflow: {raw!r}")
         return value
     if _PLAIN_NUMBER_RE.fullmatch(text):
-        return float(text)
+        value = float(text)
+        if not math.isfinite(value):
+            raise NumericOverflowError(f"numeric overflow: {raw!r}")
+        return value
     raise InvalidIntervalError(f"not a number: {raw!r}")
 
 

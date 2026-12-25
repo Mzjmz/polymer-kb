@@ -31,6 +31,7 @@ from urllib.parse import parse_qs
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -124,6 +125,23 @@ _PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()"
 _COOP_HEADER = "same-origin"
 
 _DEFAULT_LLM_QUEUE_TIMEOUT_S = 15.0
+_DEFAULT_AUTH_CONCURRENCY_LIMIT = 8
+_DEFAULT_AUTH_FAIL_RATE_LIMIT_RPM = 30
+_DEFAULT_AUTH_FAIL_MAX_KEYS = 10_000
+_DEFAULT_AUTH_ACQUIRE_TIMEOUT_S = 1.0
+
+
+def _validate_auth_acquire_timeout_s(value: float | None) -> float:
+    if value is None:
+        return _DEFAULT_AUTH_ACQUIRE_TIMEOUT_S
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError("auth_acquire_timeout_s must be a non-negative finite number.")
+    return float(value)
 _REDIS_TOKEN_BUCKET_LUA = """
 local key = KEYS[1]
 local rate = tonumber(ARGV[1])
@@ -689,6 +707,68 @@ class TokenBucketRateLimiter:
             deficit = 1.0 - tokens
             return False, max(0.0, deficit / self._rate_per_s)
 
+    def consume(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        """Consume one token for ``key`` (alias of :meth:`allow`)."""
+
+        return self.allow(key, now=now)
+
+    def try_reserve(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        """Atomically reserve one token for ``key`` before async work."""
+
+        return self.allow(key, now=now)
+
+    def refund(
+        self,
+        key: str,
+        amount: float = 1.0,
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Refund ``amount`` tokens to ``key``, capped at bucket capacity."""
+
+        if (
+            isinstance(amount, bool)
+            or not isinstance(amount, (int, float))
+            or not math.isfinite(amount)
+            or amount <= 0.0
+        ):
+            return
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            entry = self._buckets.get(key)
+            if entry is None:
+                return
+            tokens, last_ts = entry
+            elapsed = ts - last_ts
+            if elapsed > 0:
+                tokens = min(self._capacity, tokens + elapsed * self._rate_per_s)
+                last_ts = ts
+            tokens = min(self._capacity, tokens + float(amount))
+            if tokens >= self._capacity:
+                del self._buckets[key]
+                return
+            self._buckets[key] = (tokens, last_ts)
+            self._buckets.move_to_end(key)
+
+    def peek_blocked(self, key: str, *, now: float | None = None) -> tuple[bool, float]:
+        """Return ``(is_blocked, retry_after_s)`` without consuming a token or allocating a bucket."""
+
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            entry = self._buckets.get(key)
+            if entry is None:
+                return False, 0.0
+            tokens, last_ts = entry
+            elapsed = ts - last_ts
+            if elapsed > 0:
+                tokens = min(self._capacity, tokens + elapsed * self._rate_per_s)
+            if tokens >= 1.0:
+                if tokens >= self._capacity:
+                    del self._buckets[key]
+                return False, 0.0
+            deficit = 1.0 - tokens
+            return True, max(0.0, deficit / self._rate_per_s)
+
 
 class RedisTokenBucketRateLimiter:
     """Optional Redis-backed atomic token bucket with graceful in-memory fallback."""
@@ -854,6 +934,9 @@ class GatewayGovernanceMiddleware:
         max_queue_depth: int | None = None,
         llm_rate_limit_per_min: int | None = None,
         llm_rate_limit_burst: int | None = None,
+        auth_fail_rate_limit_rpm: int | None = None,
+        auth_concurrency_limit: int | None = None,
+        auth_acquire_timeout_s: float | None = None,
         trusted_proxies: str | Sequence[str] | None = None,
         redis_url: str | None = None,
         metrics_registry: GatewayMetricsRegistry | None = None,
@@ -868,6 +951,9 @@ class GatewayGovernanceMiddleware:
         self._explicit_max_queue_depth = max_queue_depth
         self._explicit_llm_rate_limit_per_min = llm_rate_limit_per_min
         self._explicit_llm_rate_limit_burst = llm_rate_limit_burst
+        self._explicit_auth_fail_rate_limit_rpm = auth_fail_rate_limit_rpm
+        self._explicit_auth_concurrency_limit = auth_concurrency_limit
+        self._explicit_auth_acquire_timeout_s = auth_acquire_timeout_s
         self._explicit_trusted_proxies = trusted_proxies
         self._explicit_redis_url = redis_url
         self._explicit_audit_log_enabled = audit_log_enabled
@@ -894,9 +980,20 @@ class GatewayGovernanceMiddleware:
         )
         self._rate_limiter_loaded = False
         self._rate_limiter_cache: TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None = None
+        self._auth_fail_limiter_loaded = False
+        self._auth_fail_limiter_cache: TokenBucketRateLimiter | None = None
+        self._auth_concurrency_limit_cache: int | None = (
+            max(1, int(auth_concurrency_limit)) if auth_concurrency_limit is not None else None
+        )
+        self._auth_acquire_timeout_cache: float = _validate_auth_acquire_timeout_s(
+            auth_acquire_timeout_s
+        )
         self._audit_log_enabled_cache: bool | None = audit_log_enabled
         self._audit_handler_configured = False
         self._queue_states: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, _LoopQueueState
+        ] = weakref.WeakKeyDictionary()
+        self._auth_queue_states: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, _LoopQueueState
         ] = weakref.WeakKeyDictionary()
 
@@ -1019,6 +1116,130 @@ class GatewayGovernanceMiddleware:
                 getattr(self._get_settings_lazy(), "gateway_audit_log_enabled", True)
             )
             return self._audit_log_enabled_cache
+
+    def _get_auth_fail_limiter(self) -> TokenBucketRateLimiter | None:
+        with self._lock:
+            if self._auth_fail_limiter_loaded:
+                return self._auth_fail_limiter_cache
+            if self._explicit_auth_fail_rate_limit_rpm is not None:
+                rpm = int(self._explicit_auth_fail_rate_limit_rpm)
+            else:
+                rpm = int(
+                    getattr(
+                        self._get_settings_lazy(),
+                        "gateway_auth_fail_rate_limit_rpm",
+                        _DEFAULT_AUTH_FAIL_RATE_LIMIT_RPM,
+                    )
+                )
+            if rpm <= 0:
+                self._auth_fail_limiter_cache = None
+            else:
+                # Set burst == rpm so exact per-IP per-minute failure budgets match config.
+                self._auth_fail_limiter_cache = TokenBucketRateLimiter(
+                    rate_per_min=rpm,
+                    burst=rpm,
+                    max_keys=_DEFAULT_AUTH_FAIL_MAX_KEYS,
+                )
+            self._auth_fail_limiter_loaded = True
+            return self._auth_fail_limiter_cache
+
+    def _get_auth_concurrency_limit(self) -> int:
+        with self._lock:
+            if self._auth_concurrency_limit_cache is None:
+                configured = int(
+                    getattr(
+                        self._get_settings_lazy(),
+                        "gateway_auth_concurrency_limit",
+                        _DEFAULT_AUTH_CONCURRENCY_LIMIT,
+                    )
+                )
+                self._auth_concurrency_limit_cache = max(1, configured)
+            return self._auth_concurrency_limit_cache
+
+    def _get_auth_queue_state(self, limit: int) -> _LoopQueueState:
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            state = self._auth_queue_states.get(loop)
+            if state is None or state.limit != limit:
+                state = _LoopQueueState(semaphore=asyncio.Semaphore(limit), limit=limit)
+                self._auth_queue_states[loop] = state
+            return state
+
+    async def _authenticate_with_threadpool(
+        self,
+        *,
+        policy: AuthPolicy,
+        auth_headers: dict[str, str],
+        path: str,
+        request_id: str,
+        scope: Scope,
+        receive: Receive,
+        send_with_headers: Send,
+    ) -> AuthPrincipal | None:
+        limit = self._get_auth_concurrency_limit()
+        auth_queue = self._get_auth_queue_state(limit)
+        auth_sem = auth_queue.semaphore
+        timeout_s = self._auth_acquire_timeout_cache
+        max_waiters = max(32, limit * 4)
+        auth_acquired = False
+        acquire_task: asyncio.Task[bool] | None = None
+        need_wait = auth_sem.locked() or auth_queue.waiters > 0
+        if need_wait and auth_queue.waiters >= max_waiters:
+            metrics = self._get_metrics()
+            metrics.inc_rate_limited(path)
+            metrics.inc_error("TOO_MANY_REQUESTS")
+            response = error_envelope(
+                status_code=429,
+                code="TOO_MANY_REQUESTS",
+                message="Authentication service is busy. Please retry shortly.",
+                request_id=request_id,
+            )
+            response.headers["Retry-After"] = "1"
+            await response(scope, receive, send_with_headers)
+            return None
+
+        if need_wait:
+            auth_queue.waiters += 1
+        try:
+            if not need_wait:
+                await auth_sem.acquire()
+                auth_acquired = True
+            else:
+                acquire_task = asyncio.create_task(auth_sem.acquire())
+                done, _pending = await asyncio.wait(
+                    {acquire_task},
+                    timeout=timeout_s,
+                )
+                if acquire_task in done:
+                    await acquire_task
+                    auth_acquired = True
+                else:
+                    await _cleanup_acquire_task(acquire_task, auth_sem)
+                    metrics = self._get_metrics()
+                    metrics.inc_rate_limited(path)
+                    metrics.inc_error("TOO_MANY_REQUESTS")
+                    response = error_envelope(
+                        status_code=429,
+                        code="TOO_MANY_REQUESTS",
+                        message="Authentication service is busy. Please retry shortly.",
+                        request_id=request_id,
+                    )
+                    response.headers["Retry-After"] = "1"
+                    await response(scope, receive, send_with_headers)
+                    return None
+        except asyncio.CancelledError:
+            if acquire_task is not None and not auth_acquired:
+                await _cleanup_acquire_task(acquire_task, auth_sem)
+            raise
+        finally:
+            if need_wait:
+                auth_queue.waiters -= 1
+
+        try:
+            return await run_in_threadpool(policy.authenticate_headers, auth_headers)
+        finally:
+            if auth_acquired:
+                auth_sem.release()
 
     def _get_queue_state(self, limit: int) -> _LoopQueueState:
         loop = asyncio.get_running_loop()
@@ -1295,10 +1516,63 @@ class GatewayGovernanceMiddleware:
                 trusted_networks = self._get_trusted_proxies()
                 client_ip = _resolve_client_ip(scope, headers, trusted_networks)
                 policy = self._get_auth_policy()
-                auth_headers = (
-                    _normalize_auth_headers(raw_headers) if policy.mode == "api_key" else headers
-                )
-                principal = policy.authenticate_headers(auth_headers)
+                if policy.mode == "api_key":
+                    auth_fail_limiter = self._get_auth_fail_limiter()
+                    auth_fail_key = f"authfail:{client_ip}"
+                    auth_fail_reserved = False
+                    auth_fail_keep = False
+                    if auth_fail_limiter is not None:
+                        reserved, retry_after_s = auth_fail_limiter.try_reserve(auth_fail_key)
+                        if not reserved:
+                            metrics = self._get_metrics()
+                            metrics.inc_rate_limited(path)
+                            metrics.inc_error("TOO_MANY_REQUESTS")
+                            error_code_recorded = True
+                            retry_after_header = str(max(1, math.ceil(retry_after_s)))
+                            response = error_envelope(
+                                status_code=429,
+                                code="TOO_MANY_REQUESTS",
+                                message=(
+                                    "Too many failed authentication attempts. "
+                                    "Please retry shortly."
+                                ),
+                                request_id=request_id,
+                            )
+                            response.headers["Retry-After"] = retry_after_header
+                            await response(scope, receive, send_with_headers)
+                            return
+                        auth_fail_reserved = True
+                    try:
+                        auth_headers = _normalize_auth_headers(raw_headers)
+                        if policy.requires_async_offload(auth_headers):
+                            principal = await self._authenticate_with_threadpool(
+                                policy=policy,
+                                auth_headers=auth_headers,
+                                path=path,
+                                request_id=request_id,
+                                scope=scope,
+                                receive=receive,
+                                send_with_headers=send_with_headers,
+                            )
+                            if principal is None:
+                                # Server concurrency limit (429), not a client auth failure.
+                                error_code_recorded = True
+                                return
+                        else:
+                            principal = policy.authenticate_headers(auth_headers)
+                    except GatewayAuthError as exc:
+                        if exc.status_code == 401:
+                            auth_fail_keep = True
+                        raise
+                    finally:
+                        if (
+                            auth_fail_reserved
+                            and not auth_fail_keep
+                            and auth_fail_limiter is not None
+                        ):
+                            auth_fail_limiter.refund(auth_fail_key)
+                else:
+                    principal = policy.authenticate_headers(headers)
                 CURRENT_PRINCIPAL.set(principal)
 
                 raw_query = scope.get("query_string", b"")
@@ -1575,6 +1849,9 @@ def install_gateway_middleware(
     max_queue_depth: int | None = None,
     llm_rate_limit_per_min: int | None = None,
     llm_rate_limit_burst: int | None = None,
+    auth_fail_rate_limit_rpm: int | None = None,
+    auth_concurrency_limit: int | None = None,
+    auth_acquire_timeout_s: float | None = None,
     trusted_proxies: str | Sequence[str] | None = None,
     redis_url: str | None = None,
     metrics_registry: GatewayMetricsRegistry | None = None,
@@ -1583,6 +1860,11 @@ def install_gateway_middleware(
 ) -> None:
     """Attach :class:`GatewayGovernanceMiddleware` to a FastAPI app."""
 
+    validated_auth_timeout = (
+        _validate_auth_acquire_timeout_s(auth_acquire_timeout_s)
+        if auth_acquire_timeout_s is not None
+        else None
+    )
     app.add_middleware(
         GatewayGovernanceMiddleware,
         auth_policy=auth_policy,
@@ -1592,6 +1874,9 @@ def install_gateway_middleware(
         max_queue_depth=max_queue_depth,
         llm_rate_limit_per_min=llm_rate_limit_per_min,
         llm_rate_limit_burst=llm_rate_limit_burst,
+        auth_fail_rate_limit_rpm=auth_fail_rate_limit_rpm,
+        auth_concurrency_limit=auth_concurrency_limit,
+        auth_acquire_timeout_s=validated_auth_timeout,
         trusted_proxies=trusted_proxies,
         redis_url=redis_url,
         metrics_registry=metrics_registry,

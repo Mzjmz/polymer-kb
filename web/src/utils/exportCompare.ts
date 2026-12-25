@@ -1,6 +1,6 @@
 import type { GatedPropertyFact } from "../api/types";
 import { dedupeGatedFacts, formatConditionTagItems } from "./conditions";
-import { formatFactValue, formatPropertyLabel } from "./format";
+import { formatDisplayUnit, formatFactValue, formatPropertyLabel } from "./format";
 
 export interface ComparisonMatrixCell {
   display: string;
@@ -8,6 +8,8 @@ export interface ComparisonMatrixCell {
   unit: string;
   conditions: string;
   citation: string;
+  numericValue?: number | null;
+  siUnit?: string | null;
 }
 
 export interface ComparisonMatrixRow {
@@ -64,6 +66,21 @@ function formatCitationRef(fact: GatedPropertyFact): string {
   return `${fact.doc_id} (${fact.block_id}${pagePart})`;
 }
 
+function getExactNumericScalar(fact: GatedPropertyFact): number | null {
+  if (fact.enum_value_std || fact.property_name_std === "ul94_rating") return null;
+  if (fact.is_approximate || fact.value_relation !== "exact") return null;
+  if (
+    typeof fact.si_lower === "number" &&
+    typeof fact.si_upper === "number" &&
+    Number.isFinite(fact.si_lower) &&
+    Number.isFinite(fact.si_upper) &&
+    fact.si_lower === fact.si_upper
+  ) {
+    return Object.is(fact.si_lower, -0) ? 0 : fact.si_lower;
+  }
+  return null;
+}
+
 export function buildGradeComparisonMatrix(
   facts: GatedPropertyFact[],
   paretoGradeIds?: string[] | null,
@@ -108,6 +125,8 @@ export function buildGradeComparisonMatrix(
     const citeStr = formatCitationRef(fact);
     const display = condStr ? `${valStr} [${condStr}]` : valStr;
 
+    const exactNum = getExactNumericScalar(fact);
+    const factSiUnit = formatDisplayUnit(fact.si_unit);
     const existingCell = row.cells[fact.property_name_std];
     if (existingCell) {
       if (!existingCell.display.includes(display)) {
@@ -115,6 +134,9 @@ export function buildGradeComparisonMatrix(
         existingCell.value = `${existingCell.value} / ${formattedVal.display}`;
         existingCell.conditions = [existingCell.conditions, condStr].filter(Boolean).join(" | ");
         existingCell.citation = [existingCell.citation, citeStr].filter(Boolean).join("; ");
+        // Merged multi-value cells must not silently collapse to a single number.
+        existingCell.numericValue = null;
+        existingCell.siUnit = null;
       }
     } else {
       row.cells[fact.property_name_std] = {
@@ -123,6 +145,8 @@ export function buildGradeComparisonMatrix(
         unit: formattedVal.unit,
         conditions: condStr,
         citation: citeStr,
+        numericValue: exactNum,
+        siUnit: exactNum !== null ? factSiUnit : null,
       };
     }
 
@@ -418,8 +442,13 @@ function colIndexToLetter(idx: number): string {
   return s;
 }
 
+interface XlsxCellInput {
+  value: string | number;
+  styleId?: number;
+}
+
 function buildWorksheetXml(
-  rows: Array<Array<{ value: string; styleId?: number }>>,
+  rows: Array<Array<XlsxCellInput>>,
 ): string {
   const rowXml = rows
     .map((cells, rowIdx) => {
@@ -427,8 +456,12 @@ function buildWorksheetXml(
       const cellXml = cells
         .map((cell, colIdx) => {
           const ref = `${colIndexToLetter(colIdx)}${rNum}`;
-          const safe = escapeXml(sanitizeSpreadsheetCell(cell.value));
           const styleAttr = cell.styleId !== undefined ? ` s="${cell.styleId}"` : "";
+          if (typeof cell.value === "number" && Number.isFinite(cell.value)) {
+            const num = Object.is(cell.value, -0) ? 0 : cell.value;
+            return `<c r="${ref}" t="n"${styleAttr}><v>${String(num)}</v></c>`;
+          }
+          const safe = escapeXml(sanitizeSpreadsheetCell(cell.value));
           return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${safe}</t></is></c>`;
         })
         .join("");
@@ -452,25 +485,72 @@ export function buildComparisonXlsxBytes(
   const matrix = buildGradeComparisonMatrix(facts, paretoGradeIds);
   const deduped = dedupeGatedFacts(facts);
 
+  // Determine a consistent SI unit per property column when scalar numeric cells are used.
+  const propUniformUnit = new Map<string, string | null>();
+  for (const p of matrix.properties) {
+    const units = new Set<string>();
+    let hasNumeric = false;
+    for (const row of matrix.rows) {
+      const cell = row.cells[p.propertyNameStd];
+      if (cell && typeof cell.numericValue === "number" && Number.isFinite(cell.numericValue)) {
+        hasNumeric = true;
+        units.add(cell.siUnit ?? "");
+      }
+    }
+    if (hasNumeric && units.size === 1) {
+      propUniformUnit.set(p.propertyNameStd, Array.from(units)[0]);
+    } else {
+      propUniformUnit.set(p.propertyNameStd, null);
+    }
+  }
+
   const matrixHeaders = [
     "牌号",
     "厂商",
     "材料家族",
     "Pareto 最优",
-    ...matrix.properties.map((p) => `${p.label} (${p.propertyNameStd})`),
+    ...matrix.properties.map((p) => {
+      const uniformUnit = propUniformUnit.get(p.propertyNameStd);
+      return uniformUnit
+        ? `${p.label} (${p.propertyNameStd}) [${uniformUnit}]`
+        : `${p.label} (${p.propertyNameStd})`;
+    }),
+    "测试条件摘要",
     "溯源文档",
   ];
 
-  const sheet1Rows: Array<Array<{ value: string; styleId?: number }>> = [
+  const sheet1Rows: Array<Array<XlsxCellInput>> = [
     matrixHeaders.map((h) => ({ value: h, styleId: 1 })),
-    ...matrix.rows.map((row) => [
-      { value: row.canonicalGrade },
-      { value: row.manufacturer || "—" },
-      { value: row.polymerFamily },
-      { value: row.isPareto ? "Pareto 最优" : "", styleId: row.isPareto ? 2 : 0 },
-      ...matrix.properties.map((p) => ({ value: row.cells[p.propertyNameStd]?.display ?? "" })),
-      { value: row.citations.join("; ") },
-    ]),
+    ...matrix.rows.map((row) => {
+      const condSummary = matrix.properties
+        .map((p) => {
+          const cond = row.cells[p.propertyNameStd]?.conditions;
+          return cond ? `${p.label}: ${cond}` : "";
+        })
+        .filter(Boolean)
+        .join("; ");
+      return [
+        { value: row.canonicalGrade },
+        { value: row.manufacturer || "—" },
+        { value: row.polymerFamily },
+        { value: row.isPareto ? "Pareto 最优" : "", styleId: row.isPareto ? 2 : 0 },
+        ...matrix.properties.map((p): XlsxCellInput => {
+          const cell = row.cells[p.propertyNameStd];
+          if (!cell) return { value: "" };
+          const uniformUnit = propUniformUnit.get(p.propertyNameStd);
+          if (
+            uniformUnit !== null &&
+            typeof cell.numericValue === "number" &&
+            Number.isFinite(cell.numericValue)
+          ) {
+            return { value: cell.numericValue };
+          }
+          return { value: cell.display };
+        }),
+        { value: condSummary },
+        { value: row.citations.join("; ") },
+      ];
+    }),
   ];
 
   const detailHeaders = [
@@ -489,27 +569,36 @@ export function buildComparisonXlsxBytes(
     "页码",
   ];
 
-  const sheet2Rows: Array<Array<{ value: string; styleId?: number }>> = [
+  const sheet2Rows: Array<Array<XlsxCellInput>> = [
     detailHeaders.map((h) => ({ value: h, styleId: 1 })),
     ...deduped.map((fact) => {
       const formatted = formatFactValue(fact);
+      const exactNum = getExactNumericScalar(fact);
+      const hasConsistentSi = exactNum !== null && Boolean(fact.si_unit && fact.si_unit.trim());
+      const valueCell: string | number = hasConsistentSi ? exactNum : formatted.display;
+      const unitCell = hasConsistentSi ? formatDisplayUnit(fact.si_unit) : formatted.unit;
       const condStr = formatConditionTagItems(fact.conditions)
         .map((t) => t.label)
         .join("; ");
+      const pageCell: string | number =
+        typeof fact.citation.evidence_page === "number" &&
+        Number.isFinite(fact.citation.evidence_page)
+          ? fact.citation.evidence_page
+          : "";
       return [
         { value: fact.canonical_grade },
         { value: fact.manufacturer ?? "" },
         { value: fact.polymer_family },
         { value: `${formatPropertyLabel(fact.property_name_std)} (${fact.property_name_std})` },
-        { value: formatted.display },
-        { value: formatted.unit },
+        { value: valueCell },
+        { value: unitCell },
         { value: fact.value_role },
         { value: condStr },
         { value: fact.match_certainty },
         { value: fact.trust_level },
         { value: fact.doc_id },
         { value: fact.block_id },
-        { value: fact.citation.evidence_page !== null ? String(fact.citation.evidence_page) : "" },
+        { value: pageCell },
       ];
     }),
   ];

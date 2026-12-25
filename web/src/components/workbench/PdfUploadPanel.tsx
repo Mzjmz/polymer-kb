@@ -56,16 +56,29 @@ function formatJobStatusLabel(status: DocumentUploadJobStatusValue): string {
 export interface PdfUploadPanelProps {
   title?: string;
   compact?: boolean;
+  hideFrozenBanner?: boolean;
   onCompleted?: (job: DocumentUploadJobStatus) => void;
 }
 
 export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
   title = "在线 TDS / 文献 PDF 解析入库",
   compact = false,
+  hideFrozenBanner = false,
   onCompleted,
 }) => {
-  const { scope, credVersion, polymerFamilies, openCredentialModal, refreshCatalogOverview } =
-    usePortal();
+  const {
+    scope,
+    credVersion,
+    polymerFamilies,
+    catalogOverview,
+    openCredentialModal,
+    refreshCatalogOverview,
+  } = usePortal();
+
+  const isFrozenV1 =
+    catalogOverview != null &&
+    (catalogOverview.db_name?.toLowerCase() === "polymer_kb" ||
+      catalogOverview.profile?.toLowerCase() === "v1");
 
   const familyOptions = useMemo(() => {
     const merged = new Set<string>([...polymerFamilies, ...EXTENDED_POLYMER_FAMILIES]);
@@ -336,6 +349,15 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
           <span>刷新任务</span>
         </button>
       </div>
+
+      {!hideFrozenBanner && isFrozenV1 ? (
+        <div className="frozen-v1-banner" role="status">
+          <IconAlert size={15} />
+          <span>
+            当前连接为冻结基准库 <strong>polymer_kb (v1)</strong>，在线 PDF 入库、批次克隆/湿实验回填与周报导入写操作默认会被服务端护栏拦截（HTTP 409）。请以活库（如 <code className="mono">polymer_kb_stress100</code>）启动网关后再执行写入。
+          </span>
+        </div>
+      ) : null}
 
       <form onSubmit={(e) => void handleSubmit(e)}>
         <div

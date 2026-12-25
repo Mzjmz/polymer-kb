@@ -110,6 +110,8 @@ class Settings(BaseSettings):
     )
     gateway_llm_rate_limit_per_min: int = Field(default=0, ge=0)
     gateway_llm_rate_limit_burst: int = Field(default=0, ge=0)
+    gateway_auth_fail_rate_limit_rpm: int = Field(default=30, ge=0, le=100_000)
+    gateway_auth_concurrency_limit: int = Field(default=8, ge=1, le=256)
     gateway_enable_mcp_http: bool = True
     gateway_mcp_stateless_http: bool = True
     gateway_enable_openai_compat: bool = False

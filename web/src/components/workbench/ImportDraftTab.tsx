@@ -71,7 +71,13 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
   onSelectProject,
   onProjectMutated,
 }) => {
-  const { scope, credVersion, propertyVocabulary, openCredentialModal } = usePortal();
+  const { scope, credVersion, propertyVocabulary, catalogOverview, openCredentialModal } =
+    usePortal();
+
+  const isFrozenV1 =
+    catalogOverview != null &&
+    (catalogOverview.db_name?.toLowerCase() === "polymer_kb" ||
+      catalogOverview.profile?.toLowerCase() === "v1");
 
   const effectivePropVocab = useMemo(() => {
     const byName = new Map(EXTENDED_PROPERTY_VOCABULARY.map((item) => [item.property_name_std, item]));
@@ -215,7 +221,11 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      window.setTimeout(() => {
+        if (typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(url);
+        }
+      }, 1000);
       setTplStatus("已触发 7-Sheet Excel 模板下载 (polymer_kb_experiment_template.xlsx)。");
     } catch (err) {
       if (err instanceof ApiClientError) {
@@ -362,6 +372,15 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
 
   return (
     <div className="wb-stack">
+      {isFrozenV1 ? (
+        <div className="frozen-v1-banner" role="status">
+          <IconAlert size={15} />
+          <span>
+            当前连接为冻结基准库 <strong>polymer_kb (v1)</strong>，在线 PDF 入库、批次克隆/湿实验回填与周报导入写操作默认会被服务端护栏拦截（HTTP 409）。请以活库（如 <code className="mono">polymer_kb_stress100</code>）启动网关后再执行写入。
+          </span>
+        </div>
+      ) : null}
+
       {/* Card 1: 7-Sheet Excel Template & Structured Import */}
       <section className="surface-panel" aria-label="7-Sheet Excel 模板下载与结构化导入">
         <div className="section-head">
@@ -1268,6 +1287,7 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
       {/* Card 3: Online TDS / Literature PDF Upload */}
       <PdfUploadPanel
         title="03 · TDS / 文献 PDF 在线解析入库"
+        hideFrozenBanner
         onCompleted={() => {
           onProjectMutated();
         }}

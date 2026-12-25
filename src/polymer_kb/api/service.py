@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import logging
 import os
 import threading
 import unicodedata
@@ -151,6 +152,8 @@ SELECT
     (SELECT COUNT(*)::int FROM entity_aliases WHERE approved IS TRUE) AS ea_cnt,
     (SELECT COUNT(*)::int FROM material_grades) AS mg_cnt
 """
+logger = logging.getLogger(__name__)
+
 _READINESS_SQL = """
 SELECT
     (SELECT COUNT(*)::int FROM raw_documents
@@ -655,114 +658,148 @@ class PolymerKBService:
                 gen_parts.append(f"{sc}={tok}")
             corpus_gen_id = "|".join(gen_parts) if gen_parts else None
             if corpus_gen_id is not None:
-                active_settings = None
-                with suppress(Exception):
-                    active_settings = get_settings()
-                active_cfg = getattr(self._retriever, "config", None)
-                active_store = getattr(self._retriever, "index_store", None)
-                active_collection = getattr(active_store, "collection_name", None)
-                if not isinstance(active_collection, str) or not active_collection.strip():
-                    active_collection = getattr(active_settings, "milvus_collection_name", None)
+                cache_init_ok = True
+                if self._retriever is None and not self._closed:
+                    try:
+                        self._require_retriever()
+                    except Exception as exc:  # noqa: BLE001 - skip cache on failed lazy init
+                        cache_init_ok = False
+                        logger.warning(
+                            "Skipping answer cache due to lazy retriever init failure: %s",
+                            _redact_detail(str(exc) or exc.__class__.__name__),
+                        )
+                active_retriever = self._retriever
+                if active_retriever is None:
+                    cache_init_ok = False
+                active_store = getattr(active_retriever, "index_store", None)
+                if (
+                    cache_init_ok
+                    and active_store is not None
+                    and getattr(active_store, "collection_embedding_model", None) is None
+                    and callable(getattr(active_store, "ensure_ready", None))
+                    and not getattr(active_store, "_ready", True)
+                ):
+                    try:
+                        active_store.ensure_ready()
+                    except Exception as exc:  # noqa: BLE001 - skip cache if store metadata unavailable
+                        if not getattr(active_store, "_ready", True):
+                            cache_init_ok = False
+                        logger.warning(
+                            "Skipping answer cache due to lazy store ensure_ready failure "
+                            "(collection=%s): %s",
+                            getattr(active_store, "collection_name", None),
+                            _redact_detail(str(exc) or exc.__class__.__name__),
+                        )
+                if cache_init_ok:
+                    active_settings = None
+                    with suppress(Exception):
+                        active_settings = get_settings()
+                    active_cfg = getattr(active_retriever, "config", None)
+                    active_collection = getattr(active_store, "collection_name", None)
+                    if not isinstance(active_collection, str) or not active_collection.strip():
+                        active_collection = getattr(active_settings, "milvus_collection_name", None)
 
-                def _non_empty_str(val: Any) -> str | None:
-                    return val.strip() if isinstance(val, str) and val.strip() else None
+                    def _non_empty_str(val: Any) -> str | None:
+                        return val.strip() if isinstance(val, str) and val.strip() else None
 
-                runtime_emb = (
-                    _non_empty_str(getattr(active_store, "collection_embedding_model", None))
-                    or _non_empty_str(getattr(active_store, "embedding_model", None))
-                    or _non_empty_str(getattr(self._retriever, "_runtime_embedding_model", None))
-                    or _non_empty_str(getattr(active_settings, "embedding_model", None))
-                )
-                runtime_rerank = (
-                    _non_empty_str(getattr(self._retriever, "_runtime_rerank_model", None))
-                    or _non_empty_str(getattr(active_settings, "rerank_model", None))
-                )
-                runtime_rewrite = (
-                    _non_empty_str(getattr(self._retriever, "_runtime_rewrite_model", None))
-                    or _non_empty_str(getattr(active_settings, "rewrite_model", None))
-                )
-                runtime_answer = (
-                    _non_empty_str(self._runtime_answer_model)
-                    or _non_empty_str(getattr(active_settings, "answer_model", None))
-                )
-                runtime_verifier = (
-                    _non_empty_str(self._runtime_verifier_model)
-                    or _non_empty_str(getattr(active_settings, "verifier_model", None))
-                )
-                cache_key = _answer_cache_key(
-                    request,
-                    effective_query=effective_query,
-                    corpus_gen_id=corpus_gen_id,
-                    effective_verify=effective_verify,
-                    retrieval_config=active_cfg if isinstance(active_cfg, RetrievalConfig) else None,
-                    rerank_model=runtime_rerank,
-                    rewrite_model=runtime_rewrite,
-                    answer_model=runtime_answer,
-                    verifier_model=runtime_verifier,
-                    embedding_model=runtime_emb,
-                    collection_name=active_collection,
-                )
-                cached = self._get_cached_answer(
-                    cache_key,
-                    display_query=request.query,
-                    resolved_query=resolved_query,
-                )
-                if cached is not None:
-                    if (
-                        on_structured is not None
-                        and cached.query_response.gated_structured_facts is not None
-                        and not cached.abstained
-                        and cached.route.mode in ("A", "C")
-                    ):
-                        route_obj = RouteDecision(
-                            mode=cached.route.mode,
-                            triggered_mode_a=cached.route.triggered_mode_a,
-                            trigger_reasons=tuple(cached.route.trigger_reasons),
-                            has_mechanism_intent=cached.route.has_mechanism_intent,
-                            routing_enabled=cached.route.routing_enabled,
-                        )
-                        gated_copy = cached.query_response.gated_structured_facts.model_copy(
-                            deep=True
-                        )
-                        with suppress(Exception):
-                            on_structured(route_obj, gated_copy)
-                    if (
-                        on_evidence is not None
-                        and cached.query_response.mechanism_context
-                        and cached.mechanism_answer_text
-                        and not cached.abstained
-                    ):
-                        cached_names = {
-                            c.doc_id: c.file_name
-                            for c in cached.citations
-                            if c.doc_id and c.file_name
-                        }
-                        cached_highlight_query = (
-                            extract_mechanism_subquery(effective_query)
-                            if cached.route.mode == "C"
-                            else effective_query
-                        )
-                        highlights = extract_evidence_highlights(
-                            cached.query_response.mechanism_context,  # type: ignore[arg-type]
-                            cached_highlight_query,
-                            en_query=None,
-                            doc_file_names=cached_names,
-                        )
-                        if highlights:
+                    runtime_emb = (
+                        _non_empty_str(getattr(active_store, "collection_embedding_model", None))
+                        or _non_empty_str(getattr(active_store, "embedding_model", None))
+                        or _non_empty_str(getattr(active_retriever, "_runtime_embedding_model", None))
+                        or _non_empty_str(getattr(active_settings, "embedding_model", None))
+                    )
+                    runtime_rerank = (
+                        _non_empty_str(getattr(active_retriever, "_runtime_rerank_model", None))
+                        or _non_empty_str(getattr(active_settings, "rerank_model", None))
+                    )
+                    runtime_rewrite = (
+                        _non_empty_str(getattr(active_retriever, "_runtime_rewrite_model", None))
+                        or _non_empty_str(getattr(active_settings, "rewrite_model", None))
+                    )
+                    runtime_answer = (
+                        _non_empty_str(self._runtime_answer_model)
+                        or _non_empty_str(getattr(active_settings, "answer_model", None))
+                    )
+                    runtime_verifier = (
+                        _non_empty_str(self._runtime_verifier_model)
+                        or _non_empty_str(getattr(active_settings, "verifier_model", None))
+                    )
+                    cache_key = _answer_cache_key(
+                        request,
+                        effective_query=effective_query,
+                        corpus_gen_id=corpus_gen_id,
+                        effective_verify=effective_verify,
+                        retrieval_config=(
+                            active_cfg if isinstance(active_cfg, RetrievalConfig) else None
+                        ),
+                        rerank_model=runtime_rerank,
+                        rewrite_model=runtime_rewrite,
+                        answer_model=runtime_answer,
+                        verifier_model=runtime_verifier,
+                        embedding_model=runtime_emb,
+                        collection_name=active_collection,
+                    )
+                    cached = self._get_cached_answer(
+                        cache_key,
+                        display_query=request.query,
+                        resolved_query=resolved_query,
+                    )
+                    if cached is not None:
+                        if (
+                            on_structured is not None
+                            and cached.query_response.gated_structured_facts is not None
+                            and not cached.abstained
+                            and cached.route.mode in ("A", "C")
+                        ):
+                            route_obj = RouteDecision(
+                                mode=cached.route.mode,
+                                triggered_mode_a=cached.route.triggered_mode_a,
+                                trigger_reasons=tuple(cached.route.trigger_reasons),
+                                has_mechanism_intent=cached.route.has_mechanism_intent,
+                                routing_enabled=cached.route.routing_enabled,
+                            )
+                            gated_copy = cached.query_response.gated_structured_facts.model_copy(
+                                deep=True
+                            )
                             with suppress(Exception):
-                                on_evidence(highlights)
-                    if (
-                        on_token is not None
-                        and cached.mechanism_answer_text
-                        and not cached.abstained
-                    ):
-                        text = cached.mechanism_answer_text
-                        for start in range(0, len(text), 48):
-                            if cancel_event is not None and cancel_event.is_set():
-                                break
-                            with suppress(Exception):
-                                on_token(text[start : start + 48])
-                    return cached
+                                on_structured(route_obj, gated_copy)
+                        if (
+                            on_evidence is not None
+                            and cached.query_response.mechanism_context
+                            and cached.mechanism_answer_text
+                            and not cached.abstained
+                        ):
+                            cached_names = {
+                                c.doc_id: c.file_name
+                                for c in cached.citations
+                                if c.doc_id and c.file_name
+                            }
+                            cached_highlight_query = (
+                                extract_mechanism_subquery(effective_query)
+                                if cached.route.mode == "C"
+                                else effective_query
+                            )
+                            highlights = extract_evidence_highlights(
+                                cached.query_response.mechanism_context,  # type: ignore[arg-type]
+                                cached_highlight_query,
+                                en_query=None,
+                                doc_file_names=cached_names,
+                            )
+                            if highlights:
+                                with suppress(Exception):
+                                    on_evidence(highlights)
+                        if (
+                            on_token is not None
+                            and cached.mechanism_answer_text
+                            and not cached.abstained
+                        ):
+                            text = cached.mechanism_answer_text
+                            for start in range(0, len(text), 48):
+                                if cancel_event is not None and cancel_event.is_set():
+                                    break
+                                with suppress(Exception):
+                                    on_token(text[start : start + 48])
+                        return cached
 
         retriever = self._require_retriever()
         config = _retrieval_config(
@@ -1871,9 +1908,11 @@ class PolymerKBService:
         return lazy
 
     def _build_answer_synthesizer(self) -> SynthesizeFn:
-        settings = get_settings()
-        answer_model = (getattr(settings, "answer_model", "qwen-plus") or "qwen-plus").strip()
-        self._runtime_answer_model = answer_model
+        answer_model = (self._runtime_answer_model or "").strip()
+        if not answer_model:
+            settings = get_settings()
+            answer_model = (getattr(settings, "answer_model", "qwen-plus") or "qwen-plus").strip()
+            self._runtime_answer_model = answer_model
         client = self._get_answer_client()
         if _accepts_kwarg(dashscope_answer_synthesizer, "model_id"):
             return dashscope_answer_synthesizer(client, model_id=answer_model)
@@ -1900,11 +1939,13 @@ class PolymerKBService:
                         raise RuntimeError("PolymerKBService is closed")
                     built = self._built_stream_synthesize_fn
                     if built is None:
-                        settings = get_settings()
-                        answer_model = (
-                            getattr(settings, "answer_model", "qwen-plus") or "qwen-plus"
-                        ).strip()
-                        self._runtime_answer_model = answer_model
+                        answer_model = (self._runtime_answer_model or "").strip()
+                        if not answer_model:
+                            settings = get_settings()
+                            answer_model = (
+                                getattr(settings, "answer_model", "qwen-plus") or "qwen-plus"
+                            ).strip()
+                            self._runtime_answer_model = answer_model
                         client = self._get_answer_client()
                         if _accepts_kwarg(dashscope_answer_stream_synthesizer, "model_id"):
                             built = dashscope_answer_stream_synthesizer(
@@ -1969,10 +2010,12 @@ class PolymerKBService:
                         raise RuntimeError("PolymerKBService is closed")
                     built = self._built_answer_verifier
                     if built is None:
-                        settings = get_settings()
-                        verifier_model = (getattr(settings, "verifier_model", "") or "").strip()
-                        if verifier_model:
-                            self._runtime_verifier_model = verifier_model
+                        verifier_model = (self._runtime_verifier_model or "").strip()
+                        if not verifier_model:
+                            settings = get_settings()
+                            verifier_model = (getattr(settings, "verifier_model", "") or "").strip()
+                            if verifier_model:
+                                self._runtime_verifier_model = verifier_model
                         verifier_client = self._get_verifier_client()
                         if verifier_model and _accepts_kwarg(dashscope_answer_verifier, "model_id"):
                             built = dashscope_answer_verifier(

@@ -18,6 +18,7 @@ import secrets
 import threading
 import time
 import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -49,6 +50,10 @@ _DEFAULT_PBKDF2_ITERATIONS = 200_000
 _MIN_SALT_BYTES = 16
 _SHA256_DIGEST_LEN = 32
 _SHA256_HEX_LEN = 64
+
+_VERIFICATION_CACHE_MAX_SIZE = 512
+_VERIFICATION_CACHE_TTL_S = 30.0
+_CACHE_PEPPER_BYTES = 32
 
 _MAX_API_KEY_LENGTH = 16_384
 _MAX_JWT_LENGTH = 16_384
@@ -1254,7 +1259,20 @@ def _oidc_config_from_settings(resolved: Any) -> OIDCConfig | None:
 class AuthPolicy:
     """Immutable authentication and scope policy for gateway requests."""
 
-    __slots__ = ("_jwks_fetcher", "_key_records", "mode", "oidc_config", "principals_by_key")
+    __slots__ = (
+        "_cache_lock",
+        "_cache_max_size",
+        "_cache_pepper",
+        "_cache_ttl_s",
+        "_has_pbkdf2_keys",
+        "_has_remote_jwks",
+        "_jwks_fetcher",
+        "_key_records",
+        "_verification_cache",
+        "mode",
+        "oidc_config",
+        "principals_by_key",
+    )
 
     def __init__(
         self,
@@ -1264,11 +1282,26 @@ class AuthPolicy:
         key_records: Iterable[_ApiKeyRecord] | None = None,
         oidc_config: OIDCConfig | None = None,
         jwks_fetcher: Callable[[str], dict[str, Any]] | None = None,
+        verification_cache_ttl_s: float = _VERIFICATION_CACHE_TTL_S,
+        verification_cache_max_size: int = _VERIFICATION_CACHE_MAX_SIZE,
     ) -> None:
         if mode not in _VALID_AUTH_MODES:
             raise ValueError(
                 f"Invalid gateway auth mode {mode!r}; expected one of {sorted(_VALID_AUTH_MODES)}."
             )
+        if (
+            not isinstance(verification_cache_ttl_s, (int, float))
+            or isinstance(verification_cache_ttl_s, bool)
+            or not math.isfinite(verification_cache_ttl_s)
+            or verification_cache_ttl_s < 0
+        ):
+            raise ValueError("verification_cache_ttl_s must be a non-negative finite number.")
+        if (
+            not isinstance(verification_cache_max_size, int)
+            or isinstance(verification_cache_max_size, bool)
+            or verification_cache_max_size < 0
+        ):
+            raise ValueError("verification_cache_max_size must be a non-negative integer.")
         self.mode: AuthMode = mode
         plaintext_map: dict[str, AuthPrincipal] = dict(principals_by_key or {})
         records: list[_ApiKeyRecord] = list(key_records) if key_records is not None else []
@@ -1283,6 +1316,101 @@ class AuthPolicy:
         self._key_records: tuple[_ApiKeyRecord, ...] = tuple(records)
         self.oidc_config: OIDCConfig | None = oidc_config
         self._jwks_fetcher = jwks_fetcher
+        self._has_pbkdf2_keys: bool = any(
+            rec.key_hash is not None and rec.key_hash.startswith("pbkdf2_sha256$")
+            for rec in self._key_records
+        )
+        self._has_remote_jwks: bool = oidc_config is not None and bool(
+            oidc_config.jwks_url and oidc_config.jwks_url.strip()
+        )
+        self._cache_pepper: bytes = secrets.token_bytes(_CACHE_PEPPER_BYTES)
+        self._cache_lock = threading.Lock()
+        self._cache_ttl_s: float = float(verification_cache_ttl_s)
+        self._cache_max_size: int = int(verification_cache_max_size)
+        self._verification_cache: OrderedDict[bytes, tuple[tuple[int, ...], float]] = OrderedDict()
+
+    def requires_async_offload(self, headers: Mapping[str, str] | None = None) -> bool:
+        """Return True when authenticating ``headers`` may run PBKDF2 or remote JWKS IO."""
+
+        if self.mode != "api_key":
+            return False
+        if not (self._has_pbkdf2_keys or self._has_remote_jwks):
+            return False
+        if headers is None:
+            return True
+        has_auth_header = False
+        has_bearer_jwt = False
+        for raw_name, raw_value in headers.items():
+            lowered = raw_name.lower()
+            if not isinstance(raw_value, str):
+                continue
+            stripped = raw_value.strip()
+            if not stripped:
+                continue
+            if lowered == "authorization":
+                has_auth_header = True
+                parts = stripped.split(None, 1)
+                if (
+                    len(parts) == 2
+                    and parts[0].lower() == "bearer"
+                    and _looks_like_jwt(parts[1].strip())
+                ):
+                    has_bearer_jwt = True
+            elif lowered == "x-api-key":
+                has_auth_header = True
+        if not has_auth_header:
+            return False
+        if self._has_pbkdf2_keys:
+            return True
+        return self._has_remote_jwks and has_bearer_jwt
+
+    def clear_verification_cache(self) -> None:
+        """Clear the in-memory salted verification cache for hashed API keys."""
+
+        with self._cache_lock:
+            self._verification_cache.clear()
+
+    def _verification_cache_key(self, token_bytes: bytes) -> bytes:
+        return hmac.new(self._cache_pepper, token_bytes, hashlib.sha256).digest()
+
+    def _lookup_verified_indices(self, cache_key: bytes) -> tuple[int, ...] | None:
+        if self._cache_ttl_s <= 0.0 or self._cache_max_size <= 0:
+            return None
+        mono_now = time.monotonic()
+        with self._cache_lock:
+            entry = self._verification_cache.get(cache_key)
+            if entry is None:
+                return None
+            indices, verified_mono = entry
+            if (mono_now - verified_mono) >= self._cache_ttl_s:
+                del self._verification_cache[cache_key]
+                return None
+            self._verification_cache.move_to_end(cache_key)
+            return indices
+
+    def _store_verified_indices(self, cache_key: bytes, indices: tuple[int, ...]) -> None:
+        if self._cache_ttl_s <= 0.0 or self._cache_max_size <= 0:
+            return
+        mono_now = time.monotonic()
+        with self._cache_lock:
+            if cache_key in self._verification_cache:
+                self._verification_cache.move_to_end(cache_key)
+            else:
+                if len(self._verification_cache) >= self._cache_max_size:
+                    expired_keys = [
+                        k
+                        for k, (_idx, ts) in self._verification_cache.items()
+                        if (mono_now - ts) >= self._cache_ttl_s
+                    ]
+                    for k in expired_keys:
+                        del self._verification_cache[k]
+                while len(self._verification_cache) >= self._cache_max_size:
+                    self._verification_cache.popitem(last=False)
+            self._verification_cache[cache_key] = (indices, mono_now)
+
+    def _evict_verification_cache_key(self, cache_key: bytes) -> None:
+        with self._cache_lock:
+            self._verification_cache.pop(cache_key, None)
 
     @classmethod
     def from_settings(
@@ -1381,17 +1509,33 @@ class AuthPolicy:
             )
 
         token_bytes = token.encode("utf-8")
+        cache_key: bytes | None = None
+        matched_indices: list[int] = []
         matched_records: list[_ApiKeyRecord] = []
-        for record in self._key_records:
-            is_match = False
-            if record.key_plaintext is not None:
-                is_match = hmac.compare_digest(
-                    token_bytes, record.key_plaintext.encode("utf-8")
-                )
-            elif record.key_hash is not None:
-                is_match = verify_api_key_hash(token, record.key_hash)
-            if is_match:
-                matched_records.append(record)
+        matched_pbkdf2 = False
+        cache_hit = False
+
+        if self._has_pbkdf2_keys and self._cache_ttl_s > 0.0 and self._cache_max_size > 0:
+            cache_key = self._verification_cache_key(token_bytes)
+            cached_indices = self._lookup_verified_indices(cache_key)
+            if cached_indices is not None:
+                cache_hit = True
+                matched_records = [self._key_records[idx] for idx in cached_indices]
+
+        if not cache_hit:
+            for idx, record in enumerate(self._key_records):
+                is_match = False
+                if record.key_plaintext is not None:
+                    is_match = hmac.compare_digest(
+                        token_bytes, record.key_plaintext.encode("utf-8")
+                    )
+                elif record.key_hash is not None:
+                    is_match = verify_api_key_hash(token, record.key_hash)
+                    if is_match and record.key_hash.startswith("pbkdf2_sha256$"):
+                        matched_pbkdf2 = True
+                if is_match:
+                    matched_indices.append(idx)
+                    matched_records.append(record)
 
         if not matched_records:
             raise GatewayAuthError(401, "UNAUTHORIZED", "Missing or invalid API key.")
@@ -1403,12 +1547,19 @@ class AuthPolicy:
         )
         # Revocation or expiration on any matching record wins (fail-closed).
         if any(record.revoked for record in matched_records):
+            if cache_hit and cache_key is not None:
+                self._evict_verification_cache_key(cache_key)
             raise GatewayAuthError(401, "UNAUTHORIZED", "Missing or invalid API key.")
         if any(
             record.expires_at is not None and record.expires_at <= now_utc
             for record in matched_records
         ):
+            if cache_hit and cache_key is not None:
+                self._evict_verification_cache_key(cache_key)
             raise GatewayAuthError(401, "UNAUTHORIZED", "Missing or invalid API key.")
+
+        if not cache_hit and matched_pbkdf2 and cache_key is not None:
+            self._store_verified_indices(cache_key, tuple(matched_indices))
         return matched_records[-1].principal
 
     def enforce_scope(self, principal: AuthPrincipal, scope: str) -> str:

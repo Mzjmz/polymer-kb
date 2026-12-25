@@ -34,8 +34,14 @@ _ADOPTED_ISO_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 _ASTM_RE = re.compile(
-    r"^\s*ASTM\s*D\s*(?P<num>\d+)(?:\s+Type\s+(?P<kind>[A-Za-z0-9]+))?\s*$",
-    re.IGNORECASE,
+    r"""
+    ^\s*ASTM\s*D\s*(?P<num>\d+)
+    (?:-\d{2,4}[A-Za-z]?(?:[eEε]\d+)?)?
+    (?:\s*\(\s*\d{4}\s*\)(?:[eEε]\d+)?)?
+    (?:\s+Type\s+(?P<kind>[A-Za-z0-9]+))?
+    \s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 _UL_RE = re.compile(r"^\s*UL\s*-?\s*94\s*$", re.IGNORECASE)
 _IEC_RE = re.compile(

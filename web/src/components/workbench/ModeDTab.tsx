@@ -34,6 +34,7 @@ const MODE_D_EXAMPLES = [
 ];
 
 interface ModeDTabProps {
+  isActive?: boolean;
   projects: ProjectListEntry[];
   projectsLoading: boolean;
   projectsError: StructuredError | null;
@@ -61,6 +62,7 @@ function confidencePillClass(level: string | null | undefined): string {
 }
 
 export const ModeDTab: React.FC<ModeDTabProps> = ({
+  isActive = true,
   projects,
   projectsLoading,
   projectsError,
@@ -83,6 +85,7 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
   const [doeError, setDoeError] = useState<StructuredError | null>(null);
   const doeAbortRef = useRef<AbortController | null>(null);
   const doeSeqRef = useRef(0);
+  const doeLoadedKeyRef = useRef<string>("");
 
   // Mode D streaming state
   const [query, setQuery] = useState("");
@@ -111,7 +114,7 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
     setLiveRepairSucceeded(false);
   }, []);
 
-  const loadDoe = useCallback(async () => {
+  const loadDoe = useCallback(async (requestKey?: string) => {
     if (!selectedProjectCode) {
       setDoeData(null);
       setDoeError(null);
@@ -121,6 +124,12 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
     const ctrl = new AbortController();
     doeAbortRef.current = ctrl;
     const seq = ++doeSeqRef.current;
+
+    const resetLoadedKeyIfMatch = () => {
+      if (requestKey && doeLoadedKeyRef.current === requestKey) {
+        doeLoadedKeyRef.current = "";
+      }
+    };
 
     setDoeLoading(true);
     setDoeError(null);
@@ -135,11 +144,20 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
         },
         ctrl.signal,
       );
-      if (seq !== doeSeqRef.current || ctrl.signal.aborted) return;
+      if (seq !== doeSeqRef.current || ctrl.signal.aborted) {
+        resetLoadedKeyIfMatch();
+        return;
+      }
       setDoeData(res.data);
     } catch (err) {
-      if (seq !== doeSeqRef.current || ctrl.signal.aborted) return;
-      if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
+      if (seq !== doeSeqRef.current || ctrl.signal.aborted) {
+        resetLoadedKeyIfMatch();
+        return;
+      }
+      if (err instanceof ApiClientError && err.structured.kind === "cancelled") {
+        resetLoadedKeyIfMatch();
+        return;
+      }
       setDoeData(null);
       if (err instanceof ApiClientError) {
         setDoeError(err.structured);
@@ -161,12 +179,24 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
   }, [selectedProjectCode, projectScope, doeMethod, scope, credVersion]);
 
   const snapshotRunCount =
-    snapshot && snapshot.project_code === selectedProjectCode ? snapshot.run_count : null;
+    snapshot && snapshot.project_code === selectedProjectCode ? (snapshot.run_count ?? 0) : null;
+  const snapshotRedlines = Array.isArray(snapshot?.redlines) ? snapshot.redlines : [];
+  const snapshotTargetGaps = Array.isArray(snapshot?.target_gaps) ? snapshot.target_gaps : [];
+
+  const doeRequestKey = selectedProjectCode
+    ? `${selectedProjectCode}|${projectScope}|${doeMethod}|${scope}|${credVersion}|${snapshotRunCount ?? ""}`
+    : "";
+
+  const handleManualDoeRefresh = useCallback(() => {
+    doeLoadedKeyRef.current = doeRequestKey;
+    void loadDoe(doeRequestKey);
+  }, [doeRequestKey, loadDoe]);
 
   useEffect(() => {
     // Reset DoE and Mode D state when project, scope, or credentials change
     doeAbortRef.current?.abort();
     doeAbortRef.current = null;
+    doeLoadedKeyRef.current = "";
     adviseAbortRef.current?.abort();
     adviseAbortRef.current = null;
     setDoeData(null);
@@ -179,18 +209,20 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
   }, [selectedProjectCode, scope, credVersion, clearLiveAdviseState]);
 
   useEffect(() => {
-    if (!selectedProjectCode || snapshotRunCount === null) {
+    if (!isActive || !selectedProjectCode || snapshotRunCount === null) {
       return;
     }
-    void loadDoe();
-    return () => {
-      doeAbortRef.current?.abort();
-    };
-  }, [loadDoe, selectedProjectCode, snapshotRunCount]);
+    if (doeLoadedKeyRef.current === doeRequestKey) {
+      return;
+    }
+    doeLoadedKeyRef.current = doeRequestKey;
+    void loadDoe(doeRequestKey);
+  }, [isActive, loadDoe, selectedProjectCode, snapshotRunCount, doeRequestKey]);
 
   useEffect(() => {
     return () => {
       doeAbortRef.current?.abort();
+      doeLoadedKeyRef.current = "";
       adviseAbortRef.current?.abort();
     };
   }, []);
@@ -474,9 +506,9 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
                       <span>红线阻断项数</span>
                       <span className="metric-idx mono">04</span>
                     </div>
-                    <div className="metric-val mono">{snapshot.redlines.length}</div>
+                    <div className="metric-val mono">{snapshotRedlines.length}</div>
                     <div className="metric-sub">
-                      {snapshot.redlines.length > 0 ? (
+                      {snapshotRedlines.length > 0 ? (
                         <span className="pill pill-err">存在工艺/性能红线</span>
                       ) : (
                         <span className="pill pill-ok">暂无红线阻断</span>
@@ -486,10 +518,10 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
                 </div>
 
                 {/* Target Gaps Table */}
-                {snapshot.target_gaps.length > 0 ? (
+                {snapshotTargetGaps.length > 0 ? (
                   <div style={{ marginTop: 16 }}>
                     <div className="section-micro" style={{ marginBottom: 8 }}>
-                      目标指标差距矩阵（{snapshot.target_gaps.length} 项）
+                      目标指标差距矩阵（{snapshotTargetGaps.length} 项）
                     </div>
                     <div className="table-frame">
                       <table>
@@ -505,7 +537,7 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
                           </tr>
                         </thead>
                         <tbody>
-                          {snapshot.target_gaps.map((gap, idx) => (
+                          {snapshotTargetGaps.map((gap, idx) => (
                             <tr key={`${gap.property_name_std}-${idx}`}>
                               <td>
                                 <div style={{ fontWeight: 600 }}>
@@ -545,13 +577,13 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
                 ) : null}
 
                 {/* Redlines Alert List */}
-                {snapshot.redlines.length > 0 ? (
+                {snapshotRedlines.length > 0 ? (
                   <div className="wb-redlines-box" style={{ marginTop: 16 }} aria-label="实验红线警报">
                     <div className="section-micro" style={{ marginBottom: 8 }}>
-                      红线阻断与失败教训（{snapshot.redlines.length} 条）
+                      红线阻断与失败教训（{snapshotRedlines.length} 条）
                     </div>
                     <div className="wb-redline-list">
-                      {snapshot.redlines.map((rl, idx) => (
+                      {snapshotRedlines.map((rl, idx) => (
                         <div key={`${rl.run_code}-${idx}`} className="wb-redline-item">
                           <div className="wb-redline-head">
                             <span className="cond-tag mono">{rl.run_code}</span>
@@ -606,7 +638,7 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
                   type="button"
                   className="btn btn-sm"
                   disabled={doeLoading}
-                  onClick={() => void loadDoe()}
+                  onClick={handleManualDoeRefresh}
                 >
                   <IconRefresh size={12} />
                   <span>刷新 DoE</span>
@@ -624,7 +656,7 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
             {!doeLoading && doeError ? (
               <FourElementCallout
                 error={doeError}
-                onRetry={() => void loadDoe()}
+                onRetry={handleManualDoeRefresh}
                 onOpenCredentials={openCredentialModal}
               />
             ) : null}

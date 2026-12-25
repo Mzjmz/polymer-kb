@@ -300,8 +300,13 @@ export const WorkbenchPage: React.FC = () => {
         </button>
       </div>
 
-      {activeTab === "advise" ? (
+      <div
+        className="wb-tab-panel"
+        hidden={activeTab !== "advise"}
+        aria-hidden={activeTab !== "advise"}
+      >
         <ModeDTab
+          isActive={activeTab === "advise"}
           projects={projects}
           projectsLoading={projectsLoading}
           projectsError={projectsError}
@@ -315,7 +320,7 @@ export const WorkbenchPage: React.FC = () => {
           onJumpToImport={() => setActiveTab("import")}
           onPrefillClone={handlePrefillClone}
         />
-      ) : null}
+      </div>
 
       {activeTab === "clone" ? (
         <CloneRunTab

@@ -244,7 +244,22 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   onProjectMutated,
   onJumpToImport,
 }) => {
-  const { scope, credVersion, propertyVocabulary, openCredentialModal } = usePortal();
+  const { scope, credVersion, propertyVocabulary, catalogOverview, openCredentialModal } =
+    usePortal();
+
+  const isFrozenV1 =
+    catalogOverview != null &&
+    (catalogOverview.db_name?.toLowerCase() === "polymer_kb" ||
+      catalogOverview.profile?.toLowerCase() === "v1");
+
+  const frozenBanner = isFrozenV1 ? (
+    <div className="frozen-v1-banner" role="status">
+      <IconAlert size={15} />
+      <span>
+        当前连接为冻结基准库 <strong>polymer_kb (v1)</strong>，在线 PDF 入库、批次克隆/湿实验回填与周报导入写操作默认会被服务端护栏拦截（HTTP 409）。请以活库（如 <code className="mono">polymer_kb_stress100</code>）启动网关后再执行写入。
+      </span>
+    </div>
+  ) : null;
 
   const effectivePropVocab = useMemo(() => {
     const byName = new Map(EXTENDED_PROPERTY_VOCABULARY.map((item) => [item.property_name_std, item]));
@@ -695,22 +710,26 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
 
   if (projects.length === 0) {
     return (
-      <section className="surface-panel">
-        <div className="empty-state" role="status">
-          <div className="empty-state-title">暂无可克隆的实验课题</div>
-          <div className="empty-state-desc">
-            请先在「周报与表格导入」标签页导入课题实验记录后再执行批次克隆微调。
+      <div className="wb-stack">
+        {frozenBanner}
+        <section className="surface-panel">
+          <div className="empty-state" role="status">
+            <div className="empty-state-title">暂无可克隆的实验课题</div>
+            <div className="empty-state-desc">
+              请先在「周报与表格导入」标签页导入课题实验记录后再执行批次克隆微调。
+            </div>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onJumpToImport}>
+              前往周报与表格导入 →
+            </button>
           </div>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onJumpToImport}>
-            前往周报与表格导入 →
-          </button>
-        </div>
-      </section>
+        </section>
+      </div>
     );
   }
 
   return (
     <div className="wb-stack">
+      {frozenBanner}
       <section className="surface-panel" aria-label={panelMode === "clone" ? "批次克隆微调表单" : "湿实验实测结果回填"}>
         <div className="section-head">
           <div className="section-title">

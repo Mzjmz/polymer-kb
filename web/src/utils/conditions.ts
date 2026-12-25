@@ -5,7 +5,7 @@
  */
 
 import type { ConditionBucketGroup, ConditionEcho, GatedPropertyFact } from "../api/types";
-import { PROPERTY_LABELS } from "./constants";
+import { EXTENDED_PROPERTY_LABELS } from "./ontology";
 
 export const TEMP_ABS_TOL_C = 2.0;
 export const HUMIDITY_ABS_TOL_PCT = 5.0;
@@ -467,7 +467,7 @@ export function analyzeMultiConditionDiffs(
 }
 
 function formatSingleDiffSegment(diff: MultiConditionDiff): string {
-  const propLabel = ownLookup(PROPERTY_LABELS, diff.propertyNameStd) ?? diff.propertyNameStd;
+  const propLabel = ownLookup(EXTENDED_PROPERTY_LABELS, diff.propertyNameStd) ?? diff.propertyNameStd;
   const parts: string[] = [];
   for (const dim of DIM_DISPLAY_ORDER) {
     if (!diff.diffDimensions.has(dim)) continue;

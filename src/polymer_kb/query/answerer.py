@@ -254,10 +254,11 @@ _LINT_SCALAR_STR = rf"(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?(?:{_LINT_SCI_EXP_
 _LINT_UNIT_STR = (
     r"GPa|MPa|kPa|Pa|psi|吉帕|兆帕|千帕|帕"
     r"|kJ/m(?:²|2)|J/m(?:²|2)|kJ/m|J/m"
-    r"|g/cm(?:³|3)|kg/m(?:³|3)"
-    r"|ppm/K|Ω[·⋅]cm|Ohm[\*·⋅]cm"
+    r"|g/cm(?:³|3)|kg/m(?:³|3)|g/10[ \t]*min"
+    r"|ppm/K|Ω[\*·⋅]cm|Ohm[\*·⋅]cm|Ω[\*·⋅]m|Ohm[\*·⋅]m"
+    r"|kV/mm|MV/m|kV|(?-i:V)(?!-\d)"
     r"|wt\.?[ \t]*%|vol\.?[ \t]*%|phr|质量分数|体积分数"
-    r"|rad/min|rpm|kg/h|°C|℃|°F|℉|(?-i:K)"
+    r"|rad/min|rpm|kg/h|°C|℃|°F|℉|(?-i:K)(?!-[A-Za-z])"
     r"|mm|μm|µm|um|nm|毫米|微米|纳米"
     r"|GHz|MHz|kHz|Hz|m|%"
 )
@@ -327,8 +328,14 @@ _SI_UNIT_TABLE: dict[str, tuple[str, str, float]] = {
     "℉": ("°C", "temperature", 5.0 / 9.0),
     "k": ("°C", "temperature", 1.0),
     "ppm/k": ("ppm/K", "cte", 1.0),
+    "g/10min": ("g/10min", "mfr", 1.0),
     "ohm*cm": ("Ohm*cm", "resistivity", 1.0),
     "ω·cm": ("Ohm*cm", "resistivity", 1.0),
+    "ohm*m": ("Ohm*cm", "resistivity", 100.0),
+    "kv/mm": ("V/m", "dielectric_strength", 1e6),
+    "mv/m": ("V/m", "dielectric_strength", 1e6),
+    "kv": ("V", "voltage", 1e3),
+    "v": ("V", "voltage", 1.0),
     "rpm": ("rpm", "rotational_speed", 1.0),
     "kg/h": ("kg/h", "mass_flow", 1.0),
 }
@@ -951,6 +958,9 @@ def _normalize_unit_key(raw_unit: str) -> str:
         .replace("ohm·cm", "ohm*cm")
         .replace("ω·cm", "ohm*cm")
         .replace("ω*cm", "ohm*cm")
+        .replace("ohm·m", "ohm*m")
+        .replace("ω·m", "ohm*m")
+        .replace("ω*m", "ohm*m")
         .replace("℃", "°c")
         .replace("℉", "°f")
     )
@@ -979,28 +989,59 @@ class _Measurement:
     si_value: float
 
 
+_RANGE_HYPHEN_PREV_CHARS = frozenset(")%]}℃℉°′″")
+
+
+def _unary_sign_for_match(
+    text: str,
+    start: int,
+    *,
+    prev_end: int | None = None,
+) -> float:
+    if start > 0 and text[start - 1] in "-−":
+        if prev_end is not None and start - 1 == prev_end:
+            return 1.0
+        prev = text[start - 2] if start >= 2 else ""
+        if not prev or not (
+            (prev.isascii() and prev.isalnum()) or prev in _RANGE_HYPHEN_PREV_CHARS
+        ):
+            return -1.0
+    return 1.0
+
+
 def _extract_measurements(text: str) -> list[_Measurement]:
     out: list[_Measurement] = []
+    prev_end: int | None = None
     for match in _LINT_NUM_UNIT_RE.finditer(text):
         raw_unit = match.group(3)
         spec = _unit_spec(raw_unit)
         if spec is None:
+            prev_end = match.end()
             continue
         canonical_unit, dimension, factor = spec
-        for group_val in (match.group(1), match.group(2)):
+        lead_sign = (
+            _unary_sign_for_match(text, match.start(1), prev_end=prev_end)
+            if dimension == "temperature"
+            else 1.0
+        )
+        prev_end = match.end()
+        for idx, group_val in enumerate((match.group(1), match.group(2))):
             if group_val is None:
                 continue
             val = _parse_lint_float(group_val)
             if val is None:
                 continue
+            sign = lead_sign if idx == 0 else 1.0
+            signed_val = sign * val
+            display_val = f"-{group_val}" if sign < 0 else group_val
             out.append(
                 _Measurement(
-                    raw_value=group_val,
-                    value=val,
+                    raw_value=display_val,
+                    value=signed_val,
                     raw_unit=raw_unit,
                     canonical_unit=canonical_unit,
                     dimension=dimension,
-                    si_value=_to_si_value(raw_unit, val, factor),
+                    si_value=_to_si_value(raw_unit, signed_val, factor),
                 )
             )
     for match in _LINT_ZH_CONC_PREFIX_RE.finditer(text):
@@ -1128,14 +1169,17 @@ def _check_segment_measurements(
 
     critical: list[str] = []
     general: list[str] = []
-    entries: list[tuple[str, str]] = []
+    entries: list[tuple[str, str, float]] = []
+    prev_end: int | None = None
     for match in _LINT_NUM_UNIT_RE.finditer(clean_seg):
         raw_unit = match.group(3)
-        for group_val in (match.group(1), match.group(2)):
+        lead_sign = _unary_sign_for_match(clean_seg, match.start(1), prev_end=prev_end)
+        prev_end = match.end()
+        for idx, group_val in enumerate((match.group(1), match.group(2))):
             if group_val is not None:
-                entries.append((group_val, raw_unit))
+                entries.append((group_val, raw_unit, lead_sign if idx == 0 else 1.0))
     for match in _LINT_ZH_CONC_PREFIX_RE.finditer(clean_seg):
-        entries.append((match.group(2), match.group(1)))
+        entries.append((match.group(2), match.group(1), 1.0))
 
     combined_for_mismatch = (
         [*target_measurements, *bridge_measurements]
@@ -1143,7 +1187,7 @@ def _check_segment_measurements(
         else list(target_measurements)
     )
 
-    for group_val, raw_unit in entries:
+    for group_val, raw_unit, lead_sign in entries:
         norm_num = _normalize_number_token(group_val)
         spec = _unit_spec(raw_unit)
         if spec is not None:
@@ -1151,6 +1195,9 @@ def _check_segment_measurements(
             val = _parse_lint_float(group_val)
             if val is None:
                 continue
+            sign = lead_sign if dimension == "temperature" else 1.0
+            val = sign * val
+            display_val = f"-{group_val}" if sign < 0 else group_val
             si_val = _to_si_value(raw_unit, val, factor)
             # Verified Mode A value+unit (or valid SI conversion) passes cleanly
             # even when a literature passage contains a different unit/scale.
@@ -1197,6 +1244,14 @@ def _check_segment_measurements(
                 )
                 scaled_hit: _Measurement | None = None
                 for m in same_dim:
+                    if (
+                        dimension == "temperature"
+                        and _rel_close(m.value, val)
+                        and _normalize_unit_key(m.raw_unit) != draft_unit_key
+                        and abs(m.si_value - si_val) >= 5.0
+                    ):
+                        scaled_hit = m
+                        break
                     if si_val <= 0 or m.si_value <= 0:
                         continue
                     ratio = max(si_val / m.si_value, m.si_value / si_val)
@@ -1215,10 +1270,11 @@ def _check_segment_measurements(
                         scaled_hit = m
                         break
                 if scaled_hit is not None:
+                    detail = "temperature scale" if dimension == "temperature" else ">=10x"
                     critical.append(
                         f"{seg_id}: CRITICAL unit scale mismatch "
-                        f"'{group_val} {raw_unit}' vs passage "
-                        f"'{scaled_hit.raw_value} {scaled_hit.raw_unit}' (>=10x)"
+                        f"'{display_val} {raw_unit}' vs passage "
+                        f"'{scaled_hit.raw_value} {scaled_hit.raw_unit}' ({detail})"
                     )
                     continue
         if norm_num not in target_nums:
