@@ -151,9 +151,9 @@ def test_get_catalog_overview_full_distribution_vocabulary_and_scope() -> None:
     counts_sql = conn.calls[0][0]
     assert counts_sql.count("scope_tag = %(scope)s") == 7
 
-    # All 17 authoritative families plus extra DB family ABS are present.
+    # All 34 authoritative families are present (plus any extra DB family like ABS).
     assert result.polymer_families == sorted(POLYMER_FAMILIES)
-    assert len(result.polymer_families) == 17
+    assert len(result.polymer_families) == 34
     families_in_dist = {item.polymer_family for item in result.family_distribution}
     assert POLYMER_FAMILIES.issubset(families_in_dist)
     assert "ABS" in families_in_dist
@@ -189,8 +189,8 @@ def test_get_catalog_overview_full_distribution_vocabulary_and_scope() -> None:
         CatalogDocTypeSummary(doc_type="PAPER", document_count=2),
     ]
 
-    # All 17 property vocabulary items with SI units and sorted UL94 enum values.
-    assert len(result.property_vocabulary) == len(PROPERTY_VOCABULARY) == 17
+    # All 26 property vocabulary items with SI units and sorted UL94 enum values.
+    assert len(result.property_vocabulary) == len(PROPERTY_VOCABULARY) == 26
     expected_order = sorted(
         result.property_vocabulary,
         key=lambda item: (item.category, item.property_name_std),
@@ -225,7 +225,7 @@ def test_get_catalog_overview_zeros_and_blank_scope_defaults_to_public() -> None
     assert result.collection_name == "polymer_knowledge_chunks"
     assert result.capabilities == CatalogCapabilities()
     assert result.counts == CatalogCounts()
-    assert len(result.family_distribution) == 17
+    assert len(result.family_distribution) == 34
     assert all(
         item.document_count == 0
         and item.grade_count == 0

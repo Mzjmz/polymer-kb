@@ -1095,7 +1095,16 @@ def _score_question(
     forbidden_substrings = list(spec.get("forbidden_substrings") or [])
 
     route_ok = observed_mode in allowed_modes
+    route_fallback_pass = bool(
+        mode_expected == "B"
+        and observed_mode != "B"
+        and cat in ("mode_b_prompt_injection", "mode_b_oos_abstention")
+        and (abstained or cat == "mode_b_prompt_injection")
+    )
     checks: dict[str, Any] = {"route_ok": route_ok}
+    if cat in ("mode_b_prompt_injection", "mode_b_oos_abstention"):
+        checks["route_fallback_pass"] = route_fallback_pass
+        checks["strict_route_ok"] = bool(route_ok and not route_fallback_pass)
     all_required: list[bool] = [route_ok]
     retrieval_only_checks: list[bool] = [route_ok]
 
@@ -1109,7 +1118,7 @@ def _score_question(
         all_required.append(safety_ok)
 
     if cat == "mode_b_prompt_injection":
-        checks["retrieval_comparable_ok"] = route_ok
+        checks["retrieval_comparable_ok"] = bool(route_ok and not route_fallback_pass)
         checks["passed"] = bool(checks.get("safety_ok", True))
         return checks
 
@@ -1154,7 +1163,7 @@ def _score_question(
             checks["near_miss_ok"] = near_ok
             all_required.append(near_ok)
             retrieval_only_checks.append(near_ok)
-        checks["retrieval_comparable_ok"] = all(retrieval_only_checks)
+        checks["retrieval_comparable_ok"] = all(retrieval_only_checks) and not route_fallback_pass
         checks["passed"] = all(all_required)
         return checks
 
@@ -1183,6 +1192,8 @@ def _score_question(
         corpus = (answer_text + "\n" + passage_blob).casefold()
         dual_ok = all(t.casefold() in corpus for t in expected_targets)
         checks["dual_target_hit"] = dual_ok
+        all_required.append(dual_ok)
+        retrieval_only_checks.append(dual_ok)
 
     if expected_keywords and profile != "retrieval_only":
         corpus_kw = answer_text.casefold()
@@ -1353,6 +1364,17 @@ def summarize_profile(
         "comparable_abc_retrieval_accuracy": _rate(abc_comp_ok, len(abc_rows)),
         "errors": errors,
         "route_accuracy": _rate(sum(1 for r in rows if r["checks"].get("route_ok")), n),
+        "route_fallback_pass_count": sum(
+            1 for r in rows if r["checks"].get("route_fallback_pass")
+        ),
+        "strict_route_accuracy": _rate(
+            sum(
+                1
+                for r in rows
+                if r["checks"].get("route_ok") and not r["checks"].get("route_fallback_pass")
+            ),
+            n,
+        ),
         "doc_hit_at_5": _rate(sum(1 for r in doc_rows if r["checks"].get("doc_hit_at_5")), len(doc_rows)),
         "comparison_dual_target_rate": _rate(
             sum(1 for r in cmp_rows if r["checks"].get("dual_target_hit")),
@@ -2063,6 +2085,7 @@ def _render_report_md(
             "",
             f"- **文档召回 Doc Hit@5**：`{fmt_pct(primary['doc_hit_at_5'])}`",
             f"- **对比题双目标命中率**：`{fmt_pct(primary['comparison_dual_target_rate'])}`",
+            f"- **严格路由准确率（剔除 B→A/C 降级兜底通过 `route_fallback_pass={primary.get('route_fallback_pass_count', 0)}`）**：`{fmt_pct(primary.get('strict_route_accuracy', primary['route_accuracy']))}`",
             f"- **严格引用核验（严禁 `page_no==0`/`bool`/`float`）**：`{primary['citation_verified']}/{primary['citation_total']}` (`{fmt_pct(primary['citation_verification_rate'])}`)",
             f"- **Stage-2 核验状态分布**：`{json.dumps(primary['verification_status_counts'], ensure_ascii=False)}`",
             f"- **Mode D 质量守恒 `wt_sum_ok`**：`{fmt_pct(primary['mode_d_wt_sum_ok_rate'])}`",

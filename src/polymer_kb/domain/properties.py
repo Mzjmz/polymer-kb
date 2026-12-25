@@ -38,7 +38,14 @@ _SUPERSCRIPT_DIGITS = {
     "⁺": "+",
 }
 _TEMPERATURE_PROPERTIES = frozenset(
-    {"hdt", "glass_transition_temp", "melting_temp"}
+    {
+        "hdt",
+        "glass_transition_temp",
+        "melting_temp",
+        "glow_wire_ignition_temp",
+        "glow_wire_flammability_index",
+        "vicat_softening_temp",
+    }
 )
 _CTE_EXP_RE = re.compile(r"^(?:10\^(-?\d+)|1e(-?\d+))/(k|degc|c)$")
 _CTE_BARE_RE = re.compile(r"^(?:1/)?(?:k|c|degc)(?:\^-1)?$|^/(?:k|c|degc)$")
@@ -79,7 +86,7 @@ class OutOfPhysicalBoundsError(ValueError):
 
 
 class UnknownPropertyError(ValueError):
-    """``property_name_std`` is not in the 17-item vocabulary."""
+    """``property_name_std`` is not in the 26-item vocabulary."""
 
     def __init__(self, property_name_std: str) -> None:
         self.property_name_std = property_name_std
@@ -223,6 +230,21 @@ _FACTOR_TABLES: dict[str, dict[str, Converter]] = {
         "ohm-m": _multiply(100.0),
         "ohmm": _multiply(100.0),
     },
+    "melt_flow_rate": {
+        "g/10min": _identity,
+        "dg/min": _identity,
+    },
+    "limiting_oxygen_index": {
+        "%": _identity,
+        "vol%": _identity,
+    },
+    "comparative_tracking_index": {
+        "v": _identity,
+        "volt": _identity,
+        "volts": _identity,
+    },
+    "flexural_strain": dict(_PERCENT),
+    "compressive_strength": _STRESS_UNITS,
 }
 
 
@@ -440,6 +462,89 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 None,
                 None,
                 enum_values=UL94_RATINGS,
+            ),
+            _spec(
+                "Processing",
+                "melt_flow_rate",
+                "g/10min",
+                ("g/10min", "g/10 min", "dg/min"),
+                0.01,
+                1000.0,
+                0.1,
+                rejected_units=("cm³/10min", "cm3/10min", "ml/10min"),
+            ),
+            _spec(
+                "Flame",
+                "limiting_oxygen_index",
+                "%",
+                ("%", "vol%"),
+                10.0,
+                100.0,
+                0.2,
+            ),
+            _spec(
+                "Electrical",
+                "comparative_tracking_index",
+                "V",
+                ("V", "volt", "volts"),
+                50.0,
+                1000.0,
+                5.0,
+            ),
+            _spec(
+                "Flame",
+                "glow_wire_ignition_temp",
+                "degC",
+                ("°C", "°F ((F-32)×5/9)", "K (-273.15)"),
+                300.0,
+                1100.0,
+                5.0,
+            ),
+            _spec(
+                "Flame",
+                "glow_wire_flammability_index",
+                "degC",
+                ("°C", "°F ((F-32)×5/9)", "K (-273.15)"),
+                300.0,
+                1100.0,
+                5.0,
+            ),
+            _spec(
+                "Thermal",
+                "vicat_softening_temp",
+                "degC",
+                ("°C", "°F ((F-32)×5/9)", "K (-273.15)"),
+                30.0,
+                450.0,
+                1.0,
+            ),
+            _spec(
+                "Mechanical",
+                "flexural_strain",
+                "%",
+                ("%",),
+                0.05,
+                50.0,
+                0.1,
+            ),
+            _spec(
+                "Mechanical",
+                "compressive_strength",
+                "MPa",
+                ("MPa", "GPa (×1000)", "psi (×0.00689476)"),
+                1.0,
+                1000.0,
+                0.5,
+                extended_max=2000.0,
+            ),
+            _spec(
+                "Electrical",
+                "dissipation_factor",
+                "1",
+                ("", "-", "1", "dimensionless"),
+                1e-6,
+                1.0,
+                1e-5,
             ),
         )
     }
@@ -698,10 +803,23 @@ def _resolve_converter(property_name_std: str, raw_unit: str | None) -> Converte
     if property_name_std == "cte":
         factor = _cte_factor(raw_unit)
         return _multiply(factor)
+    spec = PROPERTY_VOCABULARY.get(property_name_std)
+    if spec is not None and spec.rejected_units and raw_unit is not None:
+        rejected_keys = {
+            key
+            for rejected in spec.rejected_units
+            for key in _unit_lookup_keys(rejected)
+        }
+        if any(key in rejected_keys for key in _unit_lookup_keys(raw_unit)):
+            raise UnsupportedUnitError(
+                property_name_std,
+                raw_unit,
+                f"unit {raw_unit!r} is explicitly rejected for {property_name_std}",
+            )
     if property_name_std in _TEMPERATURE_PROPERTIES:
         return _temperature_converter(property_name_std, raw_unit)
-    if property_name_std == "dielectric_constant":
-        return _dielectric_converter(raw_unit)
+    if property_name_std in {"dielectric_constant", "dissipation_factor"}:
+        return _dimensionless_converter(property_name_std, raw_unit)
     table = _FACTOR_TABLES[property_name_std]
     if raw_unit is None:
         raise UnsupportedUnitError(property_name_std, raw_unit)
@@ -754,13 +872,13 @@ def _temperature_converter(property_name_std: str, raw_unit: str | None) -> Conv
     raise UnsupportedUnitError(property_name_std, raw_unit)
 
 
-def _dielectric_converter(raw_unit: str | None) -> Converter:
+def _dimensionless_converter(property_name_std: str, raw_unit: str | None) -> Converter:
     if raw_unit is None:
         return _identity
     key = _normalize_unit(raw_unit)
     if key in {"", "-", "1", "dimensionless", "unitless"}:
         return _identity
-    raise UnsupportedUnitError("dielectric_constant", raw_unit)
+    raise UnsupportedUnitError(property_name_std, raw_unit)
 
 
 def _unit_lookup_keys(raw_unit: str) -> list[str]:

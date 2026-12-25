@@ -324,7 +324,7 @@ def test_dashscope_structured_query_parser_offline(tmp_path: Any) -> None:
     assert body["model"] == "qwen-plus"
     assert body["response_format"] == {"type": "json_object"}
     assert "tensile_strength" in body["messages"][0]["content"]
-    assert "LOI" in body["messages"][0]["content"]
+    assert "limiting_oxygen_index" in body["messages"][0]["content"]
     parse_structured_query(_UNPARSEABLE, llm_parser=parser, caller_scope_filter="lab")
     assert len(calls) == 1
     cached = list((tmp_path / "extraction").rglob("*.json"))

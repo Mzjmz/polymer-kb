@@ -20,7 +20,7 @@ from polymer_kb.query.router import (
 
 
 def test_query_parser_system_prompt_includes_all_17_families() -> None:
-    assert len(POLYMER_FAMILIES) == 17
+    assert len(POLYMER_FAMILIES) == 34
     assert "MULTI" in POLYMER_FAMILIES
     prompt = _query_parser_system_prompt()
     expected_block = "{" + ", ".join(sorted(POLYMER_FAMILIES)) + "}"

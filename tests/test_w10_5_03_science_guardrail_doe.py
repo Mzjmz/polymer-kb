@@ -229,11 +229,11 @@ def test_pes_ppsu_not_collapsed_to_psu() -> None:
 @pytest.mark.parametrize(
     "query",
     [
-        "PPA 拉伸强度 >= 200 MPa 牌号",
-        "PPSU 耐高温牌号",
-        "PES 拉伸强度 >= 70 MPa 牌号",
-        "PA9T 拉伸强度 >= 150 MPa 牌号",
-        "PA612 拉伸强度 >= 60 MPa 牌号",
+        "PVC 拉伸强度 >= 50 MPa 牌号",
+        "PS 耐高温牌号",
+        "PPO 拉伸强度 >= 60 MPa 牌号",
+        "EPDM 拉伸强度 >= 10 MPa 牌号",
+        "PA610 拉伸强度 >= 60 MPa 牌号",
         "SBS 断裂伸长率 >= 300% 牌号",
         "PEKK HDT >= 250 °C 牌号",
     ],

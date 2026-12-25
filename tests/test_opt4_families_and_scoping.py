@@ -53,10 +53,10 @@ _SUPPORTED_QUERIES = (
 )
 _UNSUPPORTED_QUERIES = (
     "PVC tensile strength >= 50 MPa",
-    "ABS tensile modulus >= 2 GPa",
-    "PMMA tensile strength >= 60 MPa",
-    "PTFE melting point >= 300 °C",
-    "PA12 melting point >= 170 °C",
+    "PEKK tensile modulus >= 3 GPa",
+    "SBS tensile strength >= 15 MPa",
+    "EPDM elongation at break >= 200%",
+    "PA610 melting point >= 210 °C",
     "polystyrene Tg >= 90 °C",
     "Kevlar tensile strength >= 2 GPa",
 )
@@ -69,8 +69,8 @@ def test_family_migration_expands_both_checks_and_leaves_init_alone() -> None:
     assert "DROP CONSTRAINT IF EXISTS chk_mg_polymer_family" in migration
     for family in _FAMILIES:
         assert migration.count(f"'{family}'") >= 2
-    assert set(_FAMILIES) == set(POLYMER_FAMILIES)
-    assert len(POLYMER_FAMILIES) == 17
+    assert set(_FAMILIES).issubset(set(POLYMER_FAMILIES))
+    assert len(POLYMER_FAMILIES) == 34
     assert "polymer_family IN ('PA66', 'PC', 'EPOXY', 'MULTI')" in init_sql
     assert "'PLA'" not in init_sql
     assert "'PVDF'" not in init_sql

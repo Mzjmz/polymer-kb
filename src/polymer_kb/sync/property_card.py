@@ -87,13 +87,31 @@ PROPERTY_ZH_LABELS: Mapping[str, str] = {
     "volume_resistivity": "体积电阻率",
     "dielectric_constant": "介电常数",
     "ul94_rating": "UL94阻燃等级",
+    "melt_flow_rate": "熔体流动速率",
+    "limiting_oxygen_index": "极限氧指数",
+    "comparative_tracking_index": "相比漏电起痕指数",
+    "glow_wire_ignition_temp": "灼热丝起燃温度",
+    "glow_wire_flammability_index": "灼热丝可燃性指数",
+    "vicat_softening_temp": "维卡软化温度",
+    "flexural_strain": "弯曲应变",
+    "compressive_strength": "压缩强度",
+    "dissipation_factor": "介电损耗因数",
 }
 
-_CATEGORY_ORDER = ("Physical", "Mechanical", "Thermal", "Electrical", "Flame", "Other")
+_CATEGORY_ORDER = (
+    "Physical",
+    "Mechanical",
+    "Thermal",
+    "Processing",
+    "Electrical",
+    "Flame",
+    "Other",
+)
 _CATEGORY_ZH_LABELS: Mapping[str, str] = {
     "Physical": "物理性能",
     "Mechanical": "力学性能",
     "Thermal": "热性能",
+    "Processing": "加工性能",
     "Electrical": "电性能",
     "Flame": "阻燃性能",
     "Other": "其他性能",

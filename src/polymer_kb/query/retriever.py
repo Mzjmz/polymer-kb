@@ -40,6 +40,7 @@ from polymer_kb.domain.bilingual import (
 )
 from polymer_kb.domain.families import infer_polymer_family
 from polymer_kb.domain.text_clean import clean_mineru_text
+from polymer_kb.query.grade_resolver import resolve_natural_language_grades
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 from polymer_kb.query.pg_gate import execute_pg_gate
 from polymer_kb.query.reranker import (
@@ -192,14 +193,21 @@ _LEADING_EN_EXPLAIN_RE = re.compile(
     re.IGNORECASE,
 )
 _MATERIAL_MENTION_RE = re.compile(
-    r"聚酰胺|尼龙|聚碳酸酯|环氧|聚乳酸|聚醚醚酮|热塑性聚氨酯|聚氨酯|聚砜|"
-    r"聚乙烯|聚丙烯|聚酰亚胺|聚偏氟乙烯|硅橡胶|聚对苯二甲酸丁二醇酯|聚甲醛|"
-    r"聚苯硫醚|聚醚酰亚胺|聚甲基丙烯酸甲酯|聚苯乙烯|"
-    r"polyamide|nylon|polycarbonate|epoxy|polylact\w*|polyurethane|polysulfone|"
-    r"polyethersulfone|polyethylene|polypropylene|polyimide|silicone|polysiloxane|"
-    r"(?<![A-Za-z0-9])(?:PA\s*66|PA\s*6(?!6)|PC|EPOXY|PLLA|PDLA|PLA|PEEK|TPU|PU|"
-    r"PSU|PES|PBAT|PETG|rPET|PET|PBT|ABS|POM|PPS|PEI|PMMA|PS(?!U)|"
-    r"LLDPE|UHMWPE|HDPE|LDPE|PE(?!EK|S|T|I)|PP(?!O|S)|PI|PDMS|PVDF)(?![A-Za-z0-9])",
+    r"聚酰胺|尼龙|聚碳酸酯|环氧|聚乳酸|聚醚醚酮|热塑性聚氨酯|聚氨酯|聚醚砜|聚苯砜|聚砜|"
+    r"聚乙烯|聚丙烯|聚酰亚胺|聚偏氟乙烯|聚四氟乙烯|硅橡胶|聚对苯二甲酸丁二醇酯|"
+    r"聚对苯二甲酸乙二醇酯|聚己二酸|聚甲醛|聚苯硫醚|聚醚酰亚胺|聚甲基丙烯酸甲酯|"
+    r"聚苯乙烯|聚邻苯二甲酰胺|液晶聚合物|液晶高分子|丙烯腈-?丁二烯-?苯乙烯|"
+    r"polyamide|nylon|polycarbonate|epoxy|polylact\w*|polyurethane|"
+    r"polyphenylsulfone|polyethersulfone|polysulfone|polyethylene|polypropylene|"
+    r"polyimide|polytetrafluoroethylene|polyoxymethylene|polyphenylene\s+sulfide|"
+    r"polyetherimide|polyphthalamide|polybutylene\s+terephthalate|"
+    r"polyethylene\s+terephthalate|polymethyl\s+methacrylate|"
+    r"liquid\s+crystal\s+polymer|silicone|polysiloxane|"
+    r"(?<![A-Za-z0-9])(?:PA\s*6[.,]?12|PA\s*66|PA\s*6(?!6|12|\d)|PA\s*12|PA\s*11|"
+    r"PA\s*46|PA\s*9T|PA\s*10T|PC|EPOXY|PLLA|PDLA|PLA|PEEK|TPU|PU|"
+    r"PPSU|PSU|PES|PBAT|PETG|rPET|PET|PBT|ABS|POM|PPA|PPS|PEI|LCP|PTFE|"
+    r"PMMA|PS(?!U)|LLDPE|UHMWPE|HDPE|LDPE|PE(?!EK|S|T|I)|"
+    r"PP(?!A|O|S|SU)|PI|PDMS|PVDF)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _PREFIX_MECH_RE = re.compile(
@@ -1350,6 +1358,290 @@ def _expand_adjacent_context(
     return out
 
 
+_CMP_MARKDOWN_RE = re.compile(r"[*_`]+")
+_CMP_SUMMARY_CUE_RE = re.compile(
+    r"\b(?:comparison|versus|vs\.?|compare|difference|differences)\b|差异|比较|对比|区别",
+    re.IGNORECASE,
+)
+_CMP_GENERIC_ASCII_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "of",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "with",
+        "by",
+        "from",
+        "as",
+        "is",
+        "are",
+        "be",
+        "between",
+        "compare",
+        "comparing",
+        "comparison",
+        "versus",
+        "vs",
+        "difference",
+        "differences",
+        "different",
+        "effect",
+        "effects",
+        "impact",
+        "impacts",
+        "influence",
+        "influences",
+        "role",
+        "roles",
+        "performance",
+        "property",
+        "properties",
+        "behavior",
+        "behaviour",
+        "mechanism",
+        "mechanisms",
+        "modification",
+        "modifications",
+        "improving",
+        "improved",
+        "improve",
+        "enhancing",
+        "enhanced",
+        "enhance",
+        "study",
+        "analysis",
+        "focus",
+        "regulation",
+        "molding",
+        "material",
+        "materials",
+        "polymer",
+        "polymers",
+        "resin",
+        "resins",
+        "composite",
+        "composites",
+        "membrane",
+        "membranes",
+        "system",
+        "systems",
+        "flame",
+        "retardant",
+        "retardants",
+        "retardancy",
+        "antifouling",
+        "thermal",
+        "mechanical",
+        "stability",
+        "strength",
+    }
+)
+_CMP_GENERIC_CJK_STOPWORDS = frozenset(
+    {
+        "影响",
+        "性能",
+        "差异",
+        "机制",
+        "机理",
+        "改性",
+        "作用",
+        "比较",
+        "对比",
+        "区别",
+        "研究",
+        "分析",
+        "侧重",
+        "重点",
+        "特点",
+        "行为",
+        "材料",
+        "树脂",
+        "体系",
+        "应用",
+        "提高",
+        "改善",
+        "增强",
+        "调控",
+        "成型",
+        "方面",
+        "不同",
+        "什么",
+        "如何",
+        "以及",
+        "对于",
+        "进行",
+        "通过",
+        "用于",
+        "中的",
+        "关于",
+        "复合材料",
+        "阻燃",
+        "阻燃剂",
+        "阻燃性能",
+        "力学",
+        "力学性能",
+        "热稳定性",
+        "拉伸",
+        "弯曲",
+    }
+)
+_CMP_CJK_SPLIT_RE = re.compile(
+    r"[^\u4e00-\u9fff]+|"
+    r"(?:比较|对比|区别|差异|作用|机制|机理|体系|侧重点|重点|方面|不同|中的|"
+    r"以及|对于|进行|通过|用于|关于|改性|成型|性能|调控|影响|研究|分析|提高|改善|增强|"
+    r"[在对于与和的及含])"
+)
+
+
+def _normalize_cmp_text(text: str) -> str:
+    """Fold Unicode sub/superscripts, dashes, and markdown emphasis for matching."""
+
+    if not text:
+        return ""
+    norm = unicodedata.normalize("NFKC", text)
+    norm = _CMP_MARKDOWN_RE.sub("", norm)
+    norm = norm.replace("–", "-").replace("—", "-").replace("−", "-")
+    return norm.casefold()
+
+
+def _cmp_hit_blob(hit: SearchHit) -> str:
+    return _normalize_cmp_text(
+        f"{hit.polymer_family} {hit.canonical_grade} "
+        f"{hit.header_context} {hit.exact_tokens} {hit.body_text} {hit.searchable_text}"
+    )
+
+
+def _compile_cmp_ascii_pattern(token: str) -> re.Pattern[str]:
+    """Compile a word-boundary matcher with safe chemical/plural suffix support.
+
+    Short acronyms (len <= 3, e.g. ``PE``, ``PP``, ``UV``) keep strict word
+    boundaries so ``PE`` never matches ``performance`` and ``PP`` never matches
+    ``application``. Longer uppercase acronyms (e.g. ``MWCNT``, ``DWCNTs``)
+    also match their singular/plural or hyphenated/aminated derivatives such as
+    ``MWCNT/Tb4O7`` or ``DWCNTNH2``.
+    """
+
+    raw = token.strip()
+    low = _normalize_cmp_text(raw)
+    is_long_acronym_plural = (
+        len(raw) >= 5
+        and raw.endswith(("s", "S"))
+        and raw[:-1].isalpha()
+        and sum(1 for ch in raw[:-1] if ch.isupper()) >= len(raw[:-1]) - 1
+    )
+    stem_raw = raw[:-1] if is_long_acronym_plural else raw
+    stem_low = _normalize_cmp_text(stem_raw)
+    if len(stem_low) >= 4 and stem_raw.isalpha() and stem_raw.isupper():
+        return re.compile(
+            rf"(?<![A-Za-z0-9]){re.escape(stem_low)}(?:s|nh2|-[a-z0-9]+)?(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
+    if any(ch.isdigit() for ch in low) and any(ch.isalpha() for ch in low):
+        return re.compile(
+            rf"(?<![A-Za-z0-9]){re.escape(low)}(?![A-Za-z0-9]|-[A-Za-z0-9])",
+            re.IGNORECASE,
+        )
+    return re.compile(
+        rf"(?<![A-Za-z0-9]){re.escape(low)}(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+
+
+def _extract_cmp_ascii_tokens(text: str) -> list[str]:
+    raw_norm = _CMP_MARKDOWN_RE.sub("", unicodedata.normalize("NFKC", text))
+    out: list[str] = []
+    seen: set[str] = set()
+    for match in re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", raw_norm):
+        low = match.casefold()
+        if len(low) < 2 or low in _CMP_GENERIC_ASCII_STOPWORDS:
+            continue
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(match)
+    return out
+
+
+def _extract_cjk_entity_phrases(text: str) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in _CMP_CJK_SPLIT_RE.split(text):
+        phrase = part.strip()
+        if len(phrase) < 2 or phrase in _CMP_GENERIC_CJK_STOPWORDS:
+            continue
+        if phrase in seen:
+            continue
+        seen.add(phrase)
+        out.append(phrase)
+    return out
+
+
+def _select_target_sub_queries(
+    sub_query_hits: Sequence[tuple[str, Sequence[SearchHit]]],
+) -> list[tuple[str, Sequence[SearchHit]]]:
+    """Drop combined comparison summary sub-queries (e.g. 'compare A vs B')."""
+
+    if len(sub_query_hits) < 3:
+        return list(sub_query_hits)
+    sig_sets: list[set[str]] = []
+    for sq_text, _hits in sub_query_hits:
+        toks: set[str] = set()
+        for t in _extract_cmp_ascii_tokens(sq_text):
+            low = t.casefold()
+            toks.add(low)
+            if "-" in low:
+                for part in low.split("-"):
+                    if len(part) >= 2 and part not in _CMP_GENERIC_ASCII_STOPWORDS:
+                        toks.add(part)
+        toks.update(_extract_cjk_entity_phrases(sq_text))
+        sig_sets.append(toks)
+    common_all = set.intersection(*sig_sets) if sig_sets else set()
+    distinct_sets = [s - common_all for s in sig_sets]
+
+    def _sets_overlap(a: set[str], b: set[str]) -> bool:
+        if a & b:
+            return True
+        return any(
+            len(ta) >= 2 and len(tb) >= 2 and (ta in tb or tb in ta)
+            for ta in a
+            for tb in b
+            if not ta.isascii() and not tb.isascii()
+        )
+
+    keep: list[tuple[str, Sequence[SearchHit]]] = []
+    dropped = 0
+    max_drops = len(sub_query_hits) - 2
+    for i, entry in enumerate(sub_query_hits):
+        sq_text, _hits = entry
+        if dropped < max_drops and _CMP_SUMMARY_CUE_RE.search(sq_text):
+            overlap_count = sum(
+                1
+                for j, other in enumerate(distinct_sets)
+                if j != i and other and _sets_overlap(distinct_sets[i], other)
+            )
+            if overlap_count >= 2:
+                dropped += 1
+                continue
+        keep.append(entry)
+    return keep if len(keep) >= 2 else list(sub_query_hits)
+
+
+def _cmp_match_quality(matcher: Callable[[SearchHit], bool], hit: SearchHit) -> int:
+    """Return match tier: 3=core explicit, 2=partial explicit, 1=fallback, 0=none."""
+
+    quality_fn = getattr(matcher, "match_quality", None)
+    if callable(quality_fn):
+        return int(quality_fn(hit))
+    return 2 if matcher(hit) else 0
+
+
 def _reserve_comparison_slots(
     ranked: Sequence[tuple[SearchHit, float]],
     matchers: Sequence[Callable[[SearchHit], bool]],
@@ -1359,10 +1651,11 @@ def _reserve_comparison_slots(
 ) -> list[tuple[int, SearchHit, float]]:
     """Reserve up to 1 slot per comparison target above ``cmp_floor``.
 
-    Prefers distinct documents across targets so one multi-topic paper cannot
-    occupy every comparison slot when another relevant target document exists.
-    ALWAYS preserves ``ranked[0]`` (Top-1) by capping reservations at
-    ``top_k - 1`` when ``ranked[0]`` is not already among the reserved hits.
+    Prefers explicit target-entity mentions over branch-only fallback, and
+    prefers distinct documents within the same match-quality tier so one
+    multi-topic paper cannot occupy every comparison slot when another relevant
+    target document exists. ALWAYS preserves ``ranked[0]`` (Top-1) by capping
+    reservations at ``top_k - 1`` when ``ranked[0]`` is not already reserved.
     """
 
     reserved: list[tuple[int, SearchHit, float]] = []
@@ -1386,26 +1679,26 @@ def _reserve_comparison_slots(
                 reserved_docs.add(top1_hit.doc_id)
                 top1_reserved = True
             break
-        best_distinct: tuple[int, SearchHit, float] | None = None
-        best_any: tuple[int, SearchHit, float] | None = None
+        best_key: tuple[int, int, int] | None = None
+        best_entry: tuple[int, SearchHit, float] | None = None
         for idx, (hit, score) in enumerate(ranked):
             if score < cmp_floor:
                 continue
             if hit.chunk_id in reserved_chunks:
                 continue
-            if not matcher(hit):
+            quality = _cmp_match_quality(matcher, hit)
+            if quality <= 0:
                 continue
-            if best_any is None:
-                best_any = (idx, hit, score)
-            if hit.doc_id not in reserved_docs:
-                best_distinct = (idx, hit, score)
-                break
-        chosen = best_distinct if best_distinct is not None else best_any
-        if chosen is not None:
-            reserved.append(chosen)
-            reserved_chunks.add(chosen[1].chunk_id)
-            reserved_docs.add(chosen[1].doc_id)
-            if chosen[0] == 0:
+            is_distinct = 1 if hit.doc_id not in reserved_docs else 0
+            key = (quality, is_distinct, -idx)
+            if best_key is None or key > best_key:
+                best_key = key
+                best_entry = (idx, hit, score)
+        if best_entry is not None:
+            reserved.append(best_entry)
+            reserved_chunks.add(best_entry[1].chunk_id)
+            reserved_docs.add(best_entry[1].doc_id)
+            if best_entry[0] == 0:
                 top1_reserved = True
     return reserved
 
@@ -1420,85 +1713,126 @@ def _build_comparison_matchers(
     if plan.intent != "comparison":
         return []
 
-    def _hit_blob(hit: SearchHit) -> str:
-        return (
-            f"{hit.polymer_family} {hit.canonical_grade} "
-            f"{hit.header_context} {hit.exact_tokens} {hit.searchable_text}"
-        ).casefold()
-
     def _token_matcher(token: str) -> Callable[[SearchHit], bool]:
-        tok_low = token.strip().casefold()
+        tok_low = _normalize_cmp_text(token).strip()
         tok_up = token.strip().upper()
-        pattern = re.compile(
-            rf"(?<![A-Za-z0-9]){re.escape(tok_low)}(?![A-Za-z0-9])",
-            re.IGNORECASE,
-        ) if re.fullmatch(r"[A-Za-z0-9\-]+", tok_low) else None
+        pattern = (
+            _compile_cmp_ascii_pattern(token)
+            if re.fullmatch(r"[A-Za-z0-9\-]+", token.strip())
+            else None
+        )
 
         def _match(hit: SearchHit) -> bool:
             if (hit.polymer_family or "").strip().upper() == tok_up and tok_up != "MULTI":
                 return True
-            blob = _hit_blob(hit)
+            blob = _cmp_hit_blob(hit)
             if pattern is not None:
                 return pattern.search(blob) is not None
             return tok_low in blob
 
+        _match.match_quality = lambda hit: 3 if _match(hit) else 0  # type: ignore[attr-defined]
         return _match
 
     matchers: list[Callable[[SearchHit], bool]] = []
-    if len(sub_query_hits) >= 2:
+    target_sq_hits = _select_target_sub_queries(sub_query_hits)
+    if len(target_sq_hits) >= 2:
         branch_id_sets = [
-            frozenset(h.chunk_id for h in hits) for _sq, hits in sub_query_hits
+            frozenset(h.chunk_id for h in hits) for _sq, hits in target_sq_hits
         ]
-        # Tokenize sub-queries to pull out target-specific distinctive tokens.
-        sq_tokens = [_mmr_tokens(sq) for sq, _hits in sub_query_hits]
-        common_tokens = set.intersection(*(set(t) for t in sq_tokens)) if sq_tokens else set()
+        ascii_lists = [_extract_cmp_ascii_tokens(sq) for sq, _hits in target_sq_hits]
+        cjk_lists = [_extract_cjk_entity_phrases(sq) for sq, _hits in target_sq_hits]
+        common_ascii = (
+            set.intersection(*({t.casefold() for t in lst} for lst in ascii_lists))
+            if ascii_lists
+            else set()
+        )
+        common_cjk = (
+            set.intersection(*(set(lst) for lst in cjk_lists))
+            if cjk_lists
+            else set()
+        )
+        sq_tokens = [_mmr_tokens(sq) for sq, _hits in target_sq_hits]
+        common_mmr = set.intersection(*(set(t) for t in sq_tokens)) if sq_tokens else set()
 
-        for i, (sq_text, _hits) in enumerate(sub_query_hits):
+        for i, (sq_text, _hits) in enumerate(target_sq_hits):
             own_ids = branch_id_sets[i]
-            other_ids = set().union(*(branch_id_sets[j] for j in range(len(branch_id_sets)) if j != i))
+            other_ids = set().union(
+                *(branch_id_sets[j] for j in range(len(branch_id_sets)) if j != i)
+            )
             exclusive_ids = own_ids - other_ids
-            distinct_toks = tuple(sorted(sq_tokens[i] - common_tokens, key=len, reverse=True))
-            sq_clean = sq_text.strip().casefold()
+            distinct_ascii = tuple(
+                t for t in ascii_lists[i] if t.casefold() not in common_ascii
+            )
+            distinct_cjk = tuple(
+                sorted((p for p in cjk_lists[i] if p not in common_cjk), key=len, reverse=True)
+            )
+            distinct_mmr_cjk = tuple(
+                sorted(
+                    (
+                        tok
+                        for tok in (sq_tokens[i] - common_mmr)
+                        if len(tok) >= 2
+                        and not re.fullmatch(r"[A-Za-z0-9\-]+", tok)
+                        and tok not in _CMP_GENERIC_CJK_STOPWORDS
+                    ),
+                    key=len,
+                    reverse=True,
+                )
+            )
+            sq_clean = _normalize_cmp_text(sq_text).strip()
 
             def _make_sq_matcher(
                 exc: frozenset[str],
                 own: frozenset[str],
-                dtoks: tuple[str, ...],
+                dascii: tuple[str, ...],
+                dcjk: tuple[str, ...],
+                dmmr_cjk: tuple[str, ...],
                 raw_sq: str,
             ) -> Callable[[SearchHit], bool]:
-                # Keep longer / specific distinctive tokens. ASCII tokens use
-                # strict word-boundary regexes so "PE" never matches "performance"
-                # and "PP" never matches "application".
-                ascii_patterns: list[re.Pattern[str]] = []
-                cjk_toks: list[str] = []
-                for tok in dtoks:
-                    if len(tok) < 2:
-                        continue
-                    if re.fullmatch(r"[A-Za-z0-9\-]+", tok):
-                        ascii_patterns.append(
-                            re.compile(
-                                rf"(?<![A-Za-z0-9]){re.escape(tok)}(?![A-Za-z0-9])",
-                                re.IGNORECASE,
-                            )
-                        )
-                    else:
-                        cjk_toks.append(tok)
+                # ASCII tokens use word-boundary regexes (strict for len <= 3,
+                # safe plural/compound support for longer acronyms like MWCNT/DWCNTs).
+                ascii_patterns = [_compile_cmp_ascii_pattern(tok) for tok in dascii]
+                cjk_core = tuple(p for p in dcjk if len(p) >= 2)
+                cjk_core_folded = tuple(_normalize_cmp_text(p) for p in cjk_core)
+                # Keep non-trivial CJK bigrams strictly as tier-2 partial evidence.
+                cjk_bigrams = tuple(
+                    t for t in dmmr_cjk if t not in cjk_core and t not in _CMP_GENERIC_CJK_STOPWORDS
+                )
+
+                def _quality(hit: SearchHit) -> int:
+                    blob = _cmp_hit_blob(hit)
+                    if ascii_patterns and any(pat.search(blob) is not None for pat in ascii_patterns):
+                        return 3
+                    if cjk_core_folded and any(p in blob for p in cjk_core_folded):
+                        return 3
+                    if raw_sq and len(raw_sq) >= 2 and raw_sq in blob:
+                        return 3
+                    if cjk_bigrams:
+                        matched_bg = sum(1 for t in cjk_bigrams if t in blob)
+                        if matched_bg >= 2 or (len(cjk_bigrams) == 1 and matched_bg == 1):
+                            return 2
+                    if hit.chunk_id in exc:
+                        return 1
+                    if hit.chunk_id in own and not exc:
+                        return 1
+                    return 0
 
                 def _match(hit: SearchHit) -> bool:
-                    if hit.chunk_id in exc:
-                        return True
-                    blob = _hit_blob(hit)
-                    if ascii_patterns and any(pat.search(blob) is not None for pat in ascii_patterns):
-                        return True
-                    if cjk_toks and any(t in blob for t in cjk_toks):
-                        return True
-                    if raw_sq and len(raw_sq) >= 2 and raw_sq in blob:
-                        return True
-                    return hit.chunk_id in own and not exc
+                    return _quality(hit) > 0
 
+                _match.match_quality = _quality  # type: ignore[attr-defined]
                 return _match
 
-            matchers.append(_make_sq_matcher(exclusive_ids, own_ids, distinct_toks, sq_clean))
+            matchers.append(
+                _make_sq_matcher(
+                    exclusive_ids,
+                    own_ids,
+                    distinct_ascii,
+                    distinct_cjk,
+                    distinct_mmr_cjk,
+                    sq_clean,
+                )
+            )
         return matchers
 
     signals = detect_query_intent_signals(query_text)
@@ -1510,6 +1844,71 @@ def _build_comparison_matchers(
             if tok.strip():
                 matchers.append(_token_matcher(tok))
     return matchers
+
+
+def _ensure_comparison_pre_rerank_candidates(
+    merged: list[SearchHit],
+    target_sub_query_hits: Sequence[tuple[str, Sequence[SearchHit]]],
+    matchers: Sequence[Callable[[SearchHit], bool]],
+    *,
+    limit: int,
+) -> list[SearchHit]:
+    """Guarantee top explicit target chunks enter the pre-rerank pool.
+
+    Runs only for ``plan.intent == 'comparison'`` with >= 2 target sub-queries.
+    Evicts lowest-ranked non-reserved items from the tail when needed so pool
+    size never exceeds ``limit``.
+    """
+
+    if not merged or limit <= 0 or len(target_sub_query_hits) < 2 or len(matchers) < 2:
+        return merged
+    per_target_min = max(2, min(4, limit // max(2, len(matchers))))
+    out = list(merged)
+    present_ids = {h.chunk_id for h in out}
+    protected_ids: set[str] = set()
+
+    for (_sq_text, branch_hits), matcher in zip(target_sub_query_hits, matchers, strict=False):
+        if not branch_hits:
+            continue
+        # Count already-present strong matches for this target.
+        existing_strong = [
+            h for h in out if _cmp_match_quality(matcher, h) >= 2
+        ]
+        for h in existing_strong[:per_target_min]:
+            protected_ids.add(h.chunk_id)
+        need = per_target_min - len(existing_strong)
+        if need <= 0:
+            continue
+        seen_docs = {h.doc_id for h in existing_strong}
+        ranked_branch = sorted(
+            (
+                (_cmp_match_quality(matcher, h), 1 if h.doc_id not in seen_docs else 0, float(h.score), -idx, h)
+                for idx, h in enumerate(branch_hits)
+                if h.chunk_id not in present_ids and _cmp_match_quality(matcher, h) >= 2
+            ),
+            reverse=True,
+        )
+        for _q, _d, _s, _neg_i, hit in ranked_branch[:need]:
+            if len(out) < limit:
+                out.append(hit)
+                present_ids.add(hit.chunk_id)
+                protected_ids.add(hit.chunk_id)
+                seen_docs.add(hit.doc_id)
+                continue
+            evict_idx: int | None = None
+            for idx in range(len(out) - 1, -1, -1):
+                if out[idx].chunk_id not in protected_ids:
+                    evict_idx = idx
+                    break
+            if evict_idx is None:
+                break
+            removed = out.pop(evict_idx)
+            present_ids.discard(removed.chunk_id)
+            out.append(hit)
+            present_ids.add(hit.chunk_id)
+            protected_ids.add(hit.chunk_id)
+            seen_docs.add(hit.doc_id)
+    return out
 
 
 def select_diverse_ranked_hits(
@@ -2502,13 +2901,42 @@ class HybridRetriever:
             for bq, b_hits in zip(branch_queries, effective_branches, strict=False):
                 if bq in sub_query_set:
                     sub_query_hits.append((bq, b_hits))
-        comparison_matchers = _build_comparison_matchers(query_text, plan, sub_query_hits)
+        target_sub_query_hits = (
+            _select_target_sub_queries(sub_query_hits)
+            if plan.intent == "comparison"
+            else []
+        )
+        comparison_matchers = _build_comparison_matchers(
+            query_text,
+            plan,
+            target_sub_query_hits if target_sub_query_hits else sub_query_hits,
+        )
+        trgm_hint_hits = self._recall_trgm_grade_hints(
+            query_text,
+            retrieval_filter=retrieval_filter,
+            cfg=cfg,
+            aliases=aliases,
+            canonical_grade=canonical_grade,
+        )
         merged = merge_cross_lingual_hits(
             effective_branches,
             secondary_weight=cfg.cross_lingual_secondary_weight,
             pre_rerank_doc_cap=cfg.pre_rerank_doc_cap,
             limit=cfg.pre_rerank_limit,
         )
+        if trgm_hint_hits:
+            merged = self._merge_trgm_hint_hits(
+                merged,
+                trgm_hint_hits,
+                limit=cfg.pre_rerank_limit,
+            )
+        if plan.intent == "comparison" and len(target_sub_query_hits) >= 2:
+            merged = _ensure_comparison_pre_rerank_candidates(
+                merged,
+                target_sub_query_hits,
+                comparison_matchers,
+                limit=cfg.pre_rerank_limit,
+            )
         if not merged:
             return LiteratureSearchResult(
                 items=[],
@@ -2712,6 +3140,13 @@ class HybridRetriever:
             zh_hits = zh_clean
             en_hits = en_clean
 
+        trgm_hint_hits = self._recall_trgm_grade_hints(
+            query_text,
+            retrieval_filter=retrieval_filter,
+            cfg=cfg,
+            aliases=aliases,
+            canonical_grade=canonical_grade,
+        )
         is_unified = self._supports_unified_rerank()
         if is_unified:
             merged = merge_cross_lingual_hits(
@@ -2720,6 +3155,12 @@ class HybridRetriever:
                 pre_rerank_doc_cap=cfg.pre_rerank_doc_cap,
                 limit=cfg.pre_rerank_limit,
             )
+            if trgm_hint_hits:
+                merged = self._merge_trgm_hint_hits(
+                    merged,
+                    trgm_hint_hits,
+                    limit=cfg.pre_rerank_limit,
+                )
         else:
             merged = self._rrf_merge_hits(
                 zh_hits,
@@ -2727,6 +3168,12 @@ class HybridRetriever:
                 rrf_k=cfg.rrf_k,
                 limit=max(cfg.recall_k, 24),
             )
+            if trgm_hint_hits:
+                merged = self._merge_trgm_hint_hits(
+                    merged,
+                    trgm_hint_hits,
+                    limit=max(cfg.recall_k, 24),
+                )
         if not merged:
             return LiteratureSearchResult(
                 items=[],
@@ -2962,6 +3409,15 @@ class HybridRetriever:
             aliases,
             query_vector=query_vector,
         )
+        trgm_hint_hits = self._recall_trgm_grade_hints(
+            query_text,
+            retrieval_filter=retrieval_filter,
+            cfg=cfg,
+            aliases=aliases,
+            canonical_grade=canonical_grade,
+        )
+        if trgm_hint_hits:
+            hits = self._merge_trgm_hint_hits(hits, trgm_hint_hits, limit=max(cfg.recall_k, cfg.pre_rerank_limit))
         if not hits:
             return LiteratureSearchResult(
                 items=[],
@@ -3037,6 +3493,143 @@ class HybridRetriever:
             en_query=None,
             caller_scope_filter=caller_scope_filter,
         )
+
+    def _resolve_nl_trgm_grade_hints(
+        self,
+        query_text: str,
+        *,
+        caller_scope_filter: str,
+        canonical_grade: str | None = None,
+    ) -> tuple[str, ...]:
+        """Resolve typo/OCR commercial grades via scoped ``pg_trgm`` without mutating ``query_text``."""
+
+        if canonical_grade is not None:
+            return ()
+        if self.conn is None and not self.database_url:
+            return ()
+        resolved = resolve_natural_language_grades(
+            query_text,
+            conn=self.conn,
+            database_url=self.database_url,
+            scope_tag=caller_scope_filter,
+            limit=3,
+            min_similarity=0.45,
+        )
+        grades: list[str] = []
+        seen: set[str] = set()
+        for row in resolved:
+            canonical = str(row.get("canonical_grade") or "").strip()
+            if not canonical:
+                continue
+            key = canonical.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            grades.append(canonical)
+        return tuple(grades)
+
+    def _recall_trgm_grade_hints(
+        self,
+        query_text: str,
+        *,
+        retrieval_filter: RetrievalFilter,
+        cfg: RetrievalConfig,
+        aliases: Mapping[str, Any] | None,
+        canonical_grade: str | None,
+    ) -> list[SearchHit]:
+        """Fetch additive lexical/exact recall clues for safely resolved ``pg_trgm`` grades."""
+
+        if not (cfg.use_exact or cfg.use_bm25):
+            return []
+        hints = self._resolve_nl_trgm_grade_hints(
+            query_text,
+            caller_scope_filter=retrieval_filter.caller_scope_filter,
+            canonical_grade=canonical_grade,
+        )
+        if not hints:
+            return []
+        hint_cfg = replace(cfg, use_dense=False)
+        out: list[SearchHit] = []
+        seen_ids: set[str] = set()
+        for grade in hints:
+            try:
+                found = self._search(
+                    grade,
+                    retrieval_filter,
+                    hint_cfg,
+                    aliases,
+                    top_k=min(10, max(cfg.recall_k, 5)),
+                    query_vector=None,
+                )
+            except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                raise
+            except Exception as exc:  # noqa: BLE001 - trgm recall clue must never break retrieval
+                logger.debug("trgm hint recall skipped for %r: %s", grade, exc)
+                continue
+            for hit in found:
+                if cfg.filter_literature_noise and is_literature_noise_hit(hit):
+                    continue
+                if hit.chunk_id in seen_ids:
+                    continue
+                seen_ids.add(hit.chunk_id)
+                out.append(hit)
+        return out
+
+    @staticmethod
+    def _merge_trgm_hint_hits(
+        primary_hits: list[SearchHit],
+        hint_hits: list[SearchHit],
+        *,
+        limit: int,
+    ) -> list[SearchHit]:
+        """Append unique ``pg_trgm`` grade-hint hits at strictly lower priority.
+
+        Never adds raw score bonuses onto ``primary_hits`` and never mixes raw
+        BM25/exact scores with RRF or DBSF scores, so primary Rank-1..K order
+        is always preserved (including when ``use_rerank=False``). When
+        ``primary_hits`` already fills ``limit``, at most a small tail quota
+        (``min(3, max(1, limit // 5))``) is yielded so unique canonical-grade
+        candidates can still reach the reranker.
+        """
+
+        if limit <= 0:
+            return []
+        if not hint_hits:
+            return primary_hits[:limit]
+        if not primary_hits:
+            return hint_hits[:limit]
+
+        primary_ids = {h.chunk_id for h in primary_hits}
+        unique_hints: list[SearchHit] = []
+        seen_hints: set[str] = set()
+        for h in hint_hits:
+            if h.chunk_id in primary_ids or h.chunk_id in seen_hints:
+                continue
+            seen_hints.add(h.chunk_id)
+            unique_hints.append(h)
+
+        if not unique_hints:
+            return primary_hits[:limit]
+
+        # Keep primary ordering completely intact; reserve at most a small tail quota if full.
+        max_tail_hints = min(len(unique_hints), min(3, max(1, limit // 5)))
+        kept_primary = primary_hits[:limit]
+        avail = limit - len(kept_primary)
+        if avail > 0:
+            to_append = unique_hints[:avail]
+        else:
+            reserve = min(max_tail_hints, max(0, len(kept_primary) - 1))
+            if reserve <= 0:
+                return kept_primary
+            kept_primary = kept_primary[: limit - reserve]
+            to_append = unique_hints[:reserve]
+
+        min_primary_score = min(float(h.score) for h in kept_primary)
+        tail_hits = [
+            replace(h, score=min_primary_score - 1e-4 * (idx + 1))
+            for idx, h in enumerate(to_append)
+        ]
+        return kept_primary + tail_hits
 
     def _resolve_aliases(
         self,

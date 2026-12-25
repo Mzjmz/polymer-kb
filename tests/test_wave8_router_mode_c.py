@@ -291,7 +291,7 @@ def test_mode_c_fail_closed_and_mechanism_family_isolation() -> None:
         parse_structured_query("筛选 PVC 拉伸强度 >= 50 MPa 的牌号，并解释增塑机理")
 
     with pytest.raises(StructuredParseError, match="structured_parse_failed"):
-        parse_structured_query("筛选 LOI >= 30% 的 PC 牌号，并解释阻燃机理")
+        parse_structured_query("筛选 残炭率 >= 30% 的 PC 牌号，并解释阻燃机理")
 
     # Unsupported/different family in mechanism clause must not pollute prefix parse.
     pla_mech = parse_structured_query(
@@ -313,7 +313,7 @@ def test_mode_c_fail_closed_and_mechanism_family_isolation() -> None:
     with pytest.raises(StructuredParseError, match="unsupported_polymer_family"):
         parse_structured_query("筛选 PVC 拉伸强度 >= 50 MPa 的牌号")
     with pytest.raises(StructuredParseError, match="structured_parse_failed"):
-        parse_structured_query("筛选 LOI >= 30% 的 PC 牌号")
+        parse_structured_query("筛选 残炭率 >= 30% 的 PC 牌号")
 
     # LLM fallback receives the isolated Mode C candidate.
     seen: list[str] = []
@@ -326,10 +326,10 @@ def test_mode_c_fail_closed_and_mechanism_family_isolation() -> None:
         )
 
     parse_structured_query(
-        "筛选 LOI >= 30% 的 PC 牌号，并解释阻燃机理",
+        "筛选 残炭率 >= 30% 的 PC 牌号，并解释阻燃机理",
         llm_parser=spy_llm,
     )
-    assert seen == ["筛选 LOI >= 30% 的 PC 牌号"]
+    assert seen == ["筛选 残炭率 >= 30% 的 PC 牌号"]
 
 
 def test_cross_clause_condition_binding_trailing_and_leading() -> None:
@@ -405,7 +405,7 @@ def test_cross_clause_condition_binding_trailing_and_leading() -> None:
         "筛选拉伸强度 >= 150 MPa 且 1.8 MPa 的 PA66 牌号",
         # Non-condition kinds.
         "筛选 UL94 V-0 且 30% 的 PC 牌号",
-        "筛选 UL94 V-0 且 LOI >= 30% 的 PC 牌号",
+        "筛选 UL94 V-0 且 残炭率 >= 30% 的 PC 牌号",
         "筛选 UL94 V-0 且 1.2 g/cm³ 的 PC 牌号",
         # Orphan condition with no properties anywhere.
         "厚度为 1.6 mm 的 PC 牌号",

@@ -11,7 +11,6 @@ import hashlib
 import inspect
 import json
 import os
-import re
 import threading
 import unicodedata
 from collections import OrderedDict
@@ -61,7 +60,6 @@ from polymer_kb.api.schemas import (
 from polymer_kb.clients.dashscope import DEFAULT_RERANK_URL, DashScopeClient
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
-from polymer_kb.db.trgm_search import fuzzy_search_grades_trgm
 from polymer_kb.domain.bilingual import (
     dashscope_bilingual_query_rewriter,
     dashscope_query_planner,
@@ -88,6 +86,12 @@ from polymer_kb.query.answerer import (
     dashscope_answer_verifier,
     extract_evidence_highlights,
     synthesize_grounded_answer,
+)
+from polymer_kb.query.grade_resolver import (
+    safe_trgm_fallback as _safe_trgm_fallback_shared,
+)
+from polymer_kb.query.grade_resolver import (
+    trgm_candidate_is_safe as _trgm_candidate_is_safe_shared,
 )
 from polymer_kb.query.models import (
     CellCitation,
@@ -2702,24 +2706,6 @@ def _grade_scope_clause(
     return f"({in_scope_sql} OR {orphan_public})"
 
 
-def _compact_grade_text(value: str) -> str:
-    return "".join(value.casefold().split())
-
-
-_NUMERIC_GRADE_TOKEN_RE = re.compile(r"\b[A-Za-z0-9]*\d+[A-Za-z0-9]*\b")
-
-
-def _grade_code_tokens(value: str) -> frozenset[str]:
-    codes = set()
-    for token in extract_exact_tokens(value):
-        if len(token) >= 2 and any(ch.isdigit() for ch in token):
-            codes.add(token.casefold())
-    for match in _NUMERIC_GRADE_TOKEN_RE.findall(value):
-        if len(match) >= 2 and any(ch.isdigit() for ch in match):
-            codes.add(match.casefold())
-    return frozenset(codes)
-
-
 def _trgm_candidate_is_safe(
     query_text: str,
     canonical_grade: str,
@@ -2727,18 +2713,7 @@ def _trgm_candidate_is_safe(
 ) -> bool:
     """Allow fuzzy typo matches without conflating distinct polymer grade codes."""
 
-    q_compact = _compact_grade_text(query_text)
-    if q_compact and q_compact in {
-        _compact_grade_text(canonical_grade),
-        _compact_grade_text(matched_text),
-    }:
-        return True
-    q_codes = _grade_code_tokens(query_text)
-    m_codes = _grade_code_tokens(matched_text)
-    c_codes = _grade_code_tokens(canonical_grade)
-    if q_codes:
-        return q_codes == m_codes or q_codes == c_codes
-    return not m_codes
+    return _trgm_candidate_is_safe_shared(query_text, canonical_grade, matched_text)
 
 
 def _safe_trgm_fallback(
@@ -2752,36 +2727,14 @@ def _safe_trgm_fallback(
 ) -> list[dict[str, Any]]:
     """Run ``fuzzy_search_grades_trgm`` inside a SAVEPOINT when supported."""
 
-    savepoint = "_polymer_kb_trgm_sp"
-    use_savepoint = False
-    try:
-        conn.execute(f"SAVEPOINT {savepoint}")
-        use_savepoint = True
-    except (psycopg.OperationalError, psycopg.ProgrammingError, AttributeError):
-        use_savepoint = False
-    try:
-        rows = fuzzy_search_grades_trgm(
-            conn,
-            query_text,
-            scope_tag=scope_tag,
-            polymer_family=polymer_family,
-            manufacturer=manufacturer,
-            limit=limit,
-        )
-    except (
-        psycopg.errors.UndefinedFunction,
-        psycopg.OperationalError,
-        psycopg.ProgrammingError,
-    ):
-        if use_savepoint:
-            with suppress(Exception):
-                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
-                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-        return []
-    if use_savepoint:
-        with suppress(Exception):
-            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-    return rows
+    return _safe_trgm_fallback_shared(
+        conn,
+        query_text,
+        scope_tag=scope_tag,
+        polymer_family=polymer_family,
+        manufacturer=manufacturer,
+        limit=limit,
+    )
 
 
 def _relations_for(

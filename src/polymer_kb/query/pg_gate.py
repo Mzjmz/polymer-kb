@@ -299,6 +299,7 @@ _MIN_IS_BETTER_PROPS: frozenset[str] = frozenset(
         "mold_shrinkage",
         "cte",
         "dielectric_constant",
+        "dissipation_factor",
     }
 )
 

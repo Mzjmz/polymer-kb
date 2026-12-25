@@ -47,8 +47,8 @@ _MODE_A_TRAPS = (
 _HB_QUERY = "扩链剂 Hb-Si@MAH 如何影响聚乳酸薄膜的力学、阻隔和抑菌性能？"
 _UNSUPPORTED = (
     "PVC tensile strength >= 50 MPa",
-    "ABS tensile modulus >= 2 GPa",
-    "PA12 melting point >= 170 °C",
+    "PEKK tensile modulus >= 2 GPa",
+    "PA610 melting point >= 210 °C",
     "polystyrene Tg >= 90 °C",
 )
 _SUPPORTED_FAMILIES = (

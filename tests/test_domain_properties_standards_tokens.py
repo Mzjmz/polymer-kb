@@ -39,7 +39,8 @@ _PROPERTY_ORDER = (
 
 
 def test_vocabulary_covers_seventeen_prd_properties() -> None:
-    assert tuple(PROPERTY_VOCABULARY) == _PROPERTY_ORDER
+    assert tuple(PROPERTY_VOCABULARY)[:17] == _PROPERTY_ORDER
+    assert len(PROPERTY_VOCABULARY) == 26
     expected = {
         "density": ("Physical", "g/cm3", 0.8, 3.5, 1e-4),
         "water_absorption_24h": ("Physical", "%", 0.0, 15.0, 1e-4),

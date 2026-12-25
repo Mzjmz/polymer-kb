@@ -23,6 +23,23 @@ PolymerFamily = Literal[
     "PI",
     "PDMS",
     "PVDF",
+    "PPA",
+    "PPS",
+    "LCP",
+    "PEI",
+    "ABS",
+    "POM",
+    "PBT",
+    "PA12",
+    "PA11",
+    "PA46",
+    "PA612",
+    "PA9T",
+    "PA10T",
+    "PES",
+    "PPSU",
+    "PMMA",
+    "PTFE",
 ]
 
 POLYMER_FAMILIES: frozenset[str] = frozenset(
@@ -44,6 +61,23 @@ POLYMER_FAMILIES: frozenset[str] = frozenset(
         "PI",
         "PDMS",
         "PVDF",
+        "PPA",
+        "PPS",
+        "LCP",
+        "PEI",
+        "ABS",
+        "POM",
+        "PBT",
+        "PA12",
+        "PA11",
+        "PA46",
+        "PA612",
+        "PA9T",
+        "PA10T",
+        "PES",
+        "PPSU",
+        "PMMA",
+        "PTFE",
     }
 )
 
@@ -80,107 +114,233 @@ _SUBFAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 _FAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            rf"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6|{_bounded(r'PA\s*6[.,]?6')}",
+            rf"尼龙\s*6[.,]?12|聚酰胺\s*6[.,]?12|nylon\s*6[.,]?12|polyamide\s*6[.,]?12|{_bounded(r'(?-i:PA)\s*6[.,]?12')}",
+            re.IGNORECASE,
+        ),
+        "PA612",
+    ),
+    (
+        re.compile(
+            rf"尼龙\s*10T|聚酰胺\s*10T|nylon\s*10T|polyamide\s*10T|{_bounded(r'(?-i:PA)\s*10(?-i:T)')}",
+            re.IGNORECASE,
+        ),
+        "PA10T",
+    ),
+    (
+        re.compile(
+            rf"尼龙\s*9T|聚酰胺\s*9T|nylon\s*9T|polyamide\s*9T|{_bounded(r'(?-i:PA)\s*9(?-i:T)')}",
+            re.IGNORECASE,
+        ),
+        "PA9T",
+    ),
+    (
+        re.compile(
+            rf"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6|{_bounded(r'(?-i:PA)\s*6[.,]?6')}",
             re.IGNORECASE,
         ),
         "PA66",
     ),
     (
         re.compile(
-            rf"热塑性聚氨酯|{_bounded(r'TPU')}",
+            rf"尼龙\s*4[.,]?6|聚酰胺\s*4[.,]?6|nylon\s*4[.,]?6|polyamide\s*4[.,]?6|{_bounded(r'(?-i:PA)\s*4[.,]?6')}",
             re.IGNORECASE,
         ),
-        "TPU",
+        "PA46",
     ),
     (
         re.compile(
-            rf"聚氨酯|polyurethane|{_bounded(r'PU')}",
+            rf"尼龙\s*12|聚酰胺\s*12|nylon\s*12|polyamide\s*12|{_bounded(r'(?-i:PA)\s*12')}",
             re.IGNORECASE,
         ),
-        "PU",
-    ),
-    (re.compile(_bounded(r"PBAT"), re.IGNORECASE), "PBAT"),
-    (
-        re.compile(
-            rf"聚乳酸|{_bounded(r'PLLA|PDLA|PLA')}",
-            re.IGNORECASE,
-        ),
-        "PLA",
+        "PA12",
     ),
     (
         re.compile(
-            rf"聚醚醚酮|{_bounded(r'PEEK')}",
+            rf"尼龙\s*11|聚酰胺\s*11|nylon\s*11|polyamide\s*11|{_bounded(r'(?-i:PA)\s*11')}",
             re.IGNORECASE,
         ),
-        "PEEK",
+        "PA11",
     ),
     (
         re.compile(
-            rf"聚砜|polysulfone|{_bounded(r'PSU')}",
+            rf"聚邻苯二甲酰胺|polyphthalamide|{_bounded(r'(?-i:PPA)')}",
+            re.IGNORECASE,
+        ),
+        "PPA",
+    ),
+    (
+        re.compile(
+            rf"聚苯砜|polyphenylsulfone|{_bounded(r'(?-i:PPSU)')}",
+            re.IGNORECASE,
+        ),
+        "PPSU",
+    ),
+    (
+        re.compile(
+            rf"聚醚砜|polyethersulfone|{_bounded(r'(?-i:PES)')}",
+            re.IGNORECASE,
+        ),
+        "PES",
+    ),
+    (
+        re.compile(
+            rf"聚砜|polysulfone|{_bounded(r'(?-i:PSU)')}",
             re.IGNORECASE,
         ),
         "PSU",
     ),
     (
         re.compile(
-            rf"聚偏氟乙烯|{_bounded(r'PVDF')}",
+            rf"聚苯硫醚|polyphenylene\s+sulf(?:ide|id)|{_bounded(r'(?-i:PPS)')}",
+            re.IGNORECASE,
+        ),
+        "PPS",
+    ),
+    (
+        re.compile(
+            rf"热塑性聚氨酯|thermoplastic\s+polyurethane|{_bounded(r'(?-i:TPU)')}",
+            re.IGNORECASE,
+        ),
+        "TPU",
+    ),
+    (
+        re.compile(
+            rf"聚氨酯|polyurethane|{_bounded(r'(?-i:PU)')}",
+            re.IGNORECASE,
+        ),
+        "PU",
+    ),
+    (
+        re.compile(
+            rf"聚对苯二甲酸[-‐‑\s]?己二酸丁二醇酯|polybutylene\s+adipate\s+terephthalate|{_bounded(r'(?-i:PBAT)')}",
+            re.IGNORECASE,
+        ),
+        "PBAT",
+    ),
+    (
+        re.compile(
+            rf"聚对苯二甲酸丁二醇酯|polybutylene\s+terephthalate|{_bounded(r'(?-i:PBT)')}",
+            re.IGNORECASE,
+        ),
+        "PBT",
+    ),
+    (
+        re.compile(
+            rf"聚乳酸|polylactic\s+acid|{_bounded(r'(?-i:PLLA|PDLA|PLA)')}",
+            re.IGNORECASE,
+        ),
+        "PLA",
+    ),
+    (
+        re.compile(
+            rf"聚醚醚酮|polyetheretherketone|{_bounded(r'(?-i:PEEK)')}",
+            re.IGNORECASE,
+        ),
+        "PEEK",
+    ),
+    (
+        re.compile(
+            rf"聚醚酰亚胺|polyetherimide|{_bounded(r'(?-i:PEI)')}",
+            re.IGNORECASE,
+        ),
+        "PEI",
+    ),
+    (
+        re.compile(
+            rf"液晶聚合物|液晶高分子|liquid\s+crystal(?:line)?\s+polymer|{_bounded(r'(?-i:LCP)')}",
+            re.IGNORECASE,
+        ),
+        "LCP",
+    ),
+    (
+        re.compile(
+            rf"丙烯腈[-‐‑\s]?丁二烯[-‐‑\s]?苯乙烯(?:共聚物)?|acrylonitrile[-‐‑\s]+butadiene[-‐‑\s]+styrene|{_bounded(r'(?-i:ABS)')}",
+            re.IGNORECASE,
+        ),
+        "ABS",
+    ),
+    (
+        re.compile(
+            rf"聚甲醛|polyoxymethylene|polyacetal|{_bounded(r'(?-i:POM)')}",
+            re.IGNORECASE,
+        ),
+        "POM",
+    ),
+    (
+        re.compile(
+            rf"聚甲基丙烯酸甲酯|有机玻璃|polymethyl\s+methacrylate|poly\(methyl\s+methacrylate\)|{_bounded(r'(?-i:PMMA)')}",
+            re.IGNORECASE,
+        ),
+        "PMMA",
+    ),
+    (
+        re.compile(
+            rf"聚四氟乙烯|polytetrafluoroethylene|{_bounded(r'(?-i:PTFE)')}",
+            re.IGNORECASE,
+        ),
+        "PTFE",
+    ),
+    (
+        re.compile(
+            rf"聚偏氟乙烯|polyvinylidene\s+fluoride|{_bounded(r'(?-i:PVDF)')}",
             re.IGNORECASE,
         ),
         "PVDF",
     ),
     (
         re.compile(
-            rf"硅橡胶|{_bounded(r'polysiloxane|silicone|PDMS')}",
+            rf"聚二甲基硅氧烷|硅橡胶|{_bounded(r'polydimethylsiloxane|polysiloxane|silicone|(?-i:PDMS)')}",
             re.IGNORECASE,
         ),
         "PDMS",
     ),
     (
         re.compile(
-            rf"聚酰亚胺|polyimide|{_bounded(r'PI')}",
+            rf"聚酰亚胺|polyimide|{_bounded(r'(?-i:PI)')}",
             re.IGNORECASE,
         ),
         "PI",
     ),
     (
         re.compile(
-            rf"聚对苯二甲酸乙二醇酯|{_bounded(r'rPET|PET')}",
+            rf"聚对苯二甲酸乙二醇酯|polyethylene\s+terephthalate|{_bounded(r'(?-i:rPET|PET)')}",
             re.IGNORECASE,
         ),
         "PET",
     ),
     (
         re.compile(
-            rf"聚乙烯|polyethylene|{_bounded(r'LLDPE|UHMWPE|HDPE|LDPE|PE(?!EK|S|T)')}",
+            rf"聚乙烯|polyethylene|{_bounded(r'(?-i:LLDPE|UHMWPE|HDPE|LDPE|PE(?!EK|KK|S|T|I))')}",
             re.IGNORECASE,
         ),
         "PE",
     ),
     (
         re.compile(
-            rf"聚丙烯|polypropylene|{_bounded(r'PP(?!O|S)')}",
+            rf"聚丙烯|polypropylene|{_bounded(r'(?-i:PP(?!O|E|S|A))')}",
             re.IGNORECASE,
         ),
         "PP",
     ),
     (
         re.compile(
-            rf"尼龙\s*6(?![.,]?6)|聚酰胺\s*6(?![.,]?6)|nylon\s*6(?![.,]?6)|polyamide\s*6(?![.,]?6)|"
-            rf"{_bounded(r'PA\s*6(?![.,]?6)')}",
+            rf"尼龙\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|聚酰胺\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|"
+            rf"nylon\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|polyamide\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|"
+            rf"{_bounded(r'(?-i:PA)\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])')}",
             re.IGNORECASE,
         ),
         "PA6",
     ),
     (
         re.compile(
-            rf"聚碳酸酯|polycarbonate|{_bounded(r'PC')}",
+            rf"聚碳酸酯|polycarbonate|{_bounded(r'(?-i:PC)')}",
             re.IGNORECASE,
         ),
         "PC",
     ),
     (
         re.compile(
-            rf"环氧|epoxy|{_bounded(r'EPOXY')}",
+            rf"环氧|epoxy|{_bounded(r'(?-i:EPOXY)')}",
             re.IGNORECASE,
         ),
         "EPOXY",
@@ -210,12 +370,14 @@ def infer_polymer_family(
 ) -> str:
     """Classify a Chinese or English title into one code in ``POLYMER_FAMILIES``.
 
-    The first matching rule wins, so ``PA66`` beats ``PA6``, ``TPU`` beats
-    ``PU``, and ``PC`` beats ``EPOXY`` when a blend title names both. A token
-    such as ``PCSPEC`` is not ``PC``. ``PA6.6`` / ``PA 6,6`` / ``nylon 6.6``
-    classify as ``PA66`` rather than ``PA6``. ``PES`` / ``polyethersulfone``
-    are NOT silently collapsed into ``PSU`` unless
-    ``allow_superfamily_fallback=True``. Unknown resin text is ``MULTI``.
+    The first matching rule wins, so specific polyamides (``PA612``, ``PA66``,
+    ``PA46``, ``PA12``, ``PA11``, ``PA9T``, ``PA10T``) beat ``PA6``, ``TPU``
+    beats ``PU``, ``PPSU`` / ``PES`` are first-class families distinct from
+    ``PSU``, ``PBT`` beats ``PBAT`` when bare PBT appears (and ``PBAT`` beats
+    ``PBT``), ``PEI`` beats ``PI``, and ``PC`` beats ``EPOXY`` when a blend
+    title names both. A token such as ``PCSPEC`` is not ``PC``. Unknown resin
+    text is ``MULTI``. ``allow_superfamily_fallback`` is retained for signature
+    compatibility.
     """
 
     text = f"{title}\n{file_name}"

@@ -486,7 +486,8 @@ class TestSql003Migration:
         assert fam_match is not None
         sql_families = set(re.findall(r"'([^']+)'", fam_match.group(1)))
         assert len(sql_families) == 17
-        assert sql_families == set(POLYMER_FAMILIES)
+        assert sql_families.issubset(set(POLYMER_FAMILIES))
+        assert len(POLYMER_FAMILIES) == 34
 
         # CHECK value sets align with Python constants.
         for val in COMPONENT_ROLES:

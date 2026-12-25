@@ -12,6 +12,22 @@ _ISO_RE = re.compile(
     (?P<parts>(?:-\d+|/-?\d+)*)
     (?:/(?P<slash>[A-Za-z0-9]+))?
     (?:/(?P<speed>\d+(?:\.\d+)?))?
+    (?::\d{4})?
+    (?:\s*\(\s*(?P<paren>[A-Za-z0-9]+)\s*\))?
+    \s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# DIN EN ISO / EN ISO / DIN ISO adopt the underlying ISO standard directly,
+# so they unify to ``ISO <num>`` to enable cross-region test equivalence.
+_ADOPTED_ISO_RE = re.compile(
+    r"""
+    ^\s*(?:DIN\s+)?(?:EN\s+)?ISO[\s-]*
+    (?P<num>\d+)
+    (?P<parts>(?:-\d+|/-?\d+)*)
+    (?:/(?P<slash>[A-Za-z0-9]+))?
+    (?:/(?P<speed>\d+(?:\.\d+)?))?
+    (?::\d{4})?
     (?:\s*\(\s*(?P<paren>[A-Za-z0-9]+)\s*\))?
     \s*$
     """,
@@ -25,6 +41,51 @@ _UL_RE = re.compile(r"^\s*UL\s*-?\s*94\s*$", re.IGNORECASE)
 _IEC_RE = re.compile(
     r"^\s*IEC\s*(?P<num>\d+)(?P<rest>(?:-\d+)*)\s*$",
     re.IGNORECASE,
+)
+_GB_RE = re.compile(
+    r"""
+    ^\s*(?P<prefix>GB(?:\s*/\s*T)?)\s*
+    (?P<num>\d+)
+    (?:\.\d+)?
+    (?:[-:]\d+)*
+    (?:/(?P<slash>[A-Za-z0-9]+))?
+    (?:\s*\(\s*(?P<paren>[A-Za-z0-9]+)\s*\))?
+    \s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_JIS_RE = re.compile(
+    r"""
+    ^\s*JIS\s*
+    (?P<letter>[A-Z])\s*
+    (?P<num>\d+)
+    (?:[-:]\d+)*
+    (?:\s*\(\s*(?P<paren>[A-Za-z0-9]+)\s*\))?
+    \s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# DIN EN <N> adopts EN <N> and normalizes to ``EN <N>``; standalone DIN <N>
+# retains ``DIN <N>``.
+_EN_RE = re.compile(
+    r"""
+    ^\s*(?:DIN\s+)?EN\s*
+    (?P<num>\d+)
+    (?:[-:]\d+)*
+    (?:\s*\(\s*(?P<paren>[A-Za-z0-9]+)\s*\))?
+    \s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_DIN_RE = re.compile(
+    r"""
+    ^\s*DIN\s*
+    (?P<num>\d+)
+    (?:[-:]\d+)*
+    (?:\s*\(\s*(?P<paren>[A-Za-z0-9]+)\s*\))?
+    \s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 
@@ -67,5 +128,32 @@ def normalize_test_standard(raw: str | None) -> NormalizedStandard:
     if iso is not None:
         specimen = iso.group("paren") or iso.group("slash")
         return NormalizedStandard(text, f"ISO {iso.group('num')}", specimen)
+
+    adopted_iso = _ADOPTED_ISO_RE.fullmatch(text)
+    if adopted_iso is not None:
+        specimen = adopted_iso.group("paren") or adopted_iso.group("slash")
+        return NormalizedStandard(text, f"ISO {adopted_iso.group('num')}", specimen)
+
+    gb = _GB_RE.fullmatch(text)
+    if gb is not None:
+        prefix = "GB/T" if "/" in gb.group("prefix") else "GB"
+        specimen = gb.group("paren") or gb.group("slash")
+        return NormalizedStandard(text, f"{prefix} {gb.group('num')}", specimen)
+
+    jis = _JIS_RE.fullmatch(text)
+    if jis is not None:
+        return NormalizedStandard(
+            text,
+            f"JIS {jis.group('letter').upper()} {jis.group('num')}",
+            jis.group("paren"),
+        )
+
+    en = _EN_RE.fullmatch(text)
+    if en is not None:
+        return NormalizedStandard(text, f"EN {en.group('num')}", en.group("paren"))
+
+    din = _DIN_RE.fullmatch(text)
+    if din is not None:
+        return NormalizedStandard(text, f"DIN {din.group('num')}", din.group("paren"))
 
     return NormalizedStandard(text, text, None)

@@ -83,7 +83,7 @@ def test_pa66_variants_never_classify_as_pa6(title: str) -> None:
 
 
 def test_pes_not_silently_collapsed_into_psu() -> None:
-    assert len(POLYMER_FAMILIES) == 17
+    assert len(POLYMER_FAMILIES) == 34
     assert detect_polymer_subfamily("PES membrane") == "PES"
     assert detect_polymer_subfamily("polyethersulfone hollow fiber") == "PES"
     assert detect_polymer_subfamily("聚醚砜超滤膜") == "PES"
@@ -91,14 +91,14 @@ def test_pes_not_silently_collapsed_into_psu() -> None:
     assert detect_polymer_subfamily("PPSU medical tray") == "PPSU"
     assert detect_polymer_subfamily("polycarbonate blend") is None
 
-    # Default MUST NOT silently collapse PES into PSU
-    assert infer_polymer_family("PES membrane") == "MULTI"
-    assert infer_polymer_family("polyethersulfone hollow fiber") == "MULTI"
-    # Explicit fallback opts into superfamily PSU
-    assert infer_polymer_family("PES membrane", allow_superfamily_fallback=True) == "PSU"
+    # W12-01 promoted PES and PPSU to first-class families distinct from PSU.
+    assert infer_polymer_family("PES membrane") == "PES"
+    assert infer_polymer_family("polyethersulfone hollow fiber") == "PES"
+    assert infer_polymer_family("PPSU medical tray") == "PPSU"
+    assert infer_polymer_family("PES membrane", allow_superfamily_fallback=True) == "PES"
     assert (
         infer_polymer_family("polyethersulfone hollow fiber", allow_superfamily_fallback=True)
-        == "PSU"
+        == "PES"
     )
     # Direct PSU still maps to PSU
     assert infer_polymer_family("polysulfone ultrafiltration membrane") == "PSU"

@@ -48,22 +48,29 @@ _TRIGGER_COMPARATOR = re.compile(
 )
 _UNIT_SRC = (
     r"GPa|MPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|J/m|ppm/K|"
-    r"kg/m³|kg/m3|g/cm³|g/cm3|g/cc|Ω·cm|Ω·m|Ohm·m|Ohm\*cm|Ohm\*m|°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
+    r"kg/m³|kg/m3|g/cm³|g/cm3|g/cc|g/10\s*min|dg/min|vol%|volts?|"
+    r"Ω·cm|Ω·m|Ohm·m|Ohm\*cm|Ohm\*m|°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
 )
 _QTY_RE = re.compile(
     rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*({_UNIT_SRC})(?![A-Za-z0-9%²^])",
     re.IGNORECASE,
 )
+# Case-sensitive bare 'V' prevents colliding with lowercase prose or UL94 'V-0' / '5VA'.
+_VOLT_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(V)(?![A-Za-z0-9%²^]|-[012])"
+)
 _KELVIN_RE = re.compile(
     r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*K"
     r"(?![A-Za-z]|\s*/\s*(?:min|s|sec|h|hr)\b|\s*[·⋅*]?\s*(?:min|s|sec|h|hr)\s*(?:⁻[¹1]|\^-1|-1))"
 )
+_VOLT_UNIT_SRC = r"(?-i:V)(?![A-Za-z0-9%²^]|-[012])"
+_QTY_UNIT_WITH_VOLT_SRC = rf"(?:{_UNIT_SRC}|{_VOLT_UNIT_SRC})"
 _BETWEEN_RE = re.compile(
-    rf"\bbetween\s+(\d+(?:\.\d+)?)\s+and\s+(\d+(?:\.\d+)?)\s*({_UNIT_SRC})",
+    rf"\bbetween\s+(\d+(?:\.\d+)?)\s+and\s+(\d+(?:\.\d+)?)\s*({_QTY_UNIT_WITH_VOLT_SRC})",
     re.IGNORECASE,
 )
 _RANGE_RE = re.compile(
-    rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:({_UNIT_SRC})\s*)?(?:~|～|至|到)\s*(\d+(?:\.\d+)?)\s*({_UNIT_SRC})",
+    rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:({_QTY_UNIT_WITH_VOLT_SRC})\s*)?(?:~|～|至|到)\s*(\d+(?:\.\d+)?)\s*({_QTY_UNIT_WITH_VOLT_SRC})",
     re.IGNORECASE,
 )
 _UL_RE = re.compile(r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", re.IGNORECASE)
@@ -293,6 +300,15 @@ _BRAND_DENY = frozenset(
         "water",
         "volume",
         "dielectric",
+        "dissipation",
+        "mfr",
+        "mfi",
+        "loi",
+        "cti",
+        "gwit",
+        "gwfi",
+        "vicat",
+        "compressive",
         "flame",
         "what",
         "value",
@@ -364,8 +380,13 @@ _NOT_GRADE_TOKENS = frozenset(
         "HDPE",
         "LDPE",
         "PPO",
+        "PPA",
         "PPS",
         "LCP",
+        "PEI",
+        "PES",
+        "PPSU",
+        "PTFE",
         "TPU",
         "PVC",
         "PMMA",
@@ -418,71 +439,194 @@ def _bounded_family(inner: str) -> str:
 _FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         _family_re(
-            rf"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6|{_bounded_family(r'PA\s*6[.,]?6')}"
+            rf"尼龙\s*6[.,]?12|聚酰胺\s*6[.,]?12|nylon\s*6[.,]?12|polyamide\s*6[.,]?12|{_bounded_family(r'(?-i:PA)\s*6[.,]?12')}"
+        ),
+        "PA612",
+    ),
+    (
+        _family_re(
+            rf"尼龙\s*10T|聚酰胺\s*10T|nylon\s*10T|polyamide\s*10T|{_bounded_family(r'(?-i:PA)\s*10(?-i:T)')}"
+        ),
+        "PA10T",
+    ),
+    (
+        _family_re(
+            rf"尼龙\s*9T|聚酰胺\s*9T|nylon\s*9T|polyamide\s*9T|{_bounded_family(r'(?-i:PA)\s*9(?-i:T)')}"
+        ),
+        "PA9T",
+    ),
+    (
+        _family_re(
+            rf"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6|{_bounded_family(r'(?-i:PA)\s*6[.,]?6')}"
         ),
         "PA66",
     ),
     (
         _family_re(
-            rf"尼龙\s*6(?![.,]?6|\d)|聚酰胺\s*6(?![.,]?6|\d)|nylon\s*6(?![.,]?6|\d)|polyamide\s*6(?![.,]?6|\d)|"
-            rf"{_bounded_family(r'PA\s*6(?![.,]?6|\d)')}"
+            rf"尼龙\s*4[.,]?6|聚酰胺\s*4[.,]?6|nylon\s*4[.,]?6|polyamide\s*4[.,]?6|{_bounded_family(r'(?-i:PA)\s*4[.,]?6')}"
         ),
-        "PA6",
+        "PA46",
     ),
-    (_family_re(rf"聚碳酸酯|polycarbonate|{_bounded_family(r'PC')}"), "PC"),
-    (_family_re(rf"环氧树脂|环氧|epoxy|{_bounded_family(r'EPOXY')}"), "EPOXY"),
-    (_family_re(rf"聚乳酸|{_bounded_family(r'PLLA|PDLA|PLA')}"), "PLA"),
-    (_family_re(rf"聚醚醚酮|{_bounded_family(r'PEEK')}"), "PEEK"),
-    (_family_re(rf"热塑性聚氨酯|{_bounded_family(r'TPU')}"), "TPU"),
-    (_family_re(rf"聚氨酯|polyurethane|{_bounded_family(r'PU')}"), "PU"),
-    (
-        _family_re(rf"聚砜|polysulfone|{_bounded_family(r'PSU')}"),
-        "PSU",
-    ),
-    (_family_re(_bounded_family(r"PBAT")), "PBAT"),
-    (_family_re(rf"聚对苯二甲酸乙二醇酯|{_bounded_family(r'rPET|PET')}"), "PET"),
     (
         _family_re(
-            rf"聚乙烯|polyethylene|{_bounded_family(r'LLDPE|UHMWPE|HDPE|LDPE|PE(?!EK|S|T)')}"
+            rf"尼龙\s*12|聚酰胺\s*12|nylon\s*12|polyamide\s*12|{_bounded_family(r'(?-i:PA)\s*12')}"
+        ),
+        "PA12",
+    ),
+    (
+        _family_re(
+            rf"尼龙\s*11|聚酰胺\s*11|nylon\s*11|polyamide\s*11|{_bounded_family(r'(?-i:PA)\s*11')}"
+        ),
+        "PA11",
+    ),
+    (
+        _family_re(rf"聚邻苯二甲酰胺|polyphthalamide|{_bounded_family(r'(?-i:PPA)')}"),
+        "PPA",
+    ),
+    (
+        _family_re(rf"聚苯砜|polyphenylsulfone|{_bounded_family(r'(?-i:PPSU)')}"),
+        "PPSU",
+    ),
+    (
+        _family_re(rf"聚醚砜|polyethersulfone|{_bounded_family(r'(?-i:PES)')}"),
+        "PES",
+    ),
+    (
+        _family_re(rf"聚砜|polysulfone|{_bounded_family(r'(?-i:PSU)')}"),
+        "PSU",
+    ),
+    (
+        _family_re(
+            rf"聚苯硫醚|polyphenylene\s+sulf(?:ide|id)|{_bounded_family(r'(?-i:PPS)')}"
+        ),
+        "PPS",
+    ),
+    (
+        _family_re(rf"热塑性聚氨酯|thermoplastic\s+polyurethane|{_bounded_family(r'(?-i:TPU)')}"),
+        "TPU",
+    ),
+    (_family_re(rf"聚氨酯|polyurethane|{_bounded_family(r'(?-i:PU)')}"), "PU"),
+    (
+        _family_re(
+            rf"聚对苯二甲酸[-‐‑\s]?己二酸丁二醇酯|polybutylene\s+adipate\s+terephthalate|{_bounded_family(r'(?-i:PBAT)')}"
+        ),
+        "PBAT",
+    ),
+    (
+        _family_re(
+            rf"聚对苯二甲酸丁二醇酯|polybutylene\s+terephthalate|{_bounded_family(r'(?-i:PBT)')}"
+        ),
+        "PBT",
+    ),
+    (_family_re(rf"聚乳酸|polylactic\s+acid|{_bounded_family(r'(?-i:PLLA|PDLA|PLA)')}"), "PLA"),
+    (_family_re(rf"聚醚醚酮|polyetheretherketone|{_bounded_family(r'(?-i:PEEK)')}"), "PEEK"),
+    (_family_re(rf"聚醚酰亚胺|polyetherimide|{_bounded_family(r'(?-i:PEI)')}"), "PEI"),
+    (
+        _family_re(
+            rf"液晶聚合物|液晶高分子|liquid\s+crystal(?:line)?\s+polymer|{_bounded_family(r'(?-i:LCP)')}"
+        ),
+        "LCP",
+    ),
+    (
+        _family_re(
+            rf"丙烯腈[-‐‑\s]?丁二烯[-‐‑\s]?苯乙烯(?:共聚物)?|acrylonitrile[-‐‑\s]+butadiene[-‐‑\s]+styrene|{_bounded_family(r'(?-i:ABS)')}"
+        ),
+        "ABS",
+    ),
+    (
+        _family_re(rf"聚甲醛|polyoxymethylene|polyacetal|{_bounded_family(r'(?-i:POM)')}"),
+        "POM",
+    ),
+    (
+        _family_re(
+            rf"聚甲基丙烯酸甲酯|有机玻璃|polymethyl\s+methacrylate|poly\(methyl\s+methacrylate\)|{_bounded_family(r'(?-i:PMMA)')}"
+        ),
+        "PMMA",
+    ),
+    (
+        _family_re(rf"聚四氟乙烯|polytetrafluoroethylene|{_bounded_family(r'(?-i:PTFE)')}"),
+        "PTFE",
+    ),
+    (_family_re(rf"聚偏氟乙烯|polyvinylidene\s+fluoride|{_bounded_family(r'(?-i:PVDF)')}"), "PVDF"),
+    (
+        _family_re(
+            rf"聚二甲基硅氧烷|硅橡胶|{_bounded_family(r'polydimethylsiloxane|polysiloxane|silicone|(?-i:PDMS)')}"
+        ),
+        "PDMS",
+    ),
+    (_family_re(rf"聚酰亚胺|polyimide|{_bounded_family(r'(?-i:PI)')}"), "PI"),
+    (
+        _family_re(
+            rf"聚对苯二甲酸乙二醇酯|polyethylene\s+terephthalate|{_bounded_family(r'(?-i:rPET|PET)')}"
+        ),
+        "PET",
+    ),
+    (
+        _family_re(
+            rf"聚乙烯|polyethylene|{_bounded_family(r'(?-i:LLDPE|UHMWPE|HDPE|LDPE|PE(?!EK|KK|S|T|I))')}"
         ),
         "PE",
     ),
-    (_family_re(rf"聚丙烯|polypropylene|{_bounded_family(r'PP(?!O|S)')}"), "PP"),
-    (_family_re(rf"聚酰亚胺|polyimide|{_bounded_family(r'PI')}"), "PI"),
+    (_family_re(rf"聚丙烯|polypropylene|{_bounded_family(r'(?-i:PP(?!O|E|S|A))')}"), "PP"),
     (
-        _family_re(rf"硅橡胶|{_bounded_family(r'polysiloxane|silicone|PDMS')}"),
-        "PDMS",
+        _family_re(
+            rf"尼龙\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|聚酰胺\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|"
+            rf"nylon\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|polyamide\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|"
+            rf"{_bounded_family(r'(?-i:PA)\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])')}"
+        ),
+        "PA6",
     ),
-    (_family_re(rf"聚偏氟乙烯|{_bounded_family(r'PVDF')}"), "PVDF"),
+    (_family_re(rf"聚碳酸酯|polycarbonate|{_bounded_family(r'(?-i:PC)')}"), "PC"),
+    (_family_re(rf"环氧树脂|环氧|epoxy|{_bounded_family(r'(?-i:EPOXY)')}"), "EPOXY"),
 )
-# Resins outside the 17-family schema. PS(?!U) must not eat PSU.
+# Resins outside the 34-family schema remain fail-closed. PS(?!U) must not eat PSU.
 _UNSUPPORTED_FAMILY_RE = re.compile(
-    r"聚氯乙烯|聚苯乙烯|聚甲醛|芳纶|天然橡胶|聚苯砜|聚醚砜|聚邻苯二甲酰胺|"
-    r"聚苯硫醚|聚对苯二甲酸丁二醇酯|聚醚酰亚胺|液晶聚合物|聚四氟乙烯|聚甲基丙烯酸甲酯|"
-    r"尼龙\s*12|尼龙\s*46|尼龙\s*612|尼龙\s*9T|尼龙\s*10T|"
+    r"聚氯乙烯|聚苯乙烯|芳纶|天然橡胶|"
+    r"尼龙\s*6[.,]?10|聚酰胺\s*6[.,]?10|尼龙\s*6T|聚酰胺\s*6T|"
     r"(?<![A-Za-z0-9])(?:"
     r"polystyrene|natural\s+rubber|kevlar|aramid|"
-    r"polyethersulfone|polyphenylsulfone|polyphthalamide|"
-    r"PA\s*612|PA\s*610|PA\s*46|PA\s*12|PA\s*11|PA\s*9T|PA\s*10T|"
-    r"PEKK|PPSU|PES|PPA|PBI|PETG|"
-    r"PHBV|PMMA|PTFE|PVC|ABS|ASA|SAN|SBS|SEBS|EPDM|EVA|"
+    r"nylon\s*6[.,]?10|polyamide\s*6[.,]?10|nylon\s*6T|polyamide\s*6T|"
+    r"PA\s*6[.,]?10|PA\s*6T|"
+    r"PEKK|PEK|PBI|PETG|"
+    r"PHBV|PVC|ASA|SAN|EVOH|PVDC|SBS|SEBS|EPDM|NBR|FKM|SBR|EVA|"
     r"FEP|PFA|ETFE|PCL|PHA|COC|COP|"
-    r"PPS|PPO|LCP|PBT|PEI|PBS|POM|"
+    r"PPO|PPE|PBS|"
     r"PS(?!U)"
     r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _STANDARD_RES = (
     re.compile(
-        r"ISO[\s-]*\d+(?:-\d+)*(?:/(?=\d+(?![A-Za-z]))\d+)*"
+        r"(?<![A-Za-z0-9])(?:(?-i:DIN)\s+)?(?:(?-i:EN)\s+)?ISO[\s-]*\d+(?:-\d+)*(?:/(?=\d+(?![A-Za-z]))\d+)*"
         r"(?:/[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)?"
         r"(?:/\d+(?:\.\d+)?)?"
+        r"(?::\d{4})?"
         r"(?:\s*\(\s*[A-Za-z0-9]+\s*\))?",
         re.IGNORECASE,
     ),
-    re.compile(r"ASTM\s*D\s*\d+(?:\s+Type\s+[A-Za-z0-9]+)?", re.IGNORECASE),
-    re.compile(r"UL\s*-?\s*94", re.IGNORECASE),
-    re.compile(r"IEC\s*\d+(?:-\d+)*", re.IGNORECASE),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:(?-i:DIN)\s+)?(?-i:EN)\s*\d+(?:-\d+)*(?::\d{4})?(?:\s*\(\s*[A-Za-z0-9]+\s*\))?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?<![A-Za-z0-9])ASTM\s*D\s*\d+(?:\s+Type\s+[A-Za-z0-9]+)?", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9])IEC\s*\d+(?:-\d+)*", re.IGNORECASE),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?-i:GB)\s*/\s*(?-i:T)\s*\d+(?:\.\d+)?(?:[-:]\d+)*(?:/[A-Za-z0-9]+)?(?:\s*\(\s*[A-Za-z0-9]+\s*\))?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?-i:GB)\s+\d+(?:\.\d+)?(?:[-:]\d+)*(?:\s*\(\s*[A-Za-z0-9]+\s*\))?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?-i:JIS)\s*[A-Z]\s*\d+(?:[-:]\d+)*(?:\s*\(\s*[A-Za-z0-9]+\s*\))?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?-i:DIN)\s*\d+(?:-\d+)*(?::\d{4})?(?:\s*\(\s*[A-Za-z0-9]+\s*\))?",
+        re.IGNORECASE,
+    ),
 )
 _FREQ_SCALE = {"hz": 1.0, "khz": 1e3, "mhz": 1e6, "ghz": 1e9}
 
@@ -568,6 +712,66 @@ _PROPERTY_SPECS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
         (r"阻燃要求", "ul94_rating", "enum"),
         (_boundary(r"flame\s+rating"), "ul94_rating", "enum"),
         (r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", "ul94_rating", "enum"),
+        (r"熔体质量流动速率", "melt_flow_rate", "mfr"),
+        (r"熔体流动速率", "melt_flow_rate", "mfr"),
+        (r"熔融指数", "melt_flow_rate", "mfr"),
+        (r"熔指", "melt_flow_rate", "mfr"),
+        (_boundary(r"melt\s+flow\s+(?:rate|index)"), "melt_flow_rate", "mfr"),
+        (_boundary(r"mfr"), "melt_flow_rate", "mfr"),
+        (_boundary(r"mfi"), "melt_flow_rate", "mfr"),
+        (r"极限氧指数", "limiting_oxygen_index", "percent"),
+        (r"氧指数", "limiting_oxygen_index", "percent"),
+        (_boundary(r"limiting\s+oxygen\s+index"), "limiting_oxygen_index", "percent"),
+        (_boundary(r"oxygen\s+index"), "limiting_oxygen_index", "percent"),
+        (_boundary(r"loi"), "limiting_oxygen_index", "percent"),
+        (r"相比漏电起痕指数", "comparative_tracking_index", "voltage"),
+        (r"漏电起痕指数", "comparative_tracking_index", "voltage"),
+        (
+            _boundary(r"comparative\s+tracking\s+index"),
+            "comparative_tracking_index",
+            "voltage",
+        ),
+        (_boundary(r"cti"), "comparative_tracking_index", "voltage"),
+        (r"灼热丝起燃温度", "glow_wire_ignition_temp", "temp"),
+        (r"灼热丝着火温度", "glow_wire_ignition_temp", "temp"),
+        (
+            _boundary(r"glow[-\s]+wire\s+ignition\s+temp(?:erature)?"),
+            "glow_wire_ignition_temp",
+            "temp",
+        ),
+        (_boundary(r"gwit"), "glow_wire_ignition_temp", "temp"),
+        (r"灼热丝可燃性指数", "glow_wire_flammability_index", "temp"),
+        (r"灼热丝燃烧指数", "glow_wire_flammability_index", "temp"),
+        (
+            _boundary(r"glow[-\s]+wire\s+flammability\s+index"),
+            "glow_wire_flammability_index",
+            "temp",
+        ),
+        (_boundary(r"gwfi"), "glow_wire_flammability_index", "temp"),
+        (r"维卡软化温度", "vicat_softening_temp", "temp"),
+        (r"维卡软化点", "vicat_softening_temp", "temp"),
+        (
+            _boundary(r"vicat\s+softening\s+(?:temperature|point|temp)"),
+            "vicat_softening_temp",
+            "temp",
+        ),
+        (_boundary(r"vicat"), "vicat_softening_temp", "temp"),
+        (r"弯曲断裂应变", "flexural_strain", "percent"),
+        (r"弯曲应变", "flexural_strain", "percent"),
+        (_boundary(r"flexural\s+strain(?:\s+at\s+break)?"), "flexural_strain", "percent"),
+        (_boundary(r"bending\s+strain"), "flexural_strain", "percent"),
+        (r"抗压强度", "compressive_strength", "stress"),
+        (r"压缩强度", "compressive_strength", "stress"),
+        (_boundary(r"compressive\s+strength"), "compressive_strength", "stress"),
+        (_boundary(r"compression\s+strength"), "compressive_strength", "stress"),
+        (r"介电损耗角正切", "dissipation_factor", "dielectric"),
+        (r"介电损耗因数", "dissipation_factor", "dielectric"),
+        (r"介质损耗因数", "dissipation_factor", "dielectric"),
+        (r"损耗角正切", "dissipation_factor", "dielectric"),
+        (r"介电损耗", "dissipation_factor", "dielectric"),
+        (_boundary(r"dissipation\s+factor"), "dissipation_factor", "dielectric"),
+        (_boundary(r"loss\s+tangent"), "dissipation_factor", "dielectric"),
+        (_boundary(r"tan\s*(?:delta|δ)"), "dissipation_factor", "dielectric"),
     )
 )
 _COMP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -608,6 +812,8 @@ _KIND_QTYS = {
     "cte": frozenset({"cte"}),
     "enum": frozenset(),
     "dielectric": frozenset({"dimensionless"}),
+    "mfr": frozenset({"mfr"}),
+    "voltage": frozenset({"voltage"}),
 }
 # Benign apposition connectors between adjacent bilingual synonyms of the same
 # property (never newlines, digits, comparators, clause splitters, or condition states).
@@ -618,15 +824,31 @@ _STANDARD_PROPERTY_ALLOWLIST: dict[str, frozenset[str]] = {
     "UL 94": frozenset({"ul94_rating"}),
     "ISO 527": frozenset({"tensile_strength", "tensile_modulus", "elongation_at_break"}),
     "ASTM D638": frozenset({"tensile_strength", "tensile_modulus", "elongation_at_break"}),
-    "ISO 178": frozenset({"flexural_strength", "flexural_modulus"}),
-    "ASTM D790": frozenset({"flexural_strength", "flexural_modulus"}),
+    "GB/T 1040": frozenset({"tensile_strength", "tensile_modulus", "elongation_at_break"}),
+    "JIS K 7161": frozenset({"tensile_strength", "tensile_modulus", "elongation_at_break"}),
+    "DIN 53455": frozenset({"tensile_strength", "tensile_modulus", "elongation_at_break"}),
+    "ISO 178": frozenset({"flexural_strength", "flexural_modulus", "flexural_strain"}),
+    "ASTM D790": frozenset({"flexural_strength", "flexural_modulus", "flexural_strain"}),
+    "GB/T 9341": frozenset({"flexural_strength", "flexural_modulus", "flexural_strain"}),
+    "JIS K 7171": frozenset({"flexural_strength", "flexural_modulus", "flexural_strain"}),
+    "ISO 604": frozenset({"compressive_strength"}),
+    "ASTM D695": frozenset({"compressive_strength"}),
+    "GB/T 1041": frozenset({"compressive_strength"}),
     "ISO 75": frozenset({"hdt"}),
     "ASTM D648": frozenset({"hdt"}),
+    "GB/T 1634": frozenset({"hdt"}),
+    "ISO 306": frozenset({"vicat_softening_temp"}),
+    "ASTM D1525": frozenset({"vicat_softening_temp"}),
+    "GB/T 1633": frozenset({"vicat_softening_temp"}),
+    "JIS K 7206": frozenset({"vicat_softening_temp"}),
     "ISO 179": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
     "ISO 180": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
     "ASTM D256": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
+    "GB/T 1843": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
+    "GB/T 1043": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
     "ISO 1183": frozenset({"density"}),
     "ASTM D792": frozenset({"density"}),
+    "GB/T 1033": frozenset({"density"}),
     "ISO 11357": frozenset({"glass_transition_temp", "melting_temp"}),
     "ASTM D3418": frozenset({"glass_transition_temp", "melting_temp"}),
     "ISO 11359": frozenset({"cte"}),
@@ -635,11 +857,23 @@ _STANDARD_PROPERTY_ALLOWLIST: dict[str, frozenset[str]] = {
     "ASTM D570": frozenset({"water_absorption_24h"}),
     "ISO 294": frozenset({"mold_shrinkage"}),
     "ASTM D955": frozenset({"mold_shrinkage"}),
+    "ISO 1133": frozenset({"melt_flow_rate"}),
+    "ASTM D1238": frozenset({"melt_flow_rate"}),
+    "GB/T 3682": frozenset({"melt_flow_rate"}),
+    "JIS K 7210": frozenset({"melt_flow_rate"}),
+    "ISO 4589": frozenset({"limiting_oxygen_index"}),
+    "ASTM D2863": frozenset({"limiting_oxygen_index"}),
+    "GB/T 2406": frozenset({"limiting_oxygen_index"}),
+    "JIS K 7201": frozenset({"limiting_oxygen_index"}),
     "IEC 60093": frozenset({"volume_resistivity"}),
     "IEC 62631": frozenset({"volume_resistivity"}),
     "ASTM D257": frozenset({"volume_resistivity"}),
-    "IEC 60250": frozenset({"dielectric_constant"}),
-    "ASTM D150": frozenset({"dielectric_constant"}),
+    "IEC 60112": frozenset({"comparative_tracking_index"}),
+    "ASTM D3638": frozenset({"comparative_tracking_index"}),
+    "GB/T 4207": frozenset({"comparative_tracking_index"}),
+    "IEC 60695": frozenset({"glow_wire_ignition_temp", "glow_wire_flammability_index"}),
+    "IEC 60250": frozenset({"dielectric_constant", "dissipation_factor"}),
+    "ASTM D150": frozenset({"dielectric_constant", "dissipation_factor"}),
 }
 
 
@@ -793,7 +1027,11 @@ def route_query(
         _UL_RE.search(query_text) is not None
         and (not mechanism or has_comparator or has_grade)
     )
-    has_qty = _QTY_RE.search(query_text) is not None or _KELVIN_RE.search(query_text) is not None
+    has_qty = (
+        _QTY_RE.search(query_text) is not None
+        or _VOLT_RE.search(query_text) is not None
+        or _KELVIN_RE.search(query_text) is not None
+    )
     if has_comparator:
         reasons.append("comparator_or_range")
     # Incidental process temperatures and percents on a pure mechanism
@@ -993,7 +1231,7 @@ def _has_mechanism(text: str) -> bool:
 def _has_value_or_enum(text: str) -> bool:
     if _UL_RE.search(text) or _FLAME_RE.search(text):
         return True
-    if _QTY_RE.search(text):
+    if _QTY_RE.search(text) or _VOLT_RE.search(text):
         return True
     return _KELVIN_RE.search(text) is not None
 
@@ -1080,13 +1318,17 @@ def _unit_key(unit: str) -> str:
 
 
 def _kind_of_unit(unit: str) -> str:
-    key = _unit_key(unit)
+    key = re.sub(r"\s+", "", _unit_key(unit))
     if key in {"gpa", "mpa", "psi"}:
         return "stress"
     if key in {"degc", "degf", "k"}:
         return "temp"
-    if key == "%":
+    if key in {"%", "vol%"}:
         return "percent"
+    if key in {"g/10min", "dg/min"}:
+        return "mfr"
+    if key in {"v", "volt", "volts"}:
+        return "voltage"
     if key in {"kj/m^2", "kj/m2", "j/m^2", "j/m2"}:
         return "impact_kj"
     if key == "j/m":
@@ -1101,7 +1343,7 @@ def _kind_of_unit(unit: str) -> str:
         return "freq"
     if key == "mm":
         return "length"
-    if key == "dimensionless":
+    if key in {"dimensionless", "1"}:
         return "dimensionless"
     return "other"
 
@@ -1183,6 +1425,21 @@ def _find_quantities(text: str, blocked: list[_Span]) -> list[_Qty]:
             )
         )
         occupied.append(_Span(found.start(), found.end()))
+    for found in _VOLT_RE.finditer(text):
+        if _covered(found.start(), found.end(), occupied):
+            continue
+        found_qty.append(
+            _Qty(
+                start=found.start(),
+                end=found.end(),
+                number_start=found.start(1),
+                number_text=found.group(1),
+                unit="V",
+                kind="voltage",
+                op=_comparator_before(text, found.start(1)),
+            )
+        )
+        occupied.append(_Span(found.start(), found.end()))
     for found in _KELVIN_RE.finditer(text):
         if _covered(found.start(), found.end(), occupied):
             continue
@@ -1233,7 +1490,7 @@ def _find_families(text: str) -> list[str]:
 
 
 def _has_unsupported_family(text: str) -> bool:
-    """True when ``text`` names a resin outside the 17-family schema.
+    """True when ``text`` names a resin outside the 34-family schema.
 
     Spans already claimed by a supported family, a grade mention, or a test
     standard are ignored, so PA66 is not read as PA6 and a grade token is
@@ -1322,7 +1579,7 @@ def _find_dimensionless_quantities(
     consumed: list[_Span],
     properties: list[_Prop],
 ) -> list[_Qty]:
-    """Capture unitless comparator+number pairs strictly for dielectric_constant."""
+    """Capture unitless comparator+number pairs for dimensionless properties."""
 
     if not any(p.kind == "dielectric" for p in properties):
         return []
@@ -1330,9 +1587,27 @@ def _find_dimensionless_quantities(
     occupied = list(consumed)
     for pattern, op in _COMP_PATTERNS:
         for found in pattern.finditer(text):
-            tail = text[found.end() : found.end() + 14]
-            num_match = re.match(r"(\s*)(\d+(?:\.\d+)?)(?![A-Za-z0-9%°℃℉Ωω.])", tail)
+            tail = text[found.end() : found.end() + 32]
+            num_match = re.match(
+                r"(\s*)((?:\d+(?:\.\d+)?(?:\s*[×xX*·]\s*10(?:\^(?:\{[+-]?\d+\}|[+-]?\d+)|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+)|[eE][+-]?\d+)?)"
+                r"|10(?:\^(?:\{[+-]?\d+\}|[+-]?\d+)|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+))"
+                r"(?![A-Za-z0-9%°℃℉Ωω.^⁻⁺−]|\s*(?:[×*·^⁻⁺−]|[xX](?=\s*[\d{+-])))",
+                tail,
+            )
             if num_match is None:
+                # Fail closed on truncated/malformed scientific or multiplicative expressions
+                # near a dimensionless property (e.g. "<= 3 × 2 mm" or "<= 0.5×10^bad").
+                if re.match(r"\s*(?:\d+(?:\.\d+)?\s*[×xX*·^⁻⁺−]|10\s*[\^⁻⁺])", tail):
+                    near_bad = any(
+                        p.kind == "dielectric"
+                        and (
+                            (p.end <= found.start() and found.start() - p.end <= 40)
+                            or (p.start >= found.end() and p.start - found.end() <= 24)
+                        )
+                        for p in properties
+                    )
+                    if near_bad:
+                        raise _Incomplete
                 continue
             start = found.end() + num_match.start(2)
             end = found.end() + num_match.end(2)
@@ -1340,8 +1615,8 @@ def _find_dimensionless_quantities(
                 continue
             if _covered(start, end, occupied):
                 continue
-            # Only bind when a dielectric property appears nearby (same clause context).
-            near_dielectric = any(
+            # Only bind when a dimensionless property appears nearby (same clause context).
+            near_dimless = any(
                 p.kind == "dielectric"
                 and (
                     (p.end <= start and start - p.end <= 40)
@@ -1349,7 +1624,7 @@ def _find_dimensionless_quantities(
                 )
                 for p in properties
             )
-            if not near_dielectric:
+            if not near_dimless:
                 continue
             found_qty.append(
                 _Qty(
@@ -2307,8 +2582,8 @@ def _query_parser_system_prompt() -> str:
         [
             "JSON schema:",
             json.dumps(MultiPropertyFilterQuery.model_json_schema(), ensure_ascii=False),
-            "If the query asks for a property that is not in this 17-item vocabulary",
-            "(for example LOI, limiting oxygen index, MFR, char yield, or flexural strain),",
+            f"If the query asks for a property that is not in this {len(PROPERTY_VOCABULARY)}-item vocabulary",
+            "(for example char yield, thermal conductivity, haze, transmittance, or hardness),",
             "or the question cannot be mapped unambiguously, return {\"unparseable\": true}.",
             f"If the query filters by a polymer family outside {{{family_list}}}",
             "and does not name a specific grade, return {\"unparseable\": true}.",
@@ -2381,10 +2656,32 @@ _SOFT_FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Specific / compound forms before shorter prefixes.
     # Full ZH/EN names match case-insensitively; short ASCII acronyms are STRICTLY
     # case-sensitive so "pp.", "PP. 12-18", "pS", "pe.", "pi." never false-trigger polymer families.
+    (re.compile(r"尼龙\s*6[.,]?12|聚酰胺\s*6[.,]?12|nylon\s*6[.,]?12|polyamide\s*6[.,]?12", re.IGNORECASE), "PA612"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*6[.,]?12(?![A-Za-z0-9])"), "PA612"),
+    (re.compile(r"尼龙\s*10T|聚酰胺\s*10T|nylon\s*10T|polyamide\s*10T", re.IGNORECASE), "PA10T"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*10T(?![A-Za-z0-9])"), "PA10T"),
+    (re.compile(r"尼龙\s*9T|聚酰胺\s*9T|nylon\s*9T|polyamide\s*9T", re.IGNORECASE), "PA9T"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*9T(?![A-Za-z0-9])"), "PA9T"),
     (re.compile(r"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6", re.IGNORECASE), "PA66"),
     (re.compile(r"(?<![A-Za-z0-9])PA\s*6[.,]?6(?![A-Za-z0-9])"), "PA66"),
-    (re.compile(r"尼龙\s*6(?![.,]?6)|聚酰胺\s*6(?![.,]?6)|nylon\s*6(?![.,]?6)|polyamide\s*6(?![.,]?6)", re.IGNORECASE), "PA6"),
-    (re.compile(r"(?<![A-Za-z0-9])PA\s*6(?![.,]?6)(?![A-Za-z0-9])"), "PA6"),
+    (re.compile(r"尼龙\s*4[.,]?6|聚酰胺\s*4[.,]?6|nylon\s*4[.,]?6|polyamide\s*4[.,]?6", re.IGNORECASE), "PA46"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*4[.,]?6(?![A-Za-z0-9])"), "PA46"),
+    (re.compile(r"尼龙\s*12|聚酰胺\s*12|nylon\s*12|polyamide\s*12", re.IGNORECASE), "PA12"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*12(?![A-Za-z0-9])"), "PA12"),
+    (re.compile(r"尼龙\s*11|聚酰胺\s*11|nylon\s*11|polyamide\s*11", re.IGNORECASE), "PA11"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*11(?![A-Za-z0-9])"), "PA11"),
+    (re.compile(r"聚邻苯二甲酰胺|polyphthalamide", re.IGNORECASE), "PPA"),
+    (re.compile(r"(?<![A-Za-z0-9])PPA(?![A-Za-z0-9])"), "PPA"),
+    (re.compile(r"聚苯砜|polyphenylsulfone", re.IGNORECASE), "PPSU"),
+    (re.compile(r"(?<![A-Za-z0-9])PPSU(?![A-Za-z0-9])"), "PPSU"),
+    (re.compile(r"聚醚砜|polyethersulfone", re.IGNORECASE), "PES"),
+    (re.compile(r"(?<![A-Za-z0-9])PES(?![A-Za-z0-9])"), "PES"),
+    (re.compile(r"聚砜|polysulfone", re.IGNORECASE), "PSU"),
+    (re.compile(r"(?<![A-Za-z0-9])PSU(?![A-Za-z0-9])"), "PSU"),
+    (re.compile(r"聚苯硫醚|polyphenylene\s+sulf(?:ide|id)", re.IGNORECASE), "PPS"),
+    (re.compile(r"(?<![A-Za-z0-9])PPS(?![A-Za-z0-9])"), "PPS"),
+    (re.compile(r"尼龙\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|聚酰胺\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|nylon\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|polyamide\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])", re.IGNORECASE), "PA6"),
+    (re.compile(r"(?<![A-Za-z0-9])PA\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])(?![A-Za-z0-9])"), "PA6"),
     (re.compile(r"聚碳酸酯|polycarbonate", re.IGNORECASE), "PC"),
     (re.compile(r"(?<![A-Za-z0-9])PC(?![A-Za-z0-9])"), "PC"),
     (
@@ -2399,14 +2696,26 @@ _SOFT_FAMILY_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9])(?:PLLA|PDLA|PLA)(?![A-Za-z0-9])"), "PLA"),
     (re.compile(r"聚醚醚酮|polyetheretherketone", re.IGNORECASE), "PEEK"),
     (re.compile(r"(?<![A-Za-z0-9])PEEK(?![A-Za-z0-9])"), "PEEK"),
+    (re.compile(r"聚醚酰亚胺|polyetherimide", re.IGNORECASE), "PEI"),
+    (re.compile(r"(?<![A-Za-z0-9])PEI(?![A-Za-z0-9])"), "PEI"),
+    (re.compile(r"液晶聚合物|液晶高分子|liquid\s+crystal(?:line)?\s+polymer", re.IGNORECASE), "LCP"),
+    (re.compile(r"(?<![A-Za-z0-9])LCP(?![A-Za-z0-9])"), "LCP"),
+    (re.compile(r"丙烯腈[-‐‑\s]?丁二烯[-‐‑\s]?苯乙烯(?:共聚物)?|acrylonitrile[-‐‑\s]+butadiene[-‐‑\s]+styrene", re.IGNORECASE), "ABS"),
+    (re.compile(r"(?<![A-Za-z0-9])ABS(?![A-Za-z0-9])"), "ABS"),
+    (re.compile(r"聚甲醛|polyoxymethylene|polyacetal", re.IGNORECASE), "POM"),
+    (re.compile(r"(?<![A-Za-z0-9])POM(?![A-Za-z0-9])"), "POM"),
+    (re.compile(r"聚甲基丙烯酸甲酯|有机玻璃|polymethyl\s+methacrylate|poly\(methyl\s+methacrylate\)", re.IGNORECASE), "PMMA"),
+    (re.compile(r"(?<![A-Za-z0-9])PMMA(?![A-Za-z0-9])"), "PMMA"),
+    (re.compile(r"聚四氟乙烯|polytetrafluoroethylene", re.IGNORECASE), "PTFE"),
+    (re.compile(r"(?<![A-Za-z0-9])PTFE(?![A-Za-z0-9])"), "PTFE"),
     (re.compile(r"热塑性聚氨酯|thermoplastic\s+polyurethane", re.IGNORECASE), "TPU"),
     (re.compile(r"(?<![A-Za-z0-9])TPU(?![A-Za-z0-9])"), "TPU"),
     (re.compile(r"聚氨酯|polyurethane", re.IGNORECASE), "PU"),
     (re.compile(r"(?<![A-Za-z0-9])PU(?![A-Za-z0-9])"), "PU"),
-    (re.compile(r"聚砜|polysulfone", re.IGNORECASE), "PSU"),
-    (re.compile(r"(?<![A-Za-z0-9])PSU(?![A-Za-z0-9])"), "PSU"),
     (re.compile(r"聚对苯二甲酸[-‐‑]?己二酸丁二醇酯|polybutylene\s+adipate\s+terephthalate", re.IGNORECASE), "PBAT"),
     (re.compile(r"(?<![A-Za-z0-9])PBAT(?![A-Za-z0-9])"), "PBAT"),
+    (re.compile(r"聚对苯二甲酸丁二醇酯|polybutylene\s+terephthalate", re.IGNORECASE), "PBT"),
+    (re.compile(r"(?<![A-Za-z0-9])PBT(?![A-Za-z0-9])"), "PBT"),
     (re.compile(r"聚对苯二甲酸乙二醇酯|polyethylene\s+terephthalate", re.IGNORECASE), "PET"),
     (re.compile(r"(?<![A-Za-z0-9])(?:rPET|PET)(?![A-Za-z0-9])"), "PET"),
     (re.compile(r"超高分子量聚乙烯|高密度聚乙烯|低密度聚乙烯|聚乙烯|polyethylene", re.IGNORECASE), "PE"),
@@ -2468,7 +2777,7 @@ _COMPARISON_ACRONYM_DENY = frozenset(
     }
 )
 _EXACT_CODE_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
-_EXACT_CODE_FAMILY_DENY = frozenset({"PA6", "PA66", "PA46", "PA11", "PA12", "PA610"})
+_EXACT_CODE_FAMILY_DENY = (POLYMER_FAMILIES - {"MULTI"}) | frozenset({"PA610", "PA6T"})
 
 
 def _extract_soft_families(text: str) -> tuple[str, ...]:
@@ -2512,34 +2821,11 @@ _COMPARISON_BRAND_DENY = frozenset(
         "to",
         "from",
         "the",
-        "pa66",
-        "pa6",
-        "pc",
-        "pe",
-        "pp",
-        "pet",
-        "pbt",
-        "pla",
-        "peek",
-        "psu",
-        "pvdf",
-        "pdms",
-        "ptfe",
-        "pu",
-        "tpu",
-        "abs",
-        "pom",
-        "pps",
-        "pei",
-        "pes",
-        "pbat",
         "pbs",
-        "pmma",
         "ep",
         "epoxy",
-        "pi",
     }
-)
+) | frozenset(family.casefold() for family in POLYMER_FAMILIES if family != "MULTI")
 
 
 def _extract_comparison_targets(
