@@ -1816,6 +1816,16 @@ work_items:
   next_action: "Install pypdfium2 to D: venv and launch 3 disjoint parallel Neon High workers for W11-02"
   "evidence": [".awr/artifacts/w11-02-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-aa2c03cc7ce02e3733bd62bc55cdc96c"
+  "title": "Wave 11.5: Zero-Debt Hardening (Vector Safety, Mode D Gated Stream, Real Usage, Deploy & Bbox)"
+  "status": "completed"
+  "acceptance": ["sync/worker.py CLI enforces --embedding-model & expected_embedding_model (no hardcoded text-embedding-v3), milvus_store.py supports V2 strict_embedding_model & long property_card_chunk_id deletion, enrich_figure_summaries.py passes expected_embedding_model & fixes duplicate Figure caption trim, and dashscope.py provides real usage capture, shared circuit-breaker snapshots with 429 exhaustion failure, and polymer-kb cache-migrate CLI.","advisor.py and wave6d.py buffer Pass-1 until deterministic guardrail (+ self-repair) completes so un-audited dangerous drafts never stream over token events, close comma-leadin and reverse-dash temp bypasses, doe.py gates OrdinalCumulativeLogistic on obs_y>=6 and aligns 8-dim condition buckets with pg_gate.py, router.py fixes mixed/Chinese unsupported families and mode_b_unit_and_wt_vol routing, and answerer.py Linter covers C/K/phr/psi/ppm/K and 10x mismatch.","service.py and metrics.py record real non-zero DashScope token usage across answer/advise/mcp/openai_compat plus circuit-breaker gauge, fix _answer_cache_key active models and _CORPUS_GEN_SQL parsed_blocks, middleware.py removes /api/v1/feedback from LLM queue and enforces body limits + max_queue_depth, portal_extras.py restricts page-image to block_page+-1 and removes per-POST DDL, Dockerfile installs requirements.lock with python-multipart & redis extra declared, Caddy/Nginx isolate /metrics, and EvidenceDrawer.tsx fixes MinerU 0..1000 bbox double-scaling with rebuilt web/dist.","Independent Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major) and ruff, docker compose config, tsc, vitest, vite build, and full pytest pass with frozen v1 untouched."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Complete independent Toxic-Reviewer-W115 (Gemini Helium XHigh) review and resolve all Blocker/Major findings until VERDICT: PASS."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w115-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
