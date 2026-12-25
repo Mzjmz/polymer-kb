@@ -102,7 +102,10 @@ def test_compose_gateway_overlay_is_safe_and_loopback_bound() -> None:
     assert env["PG_HOST"] == "postgres"
     assert str(env["PG_PORT"]) == "5432"
     assert env["MILVUS_URI"] == "http://milvus-standalone:19530"
-    assert env["GATEWAY_AUTH_MODE"] == "${GATEWAY_AUTH_MODE:-none}"
+    assert env["PG_PASSWORD"] == "${PG_PASSWORD:-}"
+    assert env["MINIO_SECRET_KEY"] == "${MINIO_SECRET_KEY:-}"
+    assert env["GATEWAY_DEPLOYMENT_PROFILE"] == "${GATEWAY_DEPLOYMENT_PROFILE:-production}"
+    assert env["GATEWAY_AUTH_MODE"] == "${GATEWAY_AUTH_MODE:-api_key}"
     assert env["GATEWAY_ALLOW_INSECURE_PUBLIC_BIND"] == (
         "${GATEWAY_ALLOW_INSECURE_PUBLIC_BIND:-false}"
     )

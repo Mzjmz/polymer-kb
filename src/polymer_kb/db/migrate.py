@@ -9,8 +9,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import sys
 from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+from psycopg import Connection as PsycopgConnection
+from psycopg import ProgrammingError
+from psycopg.conninfo import conninfo_to_dict
 
 from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
@@ -22,6 +29,102 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 )
 """
+
+
+def _frozen_v1_names() -> frozenset[str]:
+    names: set[str] = {"polymer_kb"}
+    try:
+        raw = getattr(get_settings(), "frozen_v1_db_names", None)
+    except Exception:  # noqa: BLE001 - fail closed on polymer_kb when settings fail
+        return frozenset({"polymer_kb"})
+    items: list[Any] = []
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                items = parsed
+            else:
+                items = [part for part in stripped.split(",")]
+        elif stripped:
+            items = [part for part in stripped.split(",")]
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = list(raw)
+    for item in items:
+        cleaned = str(item or "").strip().rstrip("/").lower()
+        if cleaned:
+            names.add(cleaned)
+    return frozenset(names)
+
+
+def _extract_dsn_dbname(database_url: str | None) -> str:
+    if not database_url:
+        try:
+            database_url = get_settings().database_url
+        except Exception:  # noqa: BLE001 - fall back to live current_database() check
+            return ""
+    if not isinstance(database_url, str) or not database_url.strip():
+        return ""
+    try:
+        info = conninfo_to_dict(database_url.strip())
+    except ProgrammingError:
+        return ""
+    raw_name = info.get("dbname")
+    if not isinstance(raw_name, str):
+        return ""
+    return unquote(raw_name).strip().rstrip("/").lower()
+
+
+def _is_psycopg_connection(conn: Any) -> bool:
+    if isinstance(conn, PsycopgConnection):
+        return True
+    cls = getattr(conn, "__class__", None)
+    mod = getattr(cls, "__module__", "")
+    return isinstance(mod, str) and (mod == "psycopg" or mod.startswith("psycopg."))
+
+
+def _live_conn_dbname(conn: Any) -> str:
+    cursor_fn = getattr(conn, "cursor", None)
+    if not callable(cursor_fn):
+        return ""
+    is_real_pg = _is_psycopg_connection(conn)
+    row: Any = None
+    try:
+        with cursor_fn() as cursor:
+            cursor.execute("SELECT current_database()")
+            row = cursor.fetchone()
+    except (AttributeError, NotImplementedError, ProgrammingError, TypeError):
+        if is_real_pg:
+            raise
+        return ""
+    if isinstance(row, dict):
+        for key in ("current_database", "db_name", "dbname"):
+            if key in row and row[key] is not None:
+                return str(row[key]).strip().rstrip("/").lower()
+        return ""
+    if isinstance(row, (tuple, list)) and row and row[0] is not None:
+        return str(row[0]).strip().rstrip("/").lower()
+    if isinstance(row, str):
+        return row.strip().rstrip("/").lower()
+    return ""
+
+
+def _assert_not_frozen_target(
+    dbname: str,
+    frozen_names: frozenset[str],
+    *,
+    allow_frozen_v1_migrate: bool,
+) -> None:
+    if allow_frozen_v1_migrate or not dbname:
+        return
+    if dbname in frozen_names:
+        raise RuntimeError(
+            f"Refusing to run SQL migrations against frozen database {dbname!r}. "
+            "Pass allow_frozen_v1_migrate=True (or --allow-frozen-v1-migrate) to override."
+        )
 
 
 class MigrationChecksumError(RuntimeError):
@@ -43,19 +146,39 @@ def sql_directory() -> Path:
     return get_settings().project_root / "sql"
 
 
-def apply_migrations(database_url: str | None = None) -> list[str]:
+def apply_migrations(
+    database_url: str | None = None,
+    *,
+    allow_frozen_v1_migrate: bool = False,
+) -> list[str]:
     """Apply pending ``sql/*.sql`` files in name order.
 
+    Refuses to migrate databases listed in ``frozen_v1_db_names`` (default:
+    ``("polymer_kb",)``) unless ``allow_frozen_v1_migrate=True`` is supplied.
     Returns the versions applied by this call. An empty list means every file
     was already applied and still matches its checksum.
     """
 
+    frozen_names = _frozen_v1_names()
+    dsn_db = _extract_dsn_dbname(database_url)
+    _assert_not_frozen_target(
+        dsn_db,
+        frozen_names,
+        allow_frozen_v1_migrate=allow_frozen_v1_migrate,
+    )
     directory = sql_directory()
     if not directory.is_dir():
         raise FileNotFoundError(f"SQL directory not found: {directory}")
     scripts = sorted(path for path in directory.glob("*.sql") if path.is_file())
     applied: list[str] = []
     with connect(database_url) as conn:
+        live_db = _live_conn_dbname(conn)
+        if live_db:
+            _assert_not_frozen_target(
+                live_db,
+                frozen_names,
+                allow_frozen_v1_migrate=allow_frozen_v1_migrate,
+            )
         conn.execute(_MIGRATIONS_DDL)
         for path in scripts:
             version = path.name
@@ -89,10 +212,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Override the database URL from settings.",
     )
+    parser.add_argument(
+        "--allow-frozen-v1-migrate",
+        action="store_true",
+        help="Allow running migrations against frozen v1 databases (e.g. polymer_kb).",
+    )
     args = parser.parse_args(argv)
     try:
-        applied = apply_migrations(args.database_url)
-    except MigrationChecksumError as exc:
+        applied = apply_migrations(
+            args.database_url,
+            allow_frozen_v1_migrate=bool(args.allow_frozen_v1_migrate),
+        )
+    except (MigrationChecksumError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     if applied:

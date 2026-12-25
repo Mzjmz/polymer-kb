@@ -49,6 +49,23 @@ _CANDIDATE_FIELDS = (
 )
 _MAX_SERIALIZED_PROMPT_CHARS = 18_000
 _UL94_ENUM = "V-0, V-1, V-2, HB, 5VA, 5VB"
+_DIRECTION_NORMALIZE_MAP: dict[str, str] = {
+    "md": "MD",
+    "machine": "MD",
+    "machine direction": "MD",
+    "flow": "MD",
+    "parallel": "MD",
+    "longitudinal": "MD",
+    "td": "TD",
+    "transverse": "TD",
+    "transverse direction": "TD",
+    "cross": "TD",
+    "cross-flow": "TD",
+    "crossflow": "TD",
+    "perpendicular": "TD",
+    "iso": "ISO",
+    "isotropic": "ISO",
+}
 
 
 def _vocabulary_clause() -> str:
@@ -85,6 +102,9 @@ def _vocabulary_clause() -> str:
             "When the source states them, hdt needs condition_load_mpa,",
             "ul94_rating needs condition_thickness_mm, and dielectric_constant",
             "needs condition_frequency_hz. Leave a missing condition null.",
+            "For melt_flow_rate record optional condition_load_kg (e.g. 2.16 or 5.0)",
+            "when stated; for mold_shrinkage record optional condition_direction as",
+            "MD, TD, or ISO when stated.",
         ]
     )
     return "\n".join(lines)
@@ -147,6 +167,8 @@ class ExtractedPropertyCandidate(BaseModel):
     condition_frequency_hz: float | None = None
     condition_thickness_mm: float | None = None
     condition_load_mpa: float | None = None
+    condition_load_kg: float | None = None
+    condition_direction: str | None = None
     condition_extra_json: dict[str, Any] = Field(default_factory=dict)
     source_row_idx: int | None = None
     source_col_idx: int | None = None
@@ -190,6 +212,35 @@ class ExtractedPropertyCandidate(BaseModel):
         if not text:
             return None
         return text.casefold()
+
+    @field_validator("condition_load_kg", mode="before")
+    @classmethod
+    def _optional_load_kg(cls, value: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        text = str(value).strip().lower()
+        if not text:
+            return None
+        if text.endswith("kg"):
+            text = text[:-2].strip()
+        try:
+            return float(text)
+        except ValueError:
+            return None
+
+    @field_validator("condition_direction", mode="before")
+    @classmethod
+    def _optional_direction(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip().casefold()
+        if not text:
+            return None
+        return _DIRECTION_NORMALIZE_MAP.get(text)
 
     @field_validator("bound_footnote_markers", mode="before")
     @classmethod
@@ -337,12 +388,14 @@ def extract_block_properties(
     errors = [item.get("parse_error") for item in metas if item.get("parse_error")]
     if errors:
         meta["parse_error"] = errors[0]
+    safe_deferral = bool(failed_chunks)
+    deferral_reason = "partial_table_chunk_failed" if failed_chunks else None
     return BlockExtractionResult(
         block_id=block.block_id,
         content_hash=block.content_hash,
         candidates=merged,
-        safe_deferral=False,
-        deferral_reason=None,
+        safe_deferral=safe_deferral,
+        deferral_reason=deferral_reason,
         from_cache=bool(meta["from_cache"]),
         cache_key=cache_key,
         extraction_meta_json=meta,

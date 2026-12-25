@@ -9,9 +9,12 @@ BM25 output fields are omitted on upsert; Milvus fills them from the functions.
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -64,6 +67,25 @@ _CHANNEL_EXECUTOR = ThreadPoolExecutor(
     max_workers=6,
     thread_name_prefix="milvus-channel",
 )
+_BM25_SUB_EXECUTOR = ThreadPoolExecutor(
+    max_workers=8,
+    thread_name_prefix="milvus-bm25-sub",
+)
+
+
+def _shutdown_channel_executors() -> None:
+    for executor in (_CHANNEL_EXECUTOR, _BM25_SUB_EXECUTOR):
+        with contextlib.suppress(RuntimeError, OSError):
+            executor.shutdown(wait=False, cancel_futures=True)
+
+
+atexit.register(_shutdown_channel_executors)
+
+
+def _resolve_channel_timeout(raw_timeout: float | None) -> float:
+    if raw_timeout is None:
+        return 35.0
+    return max(5.0, float(raw_timeout) + 5.0)
 _TEXT_MATCH_NON_RETRY_MARKERS = (
     "timeout",
     "timed out",
@@ -1002,6 +1024,10 @@ class MilvusIndexStore:
             CHANNEL_EXACT: [],
         }
         client = self.client
+        channel_timeout = _resolve_channel_timeout(self._timeout)
+        effective_rpc_timeout = (
+            self._timeout if self._timeout is not None else channel_timeout
+        )
 
         def _run_dense() -> list[SearchHit]:
             assert vector is not None
@@ -1017,7 +1043,7 @@ class MilvusIndexStore:
                 limit=dense_limit,
                 output_fields=out_fields,
                 consistency_level=consistency_level,
-                timeout=self._timeout,
+                timeout=effective_rpc_timeout,
             )
             return _hits_from_results(raw, (CHANNEL_DENSE,))
 
@@ -1032,7 +1058,7 @@ class MilvusIndexStore:
                     limit=bm25_limit,
                     output_fields=out_fields,
                     consistency_level=consistency_level,
-                    timeout=self._timeout,
+                    timeout=effective_rpc_timeout,
                 )
                 return _hits_from_results(raw, (CHANNEL_BM25,))
             def _search_bm25_field(bfield: str) -> list[SearchHit]:
@@ -1045,16 +1071,39 @@ class MilvusIndexStore:
                     limit=bm25_limit,
                     output_fields=out_fields,
                     consistency_level=consistency_level,
-                    timeout=self._timeout,
+                    timeout=effective_rpc_timeout,
                 )
                 return _hits_from_results(raw, (CHANNEL_BM25,))
 
             fields = self._v2_bm25_fields(query_text)
             if len(fields) == 1:
                 return _search_bm25_field(fields[0])
-            # Mixed ZH+EN query: run both analyzers in parallel and fuse by rank-RRF (k=25).
-            futs = [_CHANNEL_EXECUTOR.submit(_search_bm25_field, bf) for bf in fields]
-            branch_lists = [f.result() for f in futs]
+            # Mixed ZH+EN query: run both analyzers in parallel on a dedicated
+            # sub-executor (never re-enter _CHANNEL_EXECUTOR) and fuse by rank-RRF (k=25).
+            futs = [_BM25_SUB_EXECUTOR.submit(_search_bm25_field, bf) for bf in fields]
+            deadline = time.monotonic() + channel_timeout
+            try:
+                branch_lists = [
+                    f.result(timeout=max(0.0, deadline - time.monotonic()))
+                    for f in futs
+                ]
+            except TimeoutError as exc:
+                logger.warning(
+                    "Milvus BM25 sub-channel search timed out after %.1fs for "
+                    "collection %r; cancelling remaining sub-futures.",
+                    channel_timeout,
+                    self.collection_name,
+                )
+                for f in futs:
+                    f.cancel()
+                raise TimeoutError(
+                    f"Milvus BM25 sub-channel search timed out after "
+                    f"{channel_timeout:.1f}s for collection {self.collection_name!r}"
+                ) from exc
+            except BaseException:
+                for f in futs:
+                    f.cancel()
+                raise
             rrf_k_bm25 = 25
             rrf_scores: dict[str, float] = {}
             hit_by_id: dict[str, SearchHit] = {}
@@ -1105,7 +1154,7 @@ class MilvusIndexStore:
                     limit=exact_limit,
                     output_fields=out_fields,
                     consistency_level=consistency_level,
-                    timeout=self._timeout,
+                    timeout=effective_rpc_timeout,
                 )
             except Exception as exc:
                 if not _is_text_match_expr_error(exc):
@@ -1126,7 +1175,7 @@ class MilvusIndexStore:
                     limit=exact_limit,
                     output_fields=out_fields,
                     consistency_level=consistency_level,
-                    timeout=self._timeout,
+                    timeout=effective_rpc_timeout,
                 )
             return _hits_from_results(raw, (CHANNEL_EXACT,))
 
@@ -1146,9 +1195,25 @@ class MilvusIndexStore:
             return results
 
         futures = {name: _CHANNEL_EXECUTOR.submit(fn) for name, fn in tasks}
+        deadline = time.monotonic() + channel_timeout
         try:
             for name, future in futures.items():
-                results[name] = future.result()
+                results[name] = future.result(
+                    timeout=max(0.0, deadline - time.monotonic())
+                )
+        except TimeoutError as exc:
+            logger.warning(
+                "Milvus channel_search timed out after %.1fs for collection %r; "
+                "cancelling remaining channel futures.",
+                channel_timeout,
+                self.collection_name,
+            )
+            for future in futures.values():
+                future.cancel()
+            raise TimeoutError(
+                f"Milvus channel_search timed out after {channel_timeout:.1f}s "
+                f"for collection {self.collection_name!r}"
+            ) from exc
         except BaseException:
             for future in futures.values():
                 future.cancel()

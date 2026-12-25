@@ -18,7 +18,6 @@ import httpx
 import pytest
 from psycopg.rows import dict_row
 
-from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.db.migrate import apply_migrations
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
@@ -32,6 +31,7 @@ from polymer_kb.ingestion.pipeline import (
 from polymer_kb.ingestion.review_cli import approve_property, reject_property
 from polymer_kb.query.models import MultiPropertyFilterQuery, PropertyPredicate
 from polymer_kb.query.pg_gate import execute_pg_gate
+from tests._pg_test_target import non_frozen_test_database_url
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "s204-%"
@@ -214,7 +214,7 @@ def test_pipeline_exports_stay_lazy_and_main_remains_the_review_cli() -> None:
 
 @pytest.fixture
 def db() -> Any:
-    url = get_settings().database_url
+    url = non_frozen_test_database_url()
     apply_migrations(url)
     with connect(url) as conn:
         _purge(conn)

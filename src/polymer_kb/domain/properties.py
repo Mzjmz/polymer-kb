@@ -187,6 +187,39 @@ _STRESS_UNITS: dict[str, Converter] = {
 }
 _PERCENT = {"%": _identity}
 
+_VOLUME_RESISTIVITY_CASE_SENSITIVE_UNITS: dict[str, Converter] = {
+    "tohm*cm": _multiply(1e12),
+    "tohm-cm": _multiply(1e12),
+    "tohmcm": _multiply(1e12),
+    "gohm*cm": _multiply(1e9),
+    "gohm-cm": _multiply(1e9),
+    "gohmcm": _multiply(1e9),
+    "Mohm*cm": _multiply(1e6),
+    "Mohm-cm": _multiply(1e6),
+    "Mohmcm": _multiply(1e6),
+    "kohm*cm": _multiply(1e3),
+    "kohm-cm": _multiply(1e3),
+    "kohmcm": _multiply(1e3),
+    "mohm*cm": _multiply(1e-3),
+    "mohm-cm": _multiply(1e-3),
+    "mohmcm": _multiply(1e-3),
+    "tohm*m": _multiply(1e14),
+    "tohm-m": _multiply(1e14),
+    "tohmm": _multiply(1e14),
+    "gohm*m": _multiply(1e11),
+    "gohm-m": _multiply(1e11),
+    "gohmm": _multiply(1e11),
+    "Mohm*m": _multiply(1e8),
+    "Mohm-m": _multiply(1e8),
+    "Mohmm": _multiply(1e8),
+    "kohm*m": _multiply(1e5),
+    "kohm-m": _multiply(1e5),
+    "kohmm": _multiply(1e5),
+    "mohm*m": _multiply(1e-1),
+    "mohm-m": _multiply(1e-1),
+    "mohmm": _multiply(1e-1),
+}
+
 _FACTOR_TABLES: dict[str, dict[str, Converter]] = {
     "density": {
         "g/cm3": _identity,
@@ -438,7 +471,17 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 "Electrical",
                 "volume_resistivity",
                 "Ohm*cm",
-                ("Ω·cm", "Ω·m (×100)", "Ohm·m (×100)", "Ohm*m (×100)"),
+                (
+                    "Ω·cm",
+                    "Ω·m (×100)",
+                    "Ohm·m (×100)",
+                    "Ohm*m (×100)",
+                    "TΩ·cm (×1e12)",
+                    "GΩ·cm (×1e9)",
+                    "MΩ·cm (×1e6)",
+                    "kΩ·cm (×1e3)",
+                    "mΩ·cm (×1e-3)",
+                ),
                 1e6,
                 1e19,
                 0.0,
@@ -470,7 +513,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 ("g/10min", "g/10 min", "dg/min"),
                 0.01,
                 1000.0,
-                0.1,
+                0.005,
                 rejected_units=("cm³/10min", "cm3/10min", "ml/10min"),
             ),
             _spec(
@@ -488,7 +531,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 "V",
                 ("V", "volt", "volts"),
                 50.0,
-                1000.0,
+                600.0,
                 5.0,
             ),
             _spec(
@@ -497,8 +540,9 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 "degC",
                 ("°C", "°F ((F-32)×5/9)", "K (-273.15)"),
                 300.0,
-                1100.0,
+                960.0,
                 5.0,
+                extended_max=1100.0,
             ),
             _spec(
                 "Flame",
@@ -506,8 +550,9 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 "degC",
                 ("°C", "°F ((F-32)×5/9)", "K (-273.15)"),
                 300.0,
-                1100.0,
+                960.0,
                 5.0,
+                extended_max=1100.0,
             ),
             _spec(
                 "Thermal",
@@ -525,7 +570,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 ("%",),
                 0.05,
                 50.0,
-                0.1,
+                0.01,
             ),
             _spec(
                 "Mechanical",
@@ -544,7 +589,7 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 ("", "-", "1", "dimensionless"),
                 1e-6,
                 1.0,
-                1e-5,
+                1e-6,
             ),
         )
     }
@@ -823,6 +868,11 @@ def _resolve_converter(property_name_std: str, raw_unit: str | None) -> Converte
     table = _FACTOR_TABLES[property_name_std]
     if raw_unit is None:
         raise UnsupportedUnitError(property_name_std, raw_unit)
+    if property_name_std == "volume_resistivity":
+        cs_key = _normalize_resistivity_unit_case_sensitive(raw_unit)
+        cs_converter = _VOLUME_RESISTIVITY_CASE_SENSITIVE_UNITS.get(cs_key)
+        if cs_converter is not None:
+            return cs_converter
     for key in _unit_lookup_keys(raw_unit):
         converter = table.get(key)
         if converter is not None:
@@ -952,6 +1002,39 @@ def _normalize_unit(raw: str) -> str:
     )
     text = text.replace("ohm.", "ohm*")
     return text.lower()
+
+
+def _normalize_resistivity_unit_case_sensitive(raw: str) -> str:
+    """Preserve M (mega, 1e6) vs m (milli, 1e-3) before ohm lookup."""
+
+    text = _unwrap_latex_unit(raw)
+    text = _apply_superscripts(text)
+    text = re.sub(r"\s+", "", text)
+    text = (
+        text.replace("Ω", "ohm")
+        .replace("Ω", "ohm")
+        .replace("ω", "ohm")
+        .replace("·", "*")
+        .replace("⋅", "*")
+        .replace("∙", "*")
+        .replace("−", "-")
+        .replace("–", "-")
+        .replace("—", "-")
+        .replace("ohm.", "ohm*")
+    )
+    # Normalize "Ohm" to "ohm" and non-M/m SI prefixes without lowercasing "M" vs "m".
+    text = re.sub(r"(?i)ohm", "ohm", text)
+    if text.startswith(("T", "t")) and text[1:].startswith("ohm"):
+        text = "t" + text[1:]
+    elif text.startswith(("G", "g")) and text[1:].startswith("ohm"):
+        text = "g" + text[1:]
+    elif text.startswith(("K", "k")) and text[1:].startswith("ohm"):
+        text = "k" + text[1:]
+    if re.search(r"(?i)cm$", text):
+        text = text[:-2] + "cm"
+    elif text.endswith("M") and not text.endswith("ohm"):
+        text = text[:-1] + "m"
+    return text
 
 
 def _apply_superscripts(text: str) -> str:

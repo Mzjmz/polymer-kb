@@ -469,12 +469,20 @@ def _satisfies_overlap(
     target = _require_value(value_si, "value_si")
     tolerance = _tol(target, abs_eps, rel_eps)
     if comparator == "gte":
-        return interval.upper is None or interval.upper >= target - tolerance
+        if interval.upper is None:
+            return True
+        if interval.upper_inc:
+            return interval.upper >= target - tolerance
+        return interval.upper > target
     if comparator == "gt":
         # upper == T does not meet (T, +inf), open or closed.
         return interval.upper is None or interval.upper > target
     if comparator == "lte":
-        return interval.lower is None or interval.lower <= target + tolerance
+        if interval.lower is None:
+            return True
+        if interval.lower_inc:
+            return interval.lower <= target + tolerance
+        return interval.lower < target
     return interval.lower is None or interval.lower < target
 
 

@@ -2,6 +2,15 @@
 # Replace kb.example.com with your real domain for automatic ACME HTTPS.
 # For local HTTP-only testing, replace the site address with `:80`.
 # For internal/self-signed LAN TLS, add `tls internal` inside the site block.
+#
+# Required gateway environment behind this reverse proxy (fail-closed):
+#   GATEWAY_DEPLOYMENT_PROFILE=production
+#   GATEWAY_AUTH_MODE=api_key
+#   GATEWAY_API_KEYS_FILE=/app/secrets/keys.yaml   (or GATEWAY_API_KEYS_JSON / OIDC)
+#   GATEWAY_TRUSTED_PROXIES=127.0.0.1/32,::1/128   (or proxy subnet CIDR)
+#   PG_PASSWORD=<strong-unique-secret>
+# Note: in production profile, even loopback binds (127.0.0.1) reject auth_mode=none
+# and weak/default DB or MinIO passwords unless explicitly overridden.
 
 kb.example.com {
 	# Match gateway upload ceiling (30 MiB PDF / 10 MiB Excel uploads + multipart framing).

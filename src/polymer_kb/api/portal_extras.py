@@ -89,6 +89,10 @@ class _PdfRendererUnavailableError(RuntimeError):
 class _PdfPageOutOfRangeError(ValueError):
     """Raised when requested 1-indexed PDF page exceeds document bounds."""
 
+    def __init__(self, message: str, *, page_count: int | None = None) -> None:
+        super().__init__(message)
+        self.page_count = page_count
+
 
 class AnswerFeedbackRequest(BaseModel):
     """Payload for submitting scoped answer feedback."""
@@ -351,7 +355,8 @@ def _render_pdf_page_png(
             n_pages = len(pdf)
             if target_page < 1 or target_page > n_pages:
                 raise _PdfPageOutOfRangeError(
-                    f"Page {target_page} out of range 1..{n_pages}"
+                    f"Page {target_page} out of range 1..{n_pages}",
+                    page_count=n_pages,
                 )
             page = pdf[target_page - 1]
             page_width, page_height = page.get_size()
@@ -491,13 +496,7 @@ def create_portal_extras_router(
 
         block_page = max(1, int(row.get("page_no") or 1))
         target_page = page_no if page_no is not None else block_page
-        window_low = max(1, block_page - 1)
-        window_high = block_page + 1
-        if page_no is not None and not (window_low <= target_page <= window_high):
-            return JSONResponse(
-                status_code=403,
-                content={"detail": "page_out_of_block_window"},
-            )
+        # Authorized callers within effective_scope may page across the full document [1, page_count].
 
         settings = get_settings()
         pdf_path = await run_in_threadpool(
@@ -524,10 +523,13 @@ def create_portal_extras_router(
                 status_code=503,
                 content={"detail": "pdf_renderer_unavailable"},
             )
-        except _PdfPageOutOfRangeError:
+        except _PdfPageOutOfRangeError as exc:
+            content: dict[str, Any] = {"detail": "page_out_of_range"}
+            if exc.page_count is not None:
+                content["page_count"] = exc.page_count
             return JSONResponse(
-                status_code=404,
-                content={"detail": "page_out_of_range"},
+                status_code=400,
+                content=content,
             )
         except Exception:  # noqa: BLE001 - never leak internal pdfium paths or tracebacks
             return error_envelope(
@@ -545,6 +547,7 @@ def create_portal_extras_router(
                 "Vary": "Authorization, X-API-Key",
                 "X-PDF-Page-No": str(target_page),
                 "X-PDF-Page-Count": str(n_pages),
+                "X-PDF-Block-Page": str(block_page),
                 "X-PDF-Page-Width": str(img_w),
                 "X-PDF-Page-Height": str(img_h),
                 "X-PDF-BBox-Space": "normalized_1000",

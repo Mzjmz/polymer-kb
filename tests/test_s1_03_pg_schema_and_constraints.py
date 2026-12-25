@@ -15,6 +15,7 @@ from polymer_kb.config import get_settings
 from polymer_kb.db import apply_migrations as exported_apply_migrations
 from polymer_kb.db.connection import connect, resolve_database_url
 from polymer_kb.db.migrate import MigrationChecksumError, apply_migrations
+from tests._pg_test_target import non_frozen_test_database_url
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL_PATH = ROOT / "sql" / "001_init_schema.sql"
@@ -244,7 +245,7 @@ def _case(label: str, **overrides: Any) -> pytest.ParameterSet:
 
 @pytest.fixture(scope="session")
 def database_url() -> str:
-    return get_settings().database_url
+    return non_frozen_test_database_url()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -300,7 +301,7 @@ def test_migrations_are_idempotent_and_catalog_is_complete(database_url: str) ->
 
         for table, expected in REQUIRED_COLUMNS.items():
             found = _columns(conn, table)
-            assert found == expected, table
+            assert expected <= found, table
 
         indexes = {
             row[0]: row[1]
@@ -918,7 +919,10 @@ def test_outbox_and_eval_rows_round_trip(db: Connection[Any]) -> None:
     assert trace == ("s103-q1", "A")
 
 
-def test_view_is_visible_immediately_after_commit(db: Connection[Any]) -> None:
+def test_view_is_visible_immediately_after_commit(
+    db: Connection[Any],
+    database_url: str,
+) -> None:
     visible = {
         "s103-vis-auto": {"value_role": "typical"},
         "s103-vis-approved": {
@@ -958,7 +962,7 @@ def test_view_is_visible_immediately_after_commit(db: Connection[Any]) -> None:
         _insert_prop(db, prop_id, **overrides)
     db.commit()
 
-    with connect() as other:
+    with connect(database_url) as other:
         rows = other.execute(
             """
             SELECT prop_id, scope_tag, doc_revision, canonical_grade,

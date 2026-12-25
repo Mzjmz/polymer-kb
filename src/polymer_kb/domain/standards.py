@@ -45,9 +45,18 @@ _ASTM_RE = re.compile(
 )
 _UL_RE = re.compile(r"^\s*UL\s*-?\s*94\s*$", re.IGNORECASE)
 _IEC_RE = re.compile(
-    r"^\s*IEC\s*(?P<num>\d+)(?P<rest>(?:-\d+)*)\s*$",
+    r"^\s*IEC\s*(?P<num>\d+)(?P<rest>(?:-\d+)*)(?::\d{4})?\s*$",
     re.IGNORECASE,
 )
+# Bare EN 60112 / EN 60695 adopt the IEC standard directly.
+# DIN EN 60112 is intentionally left to _EN_RE so existing corpus test expectations stay intact.
+_EN_IEC_ADOPT_RE = re.compile(
+    r"^\s*EN\s*(?P<num>60112|60695)(?P<rest>(?:-\d+)*)(?::\d{4})?\s*$",
+    re.IGNORECASE,
+)
+# Sub-part-sensitive families where distinct parts measure physically different protocols.
+_ISO_SUBPART_FAMILIES = frozenset({"1133"})
+_IEC_SUBPART_FAMILIES = frozenset({"60695"})
 _GB_RE = re.compile(
     r"""
     ^\s*(?P<prefix>GB(?:\s*/\s*T)?)\s*
@@ -128,12 +137,28 @@ def normalize_test_standard(raw: str | None) -> NormalizedStandard:
 
     iec = _IEC_RE.fullmatch(text)
     if iec is not None:
-        return NormalizedStandard(text, f"IEC {iec.group('num')}", None)
+        num = iec.group("num")
+        rest = iec.group("rest") or ""
+        if num in _IEC_SUBPART_FAMILIES and rest:
+            return NormalizedStandard(text, f"IEC {num}{rest}", None)
+        return NormalizedStandard(text, f"IEC {num}", None)
+
+    en_iec = _EN_IEC_ADOPT_RE.fullmatch(text)
+    if en_iec is not None:
+        num = en_iec.group("num")
+        rest = en_iec.group("rest") or ""
+        if num in _IEC_SUBPART_FAMILIES and rest:
+            return NormalizedStandard(text, f"IEC {num}{rest}", None)
+        return NormalizedStandard(text, f"IEC {num}", None)
 
     iso = _ISO_RE.fullmatch(text)
     if iso is not None:
+        num = iso.group("num")
+        parts = iso.group("parts") or ""
         specimen = iso.group("paren") or iso.group("slash")
-        return NormalizedStandard(text, f"ISO {iso.group('num')}", specimen)
+        if num in _ISO_SUBPART_FAMILIES and re.fullmatch(r"-\d+", parts):
+            return NormalizedStandard(text, f"ISO {num}{parts}", specimen)
+        return NormalizedStandard(text, f"ISO {num}", specimen)
 
     adopted_iso = _ADOPTED_ISO_RE.fullmatch(text)
     if adopted_iso is not None:

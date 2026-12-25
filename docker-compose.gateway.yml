@@ -3,12 +3,22 @@
 #   docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 #
 # Security (fail-closed by default):
-#   The container binds 0.0.0.0:8000 inside its network namespace, and the host
-#   port is published on 127.0.0.1 only by default. On startup, the gateway
-#   refuses to bind publicly with auth disabled unless you explicitly choose one:
-#     - Shared/LAN/production: set GATEWAY_AUTH_MODE=api_key with
-#       GATEWAY_API_KEYS_JSON or GATEWAY_API_KEYS_FILE.
-#     - Local loopback-only dev: set GATEWAY_ALLOW_INSECURE_PUBLIC_BIND=true.
+#   This overlay defaults to GATEWAY_DEPLOYMENT_PROFILE=production and
+#   GATEWAY_AUTH_MODE=api_key with empty PG_PASSWORD / MINIO_SECRET_KEY so it
+#   fails closed on startup until real secrets and trusted proxies are supplied.
+#
+#   Production startup (required env vars):
+#     PG_PASSWORD=<strong-unique-secret>
+#     MINIO_SECRET_KEY=<strong-unique-secret>
+#     GATEWAY_API_KEYS_JSON=...   (or GATEWAY_API_KEYS_FILE=/app/secrets/keys.yaml or OIDC)
+#     GATEWAY_TRUSTED_PROXIES=127.0.0.1/32,::1/128   (or reverse-proxy CIDR)
+#
+#   Local loopback-only dev override:
+#     GATEWAY_DEPLOYMENT_PROFILE=local_dev \
+#     GATEWAY_AUTH_MODE=none \
+#     GATEWAY_ALLOW_INSECURE_PUBLIC_BIND=true \
+#     PG_PASSWORD=polymer_local_dev \
+#     docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 
 services:
   gateway:
@@ -24,7 +34,8 @@ services:
       PG_PORT: "5432"
       PG_DATABASE: ${PG_DATABASE:-polymer_kb}
       PG_USER: ${PG_USER:-polymer}
-      PG_PASSWORD: ${PG_PASSWORD:-polymer_local_dev}
+      PG_PASSWORD: ${PG_PASSWORD:-}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
       PG_POOL_ENABLED: ${PG_POOL_ENABLED:-true}
       PG_POOL_MAX_SIZE: ${PG_POOL_MAX_SIZE:-16}
       PG_POOL_IDLE_TIMEOUT_S: ${PG_POOL_IDLE_TIMEOUT_S:-300.0}
@@ -47,7 +58,8 @@ services:
       ENABLE_HEADERLESS_TABLE_MERGE: ${ENABLE_HEADERLESS_TABLE_MERGE:-false}
       MINERU_API_BASE_URL: ${MINERU_API_BASE_URL:-https://mineru.net/api/v4}
       MINERU_API_KEY: ${MINERU_API_KEY:-}
-      GATEWAY_AUTH_MODE: ${GATEWAY_AUTH_MODE:-none}
+      GATEWAY_DEPLOYMENT_PROFILE: ${GATEWAY_DEPLOYMENT_PROFILE:-production}
+      GATEWAY_AUTH_MODE: ${GATEWAY_AUTH_MODE:-api_key}
       GATEWAY_API_KEYS_JSON: ${GATEWAY_API_KEYS_JSON:-}
       GATEWAY_API_KEYS_FILE: ${GATEWAY_API_KEYS_FILE:-}
       GATEWAY_OIDC_ISSUER: ${GATEWAY_OIDC_ISSUER:-}

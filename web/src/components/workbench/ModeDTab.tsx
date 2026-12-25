@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, apiClient, makeCancelledWaitError } from "../../api/client";
 import type {
   AdviseStageEvent,
+  AnswerCitationPayload,
   DoeCandidateRun,
   DoeRecommendation,
   ExperimentAdviseResult,
@@ -14,7 +15,7 @@ import type {
 import type { ClonePrefill } from "../../pages/WorkbenchPage";
 import { usePortal } from "../../state/PortalContext";
 import { formatPropertyLabel, shortenFileName } from "../../utils/format";
-import { renderSafeMarkdown } from "../../utils/safeMarkdown";
+import { makeCitationKey, renderSafeMarkdown } from "../../utils/safeMarkdown";
 import { FourElementCallout } from "../FourElementCallout";
 import { IconAlert, IconRefresh, IconX } from "../Icons";
 
@@ -360,6 +361,26 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
   const displayedProposal = adviseResult?.proposal_text ?? streamText;
   const displayedWarnings = adviseResult?.guardrail_warnings ?? liveWarnings;
   const displayedLitRefs = adviseResult?.literature_refs ?? liveLiterature;
+  const litCitationMeta = useMemo(() => {
+    const citations: AnswerCitationPayload[] = [];
+    const indexMap = new Map<string, number>();
+    displayedLitRefs.forEach((ref) => {
+      const pageNo = Number.isFinite(ref.page_no) ? ref.page_no : 1;
+      const key = makeCitationKey(ref.doc_id, ref.block_id, pageNo);
+      if (!indexMap.has(key)) {
+        indexMap.set(key, indexMap.size + 1);
+      }
+      citations.push({
+        doc_id: ref.doc_id,
+        block_id: ref.block_id,
+        page_no: pageNo,
+        evidence_role: "literature_text",
+        verified: true,
+        file_name: ref.file_name,
+      });
+    });
+    return { citations, indexMap };
+  }, [displayedLitRefs]);
   const isBlocked = adviseResult?.blocked_by_guardrail ?? liveBlocked;
   const isRepairAttempted = adviseResult?.self_repair_attempted ?? liveRepairAttempted;
   const isRepairSucceeded = adviseResult?.self_repair_succeeded ?? liveRepairSucceeded;
@@ -1010,6 +1031,8 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
 
                 <div className="answer-section">
                   {renderSafeMarkdown(displayedProposal, {
+                    citations: litCitationMeta.citations,
+                    citationIndexMap: litCitationMeta.indexMap,
                     onOpenEvidence: openEvidence,
                   })}
                 </div>

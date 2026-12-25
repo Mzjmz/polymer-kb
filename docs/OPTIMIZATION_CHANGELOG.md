@@ -8,7 +8,7 @@
 
 ---
 
-## 一、历次重大改动与验收台账（Wave 1 → Wave 8.7 全量路线图 100% 完成）
+## 一、历次重大改动与验收台账（Wave 1 → Wave 14-A 全量路线图推进中）
 
 ### 全景进度总览
 
@@ -138,6 +138,7 @@
 - ~~**`W13-01`**~~ ✅ **已完成 @ `036a9bf`**（Wave 13-A Mode D 护栏精准度与防截断提速 + 反代/流式上传加固，严格按 **`Neon (XHigh)` 大脑 + 2 路 `Helium (High)` 并发开发 + `Helium (XHigh)` 独立只读毒舌复审二轮 `VERDICT: PASS`（拦截并清零 4 Major + 5 Minor）**闭环：(1) `advisor.py` 根治活库 7/10 Mode D 误杀与 `max_tokens=2048` 截断：修复 `_iter_auditable_proposal_blocks` 层级窄化 bug、新增缩进感知理由子条目跳过（含空行/`配方：` 重置与 2 组分/声明合计/`phr` 反绕过）、扩展历史对比括号剥离、收紧 `_TOTAL_EXPLICIT_KW`/`_CONSERVATION_WT_PREFIX_RE` 堵住 `130 wt%` 绕过、精简高密度 Prompt 并支持 `enable_thinking=False` 透传；(2) `document_upload.py` 新增 `_reserved_slots` 实现零字节 429 预占（无校验期幽灵任务）、延迟落盘至 1 KiB `%PDF-` 魔数确认后（杜绝 480 MiB 垃圾写入放大）、跨租户冲突中性文案防存在性泄露；`deploy/Caddyfile` 与 `deploy/nginx.conf` 限额统一对齐 `35MB`/`35m`。门禁：`ruff 0`、`docker compose config 0`、`178 passed`）。
 - ~~**`W13-02`**~~ ✅ **已完成 @ `484bdb4`**（Wave 13-B 异步 PBKDF2 鉴权池 + 冷启动缓存键/Linter/标准修复 + 前端 26 物性/ModeD 保活/冻结 v1 引导/真数值 `.xlsx`，严格按 **`Neon (XHigh)` 大脑 + 3 路 `Helium (High)` 并发开发 + `Helium (XHigh)` 独立只读毒舌复审二轮 `VERDICT: PASS`（拦截并清零 4 Major + 7 Minor）**闭环：(1) `middleware.py`/`auth.py`/`config.py` 将 PBKDF2 与远端 JWKS 卸载至有界信号量线程池、落地 `try_reserve`/`refund` 原子防洪限流（40 并发单 IP 撞库 0 TOCTOU 穿透）及随机 32B pepper 有界短 TTL 合法哈希 Key 缓存（实时查过期与撤销）；(2) `service.py`/`runtime.py` 修复冷启动首查 `cache_key` 漂移、懒加载 V2 `collection_embedding_model` 无误报自动对齐并跨三处懒构建保留已挂载 `_runtime_*_model`；`answerer.py` Linter 补齐 `g/10min`/`Ω·m (100×)`/`kV`/`kV/mm`/`V` 并修复开尔文与非 ASCII 温区 `20℃-40℃` 符号解析；`standards.py` 支持 ASTM 年份/版次后缀、`intervals.py` 新增 `NumericOverflowError`；(3) `web/` 新建零循环 `ontology.ts` 同步 26 物性至 `conditions.ts`、保活 `ModeDTab` 切页状态（React 18 `<StrictMode>` 安全）、新增非阻塞冻结 `v1` 只读提示横幅（去重内嵌重复横幅）、`exportCompare.ts` 生成真数值 `t="n"` `.xlsx` 单元格并重建 `web/dist`。门禁：`ruff 0`、`498 passed`、`tsc 0`、`vitest 109/109`、`vite build 0`）。
 - ~~**`W13-03`**~~ ✅ **已完成 @ `e143678`**（Wave 13-C 多节点 PG 上传作业持久化 + Redis 锁定与 Compose Profile + 17 商业新族/9 新物性 TDS 基准与 `verifier.py` MFR 缺陷修复 + 活库 Playwright E2E，严格按 **`Neon (XHigh)` 大脑 + 3 路 `Helium (High)` 并发开发 + `Helium (XHigh)` 独立只读毒舌复审三轮 `VERDICT: PASS`（拦截并清零 2 Blocker + 6 Major + 5 Minor）**闭环：(1) 新增幂等迁移 `sql/008_document_upload_jobs.sql`（已仅迁入活库 `polymer_kb_stress100`，`sql/001..007` 零改动），`document_upload.py` + `app.py` 接入跨 Worker PG 持久化（`run_in_threadpool` 全异步防阻塞事件循环、严禁借用共享 `_conn`、32 分片串行写 + PG `NOW()` 单时钟 + 终态不可逆 + 删除墓碑、`pg_advisory_xact_lock` 准入复核与对称槽位恢复、读写全路径冻结 `v1` 守卫及远端僵死状态刷新）；(2) 通过 D 盘缓存安装并锁定 `redis==5.3.1` 至 `pyproject.toml` 与 `requirements.lock`，`docker-compose.gateway.yml` 新增无公网端口 `redis` Profile 与显式 `/app/data/*` 缓存对齐；(3) 新建 36 条商业本体基准 `data/eval/w13_commercial_ontology_benchmark.jsonl` 与 `scripts/eval_w13_ontology.py`（`conninfo_to_dict` + `SELECT current_database()` 双重防冻结 `v1` 守卫），实战挖出并彻底修复 `verifier.py` 将 `g/10min`/`dg/min` 误判为 `min` 角色的生产缺陷（严保 `"50 min"`/`"Lot L / Min"` 规格最小值安全），实现活库 `pg-rollback` **33/33 全绿且四表零残留**；新增 `web/e2e/live-gateway.spec.ts` 与 `docs/W13_ONTOLOGY_COVERAGE_AND_BLIND_REVIEW_GUIDE.md`。实库门禁：`ruff 0`、`docker compose` 默认与 `--profile redis` 均 0、**全量活库 + 离线 `pytest 2,107 passed, 2 skipped, 0 failed`**、冻结 `v1` `1,055+22 / total_diff=0` & 活库 `stress100_v2` `20,387+253 / total_diff=0`）。
+- **`W14-01`**（Wave 14-A P0 清零包，收尾对齐中）：覆盖 P0-1..P0-9——反代 loopback 生产门禁与空密钥 `api_key` fail-fast、解绑自定义生产库冻结写与 `migrate.py` 拒迁冻结 `polymer_kb`、新增幂等迁移 `sql/009_condition_and_tenant_hardening.sql`（`condition_load_kg`/`condition_direction`/`entity_aliases.scope_tag` + 原位 52 列 `v_searchable_properties`，运行时双库兼容 v1/v2）、物理条件与标准子部号加固（MFR 温度+载荷、Df 频率、`mold_shrinkage` MD/TD、开区间 overlap、电阻率大小写词头、`PA 6/6`/`PC/ABS`、`IEC 60112:2020`/`EN 60695->IEC`/`ISO 1133-1/-2`）、零谓词单牌号全物性查询、VLM 图表摘要 `trust_level="model_extracted"`、同 `scope` 全页 PDF 浏览（越界 `400 page_out_of_range`）及 `tests/_pg_test_target.py` 重定向历史 PG 测试离开冻结 `polymer_kb`（最终全量复跑计数待验收后回填）。
 
 ---
 
@@ -147,7 +148,7 @@
 cd D:\codeSpace\BigModel\polymer-kb
 $env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; $env:MKL_NUM_THREADS='1'
 
-# 全量静态检查 + 回归 + 冻结基线核对（基线 1733 passed + web 94 passed）
+# 全量静态检查 + 回归 + 冻结基线核对（Wave 13 基线 2,107 passed + web 109 passed；Wave 14-A 全量复跑后更新）
 .\.venv\Scripts\python.exe -m ruff check src tests eval
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m polymer_kb.sync.reconcile --check

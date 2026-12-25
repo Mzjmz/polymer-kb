@@ -21,6 +21,13 @@ from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 from polymer_kb.domain.text_clean import clean_mineru_text
 from polymer_kb.ingestion.conflicts import property_card_chunk_id
+from polymer_kb.ingestion.table_grid import (
+    _SUP_DEG_FOLLOW_RE,
+    _classify_inline_superscript,
+    extract_footnote_markers,
+)
+
+_CAPTION_SUP_RE = re.compile(r"<\s*sup\s*>\s*([^<]+?)\s*<\s*/\s*sup\s*>", re.IGNORECASE)
 
 FIELD_BYTE_LIMITS: dict[str, int] = {
     "chunk_id": 110,
@@ -1459,6 +1466,7 @@ def _build_v2_chunk_doc(
     search_body: str,
     is_noise: bool,
     alias_registry: Mapping[str, Any] | None,
+    trust_level: str = "raw_fact",
 ) -> ChunkDocument:
     bounded_header = truncate_utf8_bytes(header_context, FIELD_BYTE_LIMITS["header_context"])
     bounded_body = truncate_utf8_bytes(body_text, FIELD_BYTE_LIMITS["body_text"])
@@ -1497,7 +1505,7 @@ def _build_v2_chunk_doc(
             canonical_grade="",
             page_no=page_no,
             bbox_json=bbox_json,
-            trust_level="raw_fact",
+            trust_level=trust_level,
             is_searchable=True,
             scope_tag=scope_tag,
             header_context=bounded_header,
@@ -1559,6 +1567,7 @@ def build_v2_parsed_chunks(
             caption_parts.append(block_caption)
         grid = _grid(block_row)
         header_lines: list[str] = []
+        header_markers: set[str] = set()
         data_rows: list[tuple[str, set[str]]] = []
         if grid is not None:
             grid_caption = _string(grid.get("caption") or grid.get("table_caption")).strip()
@@ -1571,10 +1580,37 @@ def build_v2_parsed_chunks(
                 if isinstance(header_count, bool) or not isinstance(header_count, int):
                     header_count = 1 if grid.get("has_valid_header") is True else 0
                 header_count = max(header_count, 0)
+                for row in cells[:header_count]:
+                    row_text, row_markers = _format_grid_row(row)
+                    header_markers.update(row_markers)
+                    if row_text:
+                        header_markers.update(extract_footnote_markers(row_text))
                 for row in cells[header_count:]:
                     row_text, markers = _format_grid_row(row)
                     if row_text:
                         data_rows.append((row_text, markers))
+        for cap in caption_parts:
+            header_markers.update(extract_footnote_markers(cap))
+            for sup_match in _CAPTION_SUP_RE.finditer(cap):
+                sup_text = sup_match.group(1).strip()
+                if not sup_text:
+                    continue
+                before = cap[: sup_match.start()]
+                after = cap[sup_match.end() :].lstrip()
+                if sup_text == "°":
+                    continue
+                if sup_text in {"o", "º"} and _SUP_DEG_FOLLOW_RE.match(after):
+                    continue
+                if _classify_inline_superscript(before, sup_text) is not None:
+                    continue
+                for piece in re.split(r"[,;/+\s]+", sup_text):
+                    tok = piece.strip().strip("[]()（）")
+                    if tok and (
+                        tok in {"*", "**", "***", "†", "‡", "§", "#", "##"}
+                        or re.fullmatch(r"\d{1,3}", tok)
+                        or re.fullmatch(r"[A-Za-z]", tok)
+                    ):
+                        header_markers.add(tok)
 
         header_bits = [ctx_header] if ctx_header else []
         header_bits.extend(caption_parts)
@@ -1716,7 +1752,7 @@ def build_v2_parsed_chunks(
             rows_block = "\n".join(s_rows)
             slice_body = f"{body_preamble}\n{rows_block}" if body_preamble else rows_block
             slice_fn = clean_mineru_text(
-                _filter_footnotes_for_markers(footnote_full, s_markers),
+                _filter_footnotes_for_markers(footnote_full, header_markers | s_markers),
                 mode="footnote",
             )
             cid = block_id if len(slices) == 1 else _child_chunk_id(block_id, "t", idx)
@@ -1782,6 +1818,7 @@ def build_v2_parsed_chunks(
                     search_body=search_piece,
                     is_noise=False,
                     alias_registry=alias_registry,
+                    trust_level="model_extracted",
                 )
             )
         return docs

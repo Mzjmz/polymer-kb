@@ -382,15 +382,15 @@ def test_evidence_page_image_renders_png_headers_scope_auth_and_dimension_cap(
         )
         assert r_cross_403.status_code == 403
 
-        # Out-of-window page -> 403 (prevents scraping full copyrighted PDF)
+        # Out-of-bounds page -> 400 with page_count (authorized callers can page full [1, page_count])
         r_oow = client.get(
             "/api/v1/evidence/blk_pub/page-image?page_no=99",
             headers={"X-API-Key": "key-pub-reader"},
         )
-        assert r_oow.status_code == 403
-        assert r_oow.json() == {"detail": "page_out_of_block_window"}
+        assert r_oow.status_code == 400
+        assert r_oow.json() == {"detail": "page_out_of_range", "page_count": 3}
 
-        # In-window page (block_page=3, total=3, request page_no=4) -> 404 page_out_of_range
+        # Beyond last page (block_page=3, total=3, request page_no=4) -> 400 page_out_of_range
         conn.blocks[("blk_last", "public")] = {
             "block_id": "blk_last",
             "doc_id": "doc_pub",
@@ -402,12 +402,21 @@ def test_evidence_page_image_renders_png_headers_scope_auth_and_dimension_cap(
             "file_name": "zytel.pdf",
             "scope_tag": "public",
         }
+        # Full-document paging: distance > 1 from block_page=3 (page_no=1) succeeds with 200
+        r_p1_from_3 = client.get(
+            "/api/v1/evidence/blk_last/page-image?page_no=1",
+            headers={"X-API-Key": "key-pub-reader"},
+        )
+        assert r_p1_from_3.status_code == 200
+        assert r_p1_from_3.headers["x-pdf-page-no"] == "1"
+        assert r_p1_from_3.headers["x-pdf-block-page"] == "3"
+
         r_oor = client.get(
             "/api/v1/evidence/blk_last/page-image?page_no=4",
             headers={"X-API-Key": "key-pub-reader"},
         )
-        assert r_oor.status_code == 404
-        assert r_oor.json() == {"detail": "page_out_of_range"}
+        assert r_oor.status_code == 400
+        assert r_oor.json() == {"detail": "page_out_of_range", "page_count": 3}
 
         # Invalid scale -> 422
         assert (

@@ -306,9 +306,10 @@ def _validate_custom_job_id(job_id: str | None) -> str:
 def _frozen_job_store_db_names() -> frozenset[str] | None:
     """Return explicit frozen v1 baseline database names for the upload job ledger.
 
-    Unlike ``workflows._frozen_db_names``, never adds an active non-``polymer_kb``
-    ``settings.pg_database`` (e.g. ``polymer_kb_stress100`` or ``polymer_kb_v2``)
-    so real multi-worker deployments keep PG job persistence enabled.
+    Aligned with ``workflows._frozen_db_names`` and ``config.Settings.frozen_v1_db_names``:
+    never adds an active non-``polymer_kb`` ``settings.pg_database`` (e.g.
+    ``polymer_kb_stress100`` or ``polymer_kb_v2``) so real multi-worker deployments
+    keep PG job persistence enabled.
     Returns ``None`` (fail-closed) if settings cannot be loaded.
     """
 
@@ -316,13 +317,8 @@ def _frozen_job_store_db_names() -> frozenset[str] | None:
         settings = get_settings()
     except Exception:  # noqa: BLE001 - fail closed when settings cannot be loaded
         return None
-    names: set[str] = set(_FROZEN_V1_DB_NAMES)
-    explicit = getattr(settings, "frozen_v1_db_names", None)
-    if isinstance(explicit, (list, tuple, set, frozenset)):
-        for item in explicit:
-            cleaned = str(item or "").strip().rstrip("/").lower()
-            if cleaned:
-                names.add(cleaned)
+    names: set[str] = set(_frozen_db_names(settings))
+    names.update(_FROZEN_V1_DB_NAMES)
     return frozenset(names)
 
 

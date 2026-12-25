@@ -6,14 +6,15 @@ must not import AWR: AWR is research-time status tracking only.
 
 from __future__ import annotations
 
+import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote_plus
 
 from pydantic import AliasChoices, Field, computed_field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _TENANT_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
@@ -83,6 +84,9 @@ class Settings(BaseSettings):
     allow_local_no_api_key: bool = False
     enable_headerless_table_merge: bool = False
 
+    gateway_deployment_profile: Literal["local_dev", "production"] = "local_dev"
+    frozen_v1_db_names: Annotated[tuple[str, ...], NoDecode] = ("polymer_kb",)
+    minio_secret_key: str = Field(default="", repr=False)
     gateway_auth_mode: Literal["none", "api_key"] = "none"
     gateway_api_keys_json: str = Field(default="", repr=False)
     gateway_api_keys_file: Path | None = None
@@ -151,6 +155,39 @@ class Settings(BaseSettings):
                 "llm_cache_tenant_prefix must match ^[A-Za-z0-9._-]{1,48}$"
             )
         return stripped
+
+    @field_validator("frozen_v1_db_names", mode="before")
+    @classmethod
+    def _parse_frozen_v1_db_names(cls, value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ("polymer_kb",)
+        items: list[Any]
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return ("polymer_kb",)
+            if stripped.startswith("["):
+                parsed = json.loads(stripped)
+                if not isinstance(parsed, list):
+                    raise ValueError("frozen_v1_db_names JSON value must be a list")
+                items = parsed
+            else:
+                items = [part for part in stripped.split(",")]
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            items = list(value)
+        else:
+            raise TypeError(
+                "frozen_v1_db_names must be a comma-separated string, JSON list, or sequence"
+            )
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            token = str(item or "").strip().rstrip("/").lower()
+            if not token or token in seen:
+                continue
+            seen.add(token)
+            cleaned.append(token)
+        return tuple(cleaned) if cleaned else ("polymer_kb",)
 
     @field_validator("gateway_api_keys_file", "gateway_oidc_jwks_file", mode="before")
     @classmethod

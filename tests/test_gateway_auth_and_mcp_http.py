@@ -837,6 +837,18 @@ def test_cli_serve_public_bind_guardrails_and_mcp_banner(
 
         monkeypatch.setenv("PG_PASSWORD", "Strong_Test_Pg_Pass_2026!")
         get_settings.cache_clear()
+        code_nokeys = cli_mod.main(["serve", "--host", "0.0.0.0", "--auth-mode", "api_key"])
+        err_nokeys = capsys.readouterr().err
+        assert code_nokeys == 2
+        assert "no API keys or OIDC credentials" in err_nokeys
+        assert calls["build"] == 1
+        assert calls["run"] == 1
+
+        monkeypatch.setenv(
+            "GATEWAY_API_KEYS_JSON",
+            '[{"key":"pk-cli-test-strong","caller_id":"cli","role":"reader","allowed_scopes":["public"]}]',
+        )
+        get_settings.cache_clear()
         code_key = cli_mod.main(["serve", "--host", "0.0.0.0", "--auth-mode", "api_key"])
         out_key = capsys.readouterr().out
         assert code_key == 0

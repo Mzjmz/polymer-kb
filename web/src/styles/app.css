@@ -1516,6 +1516,93 @@ tbody tr:hover td:first-child:not(.hl-cell) {
   border: 1px solid var(--border-subtle);
 }
 
+.prose em {
+  font-style: italic;
+}
+
+.prose .md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.prose .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.prose .md-table th,
+.prose .md-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose .md-table th:last-child,
+.prose .md-table td:last-child {
+  border-right: none;
+}
+
+.prose .md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.prose .md-table thead th {
+  background: var(--surface-subtle);
+  font-weight: 600;
+  color: var(--ink-1);
+  white-space: nowrap;
+}
+
+.prose .md-table tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--surface-subtle) 45%, transparent);
+}
+
+.prose .md-code-block {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  overflow-x: auto;
+  font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.prose .md-code-block code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: inherit;
+}
+
+.prose .md-blockquote {
+  margin: 12px 0;
+  padding: 8px 14px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
+  color: var(--ink-2);
+  border-radius: 0 6px 6px 0;
+}
+
+.prose .md-blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.prose .md-hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+
 .cite-nowrap {
   white-space: nowrap;
 }

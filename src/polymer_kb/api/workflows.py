@@ -201,13 +201,35 @@ def _extract_dbname_from_dsn(dsn: str | None) -> str:
 
 
 def _frozen_db_names(settings: Any) -> set[str]:
+    """Return explicit frozen v1 baseline database names from settings.
+
+    Always includes ``"polymer_kb"``. Never adds the active
+    ``settings.pg_database`` or ``settings.database_url`` so isolated/custom
+    production databases remain writable while ``polymer_kb`` stays guarded.
+    """
+
     names: set[str] = {"polymer_kb"}
-    pg_db = (getattr(settings, "pg_database", "") or "").strip().rstrip("/")
-    if pg_db:
-        names.add(pg_db.lower())
-    dsn_db = _extract_dbname_from_dsn(getattr(settings, "database_url", None))
-    if dsn_db:
-        names.add(dsn_db.lower())
+    raw = getattr(settings, "frozen_v1_db_names", None)
+    items: list[Any] = []
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                items = parsed
+            else:
+                items = [part for part in stripped.split(",")]
+        elif stripped:
+            items = [part for part in stripped.split(",")]
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = list(raw)
+    for item in items:
+        cleaned = str(item or "").strip().rstrip("/").lower()
+        if cleaned:
+            names.add(cleaned)
     return names
 
 

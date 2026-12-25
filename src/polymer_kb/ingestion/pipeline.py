@@ -476,12 +476,14 @@ def _ingest_mineru_payload(
         )
 
     for failure in parse_failures:
+        reason_code = str(failure.get("reason_code") or "extraction_json_parse_failed")
+        is_safe = bool(failure.get("is_safe_deferral", False))
         _open_block_review(
             conn,
             block_id=str(failure.get("block_id") or ""),
             doc_id=doc_id,
-            reason_code="extraction_json_parse_failed",
-            is_safe=False,
+            reason_code=reason_code,
+            is_safe=is_safe,
             payload=dict(failure),
         )
     _set_status(conn, doc_id, "extracted")
@@ -576,11 +578,20 @@ def _extract_documents_blocks(
                 extraction_meta_json={"error": type(exc).__name__},
             )
         if extraction.parse_failed:
+            is_partial_chunk_failure = (
+                extraction.safe_deferral
+                and extraction.deferral_reason == "partial_table_chunk_failed"
+            ) or bool(extraction.extraction_meta_json.get("failed_chunks"))
             parse_failures.append(
                 {
                     "block_id": block.block_id,
-                    "reason_code": "extraction_json_parse_failed",
+                    "reason_code": (
+                        "partial_table_chunk_failed"
+                        if is_partial_chunk_failure
+                        else "extraction_json_parse_failed"
+                    ),
                     "error_reason": extraction.error_reason or "llm_json_parse_failed",
+                    "is_safe_deferral": is_partial_chunk_failure,
                     "extraction_meta_json": dict(extraction.extraction_meta_json),
                 }
             )

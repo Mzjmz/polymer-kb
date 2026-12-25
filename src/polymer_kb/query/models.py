@@ -126,7 +126,7 @@ class MultiPropertyFilterQuery(BaseModel):
     polymer_family: str | None = None
     polymer_families: list[str] | None = None
     manufacturer: str | None = None
-    predicates: list[PropertyPredicate] = Field(..., min_length=1)
+    predicates: list[PropertyPredicate] = Field(default_factory=list)
     allow_cross_doc_join: bool = False  # 默认同文档 (grade_id, doc_id) 交集
     caller_scope_filter: str = "public"  # 调用方传入过滤条件（非鉴权）
     extra_scope_filters: list[str] | None = None
@@ -181,6 +181,10 @@ class MultiPropertyFilterQuery(BaseModel):
             self.extra_scope_filters = scopes or None
         if self.top_n is not None and self.top_n < 1:
             raise ValueError("top_n must be >= 1")
+        if not self.predicates and not self.grade and not self.grades:
+            raise ValueError(
+                "predicates must be non-empty unless grade or grades is specified"
+            )
         return self
 
 

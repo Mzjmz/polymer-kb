@@ -686,14 +686,18 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     )
 
     try:
+        auth_policy = AuthPolicy.from_settings(settings, auth_mode=auth_mode)
         validate_public_bind_policy(
             host=args.host,
             auth_mode=auth_mode,
             allow_insecure_public_bind=allow_insecure,
             database_url=getattr(settings, "database_url", None),
             pg_password=getattr(settings, "pg_password", None),
+            deployment_profile=getattr(settings, "gateway_deployment_profile", "local_dev"),
+            has_auth_credentials=bool(auth_policy.has_credentials),
+            trusted_proxies=getattr(settings, "gateway_trusted_proxies", None),
+            minio_secret_key=getattr(settings, "minio_secret_key", None),
         )
-        auth_policy = AuthPolicy.from_settings(settings, auth_mode=auth_mode)
     except ValueError as exc:
         print(redact_secrets(str(exc)), file=sys.stderr)
         return 2
@@ -805,14 +809,20 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             or getattr(settings, "gateway_allow_insecure_public_bind", False)
         )
         try:
+            auth_policy = AuthPolicy.from_settings(settings, auth_mode=effective_auth_mode)
             validate_public_bind_policy(
                 host=args.host,
                 auth_mode=effective_auth_mode,
                 allow_insecure_public_bind=allow_insecure,
                 database_url=getattr(settings, "database_url", None),
                 pg_password=getattr(settings, "pg_password", None),
+                deployment_profile=getattr(
+                    settings, "gateway_deployment_profile", "local_dev"
+                ),
+                has_auth_credentials=bool(auth_policy.has_credentials),
+                trusted_proxies=getattr(settings, "gateway_trusted_proxies", None),
+                minio_secret_key=getattr(settings, "minio_secret_key", None),
             )
-            auth_policy = AuthPolicy.from_settings(settings, auth_mode=effective_auth_mode)
         except ValueError as exc:
             print(redact_secrets(str(exc)), file=sys.stderr)
             return 2

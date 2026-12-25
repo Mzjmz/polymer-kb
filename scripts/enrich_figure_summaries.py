@@ -7,7 +7,7 @@ SAFETY & PRIVACY:
   images are never sent to any cloud VLM endpoint.
 - NEVER writes to PostgreSQL ``material_properties`` (zero Mode A pollution!).
   When ``--upsert-v2`` is explicitly passed, upserts ONLY ``parsed_chunk``
-  figure summary context chunks (``trust_level="raw_fact"``, ``is_noise=False``)
+  figure summary context chunks (``trust_level="model_extracted"``, ``is_noise=False``)
   into a non-frozen V2 Milvus collection.
 """
 

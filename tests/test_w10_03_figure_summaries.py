@@ -287,7 +287,7 @@ def test_format_figure_summary_and_v2_chunk_isolation() -> None:
     assert len(chunks) == 1
     chunk = chunks[0]
     assert chunk.is_noise is False
-    assert chunk.trust_level == "raw_fact"
+    assert chunk.trust_level == "model_extracted"
     assert chunk.chunk_kind == "parsed_chunk"
     assert chunk.block_type == "text"
     assert "[Figure]" in chunk.header_context
@@ -417,7 +417,7 @@ def test_enrich_script_guards_selector_parser_and_cache(tmp_path: Path) -> None:
     # Build figure chunk document invariants
     chunk_doc = _ENRICH.build_figure_chunk_document(cand, parsed, model_id="qwen3-vl-plus")
     assert chunk_doc.chunk_id == f"doc_pub1_p4_fig_{cand.img_sha256[:12]}"
-    assert chunk_doc.trust_level == "raw_fact"
+    assert chunk_doc.trust_level == "model_extracted"
     assert chunk_doc.is_noise is False
     assert chunk_doc.chunk_kind == "parsed_chunk"
 

@@ -10,7 +10,6 @@ import pytest
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.db.migrate import apply_migrations
 from polymer_kb.domain.intervals import (
@@ -27,6 +26,7 @@ from polymer_kb.query import (
     build_multi_property_query,
     execute_pg_gate,
 )
+from tests._pg_test_target import non_frozen_test_database_url
 
 DOC_MAIN = "s104-doc-main"
 DOC_CROSS_B = "s104-doc-cross-b"
@@ -150,7 +150,7 @@ def _run(query: MultiPropertyFilterQuery, conn: Any = None) -> GatedQueryResult:
     return execute_pg_gate(
         query,
         conn=conn,
-        database_url=get_settings().database_url,
+        database_url=non_frozen_test_database_url(),
     )
 
 
@@ -1042,7 +1042,7 @@ def _assert_matches_python(
 
 @pytest.fixture(scope="module", autouse=True)
 def seeded_gate_rows() -> Any:
-    url = get_settings().database_url
+    url = non_frozen_test_database_url()
     apply_migrations(url)
     with connect(url) as conn:
         try:
@@ -1757,7 +1757,7 @@ def test_trademark_grade_matches_canonical_by_exact_norm() -> None:
 
 
 def test_execute_pg_gate_accepts_an_open_connection() -> None:
-    url = get_settings().database_url
+    url = non_frozen_test_database_url()
     query = _hdt("eq", value=185)
     with connect(url) as conn:
         result = _run(query, conn=conn)

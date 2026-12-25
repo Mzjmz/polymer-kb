@@ -144,11 +144,32 @@ _GRADE_CODE_RE = re.compile(r"(?<![A-Za-z0-9])\d+[A-Za-z][A-Za-z0-9]*")
 _TEMP_RE = re.compile(r"(?i)(?:°\s*c|℃|deg\s*c|(?<![A-Za-z])c(?![A-Za-z]))")
 _HUMIDITY_RE = re.compile(r"(?i)(?:%|％|(?<![A-Za-z])rh(?![A-Za-z])|湿度)")
 _LOAD_RE = re.compile(r"(?i)(?:mpa|n/mm(?:2|²)?)")
+_LOAD_KG_RE = re.compile(r"(?i)(?<![A-Za-z])kg(?![A-Za-z/·⋅*×-])|千克|公斤")
+_LOAD_KG_EXTRACT_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:kg|千克|公斤)(?![A-Za-z/·⋅*×-])"
+)
 _THICK_RE = re.compile(r"(?i)(?<![A-Za-z])mm(?![A-Za-z])|毫米")
-_MANDATORY = {
-    "hdt": "condition_load_mpa",
-    "ul94_rating": "condition_thickness_mm",
-    "dielectric_constant": "condition_frequency_hz",
+_ADDRESS_MD_RE = re.compile(r",\s*MD(?:\s+\d{5}(?:-\d{4})?)?\b")
+_DIR_MD_RE = re.compile(
+    r"(?<![A-Za-z])MD(?![A-Za-z])"
+    r"|(?i:(?<![A-Za-z])(?:machine\s+direction|flow\s+direction|parallel(?:\s+to\s+flow)?)(?![A-Za-z]))"
+    r"|流动方向|纵向|平行(?:于流动)?"
+)
+_DIR_TD_RE = re.compile(
+    r"(?<![A-Za-z])TD(?![A-Za-z])"
+    r"|(?i:(?<![A-Za-z])(?:transverse\s+direction|cross\s+direction|perpendicular(?:\s+to\s+flow)?)(?![A-Za-z]))"
+    r"|垂直方向|横向|垂直(?:于流动)?"
+)
+_DIR_ISO_RE = re.compile(
+    r"(?i)(?<![A-Za-z])isotropic(?![A-Za-z])|\(\s*ISO\s*\)|各向同性"
+)
+_VALID_DIRECTIONS = frozenset({"MD", "TD", "ISO"})
+_MANDATORY: dict[str, tuple[str, ...]] = {
+    "hdt": ("condition_load_mpa",),
+    "ul94_rating": ("condition_thickness_mm",),
+    "dielectric_constant": ("condition_frequency_hz",),
+    "dissipation_factor": ("condition_frequency_hz",),
+    "melt_flow_rate": ("condition_temp_c", "condition_load_kg"),
 }
 _DIMENSIONLESS_PROPERTIES = frozenset({"dielectric_constant", "ul94_rating"})
 _DIMENSIONLESS_UNITS = frozenset({"", "-", "1", "dimensionless", "enum", "none", "n/a"})
@@ -265,6 +286,8 @@ class VerifiedPropertyDraft(BaseModel):
     condition_frequency_hz: float | None = None
     condition_thickness_mm: float | None = None
     condition_load_mpa: float | None = None
+    condition_load_kg: float | None = None
+    condition_direction: str | None = None
     condition_extra_json: dict[str, Any] = Field(default_factory=dict)
     source_row_idx: int | None = None
     source_col_idx: int | None = None
@@ -432,12 +455,20 @@ def _verify_loaded(
             table=str(block.block_type).lower() == "table",
         )
 
+    resolved_load_kg, resolved_direction = _resolve_extra_conditions(
+        candidate,
+        cell,
+        grid,
+        block,
+    )
     provenance, condition_reasons = _check_conditions(
         candidate,
         state,
         cell,
         grid,
         block,
+        resolved_load_kg=resolved_load_kg,
+        resolved_direction=resolved_direction,
     )
     effective_plus_minus = _effective_allow_plus_minus(
         doc_context,
@@ -451,7 +482,7 @@ def _verify_loaded(
         grid,
         block,
     )
-    mandatory_reasons = _mandatory(candidate)
+    mandatory_reasons = _mandatory(candidate, resolved_load_kg=resolved_load_kg)
     check_1a = _dedupe(
         [*coordinate_reasons, *value_reasons, *role_reasons, *state_reasons, *grade.reasons]
     )
@@ -515,6 +546,8 @@ def _verify_loaded(
         bound_col_header=header,
         markers=markers,
         report=report,
+        condition_load_kg=resolved_load_kg,
+        condition_direction=resolved_direction,
     )
 
 
@@ -860,12 +893,96 @@ def _looks_like_grade(raw: str) -> bool:
     return False
 
 
+def _extract_candidate_load_kg(candidate: ExtractedPropertyCandidate) -> float | None:
+    raw = getattr(candidate, "condition_load_kg", None)
+    if raw is None and isinstance(candidate.condition_extra_json, dict):
+        raw = candidate.condition_extra_json.get("load_kg")
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def _extract_candidate_direction(candidate: ExtractedPropertyCandidate) -> str | None:
+    raw = getattr(candidate, "condition_direction", None)
+    if raw is None and isinstance(candidate.condition_extra_json, dict):
+        raw = candidate.condition_extra_json.get("direction")
+    if raw is None:
+        return None
+    text = str(raw).strip().upper()
+    return text if text in _VALID_DIRECTIONS else None
+
+
+def _match_directions_in_text(text: str) -> set[str]:
+    """Return canonical direction codes found in ``text``, excluding postal addresses like ', MD'."""
+
+    if not text:
+        return set()
+    cleaned = _ADDRESS_MD_RE.sub(" ", text)
+    found: set[str] = set()
+    if _DIR_MD_RE.search(cleaned):
+        found.add("MD")
+    if _DIR_TD_RE.search(cleaned):
+        found.add("TD")
+    if _DIR_ISO_RE.search(cleaned):
+        found.add("ISO")
+    return found
+
+
+def _resolve_extra_conditions(
+    candidate: ExtractedPropertyCandidate,
+    cell: dict[str, Any] | None,
+    grid: dict[str, Any],
+    block: ParsedBlockDraft,
+) -> tuple[float | None, str | None]:
+    load_kg = _extract_candidate_load_kg(candidate)
+    direction = _extract_candidate_direction(candidate)
+    if cell is None:
+        return load_kg, direction
+    table = str(block.block_type).lower() == "table"
+    exclusive = (
+        _exclusive_markers(grid, candidate.source_row_idx, candidate.source_col_idx)
+        if table
+        else []
+    )
+    sources = _whitelist_sources(
+        cell,
+        grid,
+        exclusive,
+        table,
+        candidate.source_row_idx,
+        candidate.source_col_idx,
+    )
+    if load_kg is None and candidate.property_name_std == "melt_flow_rate":
+        found_loads: list[float] = []
+        for _label, text in sources:
+            for match in _LOAD_KG_EXTRACT_RE.finditer(text):
+                val = float(match.group(1))
+                if val > 0 and not any(_close(val, existing) for existing in found_loads):
+                    found_loads.append(val)
+        if len(found_loads) == 1:
+            load_kg = found_loads[0]
+    if direction is None and candidate.property_name_std == "mold_shrinkage":
+        found_dirs: set[str] = set()
+        for _label, text in sources:
+            found_dirs.update(_match_directions_in_text(text))
+        if len(found_dirs) == 1:
+            direction = next(iter(found_dirs))
+    return load_kg, direction
+
+
 def _check_conditions(
     candidate: ExtractedPropertyCandidate,
     state: ConditionState,
     cell: dict[str, Any] | None,
     grid: dict[str, Any],
     block: ParsedBlockDraft,
+    *,
+    resolved_load_kg: float | None = None,
+    resolved_direction: str | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     if cell is None:
         return {}, []
@@ -887,7 +1004,9 @@ def _check_conditions(
     caption = block.caption or ""
     provenance: dict[str, str] = {}
     reasons: list[str] = []
-    for name, kind, value in _condition_fields(candidate, state):
+    for name, kind, value in _condition_fields(
+        candidate, state, resolved_load_kg=resolved_load_kg
+    ):
         label = _find_source(kind, value, sources)
         if label is not None:
             provenance[name] = label
@@ -899,12 +1018,30 @@ def _check_conditions(
             reasons.append("table_caption_condition_deferred")
             continue
         reasons.append("ungrounded_condition")
+    if resolved_direction is not None:
+        matched_label: str | None = None
+        other_dirs: set[str] = set()
+        for label, text in sources:
+            found = _match_directions_in_text(text)
+            if resolved_direction in found and matched_label is None:
+                matched_label = label
+            other_dirs.update(found - {resolved_direction})
+        declared = _extract_candidate_direction(candidate)
+        if matched_label is not None:
+            provenance["condition_direction"] = matched_label
+        elif declared is not None:
+            if other_dirs:
+                reasons.append("condition_direction_mismatch")
+            else:
+                reasons.append("condition_direction_unverified")
     return provenance, reasons
 
 
 def _condition_fields(
     candidate: ExtractedPropertyCandidate,
     state: ConditionState,
+    *,
+    resolved_load_kg: float | None = None,
 ) -> list[tuple[str, str, Any]]:
     fields: list[tuple[str, str, Any]] = []
     if candidate.condition_temp_c is not None:
@@ -913,6 +1050,8 @@ def _condition_fields(
         fields.append(("condition_humidity_pct", "humidity", candidate.condition_humidity_pct))
     if candidate.condition_load_mpa is not None:
         fields.append(("condition_load_mpa", "load", candidate.condition_load_mpa))
+    if resolved_load_kg is not None:
+        fields.append(("condition_load_kg", "load_kg", resolved_load_kg))
     if candidate.condition_thickness_mm is not None:
         fields.append(("condition_thickness_mm", "thickness", candidate.condition_thickness_mm))
     if candidate.condition_frequency_hz is not None:
@@ -1090,6 +1229,8 @@ def _number_in_context(target: float, text: str, kind: str) -> bool:
         if kind == "humidity" and _HUMIDITY_RE.search(window):
             return True
         if kind == "load" and _LOAD_RE.search(window):
+            return True
+        if kind == "load_kg" and _LOAD_KG_RE.search(window):
             return True
         if kind == "thickness" and _THICK_RE.search(window):
             return True
@@ -1520,12 +1661,21 @@ def _category(property_name_std: str) -> str | None:
     return spec.category
 
 
-def _mandatory(candidate: ExtractedPropertyCandidate) -> list[str]:
-    field_name = _MANDATORY.get(candidate.property_name_std)
-    if field_name is None:
+def _mandatory(
+    candidate: ExtractedPropertyCandidate,
+    *,
+    resolved_load_kg: float | None = None,
+) -> list[str]:
+    required_fields = _MANDATORY.get(candidate.property_name_std)
+    if not required_fields:
         return []
-    if getattr(candidate, field_name) is None:
-        return ["missing_mandatory_condition"]
+    for field_name in required_fields:
+        if field_name == "condition_load_kg":
+            value = resolved_load_kg if resolved_load_kg is not None else _extract_candidate_load_kg(candidate)
+        else:
+            value = getattr(candidate, field_name, None)
+        if value is None:
+            return ["missing_mandatory_condition"]
     return []
 
 
@@ -1671,8 +1821,14 @@ def _draft_from_parts(
     bound_col_header: str | None,
     markers: list[str],
     report: VerifierReport,
+    condition_load_kg: float | None = None,
+    condition_direction: str | None = None,
 ) -> VerifiedPropertyDraft:
     condition_extra = dict(candidate.condition_extra_json)
+    if condition_load_kg is not None:
+        condition_extra.setdefault("load_kg", condition_load_kg)
+    if condition_direction is not None:
+        condition_extra.setdefault("direction", condition_direction)
     if (
         norm.value_relation == "plus_minus"
         and norm.si_mean is not None
@@ -1710,6 +1866,8 @@ def _draft_from_parts(
         condition_frequency_hz=candidate.condition_frequency_hz,
         condition_thickness_mm=candidate.condition_thickness_mm,
         condition_load_mpa=candidate.condition_load_mpa,
+        condition_load_kg=condition_load_kg,
+        condition_direction=condition_direction,
         condition_extra_json=condition_extra,
         source_row_idx=candidate.source_row_idx,
         source_col_idx=candidate.source_col_idx,

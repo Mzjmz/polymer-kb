@@ -1329,6 +1329,17 @@ class AuthPolicy:
         self._cache_max_size: int = int(verification_cache_max_size)
         self._verification_cache: OrderedDict[bytes, tuple[tuple[int, ...], float]] = OrderedDict()
 
+    @property
+    def has_credentials(self) -> bool:
+        """Return True when at least one non-revoked, unexpired API key or OIDC config is loaded."""
+
+        now = datetime.now(UTC)
+        has_active_key = any(
+            (not rec.revoked) and (rec.expires_at is None or rec.expires_at > now)
+            for rec in self._key_records
+        )
+        return has_active_key or (self.oidc_config is not None)
+
     def requires_async_offload(self, headers: Mapping[str, str] | None = None) -> bool:
         """Return True when authenticating ``headers`` may run PBKDF2 or remote JWKS IO."""
 
@@ -1697,6 +1708,41 @@ def _extract_password_from_database_url(database_url: str) -> str:
     return ""
 
 
+def _validate_trusted_proxies(
+    trusted_proxies: str | None,
+    *,
+    require_non_empty: bool,
+    scope_label: str,
+) -> None:
+    tokens = [
+        item.strip()
+        for item in re.split(r"[\s,]+", trusted_proxies or "")
+        if item.strip()
+    ]
+    if not tokens:
+        if require_non_empty:
+            raise ValueError(
+                f"Refusing {scope_label} without GATEWAY_TRUSTED_PROXIES configured "
+                "(e.g. '127.0.0.1/32,::1/128') to prevent reverse-proxy client IP collapse."
+            )
+        return
+    for token in tokens:
+        if token == "*" or "*" in token:
+            raise ValueError(
+                f"Refusing {scope_label} with wildcard GATEWAY_TRUSTED_PROXIES entry {token!r}."
+            )
+        try:
+            net = ipaddress.ip_network(token, strict=False)
+        except ValueError as exc:
+            raise ValueError(
+                f"Refusing {scope_label} with invalid GATEWAY_TRUSTED_PROXIES entry {token!r}."
+            ) from exc
+        if net.prefixlen == 0:
+            raise ValueError(
+                f"Refusing {scope_label} with overly broad GATEWAY_TRUSTED_PROXIES entry {token!r}."
+            )
+
+
 def validate_public_bind_policy(
     *,
     host: str,
@@ -1704,29 +1750,75 @@ def validate_public_bind_policy(
     allow_insecure_public_bind: bool = False,
     database_url: str | None = None,
     pg_password: str | None = None,
+    deployment_profile: str = "local_dev",
+    has_auth_credentials: bool | None = None,
+    trusted_proxies: str | None = None,
+    minio_secret_key: str | None = None,
 ) -> None:
-    """Reject non-loopback binds with disabled auth or weak DB passwords."""
+    """Reject insecure binds, production loopback bypasses, and empty api_key auth."""
 
-    if is_loopback_host(host) or allow_insecure_public_bind:
-        return
-    if auth_mode == "none":
+    profile = (deployment_profile or "local_dev").strip().lower()
+    if profile not in {"local_dev", "production"}:
         raise ValueError(
-            f"Refusing non-loopback bind to {host!r} with GATEWAY_AUTH_MODE=none. "
-            "Configure GATEWAY_AUTH_MODE=api_key or pass --allow-insecure-public to override."
+            f"Invalid GATEWAY_DEPLOYMENT_PROFILE {deployment_profile!r}; "
+            "expected 'local_dev' or 'production'."
         )
-    candidates: list[str] = []
-    if pg_password is not None:
-        candidates.append(pg_password)
-    if database_url is not None:
-        extracted = _extract_password_from_database_url(database_url)
-        if extracted is not None:
-            candidates.append(extracted)
-    for candidate in candidates:
-        if candidate in _WEAK_DB_PASSWORDS or candidate.strip().lower() in _WEAK_DB_PASSWORDS:
+    # In production, allow_insecure_public_bind MUST NEVER bypass security gates.
+    enforce_bind = (profile == "production") or (
+        (not allow_insecure_public_bind) and (not is_loopback_host(host))
+    )
+    if enforce_bind:
+        scope_label = (
+            f"production bind to {host!r}"
+            if profile == "production"
+            else f"non-loopback bind to {host!r}"
+        )
+        if auth_mode == "none":
             raise ValueError(
-                f"Refusing non-loopback bind to {host!r} with default/weak database password. "
-                "Set a strong PG_PASSWORD or pass --allow-insecure-public to override."
+                f"Refusing {scope_label} with GATEWAY_AUTH_MODE=none. "
+                "Configure GATEWAY_AUTH_MODE=api_key or pass --allow-insecure-public to override."
             )
+        candidates: list[str] = []
+        if pg_password is not None:
+            candidates.append(pg_password)
+        if database_url is not None:
+            extracted = _extract_password_from_database_url(database_url)
+            if extracted is not None:
+                candidates.append(extracted)
+        if profile == "production" and not candidates:
+            raise ValueError(
+                f"Refusing {scope_label} with empty/default database password. "
+                "Set a strong PG_PASSWORD."
+            )
+        for candidate in candidates:
+            if candidate in _WEAK_DB_PASSWORDS or candidate.strip().lower() in _WEAK_DB_PASSWORDS:
+                raise ValueError(
+                    f"Refusing {scope_label} with default/weak database password. "
+                    "Set a strong PG_PASSWORD or pass --allow-insecure-public to override."
+                )
+        if (
+            minio_secret_key is not None
+            and (profile == "production" or minio_secret_key.strip() != "")
+            and (
+                minio_secret_key in _WEAK_DB_PASSWORDS
+                or minio_secret_key.strip().lower() in _WEAK_DB_PASSWORDS
+            )
+        ):
+            raise ValueError(
+                f"Refusing {scope_label} with default/weak MINIO_SECRET_KEY. "
+                "Set a strong MINIO_SECRET_KEY or pass --allow-insecure-public to override."
+            )
+        if profile == "production":
+            _validate_trusted_proxies(
+                trusted_proxies,
+                require_non_empty=is_loopback_host(host),
+                scope_label=scope_label,
+            )
+    if auth_mode == "api_key" and has_auth_credentials is False:
+        raise ValueError(
+            "Refusing to start with GATEWAY_AUTH_MODE=api_key because no API keys "
+            "or OIDC credentials are configured."
+        )
 
 
 def is_auth_exempt_path(path: str, method: str = "GET") -> bool:

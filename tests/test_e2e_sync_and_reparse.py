@@ -60,6 +60,7 @@ from polymer_kb.query.router import parse_structured_query
 from polymer_kb.sync.milvus_store import MilvusIndexStore
 from polymer_kb.sync.reconcile import check_reconcile
 from polymer_kb.sync.worker import MilvusSyncWorker
+from tests._pg_test_target import non_frozen_test_database_url
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "e2e-%"
@@ -242,7 +243,7 @@ class World:
 @pytest.fixture(scope="module")
 def world() -> Any:
     settings = get_settings()
-    url = settings.database_url
+    url = non_frozen_test_database_url()
     apply_migrations(url)
     store: MilvusIndexStore | None = None
     before_docs: set[str] = set()

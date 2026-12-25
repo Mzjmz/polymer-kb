@@ -353,7 +353,34 @@ _NUMBER_UNIT_RE = re.compile(
 # A star with an operand on both sides is multiplication or a unit product.
 _PRODUCT_STAR_RE = re.compile(r"(?<=[0-9A-Za-z)\]])[ \t]*\*[ \t]*(?=[0-9A-Za-z(^\[\\])")
 _CELL_MARKER_RE = re.compile(
-    r"\[(\d{1,3}|[A-Za-z])\]|(?<![A-Za-z0-9])(\d{1,2}|[A-Za-z])\)|(\*{1,3})|([†‡§])|(#{1,2}(?!\d))"
+    r"\[(\d{1,3}|[A-Za-z])\]|(?<![A-Za-z0-9(/·⋅*×])(\d{1,2}|[A-Za-z])\)|(\*{1,3})|([†‡§])|(#{1,2}(?!\d))"
+)
+_SUP_EXP_RE = re.compile(r"^[+-−–]?\d{1,3}$")
+_SUP_SIGNED_EXP_RE = re.compile(r"^[+-−–]\d{1,3}$")
+_SUP_UNIT_SIGNED_EXP_RE = re.compile(r"^[+-−–][1-4]$")
+_SUP_UNIT_POS_EXP_RE = re.compile(r"^[2-4]$")
+_SUP_SCI_MULT_BASE_RE = re.compile(r"(?:[×xX·*]\s*10|(?<=\d)[eE])\s*$")
+_SUP_BARE_TEN_RE = re.compile(r"(?<![A-Za-z0-9])10\s*$")
+_SUP_NON_SCI_PREFIX_RE = re.compile(
+    r"(?i)\b(?:method|iso|astm|din|iec|jis|ul|gb|table|fig|figure|test|sample|run|grade|note|sec|section|step|group|class|type|part|no|item|col|row|spec|ref|eq|equation|example|condition)\.?\s+10\s*$"
+)
+_SUP_EULER_BASE_RE = re.compile(r"(?<![A-Za-z0-9])[eE]\s*$")
+_SUP_DEG_FOLLOW_RE = re.compile(r"^(?:C|F)(?![A-Za-z])")
+_SUP_UNIT_ANY_RE = re.compile(
+    r"(?<![A-Za-z])(?:cm|mm|dm|km|μm|um|nm|in|ft|m|s|sec|min|h|hr|K|kg|g|mol|Pa|kPa|MPa|GPa|Hz|kHz|MHz|GHz|V|kV|A|W|J|kJ|N|Ω|ohm)\s*$"
+)
+_SUP_UNIT_POWER_RE = re.compile(
+    r"(?<![A-Za-z])(?:cm|mm|dm|km|μm|um|nm|ft|sec|min|hr|kg|mol|m|s|h|K|g)\s*$"
+)
+_SUP_INCH_UNIT_RE = re.compile(
+    r"(?:\A\s*|[/·⋅*×]|\d\s*|\b(?:[Ss][Qq]|[Cc][Uu]|[Ss]quare|[Cc]ubic)\.?\s+)in\s*$"
+)
+_SUP_NON_UNIT_PREFIX_RE = re.compile(
+    r"(?i)\b(?:method|grade|type|group|class|note|table|condition|sample|spec|test|part|section|fig|figure)\s+[A-Za-z]\s*$"
+)
+_SUP_COMPOUND_UNIT_PAREN_RE = re.compile(r"\(([^()]{1,32})\)\s*$")
+_SUP_UNIT_TOKEN_RE = re.compile(
+    r"^(?:cm|mm|dm|km|μm|um|nm|m|in|ft|s|sec|min|h|hr|K|kg|g|mol|Pa|kPa|MPa|GPa|Hz|kHz|MHz|GHz|V|kV|A|W|J|kJ|N|Ω|ohm)$"
 )
 _NOTE_PREFIX_RE = re.compile(
     r"^\s*(?:(?:notes?|footnotes?)\s*[:：]|注\s*[:：])\s*",
@@ -653,6 +680,7 @@ class _TableHTMLParser(HTMLParser):
         self._sup: list[str] = []
         self._markers: list[str] = []
         self._in_sup = False
+        self._pending_deg: str | None = None
         self._skip_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -686,10 +714,12 @@ class _TableHTMLParser(HTMLParser):
             )
             return
         if tag == "sup" and self._cell is not None:
+            self._flush_pending_deg()
             self._in_sup = True
             self._sup = []
             return
         if tag == "br" and self._cell is not None and not self._in_sup:
+            self._flush_pending_deg()
             self._text.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
@@ -723,23 +753,59 @@ class _TableHTMLParser(HTMLParser):
             return
         if self._in_sup:
             self._sup.append(data)
-        else:
-            self._text.append(data)
+            return
+        if self._pending_deg is not None:
+            if not data:
+                return
+            if not data.strip():
+                self._text.append(data)
+                return
+            stripped = data.lstrip()
+            if _SUP_DEG_FOLLOW_RE.match(stripped):
+                _trim_trailing_ws(self._text)
+                self._text.append("°")
+                self._pending_deg = None
+            else:
+                self._flush_pending_deg()
+        self._text.append(data)
 
     def close(self) -> None:
         super().close()
         self._finish_cell()
         self._finish_row()
 
+    def _flush_pending_deg(self) -> None:
+        if self._pending_deg is None:
+            return
+        self._markers.extend(_markers_from_superscript(self._pending_deg))
+        self._pending_deg = None
+
     def _finish_sup(self) -> None:
         if not self._in_sup:
             return
         self._in_sup = False
-        self._markers.extend(_markers_from_superscript("".join(self._sup)))
+        sup_text = "".join(self._sup).strip()
         self._sup = []
+        if not sup_text:
+            return
+        if sup_text == "°":
+            _trim_trailing_ws(self._text)
+            self._text.append("°")
+            return
+        if sup_text in {"o", "º"}:
+            self._pending_deg = sup_text
+            return
+        before = "".join(self._text)
+        normalized_exp = _classify_inline_superscript(before, sup_text)
+        if normalized_exp is not None:
+            _trim_trailing_ws(self._text)
+            self._text.append(f"^{normalized_exp}")
+            return
+        self._markers.extend(_markers_from_superscript(sup_text))
 
     def _finish_cell(self) -> None:
         self._finish_sup()
+        self._flush_pending_deg()
         if self._cell is None or self._row is None:
             self._text = []
             self._markers = []
@@ -1203,6 +1269,58 @@ def _matching_prefix(header_rows: list[list[dict[str, Any]]], rows: list[list[di
 
 def _row_key(row: list[dict[str, Any]]) -> tuple[str, ...]:
     return tuple(_collapse(str(cell.get("text") or "")).casefold() for cell in row)
+
+
+def _trim_trailing_ws(parts: list[str]) -> None:
+    while parts and not parts[-1].strip():
+        parts.pop()
+    if parts:
+        parts[-1] = parts[-1].rstrip()
+
+
+def _is_compound_unit_paren(before: str) -> bool:
+    match = _SUP_COMPOUND_UNIT_PAREN_RE.search(before)
+    if match is None:
+        return False
+    inner = match.group(1).strip()
+    if not inner or not any(sep in inner for sep in ("/", "·", "*", "⋅", "×", "-")):
+        return False
+    tokens = [tok.strip() for tok in re.split(r"[/·*⋅×\-\s]+", inner) if tok.strip()]
+    if len(tokens) < 2:
+        return False
+    if not all(_SUP_UNIT_TOKEN_RE.match(tok) or tok.isdigit() for tok in tokens):
+        return False
+    return any(_SUP_UNIT_TOKEN_RE.match(tok) for tok in tokens)
+
+
+def _classify_inline_superscript(before: str, sup_text: str) -> str | None:
+    """Return normalized exponent (e.g. ``'15'``, ``'-5'``) if ``<sup>`` is math/unit power."""
+
+    if _SUP_EXP_RE.fullmatch(sup_text):
+        normalized = sup_text.replace("−", "-").replace("–", "-")
+        if _SUP_SCI_MULT_BASE_RE.search(before):
+            return normalized
+        if _SUP_BARE_TEN_RE.search(before) and not _SUP_NON_SCI_PREFIX_RE.search(before):
+            if _SUP_SIGNED_EXP_RE.fullmatch(sup_text):
+                return normalized
+            if sup_text.isdigit() and int(sup_text) >= 3:
+                return normalized
+        if _SUP_EULER_BASE_RE.search(before) and _SUP_SIGNED_EXP_RE.fullmatch(sup_text):
+            return normalized
+    if _SUP_UNIT_SIGNED_EXP_RE.fullmatch(sup_text):
+        if _SUP_UNIT_ANY_RE.search(before) or _is_compound_unit_paren(before):
+            return sup_text.replace("−", "-").replace("–", "-")
+        return None
+    if _SUP_UNIT_POS_EXP_RE.fullmatch(sup_text):
+        if _SUP_NON_UNIT_PREFIX_RE.search(before):
+            return None
+        if (
+            _SUP_UNIT_POWER_RE.search(before)
+            or _SUP_INCH_UNIT_RE.search(before)
+            or _is_compound_unit_paren(before)
+        ):
+            return sup_text
+    return None
 
 
 def _markers_from_superscript(raw: str) -> list[str]:

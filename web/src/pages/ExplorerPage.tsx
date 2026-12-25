@@ -228,15 +228,8 @@ export const ExplorerPage: React.FC = () => {
     if (preGrade) {
       setSelectedGrades((prev) => (prev.includes(preGrade) ? prev : [...prev, preGrade]));
       setPrefillQuickGrade(preGrade);
-      // Pre-fill 0 on the initial blank predicate so users can run immediately with zero 422 errors
-      setPredicates((prev) => {
-        if (prev.length === 0) return [makePredicateDraft("tensile_strength", "0")];
-        const first = prev[0];
-        if (first.comparator !== "between" && !first.value_si.trim() && first.property_name_std !== "ul94_rating") {
-          return [{ ...first, value_si: "0" }, ...prev.slice(1)];
-        }
-        return prev;
-      });
+      // Allow querying all published properties for this grade without forcing a dummy tensile_strength >= 0 predicate
+      setPredicates([]);
     } else if (preFamily) {
       // Only lock filterFamily when ONLY prefillFamily (no prefillGrade) was passed
       setFilterFamily(preFamily);
@@ -248,7 +241,7 @@ export const ExplorerPage: React.FC = () => {
     if (!preGrade && preFamily) parts.push(`家族 ${preFamily}`);
     setPrefillBanner(
       preGrade
-        ? `已带入筛选条件：${parts.join(" · ")}（已默认填入阈值 ≥ 0，可一键查询或自行调整）。`
+        ? `已带入筛选条件：${parts.join(" · ")}（未附加默认阈值，可一键查询全部物性）。`
         : `已带入筛选条件：${parts.join(" · ")}（原有物性谓词已保留）。`,
     );
   }, [location.state, searchParams]);
@@ -351,6 +344,18 @@ export const ExplorerPage: React.FC = () => {
 
     const activeGrades = overrideGrades ?? selectedGrades;
     const activePredicates = overridePredicates ?? predicates;
+
+    if (activePredicates.length === 0 && activeGrades.length === 0) {
+      setFilterError({
+        kind: "validation",
+        step: "筛选未提交",
+        reason: "未指定目标牌号时，请至少保留 1 条物性筛选条件",
+        impact: "当前页面筛选条件已保留，尚未发送至服务端",
+        nextStep: "请点击“+ 添加条件”补充物性谓词，或先在上方加入目标牌号。",
+        retryable: false,
+      });
+      return;
+    }
 
     const nextRowErrors: Record<string, string> = {};
     const builtPredicates: PropertyPredicate[] = [];
@@ -503,19 +508,10 @@ export const ExplorerPage: React.FC = () => {
     const nextGrades = selectedGrades.includes(prefillQuickGrade)
       ? selectedGrades
       : [...selectedGrades, prefillQuickGrade];
-    const nextPredicates =
-      predicates.length === 0
-        ? [makePredicateDraft("tensile_strength", "0")]
-        : predicates.map((p, idx) =>
-            idx === 0 && p.comparator !== "between" && !p.value_si.trim() && p.property_name_std !== "ul94_rating"
-              ? { ...p, value_si: "0" }
-              : p,
-          );
     setSelectedGrades(nextGrades);
-    setPredicates(nextPredicates);
     setPrefillBanner(null);
     setPrefillQuickGrade(null);
-    void handleRunFilter(undefined, nextGrades, nextPredicates);
+    void handleRunFilter(undefined, nextGrades, predicates);
   };
 
   const dedupedRows = useMemo(() => dedupeGatedFacts(filterResult?.rows ?? []), [filterResult]);
@@ -899,6 +895,22 @@ export const ExplorerPage: React.FC = () => {
           </label>
 
           <div aria-label="物性谓词列表">
+            {predicates.length === 0 ? (
+              <div
+                className="callout callout-accent"
+                role="status"
+                style={{ marginTop: 4, marginBottom: 10 }}
+              >
+                <div className="callout-title">
+                  <span className="dot dot-ok" aria-hidden="true" />
+                  <span>
+                    {selectedGrades.length > 0
+                      ? "当前按牌号查看全部已收录物性（可按需追加筛选条件）"
+                      : "当前未设置物性筛选条件，请点击右上角“+ 添加条件”或先加入目标牌号"}
+                  </span>
+                </div>
+              </div>
+            ) : null}
             {predicates.map((row, idx) => {
               const spec = vocabMap.get(row.property_name_std);
               const isEnum = spec?.is_enum || row.property_name_std === "ul94_rating";
@@ -1034,7 +1046,7 @@ export const ExplorerPage: React.FC = () => {
                     <button
                       type="button"
                       className="btn btn-ghost"
-                      disabled={predicates.length <= 1}
+                      disabled={predicates.length <= 1 && selectedGrades.length === 0}
                       aria-label={`删除第 ${idx + 1} 条条件`}
                       onClick={() =>
                         setPredicates((prev) => prev.filter((item) => item.id !== row.id))

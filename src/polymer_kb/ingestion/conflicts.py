@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import logging
 import uuid
+import weakref
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -24,13 +26,14 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from psycopg import Connection
-from psycopg.rows import dict_row
+from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
 from polymer_kb.domain.conditions import TestCondition, conditions_equal, value_role_bucket
 from polymer_kb.domain.intervals import NormalizedInterval, compute_tol, intervals_intersect
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 
+logger = logging.getLogger(__name__)
 _CENTER_CONFLICT_RATIO = 0.10
 _UNSUPPORTED_RELATIONS = frozenset(
     {"plus_minus_unsupported", "bounded_open_unsupported"}
@@ -38,6 +41,11 @@ _UNSUPPORTED_RELATIONS = frozenset(
 _MODEL_CONFLICT_STATUSES = frozenset({"auto_approved", "conflict"})
 _INACTIVE_STATUSES = frozenset({"rejected", "superseded"})
 _SAVEPOINTS = itertools.count(1)
+_VALID_DIRECTIONS = frozenset({"MD", "TD", "ISO"})
+_OPTIONAL_009_COLUMNS = ("condition_load_kg", "condition_direction")
+_CONN_009_COLUMNS_CACHE: weakref.WeakKeyDictionary[Any, dict[str, tuple[str, ...]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 _INSERT_COLUMNS = (
     "prop_id",
@@ -157,6 +165,8 @@ class PropertyRowSnapshot:
     extraction_meta_json: dict[str, Any] | None
     condition_provenance_json: dict[str, Any] = field(default_factory=dict)
     evidence_bbox: Any = None
+    condition_load_kg: float | None = None
+    condition_direction: str | None = None
 
     @property
     def partition(self) -> tuple[str, str]:
@@ -164,13 +174,21 @@ class PropertyRowSnapshot:
 
     def test_condition(self) -> TestCondition:
         state = self.condition_state or "unspecified"
+        load_kg = self.condition_load_kg
+        if load_kg is None and self.condition_extra_json:
+            load_kg = _positive_float_or_none(self.condition_extra_json.get("load_kg"))
+        direction = _direction_or_none(self.condition_direction)
+        if direction is None and self.condition_extra_json:
+            direction = _direction_or_none(self.condition_extra_json.get("direction"))
         return TestCondition(
             condition_state=state,  # type: ignore[arg-type]
             condition_temp_c=self.condition_temp_c,
             condition_humidity_pct=self.condition_humidity_pct,
             condition_thickness_mm=self.condition_thickness_mm,
             condition_load_mpa=self.condition_load_mpa,
+            condition_load_kg=load_kg,
             condition_frequency_hz=self.condition_frequency_hz,
+            condition_direction=direction,
             specimen_code=self.specimen_code,
             test_standard_family=self.test_standard_family,
         )
@@ -1150,6 +1168,17 @@ def _snapshot_from_draft(draft: Any) -> PropertyRowSnapshot:
     page = _get(draft, "evidence_page")
     evidence_page = int(page) if isinstance(page, int) and page >= 1 else None
     markers = _get(draft, "bound_footnote_markers") or ()
+    extra = _object(_get(draft, "condition_extra_json"))
+    load_kg = _positive_float_or_none(_get(draft, "condition_load_kg"))
+    if load_kg is None:
+        load_kg = _positive_float_or_none(extra.get("load_kg"))
+    direction = _direction_or_none(_get(draft, "condition_direction"))
+    if direction is None:
+        direction = _direction_or_none(extra.get("direction"))
+    if load_kg is not None:
+        extra.setdefault("load_kg", load_kg)
+    if direction is not None:
+        extra.setdefault("direction", direction)
     return PropertyRowSnapshot(
         prop_id=_text(_get(draft, "prop_id")) or _new_prop_id(),
         doc_id=doc_id,
@@ -1178,7 +1207,7 @@ def _snapshot_from_draft(draft: Any) -> PropertyRowSnapshot:
         condition_frequency_hz=_float_or_none(_get(draft, "condition_frequency_hz")),
         condition_thickness_mm=_float_or_none(_get(draft, "condition_thickness_mm")),
         condition_load_mpa=_float_or_none(_get(draft, "condition_load_mpa")),
-        condition_extra_json=_object(_get(draft, "condition_extra_json")),
+        condition_extra_json=extra,
         source_row_idx=_int_or_none(_get(draft, "source_row_idx")),
         source_col_idx=_int_or_none(_get(draft, "source_col_idx")),
         bound_col_header=_text(_get(draft, "bound_col_header")),
@@ -1194,6 +1223,8 @@ def _snapshot_from_draft(draft: Any) -> PropertyRowSnapshot:
         verifier_report_json=report,
         llm_self_note=_text(_get(draft, "llm_self_note")),
         extraction_meta_json=_object_or_none(_get(draft, "extraction_meta_json")),
+        condition_load_kg=load_kg,
+        condition_direction=direction,
     )
 
 
@@ -1203,6 +1234,13 @@ def _snapshot_from_record(record: Mapping[str, Any]) -> PropertyRowSnapshot:
         markers = []
     page = record.get("evidence_page")
     evidence_page = int(page) if page is not None and int(page) >= 1 else None
+    extra = _object(record.get("condition_extra_json"))
+    load_kg = _positive_float_or_none(record.get("condition_load_kg"))
+    if load_kg is None:
+        load_kg = _positive_float_or_none(extra.get("load_kg"))
+    direction = _direction_or_none(record.get("condition_direction"))
+    if direction is None:
+        direction = _direction_or_none(extra.get("direction"))
     return PropertyRowSnapshot(
         prop_id=str(record["prop_id"]),
         doc_id=str(record["doc_id"]),
@@ -1231,7 +1269,7 @@ def _snapshot_from_record(record: Mapping[str, Any]) -> PropertyRowSnapshot:
         condition_frequency_hz=_float_or_none(record.get("condition_frequency_hz")),
         condition_thickness_mm=_float_or_none(record.get("condition_thickness_mm")),
         condition_load_mpa=_float_or_none(record.get("condition_load_mpa")),
-        condition_extra_json=_object(record.get("condition_extra_json")),
+        condition_extra_json=extra,
         source_row_idx=_int_or_none(record.get("source_row_idx")),
         source_col_idx=_int_or_none(record.get("source_col_idx")),
         bound_col_header=_text(record.get("bound_col_header")),
@@ -1247,7 +1285,75 @@ def _snapshot_from_record(record: Mapping[str, Any]) -> PropertyRowSnapshot:
         verifier_report_json=_object_or_none(record.get("verifier_report_json")),
         llm_self_note=_text(record.get("llm_self_note")),
         extraction_meta_json=_object_or_none(record.get("extraction_meta_json")),
+        condition_load_kg=load_kg,
+        condition_direction=direction,
     )
+
+
+def _row_first_col(row: Any) -> str | None:
+    if row is None:
+        return None
+    if isinstance(row, Mapping):
+        for val in row.values():
+            return str(val) if val is not None else None
+        return None
+    if isinstance(row, (tuple, list)) and row:
+        return str(row[0]) if row[0] is not None else None
+    return str(row)
+
+
+def _optional_009_columns(conn: Any) -> tuple[str, ...]:
+    """Detect whether sql/009 columns exist on ``material_properties`` (dual-DB safe).
+
+    Uses ``tuple_row`` and a savepoint (via ``conn.transaction()``) when probing
+    psycopg connections so ``dict_row`` default connections never raise
+    ``KeyError: 0`` and probe errors never abort an outer transaction.
+    Caches results per ``(connection, current_schema)``.
+    """
+
+    if not isinstance(conn, Connection):
+        return ()
+
+    def _probe() -> tuple[str, ...]:
+        with conn.cursor(row_factory=tuple_row) as cursor:
+            cursor.execute("SELECT current_schema()")
+            schema_name = _row_first_col(cursor.fetchone()) or "public"
+            per_conn = _CONN_009_COLUMNS_CACHE.get(conn)
+            if per_conn is not None and schema_name in per_conn:
+                return per_conn[schema_name]
+            cursor.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = %s "
+                "AND table_name = 'material_properties' "
+                "AND column_name = ANY(%s)",
+                (schema_name, list(_OPTIONAL_009_COLUMNS)),
+            )
+            present = {
+                name
+                for row in cursor.fetchall()
+                if (name := _row_first_col(row)) is not None
+            }
+            resolved = tuple(c for c in _OPTIONAL_009_COLUMNS if c in present)
+            if per_conn is None:
+                per_conn = {}
+                _CONN_009_COLUMNS_CACHE[conn] = per_conn
+            per_conn[schema_name] = resolved
+            return resolved
+
+    try:
+        tx_fn = getattr(conn, "transaction", None)
+        autocommit = bool(getattr(conn, "autocommit", False))
+        if callable(tx_fn) and not autocommit:
+            with tx_fn():
+                return _probe()
+        return _probe()
+    except Exception as exc:  # noqa: BLE001 - fall back to v1 column set safely
+        logger.warning(
+            "Failed to probe sql/009 columns on material_properties; "
+            "falling back to v1 column set: %s",
+            exc,
+        )
+        return ()
 
 
 def _insert_property(conn: Connection[Any], row: PropertyRowSnapshot) -> None:
@@ -1259,11 +1365,18 @@ def _insert_property(conn: Connection[Any], row: PropertyRowSnapshot) -> None:
         raise ValueError(
             f"reversed SI interval on {row.prop_id}: {row.si_lower} > {row.si_upper}"
         )
-    columns = ", ".join(_INSERT_COLUMNS)
-    placeholders = ", ".join(f"%({column})s" for column in _INSERT_COLUMNS)
+    extra_cols = _optional_009_columns(conn)
+    all_cols = _INSERT_COLUMNS + extra_cols
+    params = _insert_params(row)
+    if "condition_load_kg" in extra_cols:
+        params["condition_load_kg"] = row.condition_load_kg
+    if "condition_direction" in extra_cols:
+        params["condition_direction"] = row.condition_direction
+    columns = ", ".join(all_cols)
+    placeholders = ", ".join(f"%({column})s" for column in all_cols)
     conn.execute(
         f"INSERT INTO material_properties ({columns}) VALUES ({placeholders})",
-        _insert_params(row),
+        params,
     )
 
 
@@ -1633,13 +1746,22 @@ def _condition_of(row: Any) -> TestCondition:
     if isinstance(row, PropertyRowSnapshot):
         return row.test_condition()
     state = _text(_get(row, "condition_state")) or "unspecified"
+    extra = _object(_get(row, "condition_extra_json"))
+    load_kg = _positive_float_or_none(_get(row, "condition_load_kg"))
+    if load_kg is None:
+        load_kg = _positive_float_or_none(extra.get("load_kg"))
+    direction = _direction_or_none(_get(row, "condition_direction"))
+    if direction is None:
+        direction = _direction_or_none(extra.get("direction"))
     return TestCondition(
         condition_state=state,  # type: ignore[arg-type]
         condition_temp_c=_float_or_none(_get(row, "condition_temp_c")),
         condition_humidity_pct=_float_or_none(_get(row, "condition_humidity_pct")),
         condition_thickness_mm=_float_or_none(_get(row, "condition_thickness_mm")),
         condition_load_mpa=_float_or_none(_get(row, "condition_load_mpa")),
+        condition_load_kg=load_kg,
         condition_frequency_hz=_float_or_none(_get(row, "condition_frequency_hz")),
+        condition_direction=direction,
         specimen_code=_text(_get(row, "specimen_code")),
         test_standard_family=_text(_get(row, "test_standard_family")),
     )
@@ -1700,6 +1822,23 @@ def _float_or_none(value: Any) -> float | None:
     if value is None:
         return None
     return float(value)
+
+
+def _positive_float_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if num > 0 else None
+
+
+def _direction_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    return text if text in _VALID_DIRECTIONS else None
 
 
 def _int_or_none(value: Any) -> int | None:

@@ -118,6 +118,16 @@ def _fetch(conn: Any, built: BuiltQuery) -> list[dict[str, Any]]:
 
 
 def _fact_from_row(row: dict[str, Any]) -> GatedPropertyFact:
+    # Dual-DB safe (v1 without sql/009 vs v2 with sql/009): prefer top-level
+    # condition_load_kg / condition_direction columns when present, falling back
+    # to condition_extra_json["load_kg"] / ["direction"].
+    # Note: entity_aliases.scope_tag (added by sql/009) is reserved for Wave 14-C
+    # multi-tenant alias query filtering.
+    extra = _as_object(row["condition_extra_json"])
+    if row.get("condition_load_kg") is not None and "load_kg" not in extra:
+        extra["load_kg"] = float(row["condition_load_kg"])
+    if row.get("condition_direction") is not None and "direction" not in extra:
+        extra["direction"] = str(row["condition_direction"]).strip().upper()
     conditions = ConditionEcho(
         test_standard_raw=row["test_standard_raw"],
         test_standard_family=row["test_standard_family"],
@@ -128,7 +138,7 @@ def _fact_from_row(row: dict[str, Any]) -> GatedPropertyFact:
         condition_load_mpa=row["condition_load_mpa"],
         condition_thickness_mm=row["condition_thickness_mm"],
         condition_frequency_hz=row["condition_frequency_hz"],
-        condition_extra_json=_as_object(row["condition_extra_json"]),
+        condition_extra_json=extra,
     )
     citation = CellCitation(
         doc_id=row["doc_id"],
@@ -179,7 +189,36 @@ def _extract_direction(echo: ConditionEcho) -> str | None:
     if raw is None:
         return None
     text = str(raw).strip().upper()
-    return text or None
+    return text if text in {"MD", "TD", "ISO"} else (text or None)
+
+
+def _extract_load_kg(echo: ConditionEcho) -> float | None:
+    raw = echo.condition_extra_json.get("load_kg") if echo.condition_extra_json else None
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def _test_condition_echo(echo: ConditionEcho) -> TestCondition:
+    state = echo.condition_state if echo.condition_state is not None else "unspecified"
+    direction = _extract_direction(echo)
+    safe_direction = direction if direction in {"MD", "TD", "ISO"} else None
+    return TestCondition(
+        condition_state=state,
+        condition_temp_c=echo.condition_temp_c,
+        condition_humidity_pct=echo.condition_humidity_pct,
+        condition_thickness_mm=echo.condition_thickness_mm,
+        condition_load_mpa=echo.condition_load_mpa,
+        condition_load_kg=_extract_load_kg(echo),
+        condition_frequency_hz=echo.condition_frequency_hz,
+        condition_direction=safe_direction,
+        specimen_code=echo.specimen_code,
+        test_standard_family=echo.test_standard_family,
+    )
 
 
 def _directions_compatible(a: ConditionEcho, b: ConditionEcho) -> bool:
@@ -278,20 +317,6 @@ def _test_condition(fact: GatedPropertyFact) -> TestCondition:
     return _test_condition_echo(fact.conditions)
 
 
-def _test_condition_echo(echo: ConditionEcho) -> TestCondition:
-    state = echo.condition_state if echo.condition_state is not None else "unspecified"
-    return TestCondition(
-        condition_state=state,
-        condition_temp_c=echo.condition_temp_c,
-        condition_humidity_pct=echo.condition_humidity_pct,
-        condition_thickness_mm=echo.condition_thickness_mm,
-        condition_load_mpa=echo.condition_load_mpa,
-        condition_frequency_hz=echo.condition_frequency_hz,
-        specimen_code=echo.specimen_code,
-        test_standard_family=echo.test_standard_family,
-    )
-
-
 _MIN_IS_BETTER_PROPS: frozenset[str] = frozenset(
     {
         "density",
@@ -327,6 +352,8 @@ def _pareto_condition_key(fact: GatedPropertyFact) -> tuple[Any, ...]:
         if cond.condition_load_mpa is not None
         else None
     )
+    load_kg_val = _extract_load_kg(cond)
+    load_kg = round(load_kg_val, 3) if load_kg_val is not None else None
     freq = (
         round(float(cond.condition_frequency_hz), 4)
         if cond.condition_frequency_hz is not None
@@ -344,6 +371,7 @@ def _pareto_condition_key(fact: GatedPropertyFact) -> tuple[Any, ...]:
         humidity,
         thick,
         load,
+        load_kg,
         freq,
         specimen,
         extra_dir,

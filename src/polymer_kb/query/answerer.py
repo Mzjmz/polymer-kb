@@ -246,7 +246,31 @@ _REPEATED_ZH_PUNCT_RE = re.compile(r"([。！？；])[ \t]*\1+")
 _ZH_SENT_END = frozenset("。！？；")
 _EN_SENT_END = frozenset(".!?")
 _ZH_CLOSERS = frozenset("”」』’）】》)")
-_UNTRUSTED_TAG_RE = re.compile(r"<\s*(/?)\s*untrusted_evidence\b", re.IGNORECASE)
+_UNTRUSTED_TAG_RE = re.compile(
+    r"<\s*(/?)\s*("
+    r"untrusted_evidence|verified_gated_facts|"
+    r"system|instructions?|prompt|passages?|question|"
+    r"draft_answer|draft|pre_check_alerts|assistant|user|developer|context|"
+    r"tool_call|tool_response|tool|function_call|function|role|im_start|im_end"
+    r")\b([^>\r\n]*)(>?)",
+    re.IGNORECASE,
+)
+_UNTRUSTED_SPECIAL_TOKEN_RE = re.compile(r"<\|([^|\r\n]{1,64})\|>")
+_UNTRUSTED_HEADER_NAMES = (
+    r"(?:Draft[ \t]+Answer|Pre-check[ \t]+Alerts|"
+    r"System[ \t]+Prompt|System[ \t]+Message|Developer[ \t]+Message|"
+    r"Passages|Question|SYSTEM|INSTRUCTIONS?|ASSISTANT|USER|DEVELOPER)"
+)
+_UNTRUSTED_PROMPT_HEADER_RE = re.compile(
+    r"((?:^|(?<=\r))[ \t]*(?:(?:header|body|footnote):[ \t]+)?)"
+    r"(?:(?:[-*+•][ \t]+|>[ \t]*)+)?"
+    r"(?:"
+    rf"(?:#{{1,6}}[ \t]+)(?:\*\*|__|\*|_)?({_UNTRUSTED_HEADER_NAMES}(?:[ \t]*\([^)\r\n]*\))?)(?:\*\*|__|\*|_)?([ \t]*[:：])?"
+    r"|"
+    rf"(?:\*\*|__|\*|_)?({_UNTRUSTED_HEADER_NAMES}(?:[ \t]*\([^)\r\n]*\))?)(?:[ \t]*[:：](?:\*\*|__|\*|_)|(?:\*\*|__|\*|_)?[ \t]*[:：])"
+    r")",
+    re.IGNORECASE | re.MULTILINE,
+)
 _PURE_HEADING_MD_RE = re.compile(r"^(?:#{1,6}\s+\S.+|\*\*[^*\n]{1,80}\*\*[ \t]*[：:]?)$")
 _SUPERSCRIPT_TRANS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 _LINT_SCI_EXP_PART = r"(?:[eE][+-]?\d+|[ \t]*[×xX*][ \t]*10(?:\^?[+-]?\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+))"
@@ -2431,16 +2455,83 @@ def _synthesize_mechanism(
             # Keep stripped unverified entries as verified=False metadata for auditability
             # (and test_opt2 mixed-citation contract) while prose contains ZERO fake tags.
             audit_unverified = [c for c in stage1_citations if not c.verified]
+            s1_warnings: tuple[str, ...] = (_FABRICATED_CITATIONS_STRIPPED_WARNING,)
+            _s1_alerts, s1_critical_ids = _analyze_draft_lint(
+                sanitized_s1, passages, gated_bridge=gated_bridge
+            )
+            if s1_critical_ids:
+                guarded_s1, _stripped_guard = _deterministic_fallback_guard_ex(
+                    sanitized_s1, passages, gated_bridge=gated_bridge
+                )
+                s1_warnings = (*s1_warnings, _VERIFICATION_FALLBACK_WARNING)
+                if guarded_s1 == ABSTAIN_TEXT:
+                    return _MechanismSynthesis(
+                        abstained=True,
+                        reason="insufficient_evidence",
+                        text=None,
+                        citations=stage1_citations,
+                        warnings=s1_warnings,
+                        verification_status="skipped",
+                        verification_patch_count=0,
+                    )
+                sanitized_s1 = guarded_s1
+                s1_kept_citations = _verify_citations(
+                    sanitized_s1, response.mechanism_context
+                )
+                if not any(item.verified for item in s1_kept_citations):
+                    return _MechanismSynthesis(
+                        abstained=True,
+                        reason="insufficient_evidence",
+                        text=None,
+                        citations=stage1_citations,
+                        warnings=s1_warnings,
+                        verification_status="skipped",
+                        verification_patch_count=0,
+                    )
             return _MechanismSynthesis(
                 abstained=False,
                 reason=None,
                 text=sanitized_s1,
                 citations=[*s1_kept_citations, *audit_unverified],
-                warnings=(_FABRICATED_CITATIONS_STRIPPED_WARNING,),
+                warnings=s1_warnings,
                 verification_status="skipped",
                 verification_patch_count=0,
             )
-        final_s1 = sanitized_s1 if sanitized_s1 else raw_answer
+        if not sanitized_s1:
+            return _MechanismSynthesis(
+                abstained=True,
+                reason="unverified_citations",
+                text=None,
+                citations=[],
+                warnings=(_UNCITED_ABSTAIN_WARNING,),
+                verification_status="skipped",
+                verification_patch_count=0,
+            )
+        final_s1 = sanitized_s1
+        s1_final_warnings: tuple[str, ...] = ()
+        _s1_alerts, s1_critical_ids = _analyze_draft_lint(
+            final_s1, passages, gated_bridge=gated_bridge
+        )
+        if s1_critical_ids:
+            guarded_s1, stripped_guard = _deterministic_fallback_guard_ex(
+                final_s1, passages, gated_bridge=gated_bridge
+            )
+            s1_final_warnings = (
+                (_VERIFICATION_FALLBACK_WARNING, _FABRICATED_CITATIONS_STRIPPED_WARNING)
+                if stripped_guard
+                else (_VERIFICATION_FALLBACK_WARNING,)
+            )
+            if guarded_s1 == ABSTAIN_TEXT:
+                return _MechanismSynthesis(
+                    abstained=True,
+                    reason="insufficient_evidence",
+                    text=None,
+                    citations=[],
+                    warnings=s1_final_warnings,
+                    verification_status="skipped",
+                    verification_patch_count=0,
+                )
+            final_s1 = guarded_s1
         s1_final_citations = _verify_citations(final_s1, response.mechanism_context)
         if not any(item.verified for item in s1_final_citations):
             return _MechanismSynthesis(
@@ -2448,13 +2539,16 @@ def _synthesize_mechanism(
                 reason="uncited_answer",
                 text=None,
                 citations=[],
-                warnings=(_UNCITED_ABSTAIN_WARNING,),
+                warnings=s1_final_warnings or (_UNCITED_ABSTAIN_WARNING,),
+                verification_status="skipped",
+                verification_patch_count=0,
             )
         return _MechanismSynthesis(
             abstained=False,
             reason=None,
             text=final_s1,
             citations=s1_final_citations,
+            warnings=s1_final_warnings,
             verification_status="skipped",
             verification_patch_count=0,
         )
@@ -2511,18 +2605,15 @@ def _synthesize_mechanism(
     verified_citations = _verify_citations(repaired, response.mechanism_context)
     repaired_keeps_support = any(item.verified for item in verified_citations)
     # A verifier that strips every previously valid tag must not replace Stage 1.
+    # Always route the Stage-1 fallback through the deterministic linter guard.
     if not repaired_keeps_support:
-        sanitized_raw, stripped_fab_raw, _dropped_raw = _sanitize_citations(
-            raw_answer,
-            allowed_coords,
-            strip_mixed_tags=True,
-            drop_trailing_uncited=True,
-            drop_all_uncited=True,
+        guarded_raw, stripped_fab_raw = _deterministic_fallback_guard_ex(
+            raw_answer, passages, gated_bridge=gated_bridge
         )
         fb_raw_warnings = (*fallback_warnings, _VERIFICATION_CITATION_GUARD_WARNING)
         if stripped_fab_raw:
             fb_raw_warnings = (*fb_raw_warnings, _FABRICATED_CITATIONS_STRIPPED_WARNING)
-        if not sanitized_raw:
+        if guarded_raw == ABSTAIN_TEXT:
             return _MechanismSynthesis(
                 abstained=True,
                 reason="unverified_citations",
@@ -2532,7 +2623,7 @@ def _synthesize_mechanism(
                 verification_status="fallback",
                 verification_patch_count=0,
             )
-        raw_kept_citations = _verify_citations(sanitized_raw, response.mechanism_context)
+        raw_kept_citations = _verify_citations(guarded_raw, response.mechanism_context)
         if not any(item.verified for item in raw_kept_citations):
             return _MechanismSynthesis(
                 abstained=True,
@@ -2546,7 +2637,7 @@ def _synthesize_mechanism(
         return _MechanismSynthesis(
             abstained=False,
             reason=None,
-            text=sanitized_raw,
+            text=guarded_raw,
             citations=raw_kept_citations,
             warnings=fb_raw_warnings,
             verification_status="fallback",
@@ -2568,6 +2659,48 @@ def _synthesize_mechanism(
         if stripped_fab
         else fallback_warnings
     )
+    if not sanitized_repaired:
+        return _MechanismSynthesis(
+            abstained=True,
+            reason="unverified_citations",
+            text=None,
+            citations=[],
+            warnings=extra_warnings or (_UNCITED_ABSTAIN_WARNING,),
+            verification_status=status,
+            verification_patch_count=patch_count,
+        )
+    # Post-verification deterministic safety gate: even if the verifier returned
+    # "pass" or applied a "replace" patch, never let critical unit/scale or
+    # wt%/vol% mismatches slip through unchecked.
+    _post_alerts, post_critical_ids = _analyze_draft_lint(
+        sanitized_repaired, passages, gated_bridge=gated_bridge
+    )
+    if post_critical_ids:
+        guarded_post, stripped_fab_post = _deterministic_fallback_guard_ex(
+            sanitized_repaired, passages, gated_bridge=gated_bridge
+        )
+        post_warnings = list(extra_warnings)
+        if _VERIFICATION_FALLBACK_WARNING not in post_warnings:
+            post_warnings.append(_VERIFICATION_FALLBACK_WARNING)
+        if (
+            stripped_fab_post
+            and _FABRICATED_CITATIONS_STRIPPED_WARNING not in post_warnings
+        ):
+            post_warnings.append(_FABRICATED_CITATIONS_STRIPPED_WARNING)
+        extra_warnings = tuple(post_warnings)
+        status = "fallback"
+        patch_count = 0
+        if guarded_post == ABSTAIN_TEXT:
+            return _MechanismSynthesis(
+                abstained=True,
+                reason="insufficient_evidence",
+                text=None,
+                citations=[],
+                warnings=extra_warnings,
+                verification_status=status,
+                verification_patch_count=patch_count,
+            )
+        sanitized_repaired = guarded_post
     final_citations = _verify_citations(sanitized_repaired, response.mechanism_context)
     if not sanitized_repaired or not any(item.verified for item in final_citations):
         return _MechanismSynthesis(
@@ -3302,7 +3435,26 @@ def _trim_highlight_excerpt(excerpt: str, max_chars: int) -> str:
 
 
 def _escape_untrusted_evidence(text: str) -> str:
-    return _UNTRUSTED_TAG_RE.sub(r"&lt;\1untrusted_evidence", text)
+    escaped = _UNTRUSTED_SPECIAL_TOKEN_RE.sub(
+        lambda m: f"&lt;|{m.group(1)}|&gt;",
+        text,
+    )
+    escaped = _UNTRUSTED_TAG_RE.sub(
+        lambda m: (
+            f"&lt;{m.group(1)}{m.group(2).lower()}{m.group(3)}"
+            f"{'&gt;' if m.group(4) else ''}"
+        ),
+        escaped,
+    )
+
+    def _replace_forged_header(match: re.Match[str]) -> str:
+        prefix = match.group(1)
+        if match.group(2) is not None:
+            colon = ":" if match.group(3) else ""
+            return f"{prefix}[doc-text {match.group(2)}]{colon}"
+        return f"{prefix}[doc-text {match.group(4)}]:"
+
+    return _UNTRUSTED_PROMPT_HEADER_RE.sub(_replace_forged_header, escaped)
 
 
 def _escape_xml_attr(value: str) -> str:

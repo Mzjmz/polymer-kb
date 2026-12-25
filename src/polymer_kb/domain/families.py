@@ -111,52 +111,69 @@ _SUBFAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 # Specific tokens precede the broad resin they would otherwise swallow.
+_ALLOY_TOKEN_ALT = (
+    r"PA\s*6[.,/\-]?12|PA\s*10T|PA\s*9T|PA\s*6[.,/\-]?6|PA\s*4[.,/\-]?6|PA\s*12|PA\s*11|PA\s*6|"
+    r"PPA|PPSU|PES|PSU|PPS|TPU|PU|PBAT|PBT|PLA|PEEK|PEI|LCP|ABS|ASA|POM|PMMA|PTFE|PVDF|"
+    r"PDMS|PI|PET|HDPE|LDPE|LLDPE|UHMWPE|PE|PP|PC|EPOXY|SAN|HIPS|PPE|PPO|SEBS|EPDM|EVA"
+)
+_SLASH_ALLOY_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(?P<left>{_ALLOY_TOKEN_ALT})\s*/\s*(?P<right>{_ALLOY_TOKEN_ALT})(?![A-Za-z0-9])"
+)
+
+
+def _canonical_alloy_member(token: str) -> str:
+    compact = re.sub(r"[\s.,/\-]+", "", token).upper()
+    if compact in {"HDPE", "LDPE", "LLDPE", "UHMWPE"}:
+        return "PE"
+    return compact
+
+
 _FAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            rf"尼龙\s*6[.,]?12|聚酰胺\s*6[.,]?12|nylon\s*6[.,]?12|polyamide\s*6[.,]?12|{_bounded(r'(?-i:PA)\s*6[.,]?12')}",
+            rf"尼龙\s*6[.,/\-]?12|聚酰胺\s*6[.,/\-]?12|nylon\s*6[.,/\-]?12|polyamide\s*6[.,/\-]?12|{_bounded(r'(?-i:PA)[\s\-]*6[.,/\-]?12')}",
             re.IGNORECASE,
         ),
         "PA612",
     ),
     (
         re.compile(
-            rf"尼龙\s*10T|聚酰胺\s*10T|nylon\s*10T|polyamide\s*10T|{_bounded(r'(?-i:PA)\s*10(?-i:T)')}",
+            rf"尼龙\s*10T|聚酰胺\s*10T|nylon\s*10T|polyamide\s*10T|{_bounded(r'(?-i:PA)[\s\-]*10(?-i:T)')}",
             re.IGNORECASE,
         ),
         "PA10T",
     ),
     (
         re.compile(
-            rf"尼龙\s*9T|聚酰胺\s*9T|nylon\s*9T|polyamide\s*9T|{_bounded(r'(?-i:PA)\s*9(?-i:T)')}",
+            rf"尼龙\s*9T|聚酰胺\s*9T|nylon\s*9T|polyamide\s*9T|{_bounded(r'(?-i:PA)[\s\-]*9(?-i:T)')}",
             re.IGNORECASE,
         ),
         "PA9T",
     ),
     (
         re.compile(
-            rf"尼龙\s*6[.,]?6|聚酰胺\s*6[.,]?6|nylon\s*6[.,]?6|polyamide\s*6[.,]?6|{_bounded(r'(?-i:PA)\s*6[.,]?6')}",
+            rf"尼龙\s*6[.,/\-]?6|聚酰胺\s*6[.,/\-]?6|nylon\s*6[.,/\-]?6|polyamide\s*6[.,/\-]?6|{_bounded(r'(?-i:PA)[\s\-]*6[.,/\-]?6')}",
             re.IGNORECASE,
         ),
         "PA66",
     ),
     (
         re.compile(
-            rf"尼龙\s*4[.,]?6|聚酰胺\s*4[.,]?6|nylon\s*4[.,]?6|polyamide\s*4[.,]?6|{_bounded(r'(?-i:PA)\s*4[.,]?6')}",
+            rf"尼龙\s*4[.,/\-]?6|聚酰胺\s*4[.,/\-]?6|nylon\s*4[.,/\-]?6|polyamide\s*4[.,/\-]?6|{_bounded(r'(?-i:PA)[\s\-]*4[.,/\-]?6')}",
             re.IGNORECASE,
         ),
         "PA46",
     ),
     (
         re.compile(
-            rf"尼龙\s*12|聚酰胺\s*12|nylon\s*12|polyamide\s*12|{_bounded(r'(?-i:PA)\s*12')}",
+            rf"尼龙\s*12|聚酰胺\s*12|nylon\s*12|polyamide\s*12|{_bounded(r'(?-i:PA)[\s\-]*12')}",
             re.IGNORECASE,
         ),
         "PA12",
     ),
     (
         re.compile(
-            rf"尼龙\s*11|聚酰胺\s*11|nylon\s*11|polyamide\s*11|{_bounded(r'(?-i:PA)\s*11')}",
+            rf"尼龙\s*11|聚酰胺\s*11|nylon\s*11|polyamide\s*11|{_bounded(r'(?-i:PA)[\s\-]*11')}",
             re.IGNORECASE,
         ),
         "PA11",
@@ -324,9 +341,9 @@ _FAMILY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            rf"尼龙\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|聚酰胺\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|"
-            rf"nylon\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|polyamide\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])|"
-            rf"{_bounded(r'(?-i:PA)\s*6(?![.,]?(?:6|12|10)|\d|[A-Za-z])')}",
+            rf"尼龙\s*6(?![.,/\-]?(?:6|12|10)|\d|[A-Za-z])|聚酰胺\s*6(?![.,/\-]?(?:6|12|10)|\d|[A-Za-z])|"
+            rf"nylon\s*6(?![.,/\-]?(?:6|12|10)|\d|[A-Za-z])|polyamide\s*6(?![.,/\-]?(?:6|12|10)|\d|[A-Za-z])|"
+            rf"{_bounded(r'(?-i:PA)[\s\-]*6(?![.,/\-]?(?:6|12|10)|\d|[A-Za-z])')}",
             re.IGNORECASE,
         ),
         "PA6",
@@ -381,6 +398,11 @@ def infer_polymer_family(
     """
 
     text = f"{title}\n{file_name}"
+    for match in _SLASH_ALLOY_RE.finditer(text):
+        left = _canonical_alloy_member(match.group("left"))
+        right = _canonical_alloy_member(match.group("right"))
+        if left != right:
+            return "MULTI"
     for pattern, family in _FAMILY_RULES:
         if pattern.search(text):
             return family

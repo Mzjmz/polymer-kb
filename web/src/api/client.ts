@@ -205,6 +205,24 @@ function extractErrorEnvelope(payload: unknown): {
   return { code, message, requestId, detailText };
 }
 
+function parseRetryAfterSeconds(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.max(1, Math.ceil(secs));
+    }
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    const diffSecs = Math.ceil((parsedDate - Date.now()) / 1000);
+    if (diffSecs > 0) return diffSecs;
+  }
+  return null;
+}
+
 export function buildHttpStructuredError(params: {
   status: number;
   payload: unknown;
@@ -212,6 +230,8 @@ export function buildHttpStructuredError(params: {
   requestId: string | null;
   context?: "evidence" | "pdf" | "readiness" | "default";
   blockId?: string;
+  retryAfter?: string | null;
+  path?: string;
 }): StructuredError {
   const env = extractErrorEnvelope(params.payload);
   const reqId = params.requestId || env.requestId || "未知";
@@ -234,6 +254,48 @@ export function buildHttpStructuredError(params: {
   }
 
   if (params.status === 403) {
+    const isPageOutOfBounds =
+      env.detailText === "page_out_of_block_window" ||
+      env.detailText === "page_out_of_range" ||
+      env.code === "page_out_of_block_window" ||
+      env.code === "page_out_of_range" ||
+      /page_out_of_(?:block_window|range)/i.test(rawDetail ?? "");
+    if (isPageOutOfBounds) {
+      return {
+        kind: "forbidden",
+        status: 403,
+        code: env.code ?? (env.detailText === "page_out_of_range" ? "page_out_of_range" : "page_out_of_block_window"),
+        requestId: reqId === "未知" ? null : reqId,
+        step: "页码超出允许范围",
+        reason: "请求的 PDF 页码超出当前文档或证据块允许翻阅的页码范围",
+        impact: "当前证据文本溯源不受影响，未切换凭证或作用域",
+        nextStep: "请回到合法页码范围（如点击“回到证据页”）或切回文本溯源查看。",
+        retryable: false,
+        needsCredentials: false,
+        rawDetail,
+      };
+    }
+
+    const isForbiddenRole =
+      env.code !== "FORBIDDEN_SCOPE" &&
+      (env.code === "FORBIDDEN_ROLE" ||
+        /forbidden_role|insufficient\s+role/i.test(rawDetail ?? ""));
+    if (isForbiddenRole) {
+      return {
+        kind: "forbidden",
+        status: 403,
+        code: env.code ?? "FORBIDDEN_ROLE",
+        requestId: reqId === "未知" ? null : reqId,
+        step: "操作权限不足",
+        reason: "当前账号角色无权执行该写入/管理操作，请使用具备 reviewer/admin 权限的凭证",
+        impact: "你的输入内容已保留在页面，服务端未执行任何写入或变更",
+        nextStep: "请点击顶部“凭证与作用域”，更换具备 reviewer/admin 权限的 API Key 后重试。",
+        retryable: true,
+        needsCredentials: true,
+        rawDetail,
+      };
+    }
+
     return {
       kind: "forbidden",
       status: 403,
@@ -245,6 +307,21 @@ export function buildHttpStructuredError(params: {
       nextStep: "请切换至已授权作用域或更换对应 API Key 后重试。",
       retryable: true,
       needsCredentials: true,
+      rawDetail,
+    };
+  }
+
+  if (params.status === 413) {
+    return {
+      kind: "validation",
+      status: 413,
+      code: env.code ?? "PAYLOAD_TOO_LARGE",
+      requestId: reqId === "未知" ? null : reqId,
+      step: "上传文件超过大小上限",
+      reason: "上传文件超过大小上限（PDF 上限 30 MiB，Excel 表格上限 10 MiB）",
+      impact: "本次文件未上传入库，已有知识库与课题数据未受影响",
+      nextStep: "请压缩文件体积、拆分超大 PDF 或剔除冗余工作表后重新上传。",
+      retryable: false,
       rawDetail,
     };
   }
@@ -335,15 +412,38 @@ export function buildHttpStructuredError(params: {
   }
 
   if (params.status === 429) {
+    const retrySeconds = parseRetryAfterSeconds(params.retryAfter);
+    const isUploadQueueFull =
+      env.code === "UPLOAD_QUEUE_FULL" ||
+      /upload.*queue|queue.*full/i.test(rawDetail ?? "") ||
+      (/upload/i.test(params.path ?? "") && /queue|capacity|full|busy/i.test(rawDetail ?? ""));
+    const isRateOrAuthLimit =
+      env.code === "TOO_MANY_REQUESTS" ||
+      env.code === "RATE_LIMITED" ||
+      /rate\s*limit|auth|too\s*many\s*requests/i.test(rawDetail ?? "");
+
+    let step = "查询暂未受理";
+    let reason = "当前并发检索/合成请求达到网关上限";
+    if (isUploadQueueFull) {
+      step = "上传队列已满";
+      reason = "当前服务端文档上传队列已满，暂无法接收新任务";
+    } else if (isRateOrAuthLimit) {
+      step = "请求触发限流";
+      reason = "当前请求频率或认证尝试已触发网关限流保护";
+    }
+
     return {
       kind: "rate_limited",
       status: 429,
       code: env.code,
       requestId: reqId === "未知" ? null : reqId,
-      step: "查询暂未受理",
-      reason: "当前并发检索/合成请求达到网关上限",
+      step,
+      reason,
       impact: "你的输入内容已保留在页面，本次请求未执行",
-      nextStep: "请等待数秒后点击“重试”。",
+      nextStep:
+        retrySeconds !== null
+          ? `请等待 ${retrySeconds} 秒后点击“重试”。`
+          : "请等待数秒后点击“重试”。",
       retryable: true,
       rawDetail,
     };
@@ -472,6 +572,8 @@ async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<A
         requestId,
         context: opts.context,
         blockId: opts.blockId,
+        retryAfter: res.headers.get("Retry-After"),
+        path,
       }),
     );
   }
@@ -603,6 +705,8 @@ export const apiClient = {
           payload,
           scope,
           requestId,
+          retryAfter: res.headers.get("Retry-After"),
+          path: "/api/v1/answer/stream",
         }),
       );
     }
@@ -1107,6 +1211,8 @@ export const apiClient = {
           requestId,
           context: "pdf",
           blockId,
+          retryAfter: res.headers.get("Retry-After"),
+          path: `/api/v1/evidence/${blockId}/page-image`,
         }),
       );
     }
@@ -1359,6 +1465,8 @@ export const apiClient = {
           payload,
           scope,
           requestId,
+          retryAfter: res.headers.get("Retry-After"),
+          path: url,
         }),
       );
     }
@@ -1722,6 +1830,8 @@ export const apiClient = {
           payload,
           scope: getStoredScope(),
           requestId,
+          retryAfter: res.headers.get("Retry-After"),
+          path: "/api/v1/projects/template.xlsx",
         }),
       );
     }

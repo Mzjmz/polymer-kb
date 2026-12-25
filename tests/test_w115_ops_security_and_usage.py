@@ -683,20 +683,20 @@ def test_page_image_window_guard_and_feedback_lazy_ddl_and_citations_validation(
         caplog.at_level(logging.INFO, logger=AUDIT_LOGGER_NAME),
         TestClient(app) as client,
     ):
-        # block_page=3 -> allowed window [2, 4]
-        for ok_page in (2, 3, 4):
+        # Authorized callers within effective_scope may page across the full document [1, page_count].
+        for ok_page in (1, 2, 3, 4, 5, 6):
             r = client.get(
                 f"/api/v1/evidence/blk3/page-image?page_no={ok_page}",
                 headers={"X-API-Key": "k1"},
             )
             assert r.status_code == 200
-        for bad_page in (1, 5, 6):
+        for bad_page in (7, 8):
             r = client.get(
                 f"/api/v1/evidence/blk3/page-image?page_no={bad_page}",
                 headers={"X-API-Key": "k1"},
             )
-            assert r.status_code == 403
-            assert r.json() == {"detail": "page_out_of_block_window"}
+            assert r.status_code == 400
+            assert r.json() == {"detail": "page_out_of_range", "page_count": 6}
 
         # Table exists -> ZERO DDL on hot path, caller_id audited
         r_fb = client.post(

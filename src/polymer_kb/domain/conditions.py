@@ -20,20 +20,28 @@ NULLABLE_CONDITION_FIELDS: tuple[str, ...] = (
     "specimen_code",
     "test_standard_family",
 )
+EXTENDED_CONDITION_FIELDS: tuple[str, ...] = (
+    "condition_load_kg",
+    "condition_direction",
+)
+ALL_CONDITION_FIELDS: tuple[str, ...] = NULLABLE_CONDITION_FIELDS + EXTENDED_CONDITION_FIELDS
 
 TEMP_ABS_TOL_C = 2.0
 HUMIDITY_ABS_TOL_PCT = 5.0
 THICKNESS_ABS_TOL_MM = 0.05
 LOAD_ABS_TOL_MPA = 0.05
+LOAD_ABS_TOL_KG = 0.05
 FREQUENCY_REL_TOL = 0.05
+VALID_DIRECTIONS: frozenset[str] = frozenset({"MD", "TD", "ISO"})
 
 _ABS_TOLERANCES = {
     "condition_temp_c": TEMP_ABS_TOL_C,
     "condition_humidity_pct": HUMIDITY_ABS_TOL_PCT,
     "condition_thickness_mm": THICKNESS_ABS_TOL_MM,
     "condition_load_mpa": LOAD_ABS_TOL_MPA,
+    "condition_load_kg": LOAD_ABS_TOL_KG,
 }
-_EXACT_FIELDS = frozenset({"specimen_code", "test_standard_family"})
+_EXACT_FIELDS = frozenset({"specimen_code", "test_standard_family", "condition_direction"})
 _ROLE_BUCKETS = {
     "typical": "typical_or_nominal",
     "nominal": "typical_or_nominal",
@@ -52,13 +60,22 @@ class TestCondition:
     condition_humidity_pct: float | None = None
     condition_thickness_mm: float | None = None
     condition_load_mpa: float | None = None
+    condition_load_kg: float | None = None
     condition_frequency_hz: float | None = None
+    condition_direction: str | None = None
     specimen_code: str | None = None
     test_standard_family: str | None = None
 
     def __post_init__(self) -> None:
         if self.condition_state not in {"dry", "conditioned", "unspecified"}:
             raise ValueError(f"unsupported condition_state: {self.condition_state!r}")
+        if self.condition_direction is not None:
+            normalized = str(self.condition_direction).strip().upper()
+            if normalized not in VALID_DIRECTIONS:
+                raise ValueError(
+                    f"unsupported condition_direction: {self.condition_direction!r}"
+                )
+            object.__setattr__(self, "condition_direction", normalized)
 
 
 def cond_field_equal(field_name: str, a: Any, b: Any) -> bool:
@@ -69,7 +86,7 @@ def cond_field_equal(field_name: str, a: Any, b: Any) -> bool:
     3. Both present → absolute or relative tolerance, or exact string equality.
     """
 
-    if field_name not in NULLABLE_CONDITION_FIELDS:
+    if field_name not in ALL_CONDITION_FIELDS:
         raise ValueError(f"unknown condition field: {field_name}")
     if a is None and b is None:
         return True
@@ -93,7 +110,7 @@ def conditions_equal(c1: TestCondition, c2: TestCondition) -> bool:
         return False
     return all(
         cond_field_equal(field_name, getattr(c1, field_name), getattr(c2, field_name))
-        for field_name in NULLABLE_CONDITION_FIELDS
+        for field_name in ALL_CONDITION_FIELDS
     )
 
 

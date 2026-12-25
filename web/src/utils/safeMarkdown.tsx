@@ -15,16 +15,21 @@ export interface SafeMarkdownOptions {
   onOpenEvidence?: (target: EvidenceTarget) => void;
 }
 
-const CITATION_TOKEN_RE = /\[([^|\]]+)\|([^|\]]+)\|p\.(\d+)\]/g;
-const CITATION_AT_RE = /^\[([^|\]]+)\|([^|\]]+)\|p\.(\d+)\]/;
-const ENDS_WITH_CITE_RE = /\[[^|\]]+\|[^|\]]+\|p\.\d+\]\s*$/;
+const CITATION_TOKEN_RE = /\[(?:([^|\]]+)\|)?([^|\]]+)\|([^|\]]+)\|p\.(\d+)\]/g;
+const CITATION_AT_RE = /^\[(?:([^|\]]+)\|)?([^|\]]+)\|([^|\]]+)\|p\.(\d+)\]/;
+const ENDS_WITH_CITE_RE = /\[(?:[^|\]]+\|)?[^|\]]+\|[^|\]]+\|p\.\d+\]\s*$/;
 const TRAILING_PUNCT_RE = /^(?:[）)】》」』”’)\]]+[。，；、：！？,.;:!?]*|[。，；、：！？,.;:!?]+)/;
 const HEADING_LINE_RE = /^(#{1,4})\s+(.*)$/;
 const BULLET_LINE_RE = /^(\s*)[-*•]\s+(.*)$/;
 const ORDERED_LINE_RE = /^(\s*)\d+[.)]\s+(.*)$/;
+const BLOCKQUOTE_LINE_RE = /^\s*>\s?(.*)$/;
+const HR_LINE_RE = /^(?:(?:\s*-\s*){3,}|(?:\s*\*\s*){3,}|(?:\s*_\s*){3,})$/;
+const CODE_FENCE_OPEN_RE = /^(`{3,}|~{3,})([^\n]*)$/;
+const TABLE_SEP_CELL_RE = /^:?-{3,}:?$/;
 const ONLY_PUNCT_RE = /^[\s。，；、,;:.!?！？·\-*•—–]+$/;
 const ORPHAN_LEADING_PUNCT_RE = /^[；，,;、：:。]+\s*/;
 const MAX_INLINE_DEPTH = 4;
+const MAX_BLOCK_DEPTH = 4;
 
 export function makeCitationKey(docId: string, blockId: string, pageNo: number | string): string {
   return `${docId.trim()}::${blockId.trim()}::${Number.parseInt(String(pageNo), 10)}`;
@@ -37,7 +42,7 @@ export function extractCitationKeys(text: string): string[] {
   CITATION_TOKEN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = CITATION_TOKEN_RE.exec(text)) !== null) {
-    const key = makeCitationKey(match[1], match[2], match[3]);
+    const key = makeCitationKey(match[2], match[3], match[4]);
     if (!seen.has(key)) {
       seen.add(key);
       keys.push(key);
@@ -97,6 +102,7 @@ function renderCitationButton(
   opts: SafeMarkdownOptions,
   indexMap: Map<string, number>,
   key: string,
+  sourceLabel?: string | null,
 ): React.ReactNode {
   const pageNum = Number.parseInt(pageNo, 10);
   const meta = findCitationMeta(opts.citations, docId, blockId, pageNum);
@@ -108,12 +114,13 @@ function renderCitationButton(
   const citeKey = makeCitationKey(docId, blockId, pageNum);
   const citeIndex = indexMap.get(citeKey);
   const displayName = meta?.file_name ?? docId;
+  const labelPrefix = sourceLabel ? `${sourceLabel}：` : "";
   const badgeText = citeIndex !== undefined ? `[${citeIndex}]` : `p.${pageNo}`;
   const statusText = verified ? "点击溯源原文" : "未核验引用，请人工核对";
-  const ariaLabel = `${citeIndex !== undefined ? `引用 [${citeIndex}]：` : "引用："}${displayName}，第 ${pageNo} 页（${statusText}）`;
+  const ariaLabel = `${citeIndex !== undefined ? `引用 [${citeIndex}]：` : "引用："}${labelPrefix}${displayName}，第 ${pageNo} 页（${statusText}）`;
   const titleText = verified
-    ? `${displayName}（第 ${pageNo} 页）— ${statusText}`
-    : `${displayName}（第 ${pageNo} 页）— ${statusText}`;
+    ? `${labelPrefix}${displayName}（第 ${pageNo} 页）— ${statusText}`
+    : `${labelPrefix}${displayName}（第 ${pageNo} 页）— ${statusText}`;
   const toneClass = !verified ? "is-unverified" : isGated ? "is-gated" : "is-lit";
 
   return (
@@ -140,6 +147,65 @@ function findClosingBacktick(text: string, start: number): number {
   for (let i = start + 1; i < text.length; i += 1) {
     if (text[i] === "\n") return -1;
     if (text[i] === "`") return i;
+  }
+  return -1;
+}
+
+function findClosingItalic(text: string, start: number): number {
+  const prevCh = start > 0 ? text[start - 1] : "";
+  const nextCh = start + 1 < text.length ? text[start + 1] : "";
+  if (!nextCh || /\s/.test(nextCh) || nextCh === "*") return -1;
+  // Avoid treating intraword/unit multiplication like Ohm*cm, N*m, or 2*3 as italic.
+  if (/[A-Za-z0-9]/.test(prevCh) && /[A-Za-z0-9]/.test(nextCh)) return -1;
+
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\n") return -1;
+
+    if (ch === "`") {
+      const closeTick = findClosingBacktick(text, i);
+      if (closeTick > i + 1) {
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    if (ch === "$" && !isEscapedAt(text, i)) {
+      const displayMatch = matchDisplayMathAt(text, i);
+      if (displayMatch && !displayMatch.raw.includes("\n")) {
+        i = displayMatch.end;
+        continue;
+      }
+      const inlineMatch = matchInlineMathAt(text, i);
+      if (inlineMatch) {
+        i = inlineMatch.end;
+        continue;
+      }
+    }
+
+    if (ch === "*" && !isEscapedAt(text, i)) {
+      if (text[i + 1] === "*") {
+        const closeBold = findClosingBold(text, i);
+        if (closeBold > i + 2) {
+          i = closeBold + 2;
+          continue;
+        }
+        return -1;
+      }
+      const beforeClose = text[i - 1];
+      const afterClose = i + 1 < text.length ? text[i + 1] : "";
+      if (/[A-Za-z0-9]/.test(beforeClose) && /[A-Za-z0-9]/.test(afterClose)) {
+        i += 1;
+        continue;
+      }
+      if (!/\s/.test(beforeClose)) {
+        return i;
+      }
+      return -1;
+    }
+
+    i += 1;
   }
   return -1;
 }
@@ -173,10 +239,17 @@ function findClosingBold(text: string, start: number): number {
       }
     }
 
-    if (ch === "*" && text[i + 1] === "*") {
-      return i;
+    if (ch === "*" && !isEscapedAt(text, i)) {
+      if (text[i + 1] === "*") {
+        return i;
+      }
+      const closeItalic = findClosingItalic(text, i);
+      if (closeItalic > i + 1) {
+        i = closeItalic + 1;
+        continue;
+      }
+      return -1;
     }
-    if (ch === "*") return -1;
     i += 1;
   }
   return -1;
@@ -208,7 +281,7 @@ function renderInline(
   while (pos < text.length) {
     const ch = text[pos];
 
-    // Inline code takes highest priority so `$`, `**`, and citations inside backticks stay literal.
+    // Inline code takes highest priority so `$`, `**`, `*`, and citations inside backticks stay literal.
     if (ch === "`") {
       const closeIdx = findClosingBacktick(text, pos);
       if (closeIdx > pos + 1) {
@@ -223,7 +296,7 @@ function renderInline(
       }
     }
 
-    // Citation token [doc|block|p.N]
+    // Citation token [doc|block|p.N] or [label|doc|block|p.N]
     if (ch === "[") {
       const citeMatch = CITATION_AT_RE.exec(text.slice(pos));
       if (citeMatch) {
@@ -232,12 +305,13 @@ function renderInline(
         pieces.push({
           kind: "cite",
           node: renderCitationButton(
-            citeMatch[1].trim(),
             citeMatch[2].trim(),
-            citeMatch[3],
+            citeMatch[3].trim(),
+            citeMatch[4],
             opts,
             indexMap,
             key,
+            citeMatch[1]?.trim() || null,
           ),
         });
         pos += citeMatch[0].length;
@@ -245,8 +319,8 @@ function renderInline(
       }
     }
 
-    // Bold **...** (supports nested citations, code, and inline LaTeX)
-    if (ch === "*" && text[pos + 1] === "*") {
+    // Bold **...** (supports nested citations, italic, code, and inline LaTeX)
+    if (ch === "*" && text[pos + 1] === "*" && !isEscapedAt(text, pos)) {
       const closeIdx = findClosingBold(text, pos);
       if (closeIdx > pos + 2) {
         flushText();
@@ -271,6 +345,26 @@ function renderInline(
           ),
         });
         pos = closeIdx + 2 + consumedExtra;
+        continue;
+      }
+    }
+
+    // Italic *...* (guards against **bold**, escaped \*, and 2 * 3 arithmetic)
+    if (ch === "*" && text[pos + 1] !== "*" && !isEscapedAt(text, pos)) {
+      const closeIdx = findClosingItalic(text, pos);
+      if (closeIdx > pos + 1) {
+        flushText();
+        const key = `${keyPrefix}-${tokenIdx++}`;
+        const inner = text.slice(pos + 1, closeIdx);
+        pieces.push({
+          kind: "node",
+          node: (
+            <em key={key}>
+              {renderInline(inner, opts, indexMap, `${key}-i`, depth + 1)}
+            </em>
+          ),
+        });
+        pos = closeIdx + 1;
         continue;
       }
     }
@@ -422,10 +516,123 @@ function findUnescapedDisplayDelimiter(line: string, from = 0): number {
   return -1;
 }
 
+function matchCodeFenceOpen(line: string): { char: string; len: number; lang: string } | null {
+  const m = CODE_FENCE_OPEN_RE.exec(line.trim());
+  if (!m) return null;
+  const fence = m[1];
+  const info = m[2].trim();
+  if (fence[0] === "`" && info.includes("`")) return null;
+  const lang = info.split(/\s+/)[0] ?? "";
+  return { char: fence[0], len: fence.length, lang };
+}
+
+function isCodeFenceClose(line: string, fenceChar: string, fenceLen: number): boolean {
+  const trimmed = line.trim();
+  if (trimmed.length < fenceLen) return false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] !== fenceChar) return false;
+  }
+  return true;
+}
+
+function splitTableCells(line: string): string[] {
+  const trimmed = line.trim();
+  const hasLeadingPipe = trimmed.startsWith("|");
+  const hasTrailingPipe = trimmed.endsWith("|") && !isEscapedAt(trimmed, trimmed.length - 1);
+  const inner = trimmed.slice(
+    hasLeadingPipe ? 1 : 0,
+    hasTrailingPipe ? trimmed.length - 1 : trimmed.length,
+  );
+
+  const cells: string[] = [];
+  let current = "";
+  let inBackticks = false;
+  let bracketDepth = 0;
+  let inInlineMath = false;
+
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+
+    if (ch === "\\" && i + 1 < inner.length && inner[i + 1] === "|") {
+      current += "|";
+      i += 1;
+      continue;
+    }
+
+    if (ch === "`") {
+      inBackticks = !inBackticks;
+      current += ch;
+      continue;
+    }
+
+    if (!inBackticks) {
+      if (ch === "$" && !isEscapedAt(inner, i)) {
+        if (!inInlineMath) {
+          const m = matchInlineMathAt(inner, i);
+          if (m) {
+            current += inner.slice(i, m.end);
+            i = m.end - 1;
+            continue;
+          }
+        }
+        inInlineMath = !inInlineMath;
+        current += ch;
+        continue;
+      }
+
+      if (!inInlineMath) {
+        if (ch === "[") {
+          bracketDepth += 1;
+          current += ch;
+          continue;
+        }
+        if (ch === "]" && bracketDepth > 0) {
+          bracketDepth -= 1;
+          current += ch;
+          continue;
+        }
+        if (ch === "|" && bracketDepth === 0) {
+          cells.push(current.trim());
+          current = "";
+          continue;
+        }
+      }
+    }
+
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+type TableAlign = "left" | "center" | "right" | undefined;
+
+function parseTableSeparator(line: string): TableAlign[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.includes("-") || !trimmed.includes("|")) return null;
+  const cells = splitTableCells(trimmed);
+  if (cells.length === 0) return null;
+  const aligns: TableAlign[] = [];
+  for (const cell of cells) {
+    const compact = cell.replace(/\s+/g, "");
+    if (!TABLE_SEP_CELL_RE.test(compact)) return null;
+    const startsColon = compact.startsWith(":");
+    const endsColon = compact.endsWith(":");
+    if (startsColon && endsColon) aligns.push("center");
+    else if (endsColon) aligns.push("right");
+    else if (startsColon) aligns.push("left");
+    else aligns.push(undefined);
+  }
+  return aligns;
+}
+
 function preprocessMarkdownLines(raw: string): string[] {
   const normalized = raw
     .replace(/\r\n/g, "\n")
-    .replace(/(\[[^|\]]+\|[^|\]]+\|p\.\d+\])\s+([）)】》」』”’)\]。，；、：！？,.;:!?])/g, "$1$2")
+    .replace(
+      /(\[(?:[^|\]]+\|)?[^|\]]+\|[^|\]]+\|p\.\d+\])\s+([）)】》」』”’)\]。，；、：！？,.;:!?])/g,
+      "$1$2",
+    )
     .replace(/；。/g, "。")
     .replace(/，。/g, "。")
     .replace(/;\./g, ".");
@@ -433,16 +640,32 @@ function preprocessMarkdownLines(raw: string): string[] {
   const rawLines = normalized.split("\n");
   const cleanedLines: string[] = [];
   let inDisplayMath = false;
+  let activeFence: { char: string; len: number } | null = null;
 
   for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx += 1) {
     const line = rawLines[lineIdx];
     const trimmed = line.trim();
+
+    if (activeFence) {
+      cleanedLines.push(line);
+      if (isCodeFenceClose(line, activeFence.char, activeFence.len)) {
+        activeFence = null;
+      }
+      continue;
+    }
 
     if (inDisplayMath) {
       cleanedLines.push(line);
       if (findUnescapedDisplayDelimiter(trimmed, 0) !== -1) {
         inDisplayMath = false;
       }
+      continue;
+    }
+
+    const fenceOpen = matchCodeFenceOpen(line);
+    if (fenceOpen) {
+      activeFence = { char: fenceOpen.char, len: fenceOpen.len };
+      cleanedLines.push(line);
       continue;
     }
 
@@ -468,6 +691,16 @@ function preprocessMarkdownLines(raw: string): string[] {
 
     if (!trimmed) {
       cleanedLines.push("");
+      continue;
+    }
+
+    if (HR_LINE_RE.test(trimmed)) {
+      cleanedLines.push(trimmed);
+      continue;
+    }
+
+    if (BLOCKQUOTE_LINE_RE.test(line)) {
+      cleanedLines.push(line.trimEnd());
       continue;
     }
 
@@ -515,10 +748,24 @@ function preprocessMarkdownLines(raw: string): string[] {
     cleanedLines.push(content);
   }
 
+  let checkFence: { char: string; len: number } | null = null;
   const hasSubstantiveProse = cleanedLines.some((line) => {
     const t = line.trim();
     if (!t) return false;
+    if (checkFence) {
+      if (isCodeFenceClose(line, checkFence.char, checkFence.len)) {
+        checkFence = null;
+      }
+      return true;
+    }
+    const fo = matchCodeFenceOpen(line);
+    if (fo) {
+      checkFence = { char: fo.char, len: fo.len };
+      return true;
+    }
+    if (HR_LINE_RE.test(t)) return false;
     const stripped = t
+      .replace(/^>\s?/, "")
       .replace(/^#{1,4}\s+/, "")
       .replace(/^[-*•]\s+/, "")
       .replace(/^\d+[.)]\s+/, "")
@@ -531,7 +778,19 @@ function preprocessMarkdownLines(raw: string): string[] {
     return cleanedLines;
   }
 
+  let filterFence: { char: string; len: number } | null = null;
   return cleanedLines.filter((line) => {
+    if (filterFence) {
+      if (isCodeFenceClose(line, filterFence.char, filterFence.len)) {
+        filterFence = null;
+      }
+      return true;
+    }
+    const fo = matchCodeFenceOpen(line);
+    if (fo) {
+      filterFence = { char: fo.char, len: fo.len };
+      return true;
+    }
     const bm = BULLET_LINE_RE.exec(line);
     const om = bm ? null : ORDERED_LINE_RE.exec(line);
     const match = bm ?? om;
@@ -555,6 +814,7 @@ interface ParsedListLine {
 }
 
 function parseListLine(line: string): ParsedListLine | null {
+  if (HR_LINE_RE.test(line.trim())) return null;
   const bm = BULLET_LINE_RE.exec(line);
   if (bm) {
     return { kind: "ul", indent: normalizeIndent(bm[1]).length, content: bm[2] };
@@ -591,7 +851,6 @@ function parseListBlock(
     if (curr.indent < baseIndent) break;
     if (curr.indent === baseIndent && curr.kind !== listKind) break;
     if (curr.indent > baseIndent) {
-      // Orphan indented item without a parent; treat at current level if needed
       break;
     }
 
@@ -636,7 +895,6 @@ function tryParseDisplayMathBlock(
   const firstTrimmed = lines[startIndex].trim();
   if (!firstTrimmed.startsWith("$$")) return null;
 
-  // Single-line standalone `$$...$$`
   const singleMatch = matchDisplayMathAt(firstTrimmed, 0);
   if (singleMatch && singleMatch.end === firstTrimmed.length) {
     return {
@@ -647,7 +905,6 @@ function tryParseDisplayMathBlock(
     };
   }
 
-  // Only attempt multi-line accumulation if the opening line didn't already close `$$`.
   if (singleMatch) return null;
 
   for (let j = startIndex + 1; j < lines.length; j += 1) {
@@ -668,35 +925,148 @@ function tryParseDisplayMathBlock(
   return null;
 }
 
-/**
- * Pure React AST Markdown renderer.
- * Supports: headings (h3/h4), paragraphs, **bold** (recursive), `inline code`,
- * inline `$...$` and display `$$...$$` LaTeX math, nested bullet/ordered lists
- * (2+ space indent), and compact ordered [N] citation badges.
- * All unknown HTML/script text is rendered strictly as escaped text nodes.
- */
-export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {}): React.ReactNode {
-  if (!text || !text.trim()) return null;
+function tryParseCodeFenceBlock(
+  lines: string[],
+  startIndex: number,
+  key: string,
+): { node: React.ReactNode; nextIndex: number } | null {
+  const open = matchCodeFenceOpen(lines[startIndex]);
+  if (!open) return null;
 
-  const lines = preprocessMarkdownLines(text);
-  const indexMap = opts.citationIndexMap ?? buildAutoCitationIndexMap(lines.join("\n"));
+  const bodyLines: string[] = [];
+  let i = startIndex + 1;
+  while (i < lines.length) {
+    if (isCodeFenceClose(lines[i], open.char, open.len)) {
+      i += 1;
+      break;
+    }
+    bodyLines.push(lines[i]);
+    i += 1;
+  }
+
+  return {
+    node: (
+      <pre key={key} className="md-code-block" data-lang={open.lang || undefined}>
+        <code>{bodyLines.join("\n")}</code>
+      </pre>
+    ),
+    nextIndex: i,
+  };
+}
+
+function tryParseTableBlock(
+  lines: string[],
+  startIndex: number,
+  opts: SafeMarkdownOptions,
+  indexMap: Map<string, number>,
+  key: string,
+): { node: React.ReactNode; nextIndex: number } | null {
+  if (startIndex + 1 >= lines.length) return null;
+  const headerLine = lines[startIndex];
+  if (!headerLine.includes("|")) return null;
+  const aligns = parseTableSeparator(lines[startIndex + 1]);
+  if (!aligns) return null;
+
+  const headerCells = splitTableCells(headerLine);
+  if (headerCells.length === 0) return null;
+  const colCount = Math.max(headerCells.length, aligns.length);
+  const normHeaders = Array.from({ length: colCount }, (_, idx) => headerCells[idx] ?? "");
+
+  const bodyRows: string[][] = [];
+  let i = startIndex + 2;
+  while (i < lines.length) {
+    const rowLine = lines[i];
+    const trimmed = rowLine.trim();
+    if (
+      !trimmed ||
+      !trimmed.includes("|") ||
+      matchCodeFenceOpen(rowLine) !== null ||
+      HEADING_LINE_RE.test(trimmed) ||
+      HR_LINE_RE.test(trimmed) ||
+      BLOCKQUOTE_LINE_RE.test(rowLine)
+    ) {
+      break;
+    }
+    const cells = splitTableCells(rowLine);
+    bodyRows.push(Array.from({ length: colCount }, (_, idx) => cells[idx] ?? ""));
+    i += 1;
+  }
+
+  return {
+    node: (
+      <div key={key} className="md-table-wrap">
+        <table className="md-table">
+          <thead>
+            <tr>
+              {normHeaders.map((cellText, colIdx) => {
+                const align = aligns[colIdx];
+                return (
+                  <th
+                    key={`${key}-th-${colIdx}`}
+                    style={align ? { textAlign: align } : undefined}
+                  >
+                    {renderInline(cellText, opts, indexMap, `${key}-th-${colIdx}`)}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {bodyRows.map((row, rowIdx) => (
+              <tr key={`${key}-tr-${rowIdx}`}>
+                {row.map((cellText, colIdx) => {
+                  const align = aligns[colIdx];
+                  return (
+                    <td
+                      key={`${key}-td-${rowIdx}-${colIdx}`}
+                      style={align ? { textAlign: align } : undefined}
+                    >
+                      {renderInline(cellText, opts, indexMap, `${key}-td-${rowIdx}-${colIdx}`)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ),
+    nextIndex: i,
+  };
+}
+
+function renderBlocks(
+  lines: string[],
+  opts: SafeMarkdownOptions,
+  indexMap: Map<string, number>,
+  keyPrefix: string,
+  depth = 0,
+): React.ReactNode[] {
   const blocks: React.ReactNode[] = [];
   let i = 0;
   let blockKey = 0;
 
   while (i < lines.length) {
     const line = lines[i];
-    if (!line.trim()) {
+    const trimmed = line.trim();
+    if (!trimmed) {
       i += 1;
+      continue;
+    }
+
+    const codeBlock = tryParseCodeFenceBlock(lines, i, `${keyPrefix}-cb-${blockKey++}`);
+    if (codeBlock) {
+      blocks.push(codeBlock.node);
+      i = codeBlock.nextIndex;
       continue;
     }
 
     const displayMath = tryParseDisplayMathBlock(lines, i);
     if (displayMath) {
-      const dmKey = `dm-${blockKey++}`;
+      const dmKey = `${keyPrefix}-dm-${blockKey++}`;
       blocks.push(renderDisplayMathBox(displayMath.body, dmKey, displayMath.raw));
       if (displayMath.trailing) {
-        const tailKey = `dm-tail-${blockKey++}`;
+        const tailKey = `${keyPrefix}-dm-tail-${blockKey++}`;
         blocks.push(
           <p key={tailKey}>
             {renderInline(displayMath.trailing, opts, indexMap, tailKey)}
@@ -707,10 +1077,39 @@ export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {})
       continue;
     }
 
+    if (HR_LINE_RE.test(trimmed)) {
+      blocks.push(<hr key={`${keyPrefix}-hr-${blockKey++}`} className="md-hr" />);
+      i += 1;
+      continue;
+    }
+
+    const tableBlock = tryParseTableBlock(lines, i, opts, indexMap, `${keyPrefix}-tbl-${blockKey++}`);
+    if (tableBlock) {
+      blocks.push(tableBlock.node);
+      i = tableBlock.nextIndex;
+      continue;
+    }
+
+    if (BLOCKQUOTE_LINE_RE.test(line) && depth < MAX_BLOCK_DEPTH) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && BLOCKQUOTE_LINE_RE.test(lines[i])) {
+        const m = BLOCKQUOTE_LINE_RE.exec(lines[i]);
+        quoteLines.push(m ? m[1] : "");
+        i += 1;
+      }
+      const bqKey = `${keyPrefix}-bq-${blockKey++}`;
+      blocks.push(
+        <blockquote key={bqKey} className="md-blockquote">
+          {renderBlocks(quoteLines, opts, indexMap, bqKey, depth + 1)}
+        </blockquote>,
+      );
+      continue;
+    }
+
     const headingMatch = HEADING_LINE_RE.exec(line);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const hKey = `h-${blockKey++}`;
+      const hKey = `${keyPrefix}-h-${blockKey++}`;
       const children = renderInline(headingMatch[2], opts, indexMap, hKey);
       blocks.push(level >= 4 ? <h4 key={hKey}>{children}</h4> : <h3 key={hKey}>{children}</h3>);
       i += 1;
@@ -718,7 +1117,7 @@ export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {})
     }
 
     if (parseListLine(line)) {
-      const listKey = `list-${blockKey++}`;
+      const listKey = `${keyPrefix}-list-${blockKey++}`;
       const parsed = parseListBlock(lines, i, opts, indexMap, listKey);
       if (parsed.node) blocks.push(parsed.node);
       i = parsed.nextIndex;
@@ -729,9 +1128,17 @@ export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {})
     while (
       i < lines.length &&
       lines[i].trim() !== "" &&
+      matchCodeFenceOpen(lines[i]) === null &&
+      !HR_LINE_RE.test(lines[i].trim()) &&
+      !BLOCKQUOTE_LINE_RE.test(lines[i]) &&
       !HEADING_LINE_RE.test(lines[i]) &&
       !parseListLine(lines[i]) &&
-      !tryParseDisplayMathBlock(lines, i)
+      !tryParseDisplayMathBlock(lines, i) &&
+      !(
+        i + 1 < lines.length &&
+        lines[i].includes("|") &&
+        parseTableSeparator(lines[i + 1]) !== null
+      )
     ) {
       paraLines.push(lines[i]);
       i += 1;
@@ -739,11 +1146,30 @@ export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {})
 
     const paraChildren: React.ReactNode[] = [];
     paraLines.forEach((pLine, idx) => {
-      if (idx > 0) paraChildren.push(<br key={`br-${blockKey}-${idx}`} />);
-      paraChildren.push(...renderInline(pLine, opts, indexMap, `p-${blockKey}-${idx}`));
+      if (idx > 0) paraChildren.push(<br key={`${keyPrefix}-br-${blockKey}-${idx}`} />);
+      paraChildren.push(...renderInline(pLine, opts, indexMap, `${keyPrefix}-p-${blockKey}-${idx}`));
     });
-    blocks.push(<p key={`p-${blockKey++}`}>{paraChildren}</p>);
+    blocks.push(<p key={`${keyPrefix}-p-${blockKey++}`}>{paraChildren}</p>);
   }
+
+  return blocks;
+}
+
+/**
+ * Pure React AST Markdown renderer.
+ * Supports: headings (h3/h4), paragraphs, **bold**, *italic*, `inline code`,
+ * fenced code blocks, GFM tables (with alignment and safe inline citations),
+ * blockquotes, horizontal rules, inline `$...$` and display `$$...$$` LaTeX math,
+ * nested bullet/ordered lists (2+ space indent), and compact ordered [N] citation
+ * badges (both 3-segment `[doc|block|p.N]` and 4-segment `[label|doc|block|p.N]`).
+ * All unknown HTML/script text is rendered strictly as escaped text nodes.
+ */
+export function renderSafeMarkdown(text: string, opts: SafeMarkdownOptions = {}): React.ReactNode {
+  if (!text || !text.trim()) return null;
+
+  const lines = preprocessMarkdownLines(text);
+  const indexMap = opts.citationIndexMap ?? buildAutoCitationIndexMap(lines.join("\n"));
+  const blocks = renderBlocks(lines, opts, indexMap, "md");
 
   return <div className="prose">{blocks}</div>;
 }

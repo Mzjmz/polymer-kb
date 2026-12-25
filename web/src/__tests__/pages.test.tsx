@@ -781,6 +781,7 @@ describe("Polymer-KB Portal pages & shared shell", () => {
 
     const { container } = renderPortal("/explorer?grade=Ultramid+A3EG6&family=PA66");
     expect(await screen.findByText(/已带入筛选条件：牌号 Ultramid A3EG6/)).toBeInTheDocument();
+    expect(screen.getByText(/当前按牌号查看全部已收录物性/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "立即查询该牌号" })).toBeInTheDocument();
 
     // Family dropdowns unified to "全部家族" and NOT silently locked when grade is prefilled
@@ -790,7 +791,12 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(expFamilySel.options[0]?.textContent).toBe("全部家族");
     expect(expFamilySel.value).toBe("");
 
-    // Grouped property dropdown with clean units (zero duplicate units or raw degC)
+    // Quick-run query renders ONE single unified table sorted desc by value
+    fireEvent.click(screen.getByRole("button", { name: "立即查询该牌号" }));
+    expect(await screen.findByText("共 3 条放行记录")).toBeInTheDocument();
+
+    // Add a predicate to inspect grouped property dropdown with clean units (zero duplicate units or raw degC)
+    fireEvent.click(screen.getByRole("button", { name: "+ 添加条件" }));
     const propSelect = screen.getByLabelText("第 1 条标准物性");
     expect(propSelect.querySelectorAll("optgroup").length).toBeGreaterThanOrEqual(4);
     expect(propSelect.textContent).not.toContain("(J/m) (J/m)");
@@ -799,9 +805,6 @@ describe("Polymer-KB Portal pages & shared shell", () => {
     expect(propSelect.textContent).toContain("g/cm³");
     expect(propSelect.textContent).toContain("Ω·cm");
 
-    // Quick-run query renders ONE single unified table sorted desc by value
-    fireEvent.click(screen.getByRole("button", { name: "立即查询该牌号" }));
-    expect(await screen.findByText("共 3 条放行记录")).toBeInTheDocument();
     const unifiedTables = container.querySelectorAll("table");
     expect(unifiedTables.length).toBe(1);
     const bodyRows = unifiedTables[0].querySelectorAll("tbody tr");

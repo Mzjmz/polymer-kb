@@ -970,6 +970,16 @@ export const EvidenceDrawer: React.FC = () => {
                       >
                         下一页
                       </button>
+                      {data.page_no && resolvedPdfPage !== data.page_no ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={pdfLoading}
+                          onClick={() => setActivePdfPage(data.page_no!)}
+                        >
+                          回到证据页（第 {data.page_no} 页）
+                        </button>
+                      ) : null}
                     </div>
                     {pageSpanNumbers.length > 1 ? (
                       <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>

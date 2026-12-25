@@ -87,6 +87,19 @@ def build_multi_property_query(query: MultiPropertyFilterQuery) -> BuiltQuery:
 
     params: dict[str, Any] = {}
     shared = _shared_clauses(query, params)
+    if not query.predicates:
+        columns = ",\n    ".join(f"v.{name}" for name in _VIEW_COLUMNS)
+        where = "\n  AND ".join(shared)
+        sql = (
+            "SELECT\n"
+            f"    {columns},\n"
+            "    0 AS predicate_idx,\n"
+            "    'strict_guaranteed' AS match_certainty\n"
+            "FROM v_searchable_properties v\n"
+            f"WHERE {where}\n"
+            "ORDER BY grade_id, doc_id, property_category, property_name_std, prop_id"
+        )
+        return BuiltQuery(sql=sql, params=params)
     ctes = [
         _predicate_cte(index, predicate, shared, params)
         for index, predicate in enumerate(query.predicates)
@@ -481,11 +494,23 @@ def _overlap(body: str) -> str:
 
 def _overlap_comparator(comparator: str, target: str, tol: str) -> str:
     if comparator == "gte":
-        return f"(v.si_upper IS NULL OR v.si_upper >= %({target})s - %({tol})s)"
+        return (
+            "("
+            "v.si_upper IS NULL"
+            f" OR (v.si_upper_inclusive AND v.si_upper >= %({target})s - %({tol})s)"
+            f" OR ((NOT v.si_upper_inclusive) AND v.si_upper > %({target})s)"
+            ")"
+        )
     if comparator == "gt":
         return f"(v.si_upper IS NULL OR v.si_upper > %({target})s)"
     if comparator == "lte":
-        return f"(v.si_lower IS NULL OR v.si_lower <= %({target})s + %({tol})s)"
+        return (
+            "("
+            "v.si_lower IS NULL"
+            f" OR (v.si_lower_inclusive AND v.si_lower <= %({target})s + %({tol})s)"
+            f" OR ((NOT v.si_lower_inclusive) AND v.si_lower < %({target})s)"
+            ")"
+        )
     if comparator == "lt":
         return f"(v.si_lower IS NULL OR v.si_lower < %({target})s)"
     if comparator == "eq":

@@ -4,6 +4,7 @@ import { formatDisplayUnit, formatFactValue, formatPropertyLabel } from "./forma
 
 export interface ComparisonMatrixCell {
   display: string;
+  entries: string[];
   value: string;
   unit: string;
   conditions: string;
@@ -129,8 +130,9 @@ export function buildGradeComparisonMatrix(
     const factSiUnit = formatDisplayUnit(fact.si_unit);
     const existingCell = row.cells[fact.property_name_std];
     if (existingCell) {
-      if (!existingCell.display.includes(display)) {
-        existingCell.display = `${existingCell.display} / ${display}`;
+      if (!existingCell.entries.includes(display)) {
+        existingCell.entries.push(display);
+        existingCell.display = existingCell.entries.join(" / ");
         existingCell.value = `${existingCell.value} / ${formattedVal.display}`;
         existingCell.conditions = [existingCell.conditions, condStr].filter(Boolean).join(" | ");
         existingCell.citation = [existingCell.citation, citeStr].filter(Boolean).join("; ");
@@ -141,6 +143,7 @@ export function buildGradeComparisonMatrix(
     } else {
       row.cells[fact.property_name_std] = {
         display,
+        entries: [display],
         value: formattedVal.display,
         unit: formattedVal.unit,
         conditions: condStr,
@@ -487,20 +490,27 @@ export function buildComparisonXlsxBytes(
 
   // Determine a consistent SI unit per property column when scalar numeric cells are used.
   const propUniformUnit = new Map<string, string | null>();
+  const propHasMixedText = new Map<string, boolean>();
   for (const p of matrix.properties) {
     const units = new Set<string>();
     let hasNumeric = false;
+    let hasNonNumeric = false;
     for (const row of matrix.rows) {
       const cell = row.cells[p.propertyNameStd];
-      if (cell && typeof cell.numericValue === "number" && Number.isFinite(cell.numericValue)) {
+      if (!cell) continue;
+      if (typeof cell.numericValue === "number" && Number.isFinite(cell.numericValue)) {
         hasNumeric = true;
         units.add(cell.siUnit ?? "");
+      } else if (cell.entries.length > 0) {
+        hasNonNumeric = true;
       }
     }
     if (hasNumeric && units.size === 1) {
       propUniformUnit.set(p.propertyNameStd, Array.from(units)[0]);
+      propHasMixedText.set(p.propertyNameStd, hasNonNumeric);
     } else {
       propUniformUnit.set(p.propertyNameStd, null);
+      propHasMixedText.set(p.propertyNameStd, false);
     }
   }
 
@@ -511,8 +521,11 @@ export function buildComparisonXlsxBytes(
     "Pareto 最优",
     ...matrix.properties.map((p) => {
       const uniformUnit = propUniformUnit.get(p.propertyNameStd);
+      const mixedNote = propHasMixedText.get(p.propertyNameStd)
+        ? "（含多值/文本，统计请见明细表）"
+        : "";
       return uniformUnit
-        ? `${p.label} (${p.propertyNameStd}) [${uniformUnit}]`
+        ? `${p.label} (${p.propertyNameStd}) [${uniformUnit}]${mixedNote}`
         : `${p.label} (${p.propertyNameStd})`;
     }),
     "测试条件摘要",

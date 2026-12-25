@@ -455,14 +455,23 @@ def run_offline_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _condition_cell_text(prop: str) -> str:
+    if prop == "melt_flow_rate":
+        return "230 °C, 2.16 kg"
+    if prop == "dissipation_factor":
+        return "23 °C, 1 MHz"
+    return "23 °C"
+
+
 def _build_mineru_table_html(records: list[dict[str, Any]]) -> str:
-    head = "<th>Property</th><th>Typical (Dry, 23 °C)</th><th>Unit</th><th>Standard</th>"
+    head = "<th>Property</th><th>Typical (Dry, 23 °C)</th><th>Unit</th><th>Standard</th><th>Condition</th>"
     body = "".join(
         "<tr>"
         f"<td>{rec['property_name_std']}</td>"
         f"<td>{rec['raw_value_str']}</td>"
         f"<td>{rec['raw_unit']}</td>"
         f"<td>{rec['test_standard_raw']}</td>"
+        f"<td>{_condition_cell_text(str(rec['property_name_std']))}</td>"
         "</tr>"
         for rec in records
     )
@@ -490,6 +499,10 @@ class _ScriptedNoopDashScope:
                 rec = self._lookup.get((prop, val))
                 if rec is None:
                     continue
+                cond_temp = 230.0 if prop == "melt_flow_rate" else 23.0
+                cond_freq = 1e6 if prop == "dissipation_factor" else None
+                cond_load_kg = 2.16 if prop == "melt_flow_rate" else None
+                cond_extra = {"load_kg": cond_load_kg} if cond_load_kg is not None else {}
                 candidates.append(
                     {
                         "property_name_std": prop,
@@ -500,11 +513,12 @@ class _ScriptedNoopDashScope:
                         "raw_unit": rec["raw_unit"],
                         "test_standard_raw": rec["test_standard_raw"],
                         "condition_state": "dry",
-                        "condition_temp_c": 23.0,
+                        "condition_temp_c": cond_temp,
                         "condition_humidity_pct": None,
-                        "condition_frequency_hz": None,
+                        "condition_frequency_hz": cond_freq,
                         "condition_thickness_mm": None,
                         "condition_load_mpa": None,
+                        "condition_extra_json": cond_extra,
                         "source_row_idx": r_idx,
                         "source_col_idx": 1,
                         "bound_col_header": "Typical (Dry, 23 °C)",
@@ -619,7 +633,10 @@ def run_pg_rollback_eval(
                             value_si=expect_si_lower,
                             test_standard_family=expect_std_fam,
                             condition_state="dry",
-                            condition_temp_c=23.0,
+                            condition_temp_c=230.0 if prop == "melt_flow_rate" else 23.0,
+                            condition_frequency_hz=(
+                                1e6 if prop == "dissipation_factor" else None
+                            ),
                         )
                     ],
                 )
