@@ -375,6 +375,33 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
                   openapi.json ↗
                 </a>
               </div>
+
+              <div className="callout callout-subtle" style={{ marginTop: 12 }}>
+                <div className="section-note" style={{ marginBottom: 8 }}>
+                  <strong>契约分层说明：</strong>公共{" "}
+                  <span className="mono">/openapi.json</span> 与{" "}
+                  <span className="mono">/docs</span> 严格锁定 <strong>15 路径</strong>
+                  公共只读契约（用于外部集成与稳定 SDK 生成）；完整商业 API 额外涵盖文档上传/下架、课题生命周期、审核裁决与批量审核等管理端点，开启鉴权后需携带有效凭证访问。
+                </div>
+                <div className="proto-links" style={{ marginTop: 0 }}>
+                  <a className="btn btn-sm" href="/openapi-full.json" target="_blank" rel="noreferrer">
+                    完整规范 /openapi-full.json ↗
+                  </a>
+                  <a className="btn btn-sm" href="/docs-full" target="_blank" rel="noreferrer">
+                    完整文档 /docs-full（需鉴权） ↗
+                  </a>
+                </div>
+                <div className="section-note" style={{ marginTop: 8 }}>
+                  说明：浏览器新标签页直接打开链接不会自动附带门户{" "}
+                  <span className="mono">sessionStorage</span> 请求头；开启{" "}
+                  <span className="mono">api_key</span> / <span className="mono">oidc</span>{" "}
+                  鉴权时，请通过反向代理注入请求头、浏览器扩展，或使用以下{" "}
+                  <span className="mono">curl</span> 命令拉取：
+                </div>
+                <pre className="code-pre mono" style={{ marginTop: 6 }}>
+                  {`curl -sS -H "X-API-Key: <YOUR_API_KEY>" '${escapeBashSingleQuoted(`${origin}/openapi-full.json`)}'`}
+                </pre>
+              </div>
             </div>
 
             <TabbedCopySnippet

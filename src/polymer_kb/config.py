@@ -104,6 +104,7 @@ class Settings(BaseSettings):
     gateway_cors_origins: str = ""
     gateway_trusted_proxies: str = ""
     gateway_redis_url: str = Field(default="", repr=False)
+    gateway_redis_require_tls: bool | Literal["strict"] = True
     gateway_max_concurrent_llm: int = Field(default=12, ge=0)
     gateway_llm_queue_timeout_s: float = Field(default=15.0, ge=0.0, le=300.0)
     gateway_max_queue_depth: int = Field(
@@ -125,6 +126,7 @@ class Settings(BaseSettings):
     gateway_feedback_min_role: Literal["", "reader", "reviewer", "admin"] = ""
     gateway_upload_reap_interval_s: float = Field(default=60.0, ge=0.0, le=3600.0)
     gateway_upload_shutdown_timeout_s: float = Field(default=15.0, ge=0.0, le=300.0)
+    gateway_reject_pypdf_fallback: bool = False
     gateway_outbox_bg_sync_enabled: bool = False
     gateway_outbox_bg_sync_interval_s: float = Field(default=5.0, ge=0.5, le=300.0)
     gateway_workers: int = Field(default=1, ge=1, le=32)
@@ -203,6 +205,30 @@ class Settings(BaseSettings):
             seen.add(token)
             cleaned.append(token)
         return tuple(cleaned) if cleaned else ("polymer_kb",)
+
+    @field_validator("gateway_redis_require_tls", mode="before")
+    @classmethod
+    def _parse_gateway_redis_require_tls(cls, value: Any) -> bool | Literal["strict"]:
+        if value is None:
+            return True
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            raw = value.strip().lower()
+            if raw == "strict":
+                return "strict"
+            if raw in {"", "1", "true", "yes", "on"}:
+                return True
+            if raw in {"0", "false", "no", "off"}:
+                return False
+            raise ValueError(
+                f"Invalid GATEWAY_REDIS_REQUIRE_TLS value {value!r}; "
+                "expected 'true', 'false', or 'strict'."
+            )
+        raise ValueError(
+            f"Invalid GATEWAY_REDIS_REQUIRE_TLS value {value!r}; "
+            "expected bool or 'strict'."
+        )
 
     @field_validator("gateway_api_keys_file", "gateway_oidc_jwks_file", mode="before")
     @classmethod

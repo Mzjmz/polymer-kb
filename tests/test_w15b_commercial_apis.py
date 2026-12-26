@@ -687,6 +687,7 @@ def test_delete_document_soft_retire_scope_rbac_and_sync() -> None:
         "doc_id": "doc_pub_1",
         "scope_tag": "public",
         "retired": True,
+        "already_retired": False,
         "blocks_deactivated": 5,
         "properties_superseded": 3,
         "reviews_dismissed": 2,

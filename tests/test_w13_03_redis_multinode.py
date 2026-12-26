@@ -194,17 +194,22 @@ def test_compose_redis_profile_cache_dirs_and_env_example() -> None:
     assert "ports" not in redis_svc
 
     cmd_tokens = [str(token) for token in redis_svc["command"]]
-    assert cmd_tokens[0] == "redis-server"
-    assert "--save" in cmd_tokens and cmd_tokens[cmd_tokens.index("--save") + 1] == ""
-    assert "--appendonly" in cmd_tokens and cmd_tokens[cmd_tokens.index("--appendonly") + 1] == "no"
-    assert "--maxmemory" in cmd_tokens and cmd_tokens[cmd_tokens.index("--maxmemory") + 1] == "192mb"
-    assert (
-        "--maxmemory-policy" in cmd_tokens
-        and cmd_tokens[cmd_tokens.index("--maxmemory-policy") + 1] == "allkeys-lru"
-    )
+    assert cmd_tokens[:3] == ["sh", "-eu", "-c"]
+    cmd_script = cmd_tokens[3]
+    assert 'pw="$${REDIS_PASSWORD:-}"' in cmd_script
+    assert '"$${#trimmed}" -lt 8' in cmd_script
+    assert "exit 1" in cmd_script
+    assert "exec redis-server" in cmd_script
+    assert "--save" in cmd_script and '""' in cmd_script
+    assert "--appendonly no" in cmd_script
+    assert "--maxmemory 192mb" in cmd_script
+    assert "--maxmemory-policy allkeys-lru" in cmd_script
+    assert '--requirepass "$$pw"' in cmd_script
 
     hc_test = " ".join(str(x) for x in redis_svc["healthcheck"]["test"])
-    assert "redis-cli" in hc_test and "ping" in hc_test
+    assert "else redis-cli ping" not in hc_test
+    assert 'if [ -z "$$REDIS_PASSWORD" ]; then exit 1; fi;' in hc_test
+    assert 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping' in hc_test
 
     # .env.example includes safe defaults for W13 env vars
     raw_env = (ROOT / ".env.example").read_text(encoding="utf-8")

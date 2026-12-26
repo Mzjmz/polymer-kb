@@ -916,6 +916,15 @@ export const EvidenceDrawer: React.FC = () => {
                   ) : null}
                   <span> · </span>
                   <span className="mono">{data.scope_tag ?? scope}</span>
+                  {data.parser_fingerprint?.trim().toLowerCase().startsWith("pypdf_fallback") ? (
+                    <span
+                      className="cond-tag"
+                      style={{ marginLeft: 8 }}
+                      title={data.parser_fingerprint}
+                    >
+                      纯文本降级解析（无表格还原）
+                    </span>
+                  ) : null}
                 </span>
               </div>
 

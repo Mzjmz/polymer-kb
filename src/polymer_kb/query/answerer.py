@@ -69,6 +69,7 @@ _BRIDGE_COND_TAIL_RE = re.compile(r"\s+\([^()]*\)$")
 _FOREIGN_GRADE_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:"
     r"Grade[\s-]+[A-Za-z0-9]+|"
+    r"(?-i:Grade[A-Z][A-Za-z0-9]*)|"
     r"[A-Za-z]{2,}\d+[A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|"
     r"[A-Za-z]+-(?:[A-Za-z]*\d+[A-Za-z0-9]*|[A-Z]{1,4})"
     r")(?![A-Za-z0-9_-])",
@@ -279,7 +280,7 @@ _LINT_UNIT_STR = (
     r"GPa|MPa|kPa|Pa|psi|吉帕|兆帕|千帕|帕"
     r"|kJ/m(?:²|2)|J/m(?:²|2)|kJ/m|J/m"
     r"|g/cm(?:³|3)|kg/m(?:³|3)|g/10[ \t]*min"
-    r"|ppm/K|(?:[TGMkm]?Ω|[TGMkm]?Ohm)[\*·⋅](?:cm|m)"
+    r"|ppm/K|(?:[TGMkm]?(?:Ω|Ω|Ohm))[\*·⋅\-](?:cm|m)"
     r"|kV/mm|MV/m|kV|(?-i:V)(?!-\d)"
     r"|wt\.?[ \t]*%|vol\.?[ \t]*%|phr|质量分数|体积分数"
     r"|rad/min|rpm|kg/h|°C|℃|°F|℉|(?-i:K)(?!-[A-Za-z])"
@@ -979,11 +980,16 @@ def _normalize_unit_key(raw_unit: str) -> str:
         re.sub(r"[.\s]+", "", raw_unit.strip().lower())
         .replace("µ", "μ")
         .replace("⋅", "·")
+        .replace("Ω", "ω")
         .replace("ohm·cm", "ohm*cm")
+        .replace("ohm-cm", "ohm*cm")
         .replace("ω·cm", "ohm*cm")
+        .replace("ω-cm", "ohm*cm")
         .replace("ω*cm", "ohm*cm")
         .replace("ohm·m", "ohm*m")
+        .replace("ohm-m", "ohm*m")
         .replace("ω·m", "ohm*m")
+        .replace("ω-m", "ohm*m")
         .replace("ω*m", "ohm*m")
         .replace("℃", "°c")
         .replace("℉", "°f")
@@ -1017,9 +1023,14 @@ def _normalize_resistivity_key(raw_unit: str) -> str | None:
         re.sub(r"[.\s]+", "", raw_unit.strip())
         .replace("⋅", "*")
         .replace("·", "*")
+        .replace("-", "*")
+        .replace("Ω", "Ω")
         .replace("ω", "Ω")
     )
     cleaned = re.sub(r"(?i)ohm\*", "Ohm*", cleaned)
+    if cleaned.startswith(("K", "g", "t")):
+        _prefix_norm = {"K": "k", "g": "G", "t": "T"}[cleaned[0]]
+        cleaned = _prefix_norm + cleaned[1:]
     if cleaned.endswith("*CM"):
         cleaned = cleaned[:-3] + "*cm"
     elif cleaned.endswith("*M"):
@@ -1255,26 +1266,20 @@ def _select_bridge_measurements_for_segment(
         return matched
     # If segment names a foreign grade code not present in the bridge, do NOT borrow
     # another grade's verified Mode A values.
-    has_family_stopword = False
     for tok_match in _FOREIGN_GRADE_TOKEN_RE.finditer(clean_seg):
         tok = tok_match.group(0).strip().lower()
         if tok in _BRIDGE_GRADE_STOPWORDS:
-            has_family_stopword = True
             continue
         if any(tok == g or tok in g for g, _ in bridge_entries):
             continue
         return []
     # When multiple distinct grades share the bridge and their values conflict on
     # a dimension claimed by this segment, do NOT silently merge all grades to
-    # wave through a pronoun/generic single-grade claim.
+    # wave through a pronoun, generic, or subjectless single-value claim.
     distinct_grades = {g for g, _ in bridge_entries}
-    if (
-        len(distinct_grades) >= 2
-        and not _is_range_summary_segment(clean_seg)
-        and (has_family_stopword or _PRONOUN_OR_GENERIC_GRADE_REF_RE.search(clean_seg))
-    ):
+    if len(distinct_grades) >= 2 and not _is_range_summary_segment(clean_seg):
         claimed_dims = {m.dimension for m in _extract_measurements(clean_seg)}
-        if _bridge_has_conflicting_dim_values(bridge_entries, dims=claimed_dims):
+        if claimed_dims and _bridge_has_conflicting_dim_values(bridge_entries, dims=claimed_dims):
             return []
     out: list[_Measurement] = []
     for _grade_lower, meas in bridge_entries:
@@ -1522,6 +1527,41 @@ def _analyze_draft_lint(
             target_nums,
             bridge_measurements=seg_bridge_measurements,
         )
+        # 1a-bis. Block unattributed/generic single-value claims when multiple distinct
+        # bridge grades disagree on that dimension and no bridge or foreign grade is named.
+        distinct_bridge_grades = {g for g, _ in bridge_entries}
+        if (
+            len(distinct_bridge_grades) >= 2
+            and not seg_bridge_measurements
+            and not _is_range_summary_segment(clean_seg)
+        ):
+            seg_meas = _extract_measurements(clean_seg)
+            claimed_dims = {m.dimension for m in seg_meas}
+            if claimed_dims and _bridge_has_conflicting_dim_values(
+                bridge_entries, dims=claimed_dims
+            ):
+                clean_seg_lower = clean_seg.lower()
+                names_any_bridge_grade = any(
+                    _grade_mentioned(g, clean_seg_lower) for g in distinct_bridge_grades
+                )
+                names_foreign_grade = any(
+                    tok not in _BRIDGE_GRADE_STOPWORDS
+                    and not any(tok == g or tok in g for g in distinct_bridge_grades)
+                    for tok in (
+                        m.group(0).strip().lower()
+                        for m in _FOREIGN_GRADE_TOKEN_RE.finditer(clean_seg)
+                    )
+                )
+                if not names_any_bridge_grade and not names_foreign_grade:
+                    for m in seg_meas:
+                        if _bridge_has_conflicting_dim_values(
+                            bridge_entries, dims={m.dimension}
+                        ):
+                            has_crit = True
+                            seg_crit.append(
+                                f"{seg.seg_id}: CRITICAL unattributed single-value claim "
+                                f"'{m.raw_value} {m.raw_unit}' is ambiguous across conflicting grades"
+                            )
         if has_crit:
             critical_seg_ids.add(seg.seg_id)
         for alert in seg_crit:

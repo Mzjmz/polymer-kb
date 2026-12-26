@@ -330,8 +330,8 @@ def test_dashscope_structured_query_parser_offline(tmp_path: Any) -> None:
     cached = list((tmp_path / "extraction").rglob("*.json"))
     assert cached
     record = json.loads(cached[0].read_text(encoding="utf-8"))
-    assert record["prompt_version"] == "router-v1"
-    assert record["schema_version"] == "mpfq-v1"
+    assert record["prompt_version"] == "router-v2"
+    assert record["schema_version"] == "mpfq-v2"
     assert record["model_id"] == "qwen-plus"
 
     offline = HybridRetriever(_Store([]), _embed)
@@ -644,7 +644,7 @@ def test_extractor_negative_scope_keeps_ext_v1() -> None:
     assert "T5%" in _SYSTEM_PROMPT
     assert "Young's modulus change (%)" in _SYSTEM_PROMPT
     default = inspect.signature(extract_block_properties).parameters["prompt_version"].default
-    assert default == "ext-v1"
+    assert default == "ext-v2"
 
 
 def test_answer_prompt_permits_cited_synthesis() -> None:

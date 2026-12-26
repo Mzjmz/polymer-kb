@@ -64,6 +64,7 @@ export const CatalogPage: React.FC = () => {
 
   // Document retire modal & outcome state
   const [retireTarget, setRetireTarget] = useState<CatalogDocumentItem | null>(null);
+  const [retireSync, setRetireSync] = useState(true);
   const [retiring, setRetiring] = useState(false);
   const [retireError, setRetireError] = useState<StructuredError | null>(null);
   const [retireOutcome, setRetireOutcome] = useState<DocumentRetireResponse | null>(null);
@@ -131,7 +132,7 @@ export const CatalogPage: React.FC = () => {
     setRetiring(true);
     setRetireError(null);
     try {
-      const res = await apiClient.retireDocument(retireTarget.doc_id, scope, false);
+      const res = await apiClient.retireDocument(retireTarget.doc_id, scope, retireSync);
       setRetireOutcome(res.data);
       setRetireTarget(null);
       await fetchList();
@@ -245,6 +246,7 @@ export const CatalogPage: React.FC = () => {
     setOffset(0);
     setError(null);
     setRetireTarget(null);
+    setRetireSync(true);
     setRetireError(null);
     setRetireOutcome(null);
     setRetiring(false);
@@ -731,10 +733,14 @@ export const CatalogPage: React.FC = () => {
               <div className="callout-title">
                 <IconCheck size={14} />
                 <span>
-                  文档 <strong className="mono">{retireOutcome.doc_id}</strong> 已下架（停用解析块{" "}
-                  {retireOutcome.blocks_deactivated} · 替代物性 {retireOutcome.properties_superseded} ·
-                  忽略审核单 {retireOutcome.reviews_dismissed} · Outbox{" "}
-                  {retireOutcome.outbox_enqueued}）
+                  文档 <strong className="mono">{retireOutcome.doc_id}</strong>{" "}
+                  {retireOutcome.already_retired
+                    ? "此前已处于下架态（already_retired，零重复入队）"
+                    : "已下架"}
+                  （停用解析块 {retireOutcome.blocks_deactivated} · 替代物性{" "}
+                  {retireOutcome.properties_superseded} · 忽略审核单{" "}
+                  {retireOutcome.reviews_dismissed} · Outbox {retireOutcome.outbox_enqueued} ·{" "}
+                  同步向量 {retireOutcome.synced_chunks}）
                 </span>
               </div>
               <button
@@ -844,6 +850,7 @@ export const CatalogPage: React.FC = () => {
                             title={!canWrite ? "只读角色 (reader) 无法下架文档" : `下架文档 ${doc.doc_id}`}
                             onClick={() => {
                               setRetireError(null);
+                              setRetireSync(true);
                               setRetireTarget(doc);
                             }}
                           >
@@ -1018,6 +1025,16 @@ export const CatalogPage: React.FC = () => {
               <span className="kv-k">放行物性数</span>
               <span className="kv-v mono">{retireTarget.searchable_property_count}</span>
             </div>
+
+            <label className="switch-inline" style={{ marginBottom: 14 }}>
+              <input
+                type="checkbox"
+                checked={retireSync}
+                disabled={retiring}
+                onChange={(e) => setRetireSync(e.target.checked)}
+              />
+              <span>下架后立即同步向量库（sync=true）</span>
+            </label>
 
             {retireError ? (
               <div style={{ marginBottom: 12 }}>

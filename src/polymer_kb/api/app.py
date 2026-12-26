@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
@@ -82,6 +83,7 @@ _DEFAULT_WEB_DIST_DIR = Path(__file__).resolve().parents[3] / "web" / "dist"
 _OPENAPI_FULL_EXCLUDED_PATHS: frozenset[str] = frozenset(
     {
         "/openapi-full.json",
+        "/docs-full",
         "/",
         "/explorer",
         "/catalog",
@@ -601,6 +603,14 @@ def create_app(
                 routes=cloned_routes,
             )
         return JSONResponse(content=full_openapi_cache)
+
+    @app.get("/docs-full", include_in_schema=False)
+    def docs_full() -> HTMLResponse:
+        _require_authenticated()
+        return get_swagger_ui_html(
+            openapi_url="/openapi-full.json",
+            title="Polymer-KB Full Commercial API Docs",
+        )
 
     @app.get("/api/v1/auth/me", response_model=AuthMeResponse, include_in_schema=False)
     def auth_me() -> AuthMeResponse:

@@ -1551,7 +1551,7 @@ def retire_document_for_deletion(
     doc = _fetchone(
         conn,
         """
-        SELECT doc_id, parse_status
+        SELECT doc_id, parse_status, is_latest_revision
         FROM raw_documents
         WHERE doc_id = %(doc_id)s
         FOR UPDATE
@@ -1572,33 +1572,6 @@ def retire_document_for_deletion(
         """,
         {"doc_id": doc_id},
     )
-    active_experts = [
-        str(row["prop_id"])
-        for row in all_props
-        if row.get("is_latest_revision") is True
-        and (
-            row.get("trust_level") == "expert_verified"
-            or row.get("review_status") == "approved"
-        )
-    ]
-    if not force_supersede_expert and active_experts:
-        listed = ", ".join(active_experts)
-        raise ValueError(
-            f"cannot retire doc_id={doc_id!r} with active expert_verified/approved "
-            f"properties [{listed}] when force_supersede_expert=False; "
-            "pass force_supersede_expert=True to retire them atomically."
-        )
-    new_status = "failed" if str(doc["parse_status"]) in _NOT_READY else str(doc["parse_status"])
-    conn.execute(
-        """
-        UPDATE raw_documents
-        SET is_latest_revision = FALSE,
-            parse_status = %(parse_status)s,
-            updated_at = NOW()
-        WHERE doc_id = %(doc_id)s
-        """,
-        {"doc_id": doc_id, "parse_status": new_status},
-    )
     blocks = _fetchall(
         conn,
         """
@@ -1610,6 +1583,65 @@ def retire_document_for_deletion(
         FOR UPDATE
         """,
         {"doc_id": doc_id},
+    )
+    non_terminal_active_props = [
+        row
+        for row in all_props
+        if row.get("is_latest_revision") is True
+        and str(row.get("review_status") or "") not in {"rejected", "superseded"}
+    ]
+    open_review_row = _fetchone(
+        conn,
+        """
+        SELECT 1 AS has_open
+        FROM review_queue
+        WHERE doc_id = %(doc_id)s
+          AND status = 'open'
+        LIMIT 1
+        """,
+        {"doc_id": doc_id},
+    )
+    if (
+        doc.get("is_latest_revision") is False
+        and str(doc.get("parse_status") or "") == "failed"
+        and not blocks
+        and not non_terminal_active_props
+        and open_review_row is None
+    ):
+        return {
+            "doc_id": doc_id,
+            "already_retired": True,
+            "retired_blocks": 0,
+            "superseded_properties": 0,
+            "deleted_parsed_chunk_events": 0,
+            "deleted_property_card_events": 0,
+            "touched_peer_cards": [],
+            "immediate_deleted_v2_chunks": 0,
+        }
+    active_experts = [
+        str(row["prop_id"])
+        for row in non_terminal_active_props
+        if (
+            row.get("trust_level") == "expert_verified"
+            or row.get("review_status") == "approved"
+        )
+    ]
+    if not force_supersede_expert and active_experts:
+        listed = ", ".join(active_experts)
+        raise ValueError(
+            f"cannot retire doc_id={doc_id!r} with active expert_verified/approved "
+            f"properties [{listed}] when force_supersede_expert=False; "
+            "pass force_supersede_expert=True to retire them atomically."
+        )
+    conn.execute(
+        """
+        UPDATE raw_documents
+        SET is_latest_revision = FALSE,
+            parse_status = %(parse_status)s,
+            updated_at = NOW()
+        WHERE doc_id = %(doc_id)s
+        """,
+        {"doc_id": doc_id, "parse_status": "failed"},
     )
     block_ids = [str(row["block_id"]) for row in blocks]
     if block_ids:
@@ -1625,9 +1657,8 @@ def retire_document_for_deletion(
     doc_grades = sorted({str(row["grade_id"]) for row in all_props})
     to_supersede = [
         row
-        for row in all_props
-        if row.get("is_latest_revision") is True
-        and (
+        for row in non_terminal_active_props
+        if (
             force_supersede_expert
             or (
                 row.get("trust_level") != "expert_verified"
@@ -1687,6 +1718,7 @@ def retire_document_for_deletion(
             enqueue_property_card_outbox(conn, grade_id, card_doc_id, "UPSERT")
     return {
         "doc_id": doc_id,
+        "already_retired": False,
         "retired_blocks": len(block_ids),
         "superseded_properties": len(superseded_ids),
         "deleted_parsed_chunk_events": len(block_ids),

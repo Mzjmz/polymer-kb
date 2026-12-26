@@ -43,7 +43,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     scope,
     hasApiKey,
     authMe,
+    authMeLoading,
+    authError,
     canWrite,
+    refreshAuthMe,
     readiness,
     readinessInitialized,
     readinessLoading,
@@ -381,6 +384,43 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             ) : null}
           </div>
         </header>
+
+        {authError ? (
+          <div
+            className="callout callout-err"
+            role="alert"
+            style={{
+              margin: "12px 24px 0",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              flexWrap: "wrap",
+            }}
+          >
+            <div className="callout-title" style={{ marginBottom: 0 }}>
+              <span className="dot dot-err" aria-hidden="true" />
+              <span>{authError}</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={openCredentialModal}
+              >
+                配置凭证
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={authMeLoading}
+                onClick={() => void refreshAuthMe()}
+              >
+                {authMeLoading ? "验证中…" : "重试验证"}
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {children}
       </div>

@@ -894,7 +894,13 @@ describe("Wave 15-B Slice 15B-2 commercial UX & red-team fixes", () => {
       "condition_direction",
     ]);
 
-    // Test batch cancel keeps un-succeeded item (#202) checked
+    // Test batch cancel keeps un-succeeded items checked (via server batch-decide)
+    vi.spyOn(apiClient, "batchDecideReviews").mockImplementation(async (_body, signal) => {
+      await new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      });
+      throw new Error("unreachable");
+    });
     const cb201 = screen.getByLabelText("选择审核条目 #201") as HTMLInputElement;
     const cb202 = screen.getByLabelText("选择审核条目 #202") as HTMLInputElement;
     fireEvent.click(cb201);
@@ -907,7 +913,7 @@ describe("Wave 15-B Slice 15B-2 commercial UX & red-team fixes", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "取消批量" })).not.toBeInTheDocument();
     });
-    expect(cb201.checked).toBe(false);
+    expect(cb201.checked).toBe(true);
     expect(cb202.checked).toBe(true);
   });
 

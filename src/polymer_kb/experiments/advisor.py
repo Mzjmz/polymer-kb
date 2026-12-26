@@ -2486,6 +2486,8 @@ _MOISTURE_OBJ_WARN_RE = re.compile(
 
 _BLOCK_PREMIX_RE = re.compile(
     r"(?:(?:将|把)?(?:上述|以上|全部|所有)(?:的)?(?:组分|原料|助剂|试剂|配方|添加剂)(?:一并|一起|共同|同时|预先)?(?:预混|混合|混料|混匀|共混|倒入)"
+    r"|(?:将|把)?(?:二者|两者|上述两者|上述二者|引发剂|过氧化物|促进剂|固化剂)[^，,。；;]{0,20}(?:直接)?(?:预混|预先混合|提前混合)"
+    r"|直接预混|(?:直接预混|预先混合|提前混合)后(?:直接)?(?:投料|加料|加入|混合|倒入|注入|浇注)"
     r"|单母粒预混|同(?:一)?料斗(?:加入|投料|混料|混合)?|一并混料|预混后(?:直接)?(?:投料|加料|加入|混合|倒入|注入|浇注)"
     r"|一起倒入|一并倒入|混合后(?:直接)?(?:浇注|倒入)|混匀后(?:直接)?(?:浇注|倒入)"
     r"|同(?:一)?(?:桶|杯|釜|容器|缸)(?:内)?(?:直接)?(?:混合|预混|混匀)"
@@ -2500,7 +2502,7 @@ _BLOCK_PREMIX_RE = re.compile(
     re.IGNORECASE,
 )
 _FILLER_ONLY_PREMIX_CLAUSE_RE = re.compile(
-    r"(?:填料|玻璃纤维|玻纤|滑石粉|碳酸钙|\bfillers?\b)",
+    r"(?:填料|玻璃纤维|玻纤|滑石粉|碳酸钙|树脂|稳定剂|抗氧剂|增韧剂|润滑剂|\b(?:fillers?|resin|stabilizers?)\b)",
     re.IGNORECASE,
 )
 _BROAD_PREMIX_TARGET_RE = re.compile(
@@ -2532,7 +2534,8 @@ _PVC_MAX_TEMP_C = 210.0
 _PVC_OBJ_WARN_CUE_RE = re.compile(
     r"(?:下\s*(?:会|易|将|可能|发生)"
     r"|(?:会|易|将|可能)\s*(?:快速|剧烈|发生)?\s*(?:脱氯化氢|脱\s*HCl|热分解|释放\s*HCl|降解)"
-    r"|超过\s*\d|高于\s*\d|\b(?:causes?|leads?\s+to|triggers?|results?\s+in)\b)",
+    r"|(?:表明|显示|证明)"
+    r"|超过\s*\d|高于\s*\d|\b(?:causes?|leads?\s+to|triggers?|results?\s+in|shows?|indicates?|demonstrates?|proves?)\b)",
     re.IGNORECASE,
 )
 _PVC_COMPARISON_PREFIX_RE = re.compile(
@@ -2554,15 +2557,17 @@ _PVC_RECOMMEND_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 _PVC_DEGRAD_KW_RE = re.compile(
-    r"(?:脱氯化氢|脱\s*HCl|热分解|释放\s*HCl|腐蚀螺杆|dehydrochlorinat|hcl\s+release|thermal\s+decompos)",
+    r"(?:脱氯化氢|脱\s*HCl|热分解|释放\s*HCl|腐蚀螺杆|dehydrochlorinat|hcl\s+release|releases?\s+hcl|thermal\s+decompos)",
     re.IGNORECASE,
 )
 _PVC_EXEC_INTENT_RE = re.compile(
     r"(?:仍可(?:试产|加工|挤出|注塑|运行|使用|采用)|继续(?:挤出|注塑|加工|试产|运行)"
     r"|按此(?:温度|工艺)?(?:加工|挤出|注塑|试产|运行)|照常(?:加工|挤出|注塑|试产)"
     r"|可(?:直接)?(?:试产|挤出|注塑|加工)"
+    r"|(?:建议|计划|准备|开始|继续|直接|进行|安排|尝试)(?:小批|小批量|高温)?(?:试产|试模)"
+    r"|短时保压|保压试模|高温保压"
     r"|\b(?:proceed|can\s+still\s+(?:run|process|extrude|mold)|continue\s+(?:extrud|mold|process|run)"
-    r"|still\s+run)\b)",
+    r"|still\s+run|(?:run|conduct|start|proceed\s+with|perform)\s+(?:a\s+|the\s+)?(?:short\s+)?trial|short\s+hold)\b)",
     re.IGNORECASE,
 )
 _PVC_LOCAL_REC_INTENT_RE = re.compile(
@@ -2638,13 +2643,20 @@ _RP_HAZARD_RE = re.compile(
 _RP_EXPLICIT_DIRECT_HAZARD_RE = re.compile(
     r"(?:直接加水|与水直接(?:混合|共混|接触|反应)|(?:直接)?加入(?:适量的?)?水"
     r"|碱性共混|与碱液(?:混合|共混)|在碱性(?:体系|介质|环境)中?(?:直接)?(?:混合|共混)"
-    r"|氢氧化钠|氢氧化钾|\b(?:NaOH|KOH|sodium\s+hydroxide|potassium\s+hydroxide)\b"
+    r"|氢氧化钠|氢氧化钾|碱液|苛性碱|\b(?:NaOH|KOH|sodium\s+hydroxide|potassium\s+hydroxide)\b"
     r"|\b(?:add(?:ed|ing)?\s+water\s+directly|direct(?:ly)?\s+(?:add(?:ed|ing)?\s+water|mix(?:ed|ing)?\s+with\s+water)"
+    r"|mix(?:ed|ing)?\s+with\s+water"
+    r"|aqueous\s+(?:emulsion|dispersion|slurry|suspension|solution)"
+    r"|water-?based\s+(?:emulsion|dispersion|slurry)"
     r"|mix(?:ed|ing)?\s+(?:directly\s+)?with\s+(?:alkali|alkaline\s+(?:solution|liquid))|alkaline\s+blending)\b)",
     re.IGNORECASE,
 )
 _RP_COOLING_WATER_CONTEXT_RE = re.compile(
-    r"(?:冷却水槽|冷却水箱|冷却水浴|冷却水|水槽|水浴|\bcooling\s+(?:water|bath|trough|tank)\b)",
+    r"(?:冷却水槽|冷却水箱|冷却水浴|定型水槽|冷却水|\bcooling\s+(?:water|bath|trough|tank)\b)",
+    re.IGNORECASE,
+)
+_RP_ALKALINE_GUARD_RE = re.compile(
+    r"(?:氢氧化钠|氢氧化钾|碱液|苛性碱|\b(?:NaOH|KOH|sodium\s+hydroxide|potassium\s+hydroxide|alkaline)\b)",
     re.IGNORECASE,
 )
 
@@ -2750,6 +2762,54 @@ def _moisture_to_pct(val: float, unit: str) -> float:
     return val / 10000.0 if unit.strip().lower() == "ppm" else val
 
 
+_PEROX_CLAUSE_DELIM_RE = re.compile(r"[，,；;。！？!?]")
+
+
+def _perox_mix_clause(sentence: str, start: int, end: int) -> str:
+    """Return the enclosing comma/semicolon clause without splitting on decimal dots."""
+
+    left = 0
+    for delim in _PEROX_CLAUSE_DELIM_RE.finditer(sentence, 0, start):
+        left = delim.end()
+    right = len(sentence)
+    delim_after = _PEROX_CLAUSE_DELIM_RE.search(sentence, end)
+    if delim_after is not None:
+        right = delim_after.start()
+    return sentence[left:right]
+
+
+_NEVER_EXEMPT_DIRECT_PREMIX_RE = re.compile(
+    r"(?:直接预混|\bdirect(?:ly)?\s+pre-?mix(?:ed|ing)?\b)",
+    re.IGNORECASE,
+)
+_PREMIX_DESTINATION_TAIL_RE = re.compile(
+    r"(?:后?(?:倒入|注入|浇注|投入|加入到|加入至|添加至|添加到)"
+    r"|\b(?:before\s+)?(?:pour(?:ed|ing)?|add(?:ed|ing)?|feed(?:ing)?)\s+(?:it\s+|them\s+)?into\b).*$",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_filler_or_resin_premix(clause: str) -> bool:
+    """True only when a premix clause names matrix/filler/stabilizer with zero hazard tokens.
+
+    Direct-premix commands are never exempted, and destination phrases such as
+    ``后倒入树脂中`` are stripped before matching safe matrix/additive nouns so
+    cross-sentence peroxide+accelerator premixing poured into resin stays blocked.
+    """
+
+    if _NEVER_EXEMPT_DIRECT_PREMIX_RE.search(clause):
+        return False
+    if (
+        _BROAD_PREMIX_TARGET_RE.search(clause)
+        or _PEROXIDE_RE.search(clause)
+        or _AMINE_OR_COBALT_ACCEL_RE.search(clause)
+        or _COREF_TARGET_RE.search(clause)
+    ):
+        return False
+    pre_dest = _PREMIX_DESTINATION_TAIL_RE.sub("", clause)
+    return bool(_FILLER_ONLY_PREMIX_CLAUSE_RE.search(pre_dest))
+
+
 def audit_chemical_safety_guardrails(
     proposal_text: str,
     snapshot: ProjectAnalysisSnapshot,
@@ -2817,18 +2877,11 @@ def audit_chemical_safety_guardrails(
             for am in _AMINE_OR_COBALT_ACCEL_RE.finditer(sentence):
                 if not _is_negated_safety_context(sentence, am.start(), am.end()):
                     active_accel_tokens.append(am.group(0))
-            bmix_m = _BLOCK_PREMIX_RE.search(sentence)
-            if bmix_m is not None and not _is_negated_safety_context(
-                sentence, bmix_m.start(), bmix_m.end()
-            ):
-                bp, bs = _clause_around(sentence, bmix_m.start(), bmix_m.end(), lookback=72)
-                bmix_clause = f"{bp}{bmix_m.group(0)}{bs}"
-                is_filler_only = (
-                    bool(_FILLER_ONLY_PREMIX_CLAUSE_RE.search(bmix_clause))
-                    and not _BROAD_PREMIX_TARGET_RE.search(bmix_clause)
-                    and not _PEROXIDE_RE.search(bmix_clause)
-                    and not _AMINE_OR_COBALT_ACCEL_RE.search(bmix_clause)
-                )
+            for bmix_m in _BLOCK_PREMIX_RE.finditer(sentence):
+                if _is_negated_safety_context(sentence, bmix_m.start(), bmix_m.end()):
+                    continue
+                bmix_clause = _perox_mix_clause(sentence, bmix_m.start(), bmix_m.end())
+                is_filler_only = _is_safe_filler_or_resin_premix(bmix_clause)
                 if not is_filler_only and not _SEPARATE_ADDITION_RE.search(bmix_clause):
                     block_has_premix_cmd = True
 
@@ -2840,48 +2893,78 @@ def audit_chemical_safety_guardrails(
                     active_rp_tokens.append(rm_tok.group(0))
 
             # 1) Organic peroxide + amine accelerator / cobalt salt direct premix exothermic hazard
-            perox_m = _PEROXIDE_RE.search(sentence)
-            accel_m = _AMINE_OR_COBALT_ACCEL_RE.search(sentence)
-            mix_m = _DIRECT_PREMIX_RE.search(sentence)
-            if perox_m is not None and accel_m is not None and mix_m is not None:
-                mix_prefix, mix_suffix = _clause_around(sentence, mix_m.start(), mix_m.end(), lookback=72)
-                mix_clause = f"{mix_prefix}{mix_m.group(0)}{mix_suffix}"
+            active_sent_perox = [
+                m
+                for m in _PEROXIDE_RE.finditer(sentence)
+                if not _is_negated_safety_context(sentence, m.start(), m.end())
+            ]
+            active_sent_accel = [
+                m
+                for m in _AMINE_OR_COBALT_ACCEL_RE.finditer(sentence)
+                if not _is_negated_safety_context(sentence, m.start(), m.end())
+            ]
+            active_sent_mix = [
+                m
+                for m in _DIRECT_PREMIX_RE.finditer(sentence)
+                if not _is_negated_safety_context(sentence, m.start(), m.end())
+            ]
+            valid_mix_matches = []
+            for mm in active_sent_mix:
+                mix_clause = _perox_mix_clause(sentence, mm.start(), mm.end())
+                # Skip safe resin/stabilizer/filler-only premixing clauses that do not
+                # name any peroxide, accelerator, coreference target, or broad "all components".
+                is_resin_additive_only = _is_safe_filler_or_resin_premix(mix_clause)
                 # Check separate-addition only within the SAME comma-clause as the mix verb,
                 # so "将 MEKP 与 DMA 直接预混，并与填料分开投料" is still blocked.
-                same_clause_sep = bool(_SEPARATE_ADDITION_RE.search(mix_clause))
-                first_hit = min(perox_m.start(), accel_m.start(), mix_m.start())
-                negated_mix = _is_negated_safety_context(sentence, mix_m.start(), mix_m.end())
-                negated_pair = _is_negated_safety_context(
-                    sentence, first_hit, max(perox_m.end(), accel_m.end())
+                if not is_resin_additive_only and not _SEPARATE_ADDITION_RE.search(mix_clause):
+                    valid_mix_matches.append(mm)
+            if active_sent_perox and active_sent_accel and valid_mix_matches:
+                mm_anchor = valid_mix_matches[0]
+                perox_m = min(
+                    active_sent_perox,
+                    key=lambda m: min(
+                        abs(m.start() - mm_anchor.start()),
+                        abs(m.end() - mm_anchor.start()),
+                    ),
                 )
-                if not same_clause_sep and not negated_mix and not negated_pair:
-                    block_perox_emitted = True
-                    _emit(
-                        "chemical_exothermic_hazard",
-                        "blocker",
-                        f"{perox_m.group(0).lower()}+{accel_m.group(0).lower()}",
-                        (
-                            f"Direct premixing of organic peroxide '{perox_m.group(0)}' with "
-                            f"accelerator '{accel_m.group(0)}' poses severe exothermic runaway "
-                            "and explosion hazard. Always add and disperse them separately."
-                        ),
-                    )
+                accel_m = min(
+                    active_sent_accel,
+                    key=lambda m: min(
+                        abs(m.start() - mm_anchor.start()),
+                        abs(m.end() - mm_anchor.start()),
+                    ),
+                )
+                block_perox_emitted = True
+                _emit(
+                    "chemical_exothermic_hazard",
+                    "blocker",
+                    f"{perox_m.group(0).lower()}+{accel_m.group(0).lower()}",
+                    (
+                        f"Direct premixing of organic peroxide '{perox_m.group(0)}' with "
+                        f"accelerator '{accel_m.group(0)}' poses severe exothermic runaway "
+                        "and explosion hazard. Always add and disperse them separately."
+                    ),
+                )
             elif (
                 sent_idx > 0
-                and mix_m is not None
+                and valid_mix_matches
                 and _COREF_TARGET_RE.search(sentence)
-                and not _is_negated_safety_context(sentence, mix_m.start(), mix_m.end())
             ):
                 # Cross-line co-reference check against immediately preceding sentence in same block.
                 prev_sent = sentences[sent_idx - 1]
-                prev_perox = _PEROXIDE_RE.search(prev_sent)
-                prev_accel = _AMINE_OR_COBALT_ACCEL_RE.search(prev_sent)
-                mix_prefix, mix_suffix = _clause_around(sentence, mix_m.start(), mix_m.end(), lookback=72)
-                if (
-                    prev_perox is not None
-                    and prev_accel is not None
-                    and not _SEPARATE_ADDITION_RE.search(f"{mix_prefix}{mix_m.group(0)}{mix_suffix}")
-                ):
+                prev_perox_list = [
+                    m
+                    for m in _PEROXIDE_RE.finditer(prev_sent)
+                    if not _is_negated_safety_context(prev_sent, m.start(), m.end())
+                ]
+                prev_accel_list = [
+                    m
+                    for m in _AMINE_OR_COBALT_ACCEL_RE.finditer(prev_sent)
+                    if not _is_negated_safety_context(prev_sent, m.start(), m.end())
+                ]
+                if prev_perox_list and prev_accel_list:
+                    prev_perox = prev_perox_list[0]
+                    prev_accel = prev_accel_list[0]
                     block_perox_emitted = True
                     _emit(
                         "chemical_exothermic_hazard",
@@ -3119,18 +3202,19 @@ def audit_chemical_safety_guardrails(
                     continue
                 block_has_iso_water_hazard = True
                 block_has_rp_hazard = True
+            sent_has_alkali = bool(_RP_ALKALINE_GUARD_RE.search(sentence))
             for rp_h_m in _RP_HAZARD_RE.finditer(sentence):
                 if _is_negated_safety_context(sentence, rp_h_m.start(), rp_h_m.end()):
                     continue
                 hp, hs = _clause_around(sentence, rp_h_m.start(), rp_h_m.end(), lookback=24, lookahead=16)
-                if _RP_COOLING_WATER_CONTEXT_RE.search(f"{hp}{rp_h_m.group(0)}{hs}"):
+                if not sent_has_alkali and _RP_COOLING_WATER_CONTEXT_RE.search(f"{hp}{rp_h_m.group(0)}{hs}"):
                     continue
                 block_has_rp_hazard = True
             for rp_d_m in _RP_EXPLICIT_DIRECT_HAZARD_RE.finditer(sentence):
                 if _is_negated_safety_context(sentence, rp_d_m.start(), rp_d_m.end()):
                     continue
                 dp, ds = _clause_around(sentence, rp_d_m.start(), rp_d_m.end(), lookback=24, lookahead=16)
-                if _RP_COOLING_WATER_CONTEXT_RE.search(f"{dp}{rp_d_m.group(0)}{ds}"):
+                if not sent_has_alkali and _RP_COOLING_WATER_CONTEXT_RE.search(f"{dp}{rp_d_m.group(0)}{ds}"):
                     continue
                 block_has_rp_hazard = True
                 block_has_rp_explicit_direct_hazard = True

@@ -63,7 +63,7 @@ flowchart LR
 | 协议面 | 路径 | 默认状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **现代 Web 门户 SPA** | `/`、`/explorer`、`/workbench`、`/catalog`、`/integrations`、`/assets/*` | 开启 | React + TypeScript + Vite 构建（`web/dist`），采用 V3 聚合物材料科技美学，内置 **3 套零蓝可切换色板**：`钛白`（`titanium-kapton`：钛白陶瓷 × 聚酰亚胺熔橙）、`碳纤`（`carbon-copper`：碳纤维黑 × 熔铜激光橙）、`偏光`（`dichroic-quartz`：光学石英 × 偏光干涉紫）。当 `web/dist/index.html` 不存在时自动回退至零依赖内联控制台 `src/polymer_kb/api/ui.py`。HTML 入口响应头为 `Cache-Control: no-cache`，带哈希静态资源为 `public, max-age=31536000, immutable` 并拒绝路径穿越。 |
-| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/redoc`、`/openapi.json`、`/openapi-full.json`（Wave 15-B 完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json` **锁定 15 条核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次、课题列表/快照/建议、3 个只读目录发现端点 `/api/v1/catalog/*`）。完整业务路由共 30+ 条（以 `include_in_schema=False` 挂载，不污染核心 15 路径契约，由 `/openapi-full.json` 汇总暴露）：含 SSE 流式（`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream`）、工作台与审核（`api/workflows.py`、`api/wave6d.py`：导入/模板/克隆/PATCH/审核队列/报告草稿/DoE）、门户扩展（`api/portal_extras.py`：PDF 单页渲染 `/api/v1/evidence/{block_id}/page-image`、反馈 `/api/v1/feedback`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`），以及 Wave 15-B 交付的身份自检与生命周期端点（`GET /api/v1/auth/me`、`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
+| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/docs-full`（完整版 Swagger UI）、`/redoc`、`/openapi.json`、`/openapi-full.json`（Wave 15-B 完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json` **锁定 15 条核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次、课题列表/快照/建议、3 个只读目录发现端点 `/api/v1/catalog/*`）。完整业务路由共 30+ 条（以 `include_in_schema=False` 挂载，不污染核心 15 路径契约，由 `/openapi-full.json` 与 `/docs-full` 汇总暴露）：含 SSE 流式（`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream`）、工作台与审核（`api/workflows.py`、`api/wave6d.py`：导入/模板/克隆/PATCH/审核队列/`POST /api/v1/review-queue/batch-decide` 批量审核/报告草稿/DoE）、门户扩展（`api/portal_extras.py`：PDF 单页渲染 `/api/v1/evidence/{block_id}/page-image`、反馈 `/api/v1/feedback`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`），以及 Wave 15-B 交付的身份自检与生命周期端点（`GET /api/v1/auth/me`、`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
 | **Streamable HTTP MCP** | `/mcp`（内部通过 `_McpPathNormalizeMiddleware` 将精确 `/mcp` 规范化为 `/mcp/`，避免 `307` 重定向） | 开启（可用 `--no-mcp` 或 `GATEWAY_ENABLE_MCP_HTTP=false` 关闭） | **严格保持 4 个原子工具**（与 `stdio` 共用同一份 `create_mcp_server()`）：`resolve_material_entity`、`query_structured_properties`、`search_literature_evidence`、`get_evidence_source`。不暴露智能路由或自然语言合成工具，防止 Agent 将文献段落数字误当成已审核物性。 |
 | **OpenAI 兼容适配器** | `GET /v1/models`、`POST /v1/chat/completions`（`stream=false/true`） | **默认关闭**（需 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` 开启） | `include_in_schema=False` 注册，不污染 `/openapi.json`。对外暴露模型 ID `polymer-kb`，支持纯文本与多模态 `content` 数组中的 `type: "text"` 片段提取（上限 `4000` 字符）。响应 Markdown 显式保留 `[Mode X]`、`[Abstained: ...]`、`### Structured Facts`、`### Mechanism & Literature Context`（注明文献数字未核验）、`### Warnings` 与 `### Citations`；`usage` 字段固定为 `0` 占位。 |
 
@@ -141,7 +141,8 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 | `GATEWAY_OIDC_ROLE_CLAIM` / `GATEWAY_OIDC_SCOPES_CLAIM` / `GATEWAY_OIDC_DEFAULT_ROLE` / `GATEWAY_OIDC_LEEWAY_S` | `role` / `scopes` / `reader` / `60` | JWT 角色与作用域 Claim 映射、默认角色与时钟容差（`0..600s`） |
 | `GATEWAY_ALLOW_INSECURE_PUBLIC_BIND` | `false` | 仅 `local_dev` 下允许 `auth_mode=none` 绑定非回环地址；**`production` 档位下永不生效** |
 | `GATEWAY_TRUSTED_PROXIES` | `""` | 受信任反代 IP/CIDR 列表（如 `127.0.0.1/32,::1/128`），`production` 必填且禁止 `*` / 过宽网段 |
-| `GATEWAY_REDIS_URL` | `""` | 多 Worker / 多节点共享限流与 auth-fail 防爆破 Redis 7 URL（如 `redis://:${REDIS_PASSWORD}@redis:6379/0`） |
+| `GATEWAY_REDIS_URL` | `""` | 多 Worker / 多节点共享限流与 auth-fail 防爆破 Redis 7 URL（如 `redis://:${REDIS_PASSWORD}@redis:6379/0` 或 `rediss://...`） |
+| `GATEWAY_REDIS_REQUIRE_TLS` | `true` | 生产环境 Redis TLS 校验开关：`true`（默认，仅允许本机/同栈容器服务名 `localhost`/`127.0.0.1`/`::1`/`redis`/`polymer-kb-redis` 使用明文 `redis://`，远程主机强制 `rediss://`）、`strict`（全部主机强制 `rediss://`/`unix://`）、`false`（显式放行明文） |
 | `GATEWAY_PROBE_TOKEN` / `GATEWAY_PROBE_ALLOW_CIDRS` | `""` | `/readyz` 探针独立口令（请求头 `X-Probe-Token`）或白名单 CIDR，支持在 IP 防爆破封禁下保活探测 |
 | `GATEWAY_METRICS_TOKEN` | `""` | `/metrics` 独立抓取口令（请求头 `X-Metrics-Token`），免用业务 `admin` Key 暴露给监控采集器 |
 | `GATEWAY_WORKERS` | `1` | Uvicorn Worker 进程数（`1..32`，等价 `--workers`） |
@@ -156,6 +157,7 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 | `GATEWAY_LLM_RATE_LIMIT_PER_MIN` / `GATEWAY_LLM_RATE_LIMIT_BURST` | `0` / `0` | 按调用方（已鉴权为 `caller:<caller_id>`，匿名按 `ip:<host>`）令牌桶每分钟限流与突发容量 |
 | `GATEWAY_FEEDBACK_MIN_ROLE` / `GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN` | `""` / `30` | 反馈提交最小角色与每分钟限流 |
 | `GATEWAY_UPLOAD_REAP_INTERVAL_S` / `GATEWAY_UPLOAD_SHUTDOWN_TIMEOUT_S` | `60.0` / `15.0` | 上传队列僵尸任务回收周期与优雅停机等待 |
+| `GATEWAY_REJECT_PYPDF_FALLBACK` | `false` | 严格模式开关：设为 `true` 时在 MinerU 不可用场景下拒绝自动降级为 `pypdf` 文本抽取（Fail-Closed，防止无表格结构 PDF 静默入库） |
 | `GATEWAY_OUTBOX_BG_SYNC_ENABLED` / `GATEWAY_OUTBOX_BG_SYNC_INTERVAL_S` | `false` / `5.0` | 非冻结库后台自动排水 `milvus_sync_outbox` 开关与轮询间隔 |
 | `GATEWAY_CIRCUIT_BREAKER_THRESHOLD` / `GATEWAY_CIRCUIT_BREAKER_RESET_S` | `5` / `30.0` | 上游 LLM/Embedding/Rerank 熔断器失败阈值与半开重置秒数 |
 | `GATEWAY_ENABLE_MCP_HTTP` / `GATEWAY_MCP_STATELESS_HTTP` | `true` / `true` | 是否挂载 `/mcp` Streamable HTTP 以及无状态模式开关 |
@@ -173,7 +175,9 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
   2. 强制要求非空且非弱口令的 `PG_PASSWORD`（拒绝空串、`polymer_local_dev`、`postgres`、`password`、`admin`、`minioadmin`、`123456`、`changeme`）；
   3. 强制要求非空且非弱口令的 `MINIO_SECRET_KEY`；
   4. 强制要求精确配置 `GATEWAY_TRUSTED_PROXIES`（禁止空值、通配符 `*` 或过宽网段）；
-  5. 若配置了 `GATEWAY_REDIS_URL`，强制校验 URL 合法性、主机名以及非空强密码 `REDIS_PASSWORD`。
+  5. 若配置了 `GATEWAY_REDIS_URL`，强制校验 URL 合法性、主机名以及非空强密码 `REDIS_PASSWORD`，且**即使传入 `--allow-insecure-public` 仍强制生效**：
+     - 受 `GATEWAY_REDIS_REQUIRE_TLS`（默认 `true`）保护：非本机/非同栈容器服务名（`localhost`、`127.0.0.1`、`::1`、`redis`、`polymer-kb-redis`）拒绝明文 `redis://` 并要求使用 `rediss://`（或 `unix://`）；设为 `strict` 时全部主机强制 TLS；仅可通过显式 `GATEWAY_REDIS_REQUIRE_TLS=false` 放行内网明文；
+     - 多 Worker（`--workers > 1` / `GATEWAY_WORKERS > 1`）未配置 `GATEWAY_REDIS_URL` 时拒绝启动，须配置共享 Redis 限流、将 `GATEWAY_WORKERS=1`，或仅在本地开发切换 `GATEWAY_DEPLOYMENT_PROFILE=local_dev`。
 - 在 `local_dev` 模式下，绑定非回环地址（如 `0.0.0.0`）且 `auth_mode=none` 时同样拒绝启动（退出码 `2`），除非显式传入 `--allow-insecure-public` / 设置 `GATEWAY_ALLOW_INSECURE_PUBLIC_BIND=true`。
 
 ### 3.3 API Key 哈希、零依赖 OIDC/JWT 与作用域匹配
@@ -188,30 +192,44 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 - 命名映射：`{ "alice": { "key": "<YOUR_API_KEY>", ... } }`
 - 以 Key 为键的映射：`{ "<YOUR_API_KEY>": { "caller_id": "alice", ... } }`
 
-单条记录字段：
+单条记录字段（`key` 与 `key_hash` 二选一，**禁止同时指定**）：
 
 | 字段（兼容别名） | 必填 | 默认值 | 说明 |
 | :--- | :---: | :--- | :--- |
-| `key`（`api_key` / `token`） | 是 | — | 调用方密钥，请求头匹配使用 `hmac.compare_digest` 恒定时间比对 |
+| `key`（`api_key` / `token`） | 与 `key_hash` 二选一 | — | 调用方明文密钥（仅建议本地/测试使用），请求头匹配使用 `hmac.compare_digest` 恒定时间比对 |
+| `key_hash`（`api_key_hash`） | 与 `key` 二选一 | — | **生产推荐**：自描述前缀编码哈希（无独立 `hash_algorithm` JSON 字段），支持 `pbkdf2_sha256$<iterations>$<salt_b64url>$<dk_b64url>` 与 `sha256$<hex64>`；可通过 `polymer-kb auth hash-key --algorithm pbkdf2_sha256\|sha256` 生成 |
 | `caller_id`（`name`） | 是（列表中可自动编号） | — | 审计日志与限流键使用的调用方标识 |
+| `key_id` | 否 | `null` | 密钥轮换标识（便于区分同调用方新旧密钥） |
 | `role` | 否 | `reader` | 合法值：`reader`、`reviewer`、`admin`（写入/审核工作流要求 `reviewer` 或 `admin`） |
 | `allowed_scopes`（`scopes` / `scope`） | 否 | `["public"]` | 允许访问的作用域集合。支持精确匹配（如 `public`、`project:pa66_fr_demo`）、前缀通配（如 `project:*`）与全通配 `*` |
+| `expires_at` / `revoked` | 否 | `null` / `false` | ISO-8601 过期时间与即时吊销开关（命中任一匹配记录即 fail-closed 返回 `401`） |
 
 **请求级通配符禁止**：任何客户端请求若在 `caller_scope_filter` 中包含 `*` 或 NUL 字节 `\x00`，或未获对应作用域授权，均会被直接拒绝并返回 `403 FORBIDDEN_SCOPE`。
 
-**`GATEWAY_API_KEYS_JSON` 示例（占位符）**：
+**`polymer-kb auth hash-key` 生成哈希示例**：
+
+```powershell
+# 生成推荐的 pbkdf2_sha256 哈希（默认 200,000 次迭代 + 16 字节随机盐）
+polymer-kb auth hash-key --algorithm pbkdf2_sha256
+
+# 或生成低 CPU 开销的 sha256 哈希（仅限高熵随机 API Key）
+polymer-kb auth hash-key --algorithm sha256
+```
+
+**`GATEWAY_API_KEYS_JSON` 示例（占位符，推荐 `key_hash`）**：
 
 ```json
 {
   "keys": [
     {
-      "key": "<YOUR_READER_API_KEY>",
+      "key_hash": "pbkdf2_sha256$200000$<SALT_B64URL>$<DK_B64URL>",
       "caller_id": "public-reader",
+      "key_id": "reader-2026q4",
       "role": "reader",
       "allowed_scopes": ["public"]
     },
     {
-      "key": "<YOUR_PROJECT_REVIEWER_API_KEY>",
+      "key_hash": "sha256$<64_HEX_CHARS>",
       "caller_id": "pa66-team",
       "role": "reviewer",
       "allowed_scopes": ["public", "project:*"]
@@ -230,12 +248,12 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 
 ```yaml
 keys:
-  - key: "<YOUR_READER_API_KEY>"
+  - key_hash: "pbkdf2_sha256$200000$<SALT_B64URL>$<DK_B64URL>"
     caller_id: public-reader
     role: reader
     allowed_scopes:
       - public
-  - key: "<YOUR_PROJECT_API_KEY>"
+  - key_hash: "sha256$<64_HEX_CHARS>"
     caller_id: pa66-lab
     role: reviewer
     allowed_scopes:
@@ -272,7 +290,7 @@ keys:
   ```
   错误消息在输出前经 `redact_secrets()` 自动脱敏（清除已配置的 API Key、数据库密码、`Bearer` 凭证、`x-api-key` 值与 URL `user:pass@`）。
 - **安全响应头**：默认下发 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: same-origin`。
-- **CORS**：由 `GATEWAY_CORS_ORIGINS` 控制，允许方法 `GET, POST, OPTIONS`，允许请求头 `Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id`，暴露响应头 `X-Request-ID, Mcp-Session-Id`。
+- **CORS**：由 `GATEWAY_CORS_ORIGINS` 控制，允许方法 `GET, POST, PATCH, DELETE, OPTIONS`，允许请求头 `Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id`，暴露响应头 `X-Request-ID, Mcp-Session-Id`。
 - **分层请求体与上传上限（超限统一返回 `413 PAYLOAD_TOO_LARGE`）**：
   - **JSON 前置作用域检（中间件 `_MAX_BODY_INSPECT_BYTES`）**：**`2 MiB`**（`/api/` 与 `/v1/` 下 JSON `POST`）；
   - **Excel 课题导入 / 周报报告草稿（`MAX_IMPORT_BYTES` / `MAX_REPORT_BYTES`）**：**`10 MiB`**（`/api/v1/projects/import`、`/api/v1/projects/{project_code}/report-drafts/extract`）；

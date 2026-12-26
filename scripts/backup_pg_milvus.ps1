@@ -5,15 +5,16 @@
 .DESCRIPTION
     Exports a PostgreSQL custom-format dump (`pg_dump -Fc`) from the running
     Docker container into a non-C-drive backup directory (default: D:\polymer-kb-backups),
-    generates a SHA-256 checksum manifest alongside Milvus collection metadata,
-    and rotates old backups beyond `-RetainCount`.
+    verifies archive integrity with `pg_restore --list`, optionally inventories or
+    mirrors `-ParsedCacheDir`, generates a SHA-256 checksum manifest alongside
+    Milvus collection metadata, and rotates old backups beyond `-RetainCount`.
 
     NEVER prints database passwords or secrets to stdout/stderr.
     Use `-DryRun` for zero-side-effect rehearsals and syntax checks.
 
 .EXAMPLE
     .\scripts\backup_pg_milvus.ps1 -DryRun
-    .\scripts\backup_pg_milvus.ps1 -TargetDir "D:\polymer-kb-backups" -Database "polymer_kb_stress100" -RetainCount 14
+    .\scripts\backup_pg_milvus.ps1 -TargetDir "D:\polymer-kb-backups" -Database "polymer_kb_stress100" -ParsedCacheDir "D:\codeSpace\BigModel\polymer-kb\data\parsed_cache" -IncludeParsedCache -RetainCount 14
 #>
 [CmdletBinding()]
 param(
@@ -21,8 +22,10 @@ param(
     [string]$Database = "polymer_kb_stress100",
     [string]$PgContainer = "polymer-kb-postgres",
     [string]$PgUser = "polymer",
-    [string]$MilvusCollection = "polymer_stress100_active",
+    [string]$MilvusCollection = "polymer_knowledge_chunks_stress100_v2",
     [string]$MilvusUri = "http://127.0.0.1:19530",
+    [string]$ParsedCacheDir = "",
+    [switch]$IncludeParsedCache,
     [int]$RetainCount = 14,
     [switch]$DryRun
 )
@@ -30,13 +33,44 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+function Test-IsSystemDriveCPath {
+    param([string]$Candidate)
+    if ([string]::IsNullOrWhiteSpace($Candidate)) {
+        return $false
+    }
+    $p = $Candidate.Trim().Replace('/', '\')
+    # Extended-length UNC prefix: \\?\UNC\<host>\<share>\...
+    if ($p -match '^\\\\[?.]\\UNC\\([^\\]+)\\([^\\]+)(?:\\|$)') {
+        if ($Matches[2] -ieq 'C$') {
+            return $true
+        }
+        return $false
+    }
+    # Extended-length / device prefix: \\?\C:\..., \\.\C:\...
+    if ($p -match '^\\\\[?.]\\([A-Za-z]:)') {
+        if ($Matches[1] -ieq 'C:') {
+            return $true
+        }
+        return $false
+    }
+    # UNC administrative share C$: \\localhost\C$, \\127.0.0.1\C$, \\<host>\C$
+    if ($p -match '^\\\\[^\\]+\\C\$(?:\\|$)' -or $p -match '^\\C\$(?:\\|$)') {
+        return $true
+    }
+    # Standard drive letter C: (including relative c:foo)
+    if ($p -match '^[Cc]:') {
+        return $true
+    }
+    return $false
+}
+
 # Safety guard: reject blank/NUL paths and refuse ANY path resolving to system drive C:.
 if ([string]::IsNullOrWhiteSpace($TargetDir) -or $TargetDir.Contains([char]0)) {
     throw "TargetDir must be a non-empty path without NUL characters."
 }
 $trimmedTarget = $TargetDir.Trim()
-if ($trimmedTarget -match '^[Cc]:') {
-    throw "Refusing to write backups to system drive C:. Specify a D:\ or H:\ path via -TargetDir."
+if (Test-IsSystemDriveCPath -Candidate $trimmedTarget) {
+    throw "Refusing to write backups to system drive C: or C$ share ('$trimmedTarget'). Specify a D:\ or H:\ path via -TargetDir."
 }
 try {
     $resolvedTarget = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($trimmedTarget)
@@ -45,13 +79,32 @@ catch {
     throw "Failed to resolve TargetDir '$trimmedTarget': $($_.Exception.Message)"
 }
 $normalizedTarget = $resolvedTarget.Trim()
-$targetRoot = [System.IO.Path]::GetPathRoot($normalizedTarget)
+$targetRoot = ""
+try {
+    $targetRoot = [System.IO.Path]::GetPathRoot($normalizedTarget)
+}
+catch {
+    $targetRoot = ""
+}
 if (
     [string]::IsNullOrWhiteSpace($normalizedTarget) -or
-    $normalizedTarget -match '^[Cc]:' -or
-    ($targetRoot -and $targetRoot -match '^[Cc]:')
+    (Test-IsSystemDriveCPath -Candidate $normalizedTarget) -or
+    ($targetRoot -and (Test-IsSystemDriveCPath -Candidate $targetRoot))
 ) {
-    throw "Refusing to write backups to system drive C: (resolved: '$normalizedTarget'). Specify a D:\ or H:\ path via -TargetDir."
+    throw "Refusing to write backups to system drive C: or C$ share (resolved: '$normalizedTarget'). Specify a D:\ or H:\ path via -TargetDir."
+}
+
+# Validate optional ParsedCacheDir / IncludeParsedCache combination.
+$hasParsedCacheDir = -not [string]::IsNullOrWhiteSpace($ParsedCacheDir)
+if ($IncludeParsedCache -and -not $hasParsedCacheDir) {
+    throw "-IncludeParsedCache requires -ParsedCacheDir to be specified."
+}
+$trimmedParsedCacheDir = ""
+if ($hasParsedCacheDir) {
+    if ($ParsedCacheDir.Contains([char]0)) {
+        throw "ParsedCacheDir must not contain NUL characters."
+    }
+    $trimmedParsedCacheDir = $ParsedCacheDir.Trim()
 }
 
 # Reject leading dashes, whitespace, NUL, and shell/CLI metacharacters on identifiers.
@@ -83,6 +136,25 @@ $containerTmpDump = "/tmp/$dumpFileName"
 $hostDumpPath = Join-Path -Path $runDir -ChildPath $dumpFileName
 $manifestPath = Join-Path -Path $runDir -ChildPath "manifest.json"
 $sha256Path = Join-Path -Path $runDir -ChildPath "SHA256SUMS.txt"
+$cacheInventoryPath = Join-Path -Path $runDir -ChildPath "cache_inventory.json"
+$parsedCacheBackupDir = Join-Path -Path $runDir -ChildPath "parsed_cache"
+$resolvedParsedCacheDirEarly = ""
+if ($hasParsedCacheDir) {
+    $resolvedParsedCacheDirEarly = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($trimmedParsedCacheDir)
+    if ($IncludeParsedCache) {
+        $targetNorm = $normalizedTarget.TrimEnd([char[]]@('\', '/')) + '\'
+        $runNorm = $runDir.TrimEnd([char[]]@('\', '/')) + '\'
+        $cacheNorm = $resolvedParsedCacheDirEarly.TrimEnd([char[]]@('\', '/')) + '\'
+        if (
+            $targetNorm.StartsWith($cacheNorm, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $cacheNorm.StartsWith($runNorm, [System.StringComparison]::OrdinalIgnoreCase)
+        ) {
+            throw "Refusing recursive backup nesting: TargetDir ('$normalizedTarget') must not be equal to or inside ParsedCacheDir ('$resolvedParsedCacheDirEarly'), and ParsedCacheDir must not be inside runDir ('$runDir')."
+        }
+    }
+}
+$milvusReconcileCmd = "polymer-kb sync reconcile --collection-name $MilvusCollection --check --json"
+$milvusRecoveryCmd = "Rebuild vector index from restored PostgreSQL via 'python scripts/rebuild_v2_index.py --pg-db <restore_db> --collection $MilvusCollection', then verify with '$milvusReconcileCmd'."
 
 Write-Host "[polymer-kb backup] Timestamp (UTC): $timestamp"
 Write-Host "[polymer-kb backup] TargetDir      : $normalizedTarget"
@@ -90,14 +162,26 @@ Write-Host "[polymer-kb backup] Database       : $Database"
 Write-Host "[polymer-kb backup] Container      : $PgContainer"
 Write-Host "[polymer-kb backup] MilvusAlias    : $MilvusCollection ($MilvusUri)"
 Write-Host "[polymer-kb backup] RetainCount    : $RetainCount"
+if ($hasParsedCacheDir) {
+    Write-Host "[polymer-kb backup] ParsedCacheDir : $trimmedParsedCacheDir (include=$($IncludeParsedCache.IsPresent))"
+}
 
 if ($DryRun) {
     Write-Host "[DRY-RUN] Would create backup directory: $runDir"
     Write-Host "[DRY-RUN] Would run: docker exec $PgContainer pg_dump -U $PgUser -d $Database -Fc --no-owner --no-privileges -f $containerTmpDump"
-    Write-Host "[DRY-RUN] Would run: docker cp ${PgContainer}:$containerTmpDump $hostDumpPath"
+    Write-Host "[DRY-RUN] Would run: docker exec $PgContainer pg_restore --list $containerTmpDump"
+    Write-Host "[DRY-RUN] Would run: docker exec $PgContainer sha256sum $containerTmpDump"
+    Write-Host "[DRY-RUN] Would run: docker cp ${PgContainer}:$containerTmpDump $hostDumpPath (and verify SHA-256 matches container)"
     Write-Host "[DRY-RUN] Would remove temp file inside container: $containerTmpDump"
-    Write-Host "[DRY-RUN] Would compute SHA-256 checksum and write: $sha256Path"
+    if ($hasParsedCacheDir) {
+        Write-Host "[DRY-RUN] Would generate secret-free cache inventory: $cacheInventoryPath (source: $trimmedParsedCacheDir)"
+        if ($IncludeParsedCache) {
+            Write-Host "[DRY-RUN] Would mirror ParsedCacheDir into: $parsedCacheBackupDir"
+        }
+    }
+    Write-Host "[DRY-RUN] Would compute SHA-256 checksums and write: $sha256Path"
     Write-Host "[DRY-RUN] Would write metadata manifest (no secrets): $manifestPath"
+    Write-Host "[DRY-RUN] Would record Milvus reconcile command: $milvusReconcileCmd"
     Write-Host "[DRY-RUN] Would rotate old backups matching 'polymer-kb-backup-$Database-*', keeping newest $RetainCount"
     Write-Host "[DRY-RUN] Rehearsal complete (zero side effects)."
     exit 0
@@ -110,16 +194,69 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null
 
-# Export PostgreSQL dump inside container using peer/env auth (never pass password on CLI).
+# Export PostgreSQL dump inside container using peer/env auth (never pass password on CLI),
+# verify archive TOC integrity and container SHA-256, copy to host backup directory, and
+# verify host file SHA-256 matches byte-for-byte before finalizing.
+$tocEntries = 0
+$containerSha256 = ""
 try {
     & docker exec $PgContainer pg_dump -U $PgUser -d $Database -Fc --no-owner --no-privileges -f $containerTmpDump
     if ($LASTEXITCODE -ne 0) {
         throw "pg_dump failed inside container '$PgContainer' with exit code $LASTEXITCODE."
     }
 
+    $tocLines = & docker exec $PgContainer pg_restore --list $containerTmpDump
+    if ($LASTEXITCODE -ne 0) {
+        throw "pg_restore --list failed inside container '$PgContainer' with exit code $LASTEXITCODE."
+    }
+    $tocEntries = @(
+        $tocLines | Where-Object {
+            -not [string]::IsNullOrWhiteSpace([string]$_) -and
+            -not ([string]$_).TrimStart().StartsWith(";")
+        }
+    ).Count
+    if ($tocEntries -le 0) {
+        throw "pg_restore --list returned 0 TOC entries for '$containerTmpDump'."
+    }
+
+    $containerShaRaw = & docker exec $PgContainer sha256sum $containerTmpDump
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace([string](@($containerShaRaw)[0]))) {
+        $parsedContainerSha = (([string](@($containerShaRaw)[0])).Trim() -split '\s+')[0].ToLowerInvariant()
+        if ($parsedContainerSha -match '^[0-9a-f]{64}$') {
+            $containerSha256 = $parsedContainerSha
+        }
+    }
+
     & docker cp "${PgContainer}:$containerTmpDump" $hostDumpPath
     if ($LASTEXITCODE -ne 0) {
         throw "docker cp failed with exit code $LASTEXITCODE."
+    }
+
+    if ([string]::IsNullOrWhiteSpace($containerSha256)) {
+        # Fallback when container lacks sha256sum: copy back to a container temp path and re-verify TOC.
+        $verifyTmpDump = "${containerTmpDump}.verify"
+        try {
+            & docker cp $hostDumpPath "${PgContainer}:$verifyTmpDump"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Fallback verification docker cp failed with exit code $LASTEXITCODE."
+            }
+            $verifyTocLines = & docker exec $PgContainer pg_restore --list $verifyTmpDump
+            if ($LASTEXITCODE -ne 0) {
+                throw "Fallback pg_restore --list on host copy failed with exit code $LASTEXITCODE."
+            }
+            $verifyTocEntries = @(
+                $verifyTocLines | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace([string]$_) -and
+                    -not ([string]$_).TrimStart().StartsWith(";")
+                }
+            ).Count
+            if ($verifyTocEntries -ne $tocEntries) {
+                throw "Fallback TOC count mismatch between container ($tocEntries) and host copy ($verifyTocEntries)."
+            }
+        }
+        finally {
+            & docker exec $PgContainer rm -f $verifyTmpDump | Out-Null
+        }
     }
 }
 finally {
@@ -136,30 +273,98 @@ if ($dumpInfo.Length -le 0) {
     throw "Backup dump file is empty: $hostDumpPath"
 }
 
-# Compute SHA-256 digest (pure local verification).
+# Compute SHA-256 digest (pure local verification) and assert match against container archive.
 $hashObj = Get-FileHash -Algorithm SHA256 -LiteralPath $hostDumpPath
-$shaLine = "$($hashObj.Hash.ToLowerInvariant())  $dumpFileName"
-Set-Content -LiteralPath $sha256Path -Value $shaLine -Encoding ascii
+$dumpSha256 = $hashObj.Hash.ToLowerInvariant()
+if (-not [string]::IsNullOrWhiteSpace($containerSha256) -and ($dumpSha256 -cne $containerSha256)) {
+    throw "Backup integrity mismatch: host SHA-256 ($dumpSha256) != container SHA-256 ($containerSha256)."
+}
+$shaLines = New-Object 'System.Collections.Generic.List[string]'
+$shaLines.Add("$dumpSha256  $dumpFileName")
 
-# Write secret-free manifest including Milvus rebuild instructions.
+# Optional parsed_cache / uploaded PDF inventory & mirror copy.
+$cacheFileCount = 0
+[int64]$cacheTotalBytes = 0
+$cacheInventoryFileName = $null
+if ($hasParsedCacheDir) {
+    $resolvedCacheDir = $resolvedParsedCacheDirEarly
+    if (-not (Test-Path -LiteralPath $resolvedCacheDir -PathType Container)) {
+        throw "ParsedCacheDir does not exist or is not a directory: '$resolvedCacheDir'"
+    }
+    $cachePrefix = $resolvedCacheDir.TrimEnd([char[]]@('\', '/')) + '\'
+    $cacheFiles = @(Get-ChildItem -LiteralPath $resolvedCacheDir -Recurse -File | Sort-Object -Property FullName)
+    $cacheEntries = New-Object 'System.Collections.Generic.List[object]'
+    if ($IncludeParsedCache) {
+        New-Item -ItemType Directory -Path $parsedCacheBackupDir -Force | Out-Null
+    }
+    foreach ($file in $cacheFiles) {
+        $relWin = $file.FullName.Substring($cachePrefix.Length)
+        $relPosix = $relWin.Replace('\', '/')
+        $fileHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+        $cacheFileCount += 1
+        $cacheTotalBytes += [int64]$file.Length
+        $cacheEntries.Add([ordered]@{
+            relative_path = $relPosix
+            bytes         = [int64]$file.Length
+            sha256        = $fileHash
+        })
+        if ($IncludeParsedCache) {
+            $destFile = Join-Path -Path $parsedCacheBackupDir -ChildPath $relWin
+            $destParent = Split-Path -Path $destFile -Parent
+            if (-not (Test-Path -LiteralPath $destParent)) {
+                New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+            }
+            Copy-Item -LiteralPath $file.FullName -Destination $destFile -Force
+            $shaLines.Add("$fileHash  parsed_cache/$relPosix")
+        }
+    }
+    $cacheInventory = [ordered]@{
+        schema_version   = "1.0"
+        created_at_utc   = $timestamp
+        source_dir       = $resolvedCacheDir
+        included_in_copy = [bool]$IncludeParsedCache.IsPresent
+        file_count       = $cacheFileCount
+        total_bytes      = $cacheTotalBytes
+        files            = $cacheEntries.ToArray()
+        secrets_included = $false
+    }
+    $cacheInventory | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cacheInventoryPath -Encoding utf8
+    $cacheInvHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cacheInventoryPath).Hash.ToLowerInvariant()
+    $shaLines.Add("$cacheInvHash  cache_inventory.json")
+    $cacheInventoryFileName = "cache_inventory.json"
+    Write-Host "[polymer-kb backup] CacheInv    : $cacheInventoryPath ($cacheFileCount files, $cacheTotalBytes bytes)"
+}
+
+Set-Content -LiteralPath $sha256Path -Value $shaLines.ToArray() -Encoding ascii
+
+# Write secret-free manifest including pg_restore verification and Milvus rebuild instructions.
 $manifest = [ordered]@{
-    schema_version    = "1.0"
-    created_at_utc    = $timestamp
-    database          = $Database
-    pg_container      = $PgContainer
-    pg_user           = $PgUser
-    dump_file         = $dumpFileName
-    dump_bytes        = $dumpInfo.Length
-    dump_sha256       = $hashObj.Hash.ToLowerInvariant()
-    milvus_uri        = $MilvusUri
-    milvus_collection = $MilvusCollection
-    milvus_recovery   = "Rebuild vector index from restored PostgreSQL via scripts/rebuild_v2_index.py, then verify with 'polymer-kb sync reconcile --check --json'."
-    secrets_included  = $false
+    schema_version         = "1.1"
+    created_at_utc         = $timestamp
+    database               = $Database
+    pg_container           = $PgContainer
+    pg_user                = $PgUser
+    dump_file              = $dumpFileName
+    dump_bytes             = $dumpInfo.Length
+    dump_sha256            = $dumpSha256
+    pg_restore_verified    = $true
+    pg_restore_toc_entries = $tocEntries
+    milvus_uri             = $MilvusUri
+    milvus_collection      = $MilvusCollection
+    milvus_reconcile_cmd   = $milvusReconcileCmd
+    milvus_recovery        = $milvusRecoveryCmd
+    parsed_cache_dir       = if ($hasParsedCacheDir) { $trimmedParsedCacheDir } else { $null }
+    parsed_cache_included  = [bool]$IncludeParsedCache.IsPresent
+    cache_inventory_file   = $cacheInventoryFileName
+    cache_file_count       = $cacheFileCount
+    cache_total_bytes      = $cacheTotalBytes
+    secrets_included       = $false
 }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding utf8
 
 Write-Host "[polymer-kb backup] Dump written: $hostDumpPath ($($dumpInfo.Length) bytes)"
-Write-Host "[polymer-kb backup] SHA-256     : $($hashObj.Hash.ToLowerInvariant())"
+Write-Host "[polymer-kb backup] TOC entries : $tocEntries (pg_restore --list verified)"
+Write-Host "[polymer-kb backup] SHA-256     : $dumpSha256"
 Write-Host "[polymer-kb backup] Manifest    : $manifestPath"
 
 # Rotate old backup directories for this database, keeping newest $RetainCount.

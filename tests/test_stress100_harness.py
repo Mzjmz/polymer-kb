@@ -51,7 +51,8 @@ def test_infer_polymer_family_classifies_chinese_and_english_titles() -> None:
     assert infer_polymer_family("epoxy flame retardancy", "") == "EPOXY"
     assert infer_polymer_family("聚乳酸水热全量解聚", "006_pla.pdf") == "PLA"
     assert infer_polymer_family("PCSPEC filler study", "pcspec.pdf") == "MULTI"
-    assert infer_polymer_family("环氧树脂与聚碳酸酯共混", "") == "PC"
+    # Wave 16: explicit Chinese dual-resin blends classify as MULTI.
+    assert infer_polymer_family("环氧树脂与聚碳酸酯共混", "") == "MULTI"
 
 
 def test_harness_source_does_not_import_awr_or_touch_frozen_files() -> None:

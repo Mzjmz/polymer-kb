@@ -1089,6 +1089,9 @@ def _search_accepts_out_confidence(search_fn: Any) -> bool:
     return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
+_LEXICAL_ONLY_BRANCH_CAP = 0.15
+
+
 def merge_cross_lingual_hits(
     branch_lists: Sequence[Sequence[SearchHit]],
     *,
@@ -1135,6 +1138,13 @@ def merge_cross_lingual_hits(
     valid_confs = [c for c in non_empty_confs if c is not None]
     use_raw_conf = bool(valid_confs)
     global_conf_hi = max(valid_confs) if use_raw_conf else global_hi
+    lexical_highs = [
+        hi
+        for hi, conf in zip(branch_highs, non_empty_confs, strict=True)
+        if conf is None
+    ]
+    num_lexical_branches = len(lexical_highs)
+    lexical_global_hi = max(lexical_highs) if lexical_highs else 0.0
     num_non_empty_branches = len(non_empty_branches)
 
     branch_entries: dict[str, list[tuple[float, float]]] = {}
@@ -1164,17 +1174,19 @@ def merge_cross_lingual_hits(
                     floor_scale = max(0.0, conf_b) / floor_val
                     branch_scale = min(branch_scale, floor_scale)
             else:
-                # Pure-BM25 / non-dense branch lacks calibrated dense confidence.
-                # Conservatively cap at <= 0.5 and apply relative/floor scaling
-                # so weak lexical noise can never leapfrog a strong dense branch.
-                branch_scale = 0.5
-                if num_non_empty_branches > 1 and global_hi > 1e-9:
-                    rel_ratio = max(0.0, hi) / global_hi
+                # Pure-BM25 / non-dense branch lacks calibrated dense cosine confidence.
+                # Keep lexical branch scaling decoupled from dense floor_val and mixed
+                # global_hi: conservatively cap at <= 0.5 (0.15 keeps dense rank-1 > 5x
+                # lexical-only noise) and compare only against sibling lexical peaks
+                # when multiple conf_b is None branches exist.
+                branch_scale = _LEXICAL_ONLY_BRANCH_CAP
+                if num_lexical_branches > 1 and lexical_global_hi > 1e-9:
+                    rel_ratio = max(0.0, hi) / lexical_global_hi
                     if rel_ratio < 0.5:
-                        branch_scale = min(branch_scale, rel_ratio / 0.5)
-                if floor_val > 0.0 and hi < floor_val:
-                    floor_scale = max(0.0, hi) / floor_val
-                    branch_scale = min(branch_scale, floor_scale)
+                        branch_scale = min(
+                            branch_scale,
+                            _LEXICAL_ONLY_BRANCH_CAP * (rel_ratio / 0.5),
+                        )
         else:
             if num_non_empty_branches > 1 and global_hi > 1e-9:
                 rel_ratio = max(0.0, hi) / global_hi
@@ -2238,6 +2250,115 @@ def _item_dict(item: EvidenceItem) -> dict[str, Any]:
     return data
 
 
+_PYPDF_FALLBACK_SCORE_FACTOR = 0.85
+
+
+def _is_pypdf_fallback_fingerprint(fp: Any) -> bool:
+    return isinstance(fp, str) and fp.strip().lower().startswith("pypdf_fallback")
+
+
+def _lookup_doc_parser_fingerprints(
+    doc_ids: Sequence[str],
+    *,
+    conn: Any = None,
+    database_url: str | None = None,
+    scope_tag: str = "public",
+) -> dict[str, str]:
+    """Best-effort lookup of ``raw_documents.parser_fingerprint`` for Mode B ranking."""
+
+    unique_ids = list(dict.fromkeys(d for d in doc_ids if d))
+    if not unique_ids or (conn is None and not database_url):
+        return {}
+    sql = """
+    SELECT doc_id, parser_fingerprint
+    FROM raw_documents
+    WHERE doc_id = ANY(%s)
+      AND scope_tag = %s
+    """
+    out: dict[str, str] = {}
+    try:
+        if conn is not None:
+            tx_factory = getattr(conn, "transaction", None)
+            if callable(tx_factory):
+                with tx_factory():
+                    rows = conn.execute(sql, (unique_ids, scope_tag)).fetchall()
+            else:
+                rows = conn.execute(sql, (unique_ids, scope_tag)).fetchall()
+        else:
+            with connect(database_url) as managed_conn:
+                rows = managed_conn.execute(sql, (unique_ids, scope_tag)).fetchall()
+        for row in rows:
+            if row is None:
+                continue
+            if isinstance(row, Mapping):
+                doc_id = row.get("doc_id")
+                fp = row.get("parser_fingerprint")
+            elif len(row) >= 2:
+                doc_id, fp = row[0], row[1]
+            else:
+                continue
+            if doc_id and fp:
+                out[str(doc_id)] = str(fp)
+    except Exception:  # noqa: BLE001 — mock rows or legacy schemas lacking the column stay compatible
+        return {}
+    return out
+
+
+def _apply_pypdf_fallback_penalty(
+    ranked: list[tuple[SearchHit, float]],
+    *,
+    conn: Any = None,
+    database_url: str | None = None,
+    scope_tag: str = "public",
+    penalized_pre_scores: dict[str, float] | None = None,
+) -> list[tuple[SearchHit, float]]:
+    """Apply auditable 0.85x ranking discount to ``pypdf_fallback`` chunks.
+
+    When ``penalized_pre_scores`` is supplied, it is populated with
+    ``{chunk_id: pre_penalty_score}`` strictly for hits that actually received
+    the ``pypdf_fallback`` discount.
+    """
+
+    if not ranked:
+        return ranked
+    inline_fps: dict[str, str] = {}
+    missing_doc_ids: list[str] = []
+    for hit, _score in ranked:
+        hit_fp = getattr(hit, "parser_fingerprint", None)
+        if isinstance(hit_fp, str) and hit_fp.strip():
+            inline_fps[hit.doc_id] = hit_fp
+        elif hit.doc_id:
+            missing_doc_ids.append(hit.doc_id)
+    db_fps = (
+        _lookup_doc_parser_fingerprints(
+            missing_doc_ids,
+            conn=conn,
+            database_url=database_url,
+            scope_tag=scope_tag,
+        )
+        if missing_doc_ids
+        else {}
+    )
+    if not inline_fps and not db_fps:
+        return ranked
+    adjusted: list[tuple[int, SearchHit, float]] = []
+    changed = False
+    for idx, (hit, score) in enumerate(ranked):
+        fp = inline_fps.get(hit.doc_id) or db_fps.get(hit.doc_id)
+        raw_score = float(score)
+        if _is_pypdf_fallback_fingerprint(fp):
+            if penalized_pre_scores is not None:
+                penalized_pre_scores[hit.chunk_id] = raw_score
+            adjusted.append((idx, hit, raw_score * _PYPDF_FALLBACK_SCORE_FACTOR))
+            changed = True
+        else:
+            adjusted.append((idx, hit, raw_score))
+    if not changed:
+        return ranked
+    adjusted.sort(key=lambda item: (-item[2], item[0]))
+    return [(hit, score) for _idx, hit, score in adjusted]
+
+
 def _evidence(hit: SearchHit, *, rerank_score: float | None = None) -> EvidenceItem:
     role = classify_evidence_role(hit)
     return EvidenceItem(
@@ -2834,6 +2955,26 @@ class HybridRetriever:
                 abstention_reason="low_relevance",
                 bilingual_en_query=en_query,
             )
+        penalized_pre_scores: dict[str, float] = {}
+        ranked = _apply_pypdf_fallback_penalty(
+            ranked,
+            conn=self.conn,
+            database_url=self.database_url,
+            scope_tag=caller_scope_filter,
+            penalized_pre_scores=penalized_pre_scores,
+        )
+        if len(ranked) == 1 and use_item_floor and ranked[0][1] < tau_floor:
+            if penalized_pre_scores.get(ranked[0][0].chunk_id, -1.0) >= tau_floor:
+                # Single surviving pypdf_fallback evidence remains recallable only when
+                # its pre-penalty score actually satisfied tau_floor.
+                use_item_floor = False
+            else:
+                return LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="low_relevance",
+                    bilingual_en_query=en_query,
+                )
         use_mmr = (
             is_unified
             or cfg.enable_crag_retry

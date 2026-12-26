@@ -205,6 +205,21 @@ describe("Wave 14-B Slice B3 UX & safety upgrades", () => {
             items: REVIEW_ITEMS,
           });
         }
+        if (url.includes("/api/v1/review-queue/batch-decide")) {
+          decisionCalls.push({
+            url,
+            body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          });
+          return makeJsonResponse({
+            action: "approve",
+            requested_count: 1,
+            succeeded_ids: [101],
+            skipped_ids: [],
+            failed: [],
+            synced_docs: 0,
+            warnings: [],
+          });
+        }
         if (url.includes("/decision")) {
           decisionCalls.push({
             url,
@@ -272,7 +287,8 @@ describe("Wave 14-B Slice B3 UX & safety upgrades", () => {
     await waitFor(() => {
       expect(decisionCalls.length).toBe(1);
     });
-    expect(decisionCalls[0].url).toContain("/api/v1/review/101/decision");
+    expect(decisionCalls[0].url).toContain("/api/v1/review-queue/batch-decide");
+    expect(decisionCalls[0].body.review_ids).toEqual([101]);
     expect(decisionCalls[0].body.action).toBe("approve");
   });
 

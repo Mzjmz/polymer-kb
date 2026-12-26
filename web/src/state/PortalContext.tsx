@@ -2,12 +2,15 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   ApiClientError,
   apiClient,
+  bumpAuthGeneration,
+  getAuthGeneration,
   getStoredApiKey,
   getStoredAuthTokenType,
   getStoredScope,
   makeCancelledWaitError,
   makeDegradedReadinessError,
   makeEmptyQueryError,
+  onUnauthorized,
   setStoredApiKey,
   setStoredAuthTokenType,
   setStoredScope,
@@ -340,17 +343,31 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (err instanceof ApiClientError && err.structured.status === 401) {
         setAuthMe(null);
         setAuthError("当前凭证无效或已过期，请重新配置 API Key 或 OIDC Token");
-      } else {
-        // Silently degrade when /api/v1/auth/me is absent (404) or unreachable
-        // so legacy offline/mock tests remain unaffected.
+      } else if (err instanceof ApiClientError && err.structured.status === 404) {
+        // Silently degrade when /api/v1/auth/me is absent (404) on legacy backends
+        // so existing offline/mock tests remain unaffected.
         setAuthMe(null);
         setAuthError(null);
+      } else {
+        // Fail-closed on 5xx or network errors so write controls stay locked until verified.
+        setAuthMe(null);
+        setAuthError("无法验证当前身份权限（服务端异常或网络中断），已按安全策略锁定写入操作，请重试验证");
       }
     } finally {
       if (seq === authMeSeqRef.current && !ctrl.signal.aborted) {
         setAuthMeLoading(false);
       }
     }
+  }, []);
+
+  useEffect(() => {
+    return onUnauthorized((_err, reqAuthGen) => {
+      if (reqAuthGen !== getAuthGeneration()) {
+        return;
+      }
+      setAuthMe(null);
+      setAuthError("当前凭证无效或已过期，请重新配置 API Key 或 OIDC Token");
+    });
   }, []);
 
   useEffect(() => {
@@ -416,6 +433,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setStoredScope(cleanScope);
       setHasApiKey(Boolean(cleanKey));
       setAuthTokenType(nextType);
+      bumpAuthGeneration();
       if (!keyChanged && !scopeChanged) {
         void refreshReadiness();
         void refreshCatalogOverview(cleanScope);
@@ -442,6 +460,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setStoredScope("public");
     setHasApiKey(false);
     setAuthTokenType("api_key");
+    bumpAuthGeneration();
     setAuthMe(null);
     setAuthError(null);
     if (!keyChanged && !scopeChanged) {

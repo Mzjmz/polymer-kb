@@ -96,7 +96,8 @@ def test_family_migration_expands_both_checks_and_leaves_init_alone() -> None:
         ("无卤阻燃聚碳酸酯", "pc.pdf", "PC"),
         ("环氧树脂增韧", "epoxy.pdf", "EPOXY"),
         ("PCSPEC filler study", "pcspec.pdf", "MULTI"),
-        ("环氧树脂与聚碳酸酯共混", "", "PC"),
+        # Wave 16: explicit Chinese dual-resin blends classify as MULTI.
+        ("环氧树脂与聚碳酸酯共混", "", "MULTI"),
     ],
 )
 def test_infer_polymer_family_prefers_specific_tokens(

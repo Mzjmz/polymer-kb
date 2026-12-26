@@ -78,24 +78,30 @@ flowchart TB
 
 ### 2.3 使用 `scripts/backup_pg_milvus.ps1` 执行备份与演练
 
-脚本默认输出至 **`D:\polymer-kb-backups`**（内置安全护栏：拒绝向 `C:\` 写入备份），不打印任何数据库密码，导出 `pg_dump -Fc`、生成 `SHA256SUMS.txt` 与不含密钥的 `manifest.json`，并自动轮转保留最新份数：
+脚本默认输出至 **`D:\polymer-kb-backups`**，内置加强版安全护栏（拦截 `C:\`、`c:rel`、`\\?\C:\...`、`\\.\C:\...`、`\\localhost\C$`、`\\127.0.0.1\C$` 以及任何解析根指向 `C:` 或 `\C$` 的路径），不打印任何数据库密码。每次备份执行以下闭环步骤：
+1. 容器内执行 `pg_dump -Fc` 并复制至宿主机非 C 盘目录；
+2. 清理临时文件前自动执行 `pg_restore --list` 校验归档完整性并统计 TOC 条目数，失败直接报错（结果写入 `manifest.json` 的 `pg_restore_verified` 与 `pg_restore_toc_entries`）；
+3. 可选通过 `-ParsedCacheDir` 生成无密钥 `cache_inventory.json`（文件数、总字节与 SHA-256 清单），勾选 `-IncludeParsedCache` 时同步镜像复制至 `<run_dir>\parsed_cache` 并写入 `SHA256SUMS.txt`；
+4. 在 `manifest.json` 中记录 Milvus 重建/对账命令（含 `--collection-name`），并按 `-RetainCount` 自动轮转旧备份。
 
 ```powershell
-# 1. 零副作用演练（验证参数与执行计划）
+# 1. 零副作用演练（验证参数、pg_restore --list 计划与缓存清单计划）
 .\scripts\backup_pg_milvus.ps1 -DryRun
 
-# 2. 实际执行备份（示例目标为隔离库 polymer_kb_stress100，保留最近 14 份）
+# 2. 实际执行备份（默认集合为 polymer_knowledge_chunks_stress100_v2，保留最近 14 份）
 .\scripts\backup_pg_milvus.ps1 `
   -TargetDir "D:\polymer-kb-backups" `
   -Database "polymer_kb_stress100" `
   -PgContainer "polymer-kb-postgres" `
-  -MilvusCollection "polymer_stress100_active" `
+  -MilvusCollection "polymer_knowledge_chunks_stress100_v2" `
+  -ParsedCacheDir "D:\codeSpace\BigModel\polymer-kb\data\parsed_cache" `
+  -IncludeParsedCache `
   -RetainCount 14
 ```
 
 ### 2.4 恢复与一致性校验步骤（每季度至少演练 1 次）
 
-1. **校验备份完整性**：核对 `SHA256SUMS.txt` 与 `.dump` 文件实际 SHA-256 哈希一致。
+1. **校验备份完整性**：核对 `SHA256SUMS.txt` 与 `.dump`（及可选 `cache_inventory.json` / `parsed_cache/*`）实际 SHA-256 哈希一致，确认 `manifest.json` 中 `pg_restore_verified: true` 且 `pg_restore_toc_entries > 0`。
 2. **恢复 PostgreSQL 到新库**：
    ```powershell
    docker exec polymer-kb-postgres psql -U polymer -d postgres -c "CREATE DATABASE polymer_kb_restore_drill;"
@@ -105,15 +111,28 @@ flowchart TB
    ```
 3. **执行增量迁移检查**：`polymer-kb db migrate --db-name polymer_kb_restore_drill`（确认 schema 版本与代码匹配）。
 4. **重建 Milvus 向量索引（蓝绿 Alias 零停机）**：
-   使用 `scripts/rebuild_v2_index.py` 将恢复后的 PG 块向量写入新集合，通过基准抽检后原子切换 Collection Alias（避免直接删除旧集合）。
+   使用 `scripts/rebuild_v2_index.py --pg-db polymer_kb_restore_drill --collection <target_collection>` 将恢复后的 PG 块向量写入新集合，通过基准抽检后原子切换 Collection Alias（避免直接删除旧集合）。
 5. **双向对账与修复**：
    ```powershell
-   polymer-kb sync reconcile --db-name polymer_kb_restore_drill --collection <target_collection> --check --json
+   polymer-kb sync reconcile --db-name polymer_kb_restore_drill --collection-name <target_collection> --check --json
    # 若存在差异（total_diff > 0），先排水 Outbox 再执行修复：
-   polymer-kb sync worker --db-name polymer_kb_restore_drill --collection <target_collection> --drain
-   polymer-kb sync reconcile --db-name polymer_kb_restore_drill --collection <target_collection> --repair
+   polymer-kb sync worker --db-name polymer_kb_restore_drill --collection-name <target_collection> --drain
+   polymer-kb sync reconcile --db-name polymer_kb_restore_drill --collection-name <target_collection> --repair
    ```
 6. **冒烟验收**：对恢复库启动临时网关，核对 `GET /readyz` 返回 `200` 且 `status=ready`，抽查 Mode A 与 Mode B 各 1 条已知基线查询。
+
+### 2.5 DR 演练实测记录
+
+已于 `2026-12-26T03:52:21Z` 在隔离临时库 `polymer_kb_dr_drill_tmp` 完成完整备份 → `pg_restore --list` → 异库恢复 → 核心表行数核对 → 临时库销毁 → 双库静默 `reconcile --check` 闭环实测：
+
+| 演练日期 (UTC) | 源库 / 目标集合 | Dump 字节 / TOC 条目数 | `pg_restore --list` | 备份耗时 / 异库恢复耗时 (RTO 实测) | `reconcile --check` `total_diff` | 执行人 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `2026-12-26T03:52:21Z` | `polymer_kb_stress100` / `polymer_knowledge_chunks_stress100_v2` | `5,895,393 bytes` (`5.62 MiB`) / `157` TOC | `PASS` | 备份 `8.45 s` / 恢复 `4.54 s` | 冻结 `v1`: `0` (`1,055+22`)；活库 `stress100_v2`: `0` (`20,387+253`) | 主脑实跑演练 |
+
+- **备份产物**：`D:\polymer-kb-backups\polymer-kb-backup-polymer_kb_stress100-20261226T035221Z\polymer_kb_stress100_20261226T035221Z.dump`
+- **Dump SHA-256**：`4c5cd4096b551b11a009eb8cd224db98b8805851e8d3fa22f6e4277e317690f4`
+- **`parsed_cache` 清单**：`4,118` 文件（`1,130,858,366 bytes`），`cache_inventory.json` SHA-256：`07accd753d1f3fe80e8fc0e5814d84f3f651cddc1fefb5c8278283cbbe93fe7a`
+- **隔离恢复校验**：恢复命令 `pg_restore --no-owner --no-privileges --exit-on-error` 至临时库 `polymer_kb_dr_drill_tmp`（实测 RTO **`4.54 s`**），6 张核心表行数 100% 精确一致：`raw_documents=107`、`parsed_blocks=19,419`、`material_properties=1,976`、`review_queue=2,479`、`milvus_sync_outbox=39,334`、`schema_migrations=9`；校验完成后已立即销毁临时库。
 
 ---
 

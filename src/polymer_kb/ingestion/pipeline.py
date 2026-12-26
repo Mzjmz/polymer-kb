@@ -396,8 +396,8 @@ def ingest_mineru_payload(
     enable_headerless_table_merge: bool | None = None,
     extract_text_blocks: TextExtractMode = "auto",
     model_id: str = "qwen-plus",
-    prompt_version: str = "ext-v1",
-    schema_version: str = "mp-v1",
+    prompt_version: str = "ext-v2",
+    schema_version: str = "mp-v2",
     allow_paper_plus_minus: bool = False,
 ) -> IngestionResult:
     """Run L1 through the outbox for one MinerU payload. Does not commit."""
@@ -467,8 +467,8 @@ def ingest_pdf_file(
     enable_headerless_table_merge: bool | None = None,
     extract_text_blocks: TextExtractMode = "auto",
     model_id: str = "qwen-plus",
-    prompt_version: str = "ext-v1",
-    schema_version: str = "mp-v1",
+    prompt_version: str = "ext-v2",
+    schema_version: str = "mp-v2",
     allow_paper_plus_minus: bool = False,
 ) -> IngestionResult:
     """Parse one PDF, or an offline MinerU package, then ingest the payload."""

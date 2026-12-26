@@ -12,6 +12,7 @@ import hmac
 import ipaddress
 import json
 import math
+import os
 import posixpath
 import re
 import secrets
@@ -87,6 +88,9 @@ _WEAK_DB_PASSWORDS: frozenset[str] = frozenset(
         "123456",
         "changeme",
     }
+)
+_INTERNAL_REDIS_HOSTS: frozenset[str] = frozenset(
+    {"localhost", "127.0.0.1", "::1", "redis", "polymer-kb-redis"}
 )
 
 _AUTH_EXEMPT_GET_PATHS: frozenset[str] = frozenset(
@@ -1894,6 +1898,37 @@ def _validate_trusted_proxies(
             )
 
 
+def _resolve_redis_tls_policy(redis_require_tls: bool | str | None) -> str:
+    """Resolve Redis TLS policy to ``'auto'``, ``'strict'``, or ``'off'``."""
+
+    if redis_require_tls is not None:
+        if isinstance(redis_require_tls, bool):
+            return "auto" if redis_require_tls else "off"
+        if isinstance(redis_require_tls, str):
+            raw = redis_require_tls.strip().lower()
+        else:
+            raise ValueError(
+                f"Invalid redis_require_tls value {redis_require_tls!r}; "
+                "expected bool, 'strict', or None."
+            )
+    else:
+        env_raw = os.environ.get("GATEWAY_REDIS_REQUIRE_TLS")
+        if env_raw is None or not env_raw.strip():
+            return "auto"
+        raw = env_raw.strip().lower()
+
+    if raw == "strict":
+        return "strict"
+    if raw in {"0", "false", "no", "off"}:
+        return "off"
+    if raw in {"", "1", "true", "yes", "on"}:
+        return "auto"
+    raise ValueError(
+        f"Invalid GATEWAY_REDIS_REQUIRE_TLS value {raw!r}; "
+        "expected 'true', 'false', or 'strict'."
+    )
+
+
 def validate_public_bind_policy(
     *,
     host: str,
@@ -1906,6 +1941,8 @@ def validate_public_bind_policy(
     trusted_proxies: str | None = None,
     minio_secret_key: str | None = None,
     redis_url: str | None = None,
+    redis_require_tls: bool | str | None = None,
+    workers: int | None = None,
 ) -> None:
     """Reject insecure binds, production loopback bypasses, and empty api_key auth."""
 
@@ -1993,6 +2030,32 @@ def validate_public_bind_policy(
                         f"Refusing {scope_label} with unauthenticated or weak Redis URL password. "
                         "Configure a strong REDIS_PASSWORD in GATEWAY_REDIS_URL."
                     )
+                if redis_scheme == "redis":
+                    tls_policy = _resolve_redis_tls_policy(redis_require_tls)
+                    redis_host = (parsed_redis.hostname or "").strip().lower()
+                    if tls_policy == "strict":
+                        raise ValueError(
+                            f"Refusing {scope_label} with plaintext redis:// URL under "
+                            "GATEWAY_REDIS_REQUIRE_TLS=strict. Use rediss:// (or unix://)."
+                        )
+                    if tls_policy == "auto" and redis_host not in _INTERNAL_REDIS_HOSTS:
+                        raise ValueError(
+                            f"Refusing {scope_label} with plaintext redis:// URL to non-local "
+                            f"host {redis_host!r}. Use rediss:// for TLS or set "
+                            "GATEWAY_REDIS_REQUIRE_TLS=false to explicitly allow plaintext."
+                        )
+            if (
+                workers is not None
+                and not isinstance(workers, bool)
+                and workers > 1
+                and not (redis_url is not None and redis_url.strip() != "")
+            ):
+                raise ValueError(
+                    f"Refusing {scope_label} with workers={workers} and no GATEWAY_REDIS_URL "
+                    "configured. Configure GATEWAY_REDIS_URL to enable shared rate limiting "
+                    "across workers, set GATEWAY_WORKERS=1, or use "
+                    "GATEWAY_DEPLOYMENT_PROFILE=local_dev for local development."
+                )
             _validate_trusted_proxies(
                 trusted_proxies,
                 require_non_empty=is_loopback_host(host),

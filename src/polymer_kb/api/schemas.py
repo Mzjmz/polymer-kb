@@ -10,7 +10,14 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from polymer_kb.experiments.models import ExperimentAdviseResult, ProjectAnalysisSnapshot
 from polymer_kb.query.models import GatedPropertyFact, GatedQueryResult, MultiPropertyFilterQuery
@@ -602,6 +609,55 @@ class ReviewDecisionResponse(BaseModel):
     secondary_conflict_groups: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class ReviewBatchItemFailure(BaseModel):
+    """Per-item failure detail for ``POST /api/v1/review-queue/batch-decide``."""
+
+    review_id: int
+    code: str
+    detail: str
+
+
+class ReviewBatchDecideRequest(BaseModel):
+    """Batch reviewer action body for ``POST /api/v1/review-queue/batch-decide``."""
+
+    review_ids: list[int] = Field(min_length=1, max_length=200)
+    action: Literal["approve", "reject", "dismiss"]
+    note: str | None = Field(default=None, max_length=2000)
+    reviewer_id: str | None = Field(default=None, max_length=200)
+    allow_v1_write: bool = False
+    sync: bool = False
+
+    @field_validator("review_ids")
+    @classmethod
+    def _validate_and_dedupe_review_ids(cls, value: list[int]) -> list[int]:
+        deduped: list[int] = []
+        seen: set[int] = set()
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
+                raise ValueError("review_ids entries must be positive integers")
+            if item not in seen:
+                seen.add(item)
+                deduped.append(item)
+        if not deduped:
+            raise ValueError("review_ids must contain at least one positive integer")
+        return deduped
+
+
+class ReviewBatchDecideResponse(BaseModel):
+    """Outcome payload for ``POST /api/v1/review-queue/batch-decide``.
+
+    ``requested_count`` is the deduplicated count of requested ``review_ids``.
+    """
+
+    action: Literal["approve", "reject", "dismiss"]
+    requested_count: int
+    succeeded_ids: list[int] = Field(default_factory=list)
+    skipped_ids: list[int] = Field(default_factory=list)
+    failed: list[ReviewBatchItemFailure] = Field(default_factory=list)
+    synced_docs: int = 0
+    warnings: list[str] = Field(default_factory=list)
+
+
 __all__ = [
     "AdjacentBlockContext",
     "AnswerCitationPayload",
@@ -638,6 +694,9 @@ __all__ = [
     "ProjectListResponse",
     "ReadinessResponse",
     "ResolveEntityResponse",
+    "ReviewBatchDecideRequest",
+    "ReviewBatchDecideResponse",
+    "ReviewBatchItemFailure",
     "ReviewDecisionRequest",
     "ReviewDecisionResponse",
     "ReviewQueueItemPayload",

@@ -581,6 +581,7 @@ export interface DocumentRetireResponse {
   doc_id: string;
   scope_tag: string;
   retired: boolean;
+  already_retired?: boolean;
   blocks_deactivated: number;
   properties_superseded: number;
   reviews_dismissed: number;
@@ -1171,6 +1172,31 @@ export interface ReviewDecisionResponse {
   restored_auto_approved_ids: string[];
   demoted_pending_ids: string[];
   secondary_conflict_groups: Array<Record<string, unknown>>;
+}
+
+export interface ReviewBatchItemFailure {
+  review_id: number;
+  code: string;
+  detail: string;
+}
+
+export interface ReviewBatchDecideRequest {
+  review_ids: number[];
+  action: "approve" | "reject" | "dismiss";
+  note?: string | null;
+  reviewer_id?: string | null;
+  allow_v1_write?: boolean;
+  sync?: boolean;
+}
+
+export interface ReviewBatchDecideResponse {
+  action: "approve" | "reject" | "dismiss";
+  requested_count: number;
+  succeeded_ids: number[];
+  skipped_ids: number[];
+  failed: ReviewBatchItemFailure[];
+  synced_docs: number;
+  warnings: string[];
 }
 
 /* --------------------------------------------------------------------------

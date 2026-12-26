@@ -77,7 +77,11 @@ _HEAVY_EXACT_POST_PATHS: frozenset[str] = frozenset(
     }
 )
 _RATE_LIMITED_EXACT_POST_PATHS: frozenset[str] = frozenset(
-    {"/api/v1/feedback", "/api/v1/documents/upload"}
+    {
+        "/api/v1/feedback",
+        "/api/v1/documents/upload",
+        "/api/v1/review-queue/batch-decide",
+    }
 )
 _HEAVY_PROJECT_SUFFIXES: tuple[str, ...] = (
     "/advise",
@@ -104,7 +108,7 @@ _PROJECT_CLONE_RE = re.compile(r"^/api/v1/projects/[^/]+/runs/clone$")
 _PROJECT_RUN_RE = re.compile(r"^/api/v1/projects/[^/]+/runs/[^/]+$")
 _PROJECT_EXTRACT_RE = re.compile(r"^/api/v1/projects/[^/]+/report-drafts/extract$")
 
-_DOCS_PATHS: frozenset[str] = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
+_DOCS_PATHS: frozenset[str] = frozenset({"/docs", "/docs-full", "/docs/oauth2-redirect", "/redoc"})
 _DEFAULT_CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -561,6 +565,8 @@ def _classify_action(method: str, path: str) -> str:
         return "metrics"
     if path == "/openapi-full.json":
         return "openapi_full"
+    if path == "/docs-full":
+        return "docs_full"
     if path == "/api/v1/auth/me":
         return "auth_me"
     if path == "/mcp" or path.startswith("/mcp/"):
@@ -623,6 +629,8 @@ def _classify_action(method: str, path: str) -> str:
         return "confirm_report_draft"
     if path == "/api/v1/review/queue":
         return "review_queue"
+    if path == "/api/v1/review-queue/batch-decide":
+        return "review_batch_decide"
     if _HEAVY_REVIEW_DECISION_RE.match(path):
         return "review_decision"
     if path == "/api/v1/catalog/overview":
@@ -1781,6 +1789,8 @@ class GatewayGovernanceMiddleware:
                 derived_scope = _derive_project_scope_from_code(parsed_body.get("project_code"))
                 if derived_scope is not None:
                     scope.setdefault("_polymer_kb_audit_scope_tag", derived_scope)
+            elif path == "/api/v1/review-queue/batch-decide" and scope is not None:
+                scope.setdefault("_polymer_kb_audit_scope_tag", "multi_scope")
 
         if not disconnected and enforce_scope and policy is not None and principal is not None:
             raw_body = b"".join(chunks)

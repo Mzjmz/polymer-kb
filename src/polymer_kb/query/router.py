@@ -860,6 +860,8 @@ _STANDARD_PROPERTY_ALLOWLIST: dict[str, frozenset[str]] = {
     "ISO 294": frozenset({"mold_shrinkage"}),
     "ASTM D955": frozenset({"mold_shrinkage"}),
     "ISO 1133": frozenset({"melt_flow_rate"}),
+    "ISO 1133-1": frozenset({"melt_flow_rate"}),
+    "ISO 1133-2": frozenset({"melt_flow_rate"}),
     "ASTM D1238": frozenset({"melt_flow_rate"}),
     "GB/T 3682": frozenset({"melt_flow_rate"}),
     "JIS K 7210": frozenset({"melt_flow_rate"}),
@@ -874,6 +876,13 @@ _STANDARD_PROPERTY_ALLOWLIST: dict[str, frozenset[str]] = {
     "ASTM D3638": frozenset({"comparative_tracking_index"}),
     "GB/T 4207": frozenset({"comparative_tracking_index"}),
     "IEC 60695": frozenset({"glow_wire_ignition_temp", "glow_wire_flammability_index"}),
+    "IEC 60695-2-11": frozenset({"glow_wire_ignition_temp", "glow_wire_flammability_index"}),
+    "IEC 60695-2-12": frozenset({"glow_wire_flammability_index"}),
+    "IEC 60695-2-13": frozenset({"glow_wire_ignition_temp"}),
+    "ISO 60695": frozenset({"glow_wire_ignition_temp", "glow_wire_flammability_index"}),
+    "ISO 60695-2-11": frozenset({"glow_wire_ignition_temp", "glow_wire_flammability_index"}),
+    "ISO 60695-2-12": frozenset({"glow_wire_flammability_index"}),
+    "ISO 60695-2-13": frozenset({"glow_wire_ignition_temp"}),
     "IEC 60250": frozenset({"dielectric_constant", "dissipation_factor"}),
     "ASTM D150": frozenset({"dielectric_constant", "dissipation_factor"}),
 }
@@ -939,6 +948,8 @@ class _Prop:
     valued: bool = False
     condition_state: str | None = None
     load_mpa: float | None = None
+    load_kg: float | None = None
+    direction: str | None = None
     temp_c: float | None = None
     thickness_mm: float | None = None
     thickness_envelope_max: bool = False
@@ -1811,6 +1822,106 @@ def _condition_state(text: str) -> str | None:
     return None
 
 
+_LOAD_KG_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:kg(?!(?:\s*/\s*[A-Za-z0-9]+|\s*[\-·⋅]\s*(?:cm|m|mm)\b|f\b)|[A-Za-z0-9%²³^])|千克|公斤)",
+    re.IGNORECASE,
+)
+_DIRECTION_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9])(?:cross[\s-]?flow(?:\s+direction)?|transverse(?:\s+direction)?|perpendicular(?:\s+to\s+flow)?|TD)(?![A-Za-z0-9])"
+            r"|垂直(?:于)?流动(?:方向)?|垂直方向|横向(?!对比|比较)|垂直(?!燃烧|阻燃|火焰|试验|ul)",
+            re.IGNORECASE,
+        ),
+        "TD",
+    ),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9])(?:machine\s+direction|flow\s+direction|parallel(?:\s+to\s+flow)?|longitudinal(?:\s+direction)?|MD)(?![A-Za-z0-9])"
+            r"|(?<![A-Za-z0-9])(?<!melt\s)flow(?![A-Za-z0-9]|\s+(?:rate|index|value|behavior|curve|front|path|test|melt|property|properties))"
+            r"|平行(?:于)?流动(?:方向)?|流动方向|平行方向|纵向(?!对比|比较|研究)|平行(?!样|试验|实验|测定|测试|对比|比较|组|双样)",
+            re.IGNORECASE,
+        ),
+        "MD",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])isotropic(?![A-Za-z0-9])|各向同性", re.IGNORECASE),
+        "ISO",
+    ),
+)
+
+
+def _find_load_kg_conditions(text: str, consumed: list[_Span]) -> list[tuple[int, int, float]]:
+    found_loads: list[tuple[int, int, float]] = []
+    for match in _LOAD_KG_RE.finditer(text):
+        if _covered(match.start(), match.end(), consumed):
+            continue
+        op = _comparator_before(text, match.start(1))
+        if op not in (None, "eq"):
+            continue
+        val = float(match.group(1))
+        if val <= 0:
+            continue
+        found_loads.append((match.start(), match.end(), val))
+    return found_loads
+
+
+def _find_direction_conditions(text: str, consumed: list[_Span]) -> list[tuple[int, int, str]]:
+    matches: list[tuple[int, int, str]] = []
+    for pattern, canonical in _DIRECTION_SPECS:
+        for match in pattern.finditer(text):
+            if _covered(match.start(), match.end(), consumed):
+                continue
+            matches.append((match.start(), match.end(), canonical))
+    return _greedy_spans(matches)
+
+
+def _assign_extended_conditions(
+    text: str,
+    clauses: list[tuple[int, int]],
+    properties: list[_Prop],
+    consumed: list[_Span],
+) -> None:
+    """Attach optional 009 conditions ``condition_load_kg`` and ``condition_direction``."""
+
+    load_kgs = _find_load_kg_conditions(text, consumed)
+    directions = _find_direction_conditions(text, consumed)
+    if not load_kgs and not directions:
+        return
+
+    def _assign_one(
+        items: list[tuple[int, int, Any]],
+        attr: str,
+        preferred_names: frozenset[str],
+    ) -> None:
+        if not items:
+            return
+        for start, _end, value in items:
+            c_idx = _clause_index(start, clauses)
+            targets: list[_Prop] = []
+            if c_idx is not None:
+                c_start, c_end = clauses[c_idx]
+                local_props = [p for p in properties if c_start <= p.start < c_end]
+                pref_local = [p for p in local_props if p.name in preferred_names]
+                targets = pref_local or local_props
+            if not targets:
+                pref_global = [p for p in properties if p.name in preferred_names]
+                targets = pref_global
+            if not targets and len(properties) == 1:
+                targets = list(properties)
+            for prop in targets:
+                existing = getattr(prop, attr)
+                if existing is not None:
+                    if isinstance(value, float) and abs(float(existing) - value) > 1e-6:
+                        raise _Incomplete
+                    if not isinstance(value, float) and existing != value:
+                        raise _Incomplete
+                setattr(prop, attr, value)
+
+    _assign_one(load_kgs, "load_kg", frozenset({"melt_flow_rate"}))
+    _assign_one(directions, "direction", frozenset({"mold_shrinkage"}))
+
+
 def _assign_condition_states(
     text: str,
     clauses: list[tuple[int, int]],
@@ -2509,6 +2620,7 @@ def _parse_deterministic(
                 prop.valued = True
     valued = [prop for prop in properties if prop.valued]
     _assign_condition_states(text, clauses, properties, valued)
+    _assign_extended_conditions(text, clauses, properties, consumed)
     lookup = _LOOKUP_RE.search(text) is not None
     is_top_n = _is_top_n_ranking_query(text)
     is_pareto = _is_pareto_ranking_query(text)
@@ -2545,6 +2657,10 @@ def _parse_deterministic(
             kwargs["condition_state"] = prop.condition_state
         if prop.load_mpa is not None:
             kwargs["condition_load_mpa"] = prop.load_mpa
+        if prop.load_kg is not None:
+            kwargs["condition_load_kg"] = prop.load_kg
+        if prop.direction is not None:
+            kwargs["condition_direction"] = prop.direction
         if prop.temp_c is not None:
             kwargs["condition_temp_c"] = prop.temp_c
         if prop.thickness_mm is not None:
@@ -2615,7 +2731,8 @@ def dashscope_structured_query_parser(
     client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "router-v1",
+    prompt_version: str = "router-v2",
+    schema_version: str = "mpfq-v2",
 ) -> LLMParser:
     """Temperature-0 cached parser. Invalid or out-of-vocabulary JSON returns None."""
 
@@ -2632,7 +2749,7 @@ def dashscope_structured_query_parser(
                 ],
                 model_id=model_id,
                 prompt_version=prompt_version,
-                schema_version="mpfq-v1",
+                schema_version=schema_version,
                 temperature=0.0,
                 response_format={"type": "json_object"},
             )

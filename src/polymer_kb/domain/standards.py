@@ -48,10 +48,11 @@ _IEC_RE = re.compile(
     r"^\s*IEC\s*(?P<num>\d+)(?P<rest>(?:-\d+)*)(?::\d{4})?\s*$",
     re.IGNORECASE,
 )
-# Bare EN 60112 / EN 60695 adopt the IEC standard directly.
+# Bare EN 60112 / EN 60695 and DIN EN 60695 adopt the IEC standard directly,
+# preserving 60695 sub-parts (e.g. -2-11/-2-12/-2-13).
 # DIN EN 60112 is intentionally left to _EN_RE so existing corpus test expectations stay intact.
 _EN_IEC_ADOPT_RE = re.compile(
-    r"^\s*EN\s*(?P<num>60112|60695)(?P<rest>(?:-\d+)*)(?::\d{4})?\s*$",
+    r"^\s*(?:EN\s*(?P<num>60112|60695)|DIN\s+EN\s*(?P<din_num>60695))(?P<rest>(?:-\d+)*)(?::\d{4})?\s*$",
     re.IGNORECASE,
 )
 # Sub-part-sensitive families where distinct parts measure physically different protocols.
@@ -145,7 +146,7 @@ def normalize_test_standard(raw: str | None) -> NormalizedStandard:
 
     en_iec = _EN_IEC_ADOPT_RE.fullmatch(text)
     if en_iec is not None:
-        num = en_iec.group("num")
+        num = en_iec.group("num") or en_iec.group("din_num")
         rest = en_iec.group("rest") or ""
         if num in _IEC_SUBPART_FAMILIES and rest:
             return NormalizedStandard(text, f"IEC {num}{rest}", None)

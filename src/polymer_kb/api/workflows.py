@@ -36,6 +36,9 @@ from polymer_kb.api.middleware import error_envelope
 from polymer_kb.api.schemas import (
     ImportIssuePayload,
     ProjectImportResponse,
+    ReviewBatchDecideRequest,
+    ReviewBatchDecideResponse,
+    ReviewBatchItemFailure,
     ReviewDecisionRequest,
     ReviewDecisionResponse,
     ReviewQueueItemPayload,
@@ -333,6 +336,52 @@ def _resolve_target_db_name(
     )
     parsed = _extract_dbname_from_dsn(effective_dsn)
     return parsed or fallback_db
+
+
+def _escape_like_literal(prefix: str) -> str:
+    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _build_batch_scope_predicate(
+    policy: AuthPolicy,
+    principal: Any,
+) -> tuple[str, dict[str, Any]]:
+    if policy.mode != "api_key":
+        return "TRUE", {}
+    if principal is None or not getattr(principal, "authenticated", False):
+        return "FALSE", {}
+    allowed = getattr(principal, "allowed_scopes", frozenset())
+    if "*" in allowed:
+        return "TRUE", {}
+    exact_scopes: list[str] = []
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    pat_idx = 0
+    for scope_pat in sorted(allowed):
+        if not isinstance(scope_pat, str) or "\x00" in scope_pat:
+            continue
+        cleaned = scope_pat.strip()
+        if not cleaned:
+            continue
+        if cleaned.endswith("*") and len(cleaned) > 1:
+            prefix = cleaned[:-1]
+            p_key = f"scope_pat_{pat_idx}"
+            l_key = f"scope_min_len_{pat_idx}"
+            clauses.append(
+                f"(rd.scope_tag LIKE %({p_key})s ESCAPE '\\' "
+                f"AND char_length(rd.scope_tag) > %({l_key})s)"
+            )
+            params[p_key] = f"{_escape_like_literal(prefix)}%"
+            params[l_key] = len(prefix)
+            pat_idx += 1
+        else:
+            exact_scopes.append(cleaned)
+    if exact_scopes:
+        clauses.append("rd.scope_tag = ANY(%(allowed_exact_scopes)s)")
+        params["allowed_exact_scopes"] = exact_scopes
+    if not clauses:
+        return "FALSE", {}
+    return "(" + " OR ".join(clauses) + ")", params
 
 
 @contextmanager
@@ -1140,6 +1189,281 @@ def create_workflows_router(
                 message=_safe_redact(str(exc)),
                 request_id=get_current_request_id(),
             )
+
+    @router.post(
+        "/api/v1/review-queue/batch-decide",
+        response_model=ReviewBatchDecideResponse,
+        include_in_schema=False,
+    )
+    def review_batch_decide(
+        body: ReviewBatchDecideRequest,
+    ) -> ReviewBatchDecideResponse | JSONResponse:
+        _reject_nul_fields(
+            {
+                "note": body.note,
+                "reviewer_id": body.reviewer_id,
+            }
+        )
+        require_authenticated()
+        policy = _resolve_policy(policy_provider)
+        _require_writer_role(policy)
+        if body.allow_v1_write and policy.mode == "api_key":
+            _require_admin_role(policy)
+
+        active_settings = get_settings()
+        frozen_dbs = _frozen_db_names(active_settings)
+        if not body.allow_v1_write and getattr(service, "_conn", None) is None:
+            target_db = _resolve_target_db_name(service, settings=active_settings)
+            if target_db and target_db.lower() in frozen_dbs:
+                return _frozen_v1_blocked_response()
+
+        principal = get_current_principal()
+        scope_sql, scope_params = _build_batch_scope_predicate(policy, principal)
+        clean_note = (body.note or "").strip()
+        clean_reviewer = (body.reviewer_id or "").strip()
+        if clean_reviewer and clean_note:
+            effective_note = f"[{clean_reviewer}] {clean_note}"
+        elif clean_reviewer:
+            effective_note = f"reviewed_by={clean_reviewer}"
+        else:
+            effective_note = clean_note
+
+        succeeded_ids: list[int] = []
+        skipped_ids: list[int] = []
+        failed: list[ReviewBatchItemFailure] = []
+        touched_doc_ids: set[str] = set()
+
+        with _service_connection(service) as conn:
+            blocked = _check_conn_frozen_v1_write(
+                conn,
+                allow_v1_write=body.allow_v1_write,
+                settings=active_settings,
+            )
+            if blocked is not None:
+                return blocked
+
+            use_tx = (
+                getattr(service, "_conn", None) is None
+                and callable(getattr(conn, "transaction", None))
+            )
+            tx_ctx = conn.transaction() if use_tx else nullcontext()
+            with tx_ctx:
+                with conn.cursor(row_factory=dict_row) as cursor:
+                    query_params: dict[str, Any] = {"review_ids": body.review_ids, **scope_params}
+                    cursor.execute(
+                        f"""
+                        SELECT
+                            q.review_id, q.prop_id, q.status, q.doc_id, rd.scope_tag,
+                            mp.grade_id, mp.property_name_std
+                        FROM review_queue q
+                        JOIN raw_documents rd ON rd.doc_id = q.doc_id
+                        LEFT JOIN material_properties mp ON mp.prop_id = q.prop_id
+                        WHERE q.review_id = ANY(%(review_ids)s)
+                          AND {scope_sql}
+                        ORDER BY q.review_id ASC
+                        FOR UPDATE OF q
+                        """,
+                        query_params,
+                    )
+                    rows_by_id = {
+                        int(raw["review_id"]): dict(raw)
+                        for raw in (cursor.fetchall() or [])
+                    }
+
+                for rid in body.review_ids:
+                    row = rows_by_id.get(rid)
+                    row_scope = str(row.get("scope_tag") or "") if row is not None else ""
+                    if row is None or (
+                        policy.mode == "api_key"
+                        and (
+                            principal is None
+                            or not principal.authenticated
+                            or not principal.allows_scope(row_scope)
+                        )
+                    ):
+                        failed.append(
+                            ReviewBatchItemFailure(
+                                review_id=rid,
+                                code="not_found_or_out_of_scope",
+                                detail="review item not found or out of scope",
+                            )
+                        )
+                        continue
+
+                    if str(row.get("status") or "") != "open":
+                        skipped_ids.append(rid)
+                        continue
+
+                    prop_id = _text_or_none(row.get("prop_id"))
+                    doc_id = _text_or_none(row.get("doc_id"))
+
+                    if body.action == "dismiss":
+                        if prop_id is not None:
+                            failed.append(
+                                ReviewBatchItemFailure(
+                                    review_id=rid,
+                                    code="use_reject_for_property",
+                                    detail=(
+                                        "review item linked to a property cannot be dismissed"
+                                    ),
+                                )
+                            )
+                            continue
+                        try:
+                            item_ctx = conn.transaction() if use_tx else nullcontext()
+                            with item_ctx, conn.cursor() as cursor:
+                                cursor.execute(
+                                    """
+                                    UPDATE review_queue
+                                    SET status = 'dismissed',
+                                        reviewer_note = %(note)s,
+                                        resolved_at = NOW()
+                                    WHERE review_id = %(review_id)s
+                                      AND status = 'open'
+                                    """,
+                                    {"review_id": rid, "note": effective_note},
+                                )
+                                rc = getattr(cursor, "rowcount", None)
+                                if isinstance(rc, int) and rc == 0:
+                                    skipped_ids.append(rid)
+                                    continue
+                        except ValueError as exc:
+                            failed.append(
+                                ReviewBatchItemFailure(
+                                    review_id=rid,
+                                    code="invalid_review_item",
+                                    detail=_safe_redact(str(exc)),
+                                )
+                            )
+                            continue
+                        succeeded_ids.append(rid)
+                        continue
+
+                    if not prop_id:
+                        failed.append(
+                            ReviewBatchItemFailure(
+                                review_id=rid,
+                                code="no_linked_property",
+                                detail=(
+                                    "review item has no linked property; use action='dismiss'"
+                                ),
+                            )
+                        )
+                        continue
+
+                    try:
+                        item_ctx = conn.transaction() if use_tx else nullcontext()
+                        with item_ctx:
+                            if body.action == "approve":
+                                action_result = approve_property(
+                                    conn,
+                                    prop_id,
+                                    reviewer_note=effective_note,
+                                    supersede_existing=[],
+                                )
+                            else:
+                                action_result = reject_property(
+                                    conn,
+                                    prop_id,
+                                    reviewer_note=effective_note,
+                                )
+                    except ExpertConflictBlockedError:
+                        failed.append(
+                            ReviewBatchItemFailure(
+                                review_id=rid,
+                                code="expert_conflict_blocked",
+                                detail="approval blocked by existing conflicting expert value",
+                            )
+                        )
+                        continue
+                    except ValueError as exc:
+                        failed.append(
+                            ReviewBatchItemFailure(
+                                review_id=rid,
+                                code="invalid_review_item",
+                                detail=_safe_redact(str(exc)),
+                            )
+                        )
+                        continue
+
+                    succeeded_ids.append(rid)
+                    if doc_id and doc_id.strip():
+                        touched_doc_ids.add(doc_id.strip())
+                    summary_obj = getattr(action_result, "summary", None)
+                    touched_cards = getattr(summary_obj, "touched_cards", None) or ()
+                    for card_item in touched_cards:
+                        if (
+                            isinstance(card_item, (tuple, list))
+                            and len(card_item) >= 2
+                            and isinstance(card_item[1], str)
+                            and card_item[1].strip()
+                        ):
+                            touched_doc_ids.add(card_item[1].strip())
+
+        synced_docs = 0
+        warnings: list[str] = []
+        if body.sync and touched_doc_ids:
+            retriever = getattr(service, "_retriever", None)
+            if retriever is None and getattr(service, "_conn", None) is None:
+                ensure_fn = (
+                    getattr(service, "_ensure_retriever", None)
+                    or getattr(service, "_get_retriever", None)
+                    or getattr(service, "_require_retriever", None)
+                )
+                if callable(ensure_fn):
+                    try:
+                        retriever = ensure_fn()
+                    except Exception as exc:  # noqa: BLE001 - PG batch already committed
+                        warnings.append(f"sync_failed: {_safe_redact(str(exc))}")
+                        retriever = None
+            index_store = getattr(retriever, "index_store", None) if retriever is not None else None
+            embed_fn = getattr(retriever, "embed_fn", None) if retriever is not None else None
+            db_url = getattr(service, "_database_url", None) or getattr(
+                retriever, "database_url", None
+            )
+            if (
+                retriever is not None
+                and index_store is not None
+                and callable(embed_fn)
+                and isinstance(db_url, str)
+                and db_url
+            ):
+                from polymer_kb.sync.worker import MilvusSyncWorker
+
+                worker = MilvusSyncWorker(
+                    database_url=db_url,
+                    index_store=index_store,
+                    embed_fn=embed_fn,
+                )
+                for target_doc_id in sorted(touched_doc_ids):
+                    try:
+                        summary = worker.drain(doc_ids=[target_doc_id])
+                        failed_chunks = int(getattr(summary, "failed_chunks", 0) or 0)
+                        worker_errors = getattr(summary, "errors", None) or []
+                        if worker_errors:
+                            warnings.extend(_safe_redact(str(e)) for e in worker_errors)
+                        if failed_chunks == 0:
+                            synced_docs += 1
+                        elif not worker_errors:
+                            warnings.append(
+                                f"sync_failed_chunks:{target_doc_id}:{failed_chunks}"
+                            )
+                    except Exception as exc:  # noqa: BLE001 - PG batch already committed
+                        warnings.append(
+                            f"sync_failed:{target_doc_id}: {_safe_redact(str(exc))}"
+                        )
+            elif not warnings:
+                warnings.append("sync_skipped: retriever not initialized or offline")
+
+        return ReviewBatchDecideResponse(
+            action=body.action,
+            requested_count=len(body.review_ids),
+            succeeded_ids=succeeded_ids,
+            skipped_ids=skipped_ids,
+            failed=failed,
+            synced_docs=synced_docs,
+            warnings=warnings,
+        )
 
     return router
 

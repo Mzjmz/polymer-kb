@@ -47,12 +47,48 @@ import type {
   ReadinessResponse,
   ReportDraftExtractResponse,
   ResolveEntityResponse,
+  ReviewBatchDecideRequest,
+  ReviewBatchDecideResponse,
   ReviewDecisionRequest,
   ReviewDecisionResponse,
   ReviewQueueResponse,
   StructuredError,
 } from "./types";
 import { STORAGE_KEYS } from "../utils/constants";
+
+export type UnauthorizedListener = (error: StructuredError, authGen: number) => void;
+
+let authGeneration = 0;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function getAuthGeneration(): number {
+  return authGeneration;
+}
+
+export function bumpAuthGeneration(): number {
+  authGeneration += 1;
+  return authGeneration;
+}
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function emitIfUnauthorized(error: StructuredError, reqAuthGen: number): StructuredError {
+  if (error.status === 401 || error.kind === "unauthorized") {
+    for (const listener of unauthorizedListeners) {
+      try {
+        listener(error, reqAuthGen);
+      } catch {
+        // Keep API error propagation resilient against listener exceptions
+      }
+    }
+  }
+  return error;
+}
 
 export class ApiClientError extends Error {
   readonly structured: StructuredError;
@@ -628,6 +664,7 @@ interface RequestOptions {
 async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
   const method = opts.method ?? "GET";
   const scope = opts.scope ?? getStoredScope();
+  const reqAuthGen = authGeneration;
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
@@ -694,16 +731,19 @@ async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<A
   const allowed = opts.allowStatusCodes ?? [];
   if (!res.ok && !allowed.includes(res.status)) {
     throw new ApiClientError(
-      buildHttpStructuredError({
-        status: res.status,
-        payload,
-        scope,
-        requestId,
-        context: opts.context,
-        blockId: opts.blockId,
-        retryAfter: res.headers.get("Retry-After"),
-        path,
-      }),
+      emitIfUnauthorized(
+        buildHttpStructuredError({
+          status: res.status,
+          payload,
+          scope,
+          requestId,
+          context: opts.context,
+          blockId: opts.blockId,
+          retryAfter: res.headers.get("Retry-After"),
+          path,
+        }),
+        reqAuthGen,
+      ),
     );
   }
 
@@ -768,6 +808,7 @@ export const apiClient = {
     },
   ): Promise<ApiResult<AnswerResponse>> {
     const scope = opts?.scope ?? body.caller_scope_filter ?? getStoredScope();
+    const reqAuthGen = authGeneration;
     const headers: Record<string, string> = {
       Accept: "text/event-stream",
       "Content-Type": "application/json",
@@ -826,14 +867,17 @@ export const apiClient = {
         }
       }
       throw new ApiClientError(
-        buildHttpStructuredError({
-          status: res.status,
-          payload,
-          scope,
-          requestId,
-          retryAfter: res.headers.get("Retry-After"),
-          path: "/api/v1/answer/stream",
-        }),
+        emitIfUnauthorized(
+          buildHttpStructuredError({
+            status: res.status,
+            payload,
+            scope,
+            requestId,
+            retryAfter: res.headers.get("Retry-After"),
+            path: "/api/v1/answer/stream",
+          }),
+          reqAuthGen,
+        ),
       );
     }
 
@@ -1276,6 +1320,7 @@ export const apiClient = {
       caller_scope_filter: scope,
       scale: params?.scale,
     });
+    const reqAuthGen = authGeneration;
     const headers: Record<string, string> = {
       Accept: "image/png",
     };
@@ -1327,16 +1372,19 @@ export const apiClient = {
         }
       }
       throw new ApiClientError(
-        buildHttpStructuredError({
-          status: res.status,
-          payload,
-          scope,
-          requestId,
-          context: "pdf",
-          blockId,
-          retryAfter: res.headers.get("Retry-After"),
-          path: `/api/v1/evidence/${blockId}/page-image`,
-        }),
+        emitIfUnauthorized(
+          buildHttpStructuredError({
+            status: res.status,
+            payload,
+            scope,
+            requestId,
+            context: "pdf",
+            blockId,
+            retryAfter: res.headers.get("Retry-After"),
+            path: `/api/v1/evidence/${blockId}/page-image`,
+          }),
+          reqAuthGen,
+        ),
       );
     }
 
@@ -1520,6 +1568,7 @@ export const apiClient = {
     },
   ): Promise<ApiResult<ExperimentAdviseResult>> {
     const scope = body.caller_scope_filter ?? getStoredScope();
+    const reqAuthGen = authGeneration;
     const headers: Record<string, string> = {
       Accept: "text/event-stream",
       "Content-Type": "application/json",
@@ -1580,14 +1629,17 @@ export const apiClient = {
         }
       }
       throw new ApiClientError(
-        buildHttpStructuredError({
-          status: res.status,
-          payload,
-          scope,
-          requestId,
-          retryAfter: res.headers.get("Retry-After"),
-          path: url,
-        }),
+        emitIfUnauthorized(
+          buildHttpStructuredError({
+            status: res.status,
+            payload,
+            scope,
+            requestId,
+            retryAfter: res.headers.get("Retry-After"),
+            path: url,
+          }),
+          reqAuthGen,
+        ),
       );
     }
 
@@ -1903,6 +1955,7 @@ export const apiClient = {
   },
 
   async downloadTemplateXlsx(signal?: AbortSignal, sample = true): Promise<Blob> {
+    const reqAuthGen = authGeneration;
     const headers: Record<string, string> = {};
     applyAuthHeader(headers);
     const qs = sample ? "" : "?sample=false";
@@ -1942,14 +1995,17 @@ export const apiClient = {
         payload = text ? { detail: text.slice(0, 300) } : null;
       }
       throw new ApiClientError(
-        buildHttpStructuredError({
-          status: res.status,
-          payload,
-          scope: getStoredScope(),
-          requestId,
-          retryAfter: res.headers.get("Retry-After"),
-          path: "/api/v1/projects/template.xlsx",
-        }),
+        emitIfUnauthorized(
+          buildHttpStructuredError({
+            status: res.status,
+            payload,
+            scope: getStoredScope(),
+            requestId,
+            retryAfter: res.headers.get("Retry-After"),
+            path: "/api/v1/projects/template.xlsx",
+          }),
+          reqAuthGen,
+        ),
       );
     }
 
@@ -2074,6 +2130,18 @@ export const apiClient = {
         scope: body.caller_scope_filter ?? getStoredScope(),
       },
     );
+  },
+
+  batchDecideReviews(
+    body: ReviewBatchDecideRequest,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ReviewBatchDecideResponse>> {
+    return apiRequest<ReviewBatchDecideResponse>("/api/v1/review-queue/batch-decide", {
+      method: "POST",
+      body,
+      signal,
+      scope: getStoredScope(),
+    });
   },
 
   /* ------------------------------------------------------------------------

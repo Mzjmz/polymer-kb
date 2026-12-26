@@ -247,6 +247,7 @@ class DocumentRetireResponse(BaseModel):
     doc_id: str
     scope_tag: str
     retired: bool = True
+    already_retired: bool = False
     blocks_deactivated: int = 0
     properties_superseded: int = 0
     reviews_dismissed: int = 0
@@ -631,6 +632,7 @@ def create_lifecycle_router(
                     reviews_dismissed = _extract_count(cursor.fetchone())
 
                 retire_summary = retire_document_for_deletion(conn, doc_id)
+                already_retired = bool(retire_summary.get("already_retired", False))
                 blocks_deactivated = int(retire_summary.get("retired_blocks", 0) or 0)
                 properties_superseded = int(retire_summary.get("superseded_properties", 0) or 0)
                 peer_cards = retire_summary.get("touched_peer_cards") or ()
@@ -652,6 +654,18 @@ def create_lifecycle_router(
         warnings: list[str] = []
         if sync:
             retriever = getattr(service, "_retriever", None)
+            if retriever is None and getattr(service, "_conn", None) is None:
+                ensure_fn = (
+                    getattr(service, "_ensure_retriever", None)
+                    or getattr(service, "_get_retriever", None)
+                    or getattr(service, "_require_retriever", None)
+                )
+                if callable(ensure_fn):
+                    try:
+                        retriever = ensure_fn()
+                    except Exception as exc:  # noqa: BLE001 - PG retirement already committed
+                        warnings.append(f"sync_failed: {_safe_redact(str(exc))}")
+                        retriever = None
             index_store = getattr(retriever, "index_store", None) if retriever is not None else None
             embed_fn = getattr(retriever, "embed_fn", None) if retriever is not None else None
             db_url = getattr(service, "_database_url", None) or getattr(
@@ -681,13 +695,14 @@ def create_lifecycle_router(
                     )
                 except Exception as exc:  # noqa: BLE001 - PG retirement already committed
                     warnings.append(f"sync_failed: {_safe_redact(str(exc))}")
-            else:
+            elif not warnings:
                 warnings.append("sync_skipped: retriever not initialized or offline")
 
         return DocumentRetireResponse(
             doc_id=doc_id,
             scope_tag=effective_scope,
             retired=True,
+            already_retired=already_retired,
             blocks_deactivated=blocks_deactivated,
             properties_superseded=properties_superseded,
             reviews_dismissed=reviews_dismissed,

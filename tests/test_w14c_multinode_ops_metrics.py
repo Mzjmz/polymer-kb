@@ -595,11 +595,18 @@ def test_docker_compose_2g_and_redis_password_contract() -> None:
     redis_svc = doc["services"]["redis"]
     assert redis_svc["environment"]["REDIS_PASSWORD"] == "${REDIS_PASSWORD:-}"
     cmd = [str(c) for c in redis_svc["command"]]
-    assert cmd[0] == "redis-server"
-    assert "--requirepass" in cmd
-    assert cmd[cmd.index("--requirepass") + 1] == "${REDIS_PASSWORD:-}"
+    assert cmd[:3] == ["sh", "-eu", "-c"]
+    cmd_script = cmd[3]
+    assert 'pw="$${REDIS_PASSWORD:-}"' in cmd_script
+    assert 'trimmed="$$(printf' in cmd_script
+    assert '"$${#trimmed}" -lt 8' in cmd_script
+    assert "exit 1" in cmd_script
+    assert "exec redis-server" in cmd_script
+    assert '--requirepass "$$pw"' in cmd_script
     hc = " ".join(str(x) for x in redis_svc["healthcheck"]["test"])
-    assert "redis-cli" in hc and "ping" in hc
+    assert "else redis-cli ping" not in hc
+    assert 'if [ -z "$$REDIS_PASSWORD" ]; then exit 1; fi;' in hc
+    assert 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping' in hc
 
     if shutil.which("docker") is not None:
         proc = subprocess.run(

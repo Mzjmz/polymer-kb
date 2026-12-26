@@ -15,6 +15,7 @@ import { FourElementCallout } from "../FourElementCallout";
 import { IconAlert, IconCheck, IconRefresh } from "../Icons";
 
 const PAGE_LIMIT = 20;
+const BATCH_DECIDE_CHUNK_SIZE = 200;
 const ABS_ZERO_C = -273.15;
 
 const COMMON_REASON_CODES = [
@@ -56,7 +57,9 @@ interface BatchSummary {
   total: number;
   done: number;
   succeeded: number;
-  failed: Array<{ reviewId: number; message: string }>;
+  skipped: number;
+  failed: Array<{ reviewId: number; code?: string; message: string }>;
+  warnings?: string[];
 }
 
 function numToInput(value: number | null | undefined): string {
@@ -158,7 +161,9 @@ const NULLABLE_CLEARABLE_FIELDS = [
 
 type NullableClearableField = (typeof NULLABLE_CLEARABLE_FIELDS)[number];
 
-export const ReviewQueueTab: React.FC = () => {
+export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
+  batchChunkSize = BATCH_DECIDE_CHUNK_SIZE,
+}) => {
   const { scope, credVersion, canWrite, openEvidence, openCredentialModal, refreshCatalogOverview } =
     usePortal();
 
@@ -542,35 +547,57 @@ export const ReviewQueueTab: React.FC = () => {
       total: targets.length,
       done: 0,
       succeeded: 0,
+      skipped: 0,
       failed: [],
+      warnings: [],
     });
 
     const note = batchNote.trim() || undefined;
     let succeeded = 0;
+    let skipped = 0;
     const succeededIds = new Set<number>();
-    const failed: Array<{ reviewId: number; message: string }> = [];
+    const failed: Array<{ reviewId: number; code?: string; message: string }> = [];
+    const warnings: string[] = [];
+    let done = 0;
     let cancelled = false;
 
     try {
-      for (let i = 0; i < targets.length; i += 1) {
+      const targetIds = targets.map((t) => t.review_id);
+      const effectiveChunkSize = Math.max(1, Math.min(BATCH_DECIDE_CHUNK_SIZE, batchChunkSize));
+      for (let start = 0; start < targetIds.length; start += effectiveChunkSize) {
         if (epoch !== scopeEpochRef.current || ctrl.signal.aborted || batchCancelRef.current) {
           cancelled = true;
           break;
         }
-        const item = targets[i];
+        const chunkIds = targetIds.slice(start, start + effectiveChunkSize);
         try {
-          await apiClient.postReviewDecision(
-            item.review_id,
+          const res = await apiClient.batchDecideReviews(
             {
+              review_ids: chunkIds,
               action,
-              caller_scope_filter: scope,
-              reviewer_note: note,
+              note,
+              allow_v1_write: false,
+              sync: false,
             },
             ctrl.signal,
           );
           if (epoch !== scopeEpochRef.current) return;
-          succeeded += 1;
-          succeededIds.add(item.review_id);
+          for (const sid of res.data.succeeded_ids) {
+            succeeded += 1;
+            succeededIds.add(sid);
+          }
+          skipped += res.data.skipped_ids.length;
+          for (const f of res.data.failed) {
+            failed.push({
+              reviewId: f.review_id,
+              code: f.code,
+              message: f.detail || f.code,
+            });
+          }
+          if (res.data.warnings && res.data.warnings.length > 0) {
+            warnings.push(...res.data.warnings);
+          }
+          done += chunkIds.length;
         } catch (err) {
           if (epoch !== scopeEpochRef.current) return;
           if (
@@ -581,22 +608,45 @@ export const ReviewQueueTab: React.FC = () => {
             cancelled = true;
             break;
           }
+          const isUnauth =
+            err instanceof ApiClientError &&
+            (err.structured.status === 401 || err.structured.kind === "unauthorized");
           const msg =
             err instanceof ApiClientError
               ? err.structured.reason
               : err instanceof Error
                 ? err.message
                 : "请求失败";
-          failed.push({ reviewId: item.review_id, message: msg });
+          for (const cid of chunkIds) {
+            failed.push({ reviewId: cid, code: isUnauth ? "unauthorized" : undefined, message: msg });
+          }
+          done += chunkIds.length;
+          if (isUnauth) {
+            // Stop immediately on 401 so subsequent chunks are not sent with invalid credentials,
+            // and preserve selection of all un-succeeded items.
+            cancelled = true;
+            setBatchSummary({
+              action,
+              total: targets.length,
+              done,
+              succeeded,
+              skipped,
+              failed: [...failed],
+              warnings: [...warnings],
+            });
+            break;
+          }
         }
 
         if (epoch !== scopeEpochRef.current) return;
         setBatchSummary({
           action,
           total: targets.length,
-          done: i + 1,
+          done,
           succeeded,
+          skipped,
           failed: [...failed],
+          warnings: [...warnings],
         });
       }
 
@@ -611,9 +661,11 @@ export const ReviewQueueTab: React.FC = () => {
           setBatchSummary({
             action,
             total: targets.length,
-            done: succeeded + failed.length,
+            done: succeeded + skipped + failed.length,
             succeeded,
+            skipped,
             failed: [...failed],
+            warnings: [...warnings],
           });
           if (succeeded > 0) {
             void refreshCatalogOverview();
@@ -844,7 +896,8 @@ export const ReviewQueueTab: React.FC = () => {
                 <strong className="mono">
                   {batchSummary.done}/{batchSummary.total}
                 </strong>
-                {" · "}成功 {batchSummary.succeeded} 条 · 失败 {batchSummary.failed.length} 条
+                {" · "}成功 {batchSummary.succeeded} 条 · 跳过 {batchSummary.skipped} 条 · 失败{" "}
+                {batchSummary.failed.length} 条
               </span>
             </div>
             {batchSummary.failed.length > 0 ? (
@@ -852,9 +905,14 @@ export const ReviewQueueTab: React.FC = () => {
                 失败明细：
                 {batchSummary.failed
                   .slice(0, 5)
-                  .map((f) => `#${f.reviewId}(${f.message})`)
+                  .map((f) => `#${f.reviewId}(${f.code ? `${f.code}: ` : ""}${f.message})`)
                   .join("；")}
                 {batchSummary.failed.length > 5 ? ` 等 ${batchSummary.failed.length} 项` : ""}
+              </div>
+            ) : null}
+            {batchSummary.warnings && batchSummary.warnings.length > 0 ? (
+              <div className="section-note" style={{ marginTop: 4 }}>
+                提示：{batchSummary.warnings.join("；")}
               </div>
             ) : null}
           </div>

@@ -311,8 +311,8 @@ def extract_block_properties(
     dashscope_client: DashScopeClient,
     *,
     model_id: str = "qwen-plus",
-    prompt_version: str = "ext-v1",
-    schema_version: str = "mp-v1",
+    prompt_version: str = "ext-v2",
+    schema_version: str = "mp-v2",
     max_table_rows_per_call: int = 10,
     max_cells_per_call: int = 30,
 ) -> BlockExtractionResult:

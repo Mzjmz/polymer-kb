@@ -116,15 +116,87 @@ _ALLOY_TOKEN_ALT = (
     r"PPA|PPSU|PES|PSU|PPS|TPU|PU|PBAT|PBT|PLA|PEEK|PEI|LCP|ABS|ASA|POM|PMMA|PTFE|PVDF|PVC|"
     r"PDMS|PI|PET|HDPE|LDPE|LLDPE|UHMWPE|PE|PP|PC|PS|EPOXY|SAN|HIPS|PPE|PPO|SEBS|EPDM|EVA"
 )
+_ALLOY_ZH_TOKEN_ALT = (
+    r"聚酰胺\s*6[.,/\-]?12|尼龙\s*6[.,/\-]?12|"
+    r"聚酰胺\s*10T|尼龙\s*10T|"
+    r"聚酰胺\s*9T|尼龙\s*9T|"
+    r"聚酰胺\s*6[.,/\-]?6|尼龙\s*6[.,/\-]?6|"
+    r"聚酰胺\s*4[.,/\-]?6|尼龙\s*4[.,/\-]?6|"
+    r"聚酰胺\s*12|尼龙\s*12|"
+    r"聚酰胺\s*11|尼龙\s*11|"
+    r"聚酰胺\s*6|尼龙\s*6|"
+    r"聚邻苯二甲酰胺|聚苯砜|聚醚砜|聚砜|聚苯硫醚|热塑性聚氨酯|聚氨酯|"
+    r"聚对苯二甲酸[-‐‑\s]?己二酸丁二醇酯|聚对苯二甲酸丁二醇酯|聚对苯二甲酸乙二醇酯|"
+    r"聚乳酸|聚醚醚酮|聚醚酰亚胺|聚甲醛|聚甲基丙烯酸甲酯|聚四氟乙烯|聚偏氟乙烯|"
+    r"聚二甲基硅氧烷|聚酰亚胺|聚丙烯|聚乙烯|聚氯乙烯|聚苯乙烯|聚碳酸酯|聚苯醚|环氧(?:树脂)?"
+)
+_ALLOY_MEMBER_ALT = rf"(?:{_ALLOY_ZH_TOKEN_ALT}|{_ALLOY_TOKEN_ALT})"
 _ALLOY_RE = re.compile(
     rf"(?<![A-Za-z0-9])(?P<left>{_ALLOY_TOKEN_ALT})\s*[/+\-]\s*(?P<right>{_ALLOY_TOKEN_ALT})(?![A-Za-z0-9])"
 )
+_ALLOY_ZH_SEP_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(?P<left>{_ALLOY_MEMBER_ALT})\s*[/+＋\-]\s*(?P<right>{_ALLOY_MEMBER_ALT})(?![A-Za-z0-9])"
+)
+_ALLOY_ZH_BLEND_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(?P<left>{_ALLOY_MEMBER_ALT})\s*(?:与|和|及|跟)\s*(?P<right>{_ALLOY_MEMBER_ALT})"
+    r"(?:\s*(?:的)?\s*(?:共混(?:物|改性)?|合金|复配|blend|alloy))",
+    re.IGNORECASE,
+)
+_ALLOY_ZH_CANON_MAP: dict[str, str] = {
+    "尼龙612": "PA612",
+    "聚酰胺612": "PA612",
+    "尼龙10T": "PA10T",
+    "聚酰胺10T": "PA10T",
+    "尼龙9T": "PA9T",
+    "聚酰胺9T": "PA9T",
+    "尼龙66": "PA66",
+    "聚酰胺66": "PA66",
+    "尼龙46": "PA46",
+    "聚酰胺46": "PA46",
+    "尼龙12": "PA12",
+    "聚酰胺12": "PA12",
+    "尼龙11": "PA11",
+    "聚酰胺11": "PA11",
+    "尼龙6": "PA6",
+    "聚酰胺6": "PA6",
+    "聚邻苯二甲酰胺": "PPA",
+    "聚苯砜": "PPSU",
+    "聚醚砜": "PES",
+    "聚砜": "PSU",
+    "聚苯硫醚": "PPS",
+    "热塑性聚氨酯": "TPU",
+    "聚氨酯": "PU",
+    "聚对苯二甲酸己二酸丁二醇酯": "PBAT",
+    "聚对苯二甲酸丁二醇酯": "PBT",
+    "聚对苯二甲酸乙二醇酯": "PET",
+    "聚乳酸": "PLA",
+    "聚醚醚酮": "PEEK",
+    "聚醚酰亚胺": "PEI",
+    "聚甲醛": "POM",
+    "聚甲基丙烯酸甲酯": "PMMA",
+    "聚四氟乙烯": "PTFE",
+    "聚偏氟乙烯": "PVDF",
+    "聚二甲基硅氧烷": "PDMS",
+    "聚酰亚胺": "PI",
+    "聚丙烯": "PP",
+    "聚乙烯": "PE",
+    "聚氯乙烯": "PVC",
+    "聚苯乙烯": "PS",
+    "聚碳酸酯": "PC",
+    "聚苯醚": "PPE",
+    "环氧树脂": "EPOXY",
+    "环氧": "EPOXY",
+}
 
 
 def _canonical_alloy_member(token: str) -> str:
-    compact = re.sub(r"[\s.,/\-]+", "", token).upper()
+    compact = re.sub(r"[\s.,/\-‐‑]+", "", token).upper()
+    if compact in _ALLOY_ZH_CANON_MAP:
+        return _ALLOY_ZH_CANON_MAP[compact]
     if compact in {"HDPE", "LDPE", "LLDPE", "UHMWPE"}:
         return "PE"
+    if compact in {"PPO", "PPE"}:
+        return "PPE"
     return compact
 
 
@@ -398,11 +470,12 @@ def infer_polymer_family(
     """
 
     text = f"{title}\n{file_name}"
-    for match in _ALLOY_RE.finditer(text):
-        left = _canonical_alloy_member(match.group("left"))
-        right = _canonical_alloy_member(match.group("right"))
-        if left != right:
-            return "MULTI"
+    for alloy_re in (_ALLOY_RE, _ALLOY_ZH_SEP_RE, _ALLOY_ZH_BLEND_RE):
+        for match in alloy_re.finditer(text):
+            left = _canonical_alloy_member(match.group("left"))
+            right = _canonical_alloy_member(match.group("right"))
+            if left != right:
+                return "MULTI"
     for pattern, family in _FAMILY_RULES:
         if pattern.search(text):
             return family

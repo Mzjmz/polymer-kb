@@ -210,8 +210,17 @@ def create_app(
     redis_url: str | None = None,
     metrics_registry: Any | None = None,
     audit_log_enabled: bool | None = None,
+    audit_log_per_worker: bool | None = None,
     mcp_stateless_http: bool = True,
     web_dist_dir: Path | str | None = None,
+    probe_token: str | None = None,
+    probe_allow_cidrs: str | Sequence[str] | None = None,
+    metrics_token: str | None = None,
+    feedback_rate_limit_per_min: int | None = None,
+    upload_reap_interval_s: float | None = None,
+    upload_shutdown_timeout_s: float | None = None,
+    outbox_bg_sync_enabled: bool | None = None,
+    outbox_bg_sync_interval_s: float | None = None,
 ) -> Any:
     """Build the FastAPI app from Track A's factory, including UI profile hints."""
 
@@ -235,8 +244,17 @@ def create_app(
         redis_url=redis_url,
         metrics_registry=metrics_registry,
         audit_log_enabled=audit_log_enabled,
+        audit_log_per_worker=audit_log_per_worker,
         mcp_stateless_http=mcp_stateless_http,
         web_dist_dir=web_dist_dir,
+        probe_token=probe_token,
+        probe_allow_cidrs=probe_allow_cidrs,
+        metrics_token=metrics_token,
+        feedback_rate_limit_per_min=feedback_rate_limit_per_min,
+        upload_reap_interval_s=upload_reap_interval_s,
+        upload_shutdown_timeout_s=upload_shutdown_timeout_s,
+        outbox_bg_sync_enabled=outbox_bg_sync_enabled,
+        outbox_bg_sync_interval_s=outbox_bg_sync_interval_s,
     )
 
 
@@ -707,6 +725,7 @@ def _build_serve_app_kwargs(
         "trusted_proxies": getattr(settings, "gateway_trusted_proxies", ""),
         "redis_url": getattr(settings, "gateway_redis_url", ""),
         "audit_log_enabled": settings.gateway_audit_log_enabled,
+        "audit_log_per_worker": getattr(settings, "gateway_audit_log_per_worker", None),
         "mcp_stateless_http": getattr(settings, "gateway_mcp_stateless_http", True),
         "web_dist_dir": getattr(settings, "gateway_web_dist_dir", None),
         "probe_token": getattr(settings, "gateway_probe_token", None),
@@ -874,6 +893,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             trusted_proxies=getattr(settings, "gateway_trusted_proxies", None),
             minio_secret_key=getattr(settings, "minio_secret_key", None),
             redis_url=getattr(settings, "gateway_redis_url", None),
+            redis_require_tls=getattr(settings, "gateway_redis_require_tls", None),
+            workers=workers,
         )
     except ValueError as exc:
         print(redact_secrets(str(exc)), file=sys.stderr)
@@ -1039,6 +1060,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
                 trusted_proxies=getattr(settings, "gateway_trusted_proxies", None),
                 minio_secret_key=getattr(settings, "minio_secret_key", None),
                 redis_url=getattr(settings, "gateway_redis_url", None),
+                redis_require_tls=getattr(settings, "gateway_redis_require_tls", None),
             )
         except ValueError as exc:
             print(redact_secrets(str(exc)), file=sys.stderr)

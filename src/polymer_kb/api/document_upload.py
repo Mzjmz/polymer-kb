@@ -77,6 +77,7 @@ _MAX_SCOPE_LEN = 64
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PYPDF_FALLBACK_FINGERPRINT = "pypdf_fallback:v1"
 _PYPDF_FALLBACK_REVIEW_REASON = "pypdf_fallback_degraded"
+_PYPDF_FALLBACK_REJECTED_ERROR = "pypdf_fallback_rejected_by_policy"
 _PYPDF_FALLBACK_WARNING = (
     "MinerU 未配置或离线，已自动降级为 pypdf 文本抽取"
     "（仅提取正文文本块，不含复杂表格/公式版面识别）"
@@ -236,6 +237,23 @@ class UploadJobStoreUnavailableError(RuntimeError):
 
 class _CrossTenantDocumentConflictError(RuntimeError):
     """Raised when uploaded PDF matches an existing document in another scope."""
+
+
+class _PypdfFallbackRejectedError(RuntimeError):
+    """Raised when policy forbids degraded ``pypdf_fallback`` ingestion."""
+
+
+def _should_reject_pypdf_fallback(settings: Any) -> bool:
+    if hasattr(settings, "gateway_reject_pypdf_fallback"):
+        explicit = settings.gateway_reject_pypdf_fallback
+        if explicit is not None:
+            return bool(explicit)
+    return os.getenv("GATEWAY_REJECT_PYPDF_FALLBACK", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 DocumentUploadDocType = Literal["TDS", "PAPER", "PATENT", "PROJECT_REPORT"]
 DocumentUploadJobState = Literal[
@@ -2045,14 +2063,14 @@ def _run_upload_pipeline(
         ).strip()
         mineru_fn = manager._mineru_parse_fn
 
+        mineru_failure_note: str | None = None
         if mineru_fn is not None:
             try:
                 raw_mineru = mineru_fn(raw_bytes, file_name)
                 payload, parser_fingerprint = _coerce_mineru_result(raw_mineru)
                 parser_backend = "mineru"
             except Exception as exc:  # noqa: BLE001 - approved D4 degradation
-                warnings.append(_PYPDF_FALLBACK_WARNING)
-                warnings.append(f"MinerU 解析失败回退原因: {_safe_redact(type(exc).__name__)}")
+                mineru_failure_note = f"MinerU 解析失败回退原因: {_safe_redact(type(exc).__name__)}"
                 payload = None
         elif mineru_token:
             try:
@@ -2066,15 +2084,20 @@ def _run_upload_pipeline(
                 parser_fingerprint = parsed.parser_fingerprint
                 parser_backend = "mineru"
             except Exception as exc:  # noqa: BLE001 - approved D4 degradation
-                warnings.append(_PYPDF_FALLBACK_WARNING)
-                warnings.append(f"MinerU 解析失败回退原因: {_safe_redact(type(exc).__name__)}")
+                mineru_failure_note = f"MinerU 解析失败回退原因: {_safe_redact(type(exc).__name__)}"
                 payload = None
-        else:
-            warnings.append(_PYPDF_FALLBACK_WARNING)
 
         if payload is None:
             parser_backend = "pypdf_fallback"
             parser_fingerprint = _PYPDF_FALLBACK_FINGERPRINT
+            if _should_reject_pypdf_fallback(settings):
+                if mineru_failure_note is not None:
+                    warnings.append(mineru_failure_note)
+                warnings.append(_PYPDF_FALLBACK_REJECTED_ERROR)
+                raise _PypdfFallbackRejectedError(_PYPDF_FALLBACK_REJECTED_ERROR)
+            warnings.append(_PYPDF_FALLBACK_WARNING)
+            if mineru_failure_note is not None:
+                warnings.append(mineru_failure_note)
             payload, pypdf_warnings = _extract_pypdf_content_list(
                 raw_bytes,
                 file_name=file_name,
@@ -2289,6 +2312,15 @@ def _run_upload_pipeline(
             parser_backend=parser_backend,
             warnings=warnings,
             error=_CROSS_TENANT_CONFLICT_MSG,
+        )
+    except _PypdfFallbackRejectedError:
+        shutil.rmtree(resolved_upload_dir, ignore_errors=True)
+        manager.update_job(
+            job_id,
+            status="failed",
+            parser_backend=parser_backend,
+            warnings=warnings,
+            error=_PYPDF_FALLBACK_REJECTED_ERROR,
         )
     except BaseException as exc:  # noqa: BLE001 - redact and surface cleanly
         shutil.rmtree(resolved_upload_dir, ignore_errors=True)
