@@ -35,6 +35,7 @@ from polymer_kb.config import get_settings
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.families import POLYMER_FAMILIES, PolymerFamily
 from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 from polymer_kb.ingestion.block_builder import ParsedBlockDraft, build_parsed_blocks
 from polymer_kb.ingestion.conflicts import (
     _atomic,
@@ -58,6 +59,14 @@ TextExtractMode = Literal["auto", "all", "none"]
 _DOC_TYPES = frozenset({"TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPORT"})
 _FAMILIES = POLYMER_FAMILIES
 _TEXT_MODES = frozenset({"auto", "all", "none"})
+_VALID_CONDITION_STATES = frozenset({"dry", "conditioned", "unspecified"})
+_SAFE_DEFER_REASONS = frozenset(
+    {
+        "headerless_table_unmerged",
+        "table_caption_condition_deferred",
+        "unknown_property",
+    }
+)
 _GENERIC_HEADER_KEYS = frozenset(
     {
         "value",
@@ -621,19 +630,31 @@ def _ingest_mineru_payload(
         )
     _set_status(conn, doc_id, "extracted")
     created = sync_grade_store_to_db(conn, store, scope_tag=clean_scope_tag)
-    persistable = [draft for draft in drafts if draft.grade_id]
-    gradeless = [draft for draft in drafts if not draft.grade_id]
+    persistable: list[VerifiedPropertyDraft] = []
+    deferred_non_persistable: list[VerifiedPropertyDraft] = []
+    for draft in drafts:
+        if _is_persistable_draft(draft):
+            persistable.append(draft)
+        else:
+            deferred_non_persistable.append(draft)
     snapshots = persist_verified_properties(conn, persistable) if persistable else []
-    for draft in gradeless:
-        reason = draft.reason_codes[0] if draft.reason_codes else "unresolved_grade"
-        _open_block_review(
+    deferred_safe_count = 0
+    for draft in deferred_non_persistable:
+        reason, is_safe = _classify_deferred_draft(draft)
+        payload = draft.model_dump(mode="json")
+        payload["is_safe_deferral"] = is_safe
+        if is_safe and not draft.is_safe_deferral:
+            payload["deferred_as_safe"] = True
+        inserted = _open_block_review(
             conn,
-            block_id=draft.block_id or "",
+            block_id=draft.block_id if isinstance(draft.block_id, str) else "",
             doc_id=doc_id,
             reason_code=reason,
-            is_safe=bool(draft.is_safe_deferral),
-            payload=draft.model_dump(mode="json"),
+            is_safe=is_safe,
+            payload=payload,
         )
+        if inserted and is_safe:
+            deferred_safe_count += 1
     _set_status(conn, doc_id, "ready_for_index")
     parsed_count, card_count = _enqueue_current_outbox(conn, doc_id)
     total_card_outbox = card_count + len(reparse_touched)
@@ -657,7 +678,10 @@ def _ingest_mineru_payload(
         auto_approved_count=statuses.count("auto_approved"),
         pending_review_count=statuses.count("pending_review"),
         conflict_count=statuses.count("conflict"),
-        safe_deferral_count=sum(draft.is_safe_deferral for draft in drafts),
+        safe_deferral_count=(
+            sum(bool(draft.is_safe_deferral) for draft in persistable)
+            + deferred_safe_count
+        ),
         grades_created=len(created),
         outbox_parsed_chunk_count=parsed_count,
         outbox_property_card_count=total_card_outbox,
@@ -1186,6 +1210,61 @@ def _retire_reparsed_document(
     return ordered_cards
 
 
+def _nonblank_str(value: Any) -> bool:
+    """True when ``value`` is a string containing non-whitespace characters."""
+
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_persistable_draft(draft: VerifiedPropertyDraft) -> bool:
+    """True when ``draft`` passes required-ID, vocabulary, and condition-state prechecks."""
+
+    raw_state = "unspecified" if draft.condition_state is None else draft.condition_state
+    return (
+        _nonblank_str(draft.grade_id)
+        and _nonblank_str(draft.block_id)
+        and _nonblank_str(draft.doc_id)
+        and isinstance(draft.property_name_std, str)
+        and draft.property_name_std in PROPERTY_VOCABULARY
+        and isinstance(raw_state, str)
+        and raw_state in _VALID_CONDITION_STATES
+    )
+
+
+def _classify_deferred_draft(draft: VerifiedPropertyDraft) -> tuple[str, bool]:
+    """Return ``(reason_code, is_safe_deferral)`` for a non-persistable draft."""
+
+    raw_state = "unspecified" if draft.condition_state is None else draft.condition_state
+    reason_codes = (
+        draft.reason_codes
+        if isinstance(draft.reason_codes, Sequence)
+        and not isinstance(draft.reason_codes, (str, bytes))
+        else ()
+    )
+    if not _nonblank_str(draft.grade_id):
+        reason = str(reason_codes[0]) if reason_codes else "unresolved_grade"
+        return reason, bool(draft.is_safe_deferral)
+    state_ok = isinstance(raw_state, str) and raw_state in _VALID_CONDITION_STATES
+    if not _nonblank_str(draft.property_name_std):
+        reason = str(reason_codes[0]) if reason_codes else "missing_property_name"
+        return reason, bool(draft.is_safe_deferral)
+    if (
+        not isinstance(draft.property_name_std, str)
+        or draft.property_name_std not in PROPERTY_VOCABULARY
+    ):
+        non_safe_reasons = [
+            str(code) for code in reason_codes if code not in _SAFE_DEFER_REASONS
+        ]
+        if state_ok and not non_safe_reasons:
+            return "unknown_property", True
+        reason = non_safe_reasons[0] if non_safe_reasons else "invalid_condition_state"
+        return reason, bool(draft.is_safe_deferral)
+    if not state_ok:
+        return "invalid_condition_state", bool(draft.is_safe_deferral)
+    reason = str(reason_codes[0]) if reason_codes else "missing_required_identity"
+    return reason, bool(draft.is_safe_deferral)
+
+
 def _open_block_review(
     conn: Connection[Any],
     *,
@@ -1194,12 +1273,13 @@ def _open_block_review(
     reason_code: str,
     is_safe: bool,
     payload: Mapping[str, Any],
-) -> None:
-    if not block_id:
-        return
+) -> bool:
+    clean_block_id = block_id.strip() if isinstance(block_id, str) else ""
+    if not clean_block_id:
+        return False
     reason = (reason_code or "unresolved_grade")[:64]
-    if _open_block_review_exists(conn, block_id, reason, payload):
-        return
+    if _open_block_review_exists(conn, clean_block_id, reason, payload):
+        return False
     conn.execute(
         """
         INSERT INTO review_queue (
@@ -1211,13 +1291,14 @@ def _open_block_review(
         )
         """,
         {
-            "block_id": block_id,
+            "block_id": clean_block_id,
             "doc_id": doc_id,
             "reason": reason,
             "is_safe": is_safe,
             "payload": Jsonb(dict(payload)),
         },
     )
+    return True
 
 
 def _open_block_review_exists(
