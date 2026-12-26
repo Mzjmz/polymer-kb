@@ -1966,6 +1966,16 @@ work_items:
   "priority": "P1"
   "evidence": [".awr/artifacts/w16-5-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-1d2e8ccdbedd06532589e8f7754dd911"
+  "title": "Wave 17-01: 修复真实商用 TDS 入库暴露的 MinerU Fake-IP 代理兼容与 rebuild_v2_index 009 字段透传"
+  "status": "completed"
+  "acceptance": ["mineru.py/config.py/pipeline.py/document_upload.py/docker-compose.gateway.yml/GATEWAY_GUIDE.md: 新增显式 opt-in 开关 MINERU_ALLOW_FAKE_IP_PROXY (默认 False 严守默认 fail-closed)，仅在 allow_fake_ip_proxy=True 且 scheme=https 且非字面 IP 且命中允许域名白名单时放行 RFC 2544 Fake-IP 198.18.0.0/15，严禁放行回环/私网/IMDS/CGNAT/ULA/字面 IP","scripts/rebuild_v2_index.py: 兼容探测 sql/009 新增列 condition_load_kg、condition_direction 与 condition_extra_json，确保重建 V2 物性卡完整呈现 MFR 载荷与 MD/TD 方向","新增单测 tests/test_w17_01_mineru_fakeip_and_rebuild.py，更新 OPTIMIZATION_CHANGELOG.md，全量 ruff/pytest/compose 过绿并获独立只读 Toxic-Reviewer-W17 (Gemini Helium XHigh) VERDICT: PASS"]
+  "goal": ["evolution-goal"]
+  "kind": "bugfix"
+  "next_action": "完成独立只读 Toxic-Reviewer-W17 复审与全量 pytest 后闭环 W17-01 并继续 Stage 2 52 份商用 TDS 入库"
+  "priority": "P1"
+  "evidence": [".awr/artifacts/w17-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
