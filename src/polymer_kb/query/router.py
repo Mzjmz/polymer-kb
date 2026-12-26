@@ -12,8 +12,9 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -22,6 +23,7 @@ from pydantic import ValidationError
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
+from polymer_kb.domain.intervals import InvalidIntervalError, parse_value_expression
 from polymer_kb.domain.properties import (
     PROPERTY_VOCABULARY,
     UnsupportedUnitError,
@@ -46,32 +48,53 @@ _TRIGGER_COMPARATOR = re.compile(
     r"\babove\b|\bbelow\b|\bexceed\w*\b|\bwithin\b",
     re.IGNORECASE,
 )
+_SCI_EXP_SUP_SRC = r"[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+"
+_POW10_SRC = rf"10(?:\^(?:\{{[+\-−]?\d+\}}|[+\-−]?\d+)|{_SCI_EXP_SUP_SRC})"
+_NUM_SRC = (
+    rf"(?:(?:\d+(?:\.\d+)?\s*[×xX*·⋅]\s*)?{_POW10_SRC}"
+    rf"|\d+(?:\.\d+)?[eE][+\-−]?\d+"
+    rf"|\d+(?:\.\d+)?)"
+)
 _UNIT_SRC = (
     r"GPa|MPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|ft[·⋅*\-]?lbf?/in|J/m|ppm/K|"
     r"kg/m³|kg/m3|g/cm³|g/cm3|g/cc|g/10\s*min|dg/min|vol%|volts?|"
-    r"[TGMkm](?:Ω|ω|Ohm)[·⋅*\-]?cm|[TGMkm](?:Ω|ω|Ohm)[·⋅*\-]?m|"
-    r"Ω[·⋅*\-]?cm|Ω[·⋅*\-]?m|Ohm[·⋅*\-]?cm|Ohm[·⋅*\-]?m|°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
+    r"[TGMkm](?:Ω|Ω|ω|Ohm)[·⋅*\-]?cm|[TGMkm](?:Ω|Ω|ω|Ohm)[·⋅*\-]?m|"
+    r"(?:Ω|Ω|ω|Ohm)[·⋅*\-]?cm|(?:Ω|Ω|ω|Ohm)[·⋅*\-]?m|"
+    r"[TGMkm](?:Ω|Ω|ω|Ohm)/(?:sq|□)|(?:Ω|Ω|ω|Ohm)/(?:sq|□)|"
+    r"°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
 )
 _QTY_RE = re.compile(
-    rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*({_UNIT_SRC})(?![A-Za-z0-9%²^])",
+    rf"(?<![A-Za-z0-9.])({_NUM_SRC})\s*({_UNIT_SRC})(?![A-Za-z0-9%²³^])",
     re.IGNORECASE,
 )
 # Case-sensitive bare 'V' prevents colliding with lowercase prose or UL94 'V-0' / '5VA'.
 _VOLT_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(V)(?![A-Za-z0-9%²^]|-[012])"
+    rf"(?<![A-Za-z0-9.])({_NUM_SRC})\s*(V)(?![A-Za-z0-9%²³^]|-[012])"
 )
 _KELVIN_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*K"
+    rf"(?<![A-Za-z0-9.])({_NUM_SRC})\s*K"
     r"(?![A-Za-z]|\s*/\s*(?:min|s|sec|h|hr)\b|\s*[·⋅*]?\s*(?:min|s|sec|h|hr)\s*(?:⁻[¹1]|\^-1|-1))"
 )
-_VOLT_UNIT_SRC = r"(?-i:V)(?![A-Za-z0-9%²^]|-[012])"
+_VOLT_UNIT_SRC = r"(?-i:V)(?![A-Za-z0-9%²³^]|-[012])"
 _QTY_UNIT_WITH_VOLT_SRC = rf"(?:{_UNIT_SRC}|{_VOLT_UNIT_SRC})"
 _BETWEEN_RE = re.compile(
-    rf"\bbetween\s+(\d+(?:\.\d+)?)\s+and\s+(\d+(?:\.\d+)?)\s*({_QTY_UNIT_WITH_VOLT_SRC})",
+    rf"\bbetween\s+({_NUM_SRC})\s+and\s+({_NUM_SRC})\s*({_QTY_UNIT_WITH_VOLT_SRC})",
     re.IGNORECASE,
 )
 _RANGE_RE = re.compile(
-    rf"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:({_QTY_UNIT_WITH_VOLT_SRC})\s*)?(?:~|～|至|到)\s*(\d+(?:\.\d+)?)\s*({_QTY_UNIT_WITH_VOLT_SRC})",
+    rf"(?<![A-Za-z0-9.])({_NUM_SRC})\s*(?:({_QTY_UNIT_WITH_VOLT_SRC})\s*)?(?:~|～|至|到)\s*({_NUM_SRC})\s*({_QTY_UNIT_WITH_VOLT_SRC})",
+    re.IGNORECASE,
+)
+_COMPOUND_UNIT_OR_SCI_RE = re.compile(
+    rf"^(?:{_UNIT_SRC}|"
+    r"(?:k|m|u)?g/(?:cm[23]?|m[23]?|l|ml|cc|10\s*min|10|24h)|"
+    r"cm[23]/(?:10\s*min|10|s)|m[23]/(?:10\s*min|10|h|hr|s|min)|ml/(?:10\s*min|10|min|h|hr)|"
+    r"kgf/cm2|lb/ft3|"
+    r"k?v/(?:mm|cm|m|mil)|mm/(?:min|s|mm)|cm/(?:min|s)|m/(?:min|s)|"
+    r"w/(?:m-?k|m-?c|m2-?k)|k?n/(?:mm2?|cm|m)|"
+    r"ppm/(?:k|c|degc)|(?:10-\d+|1?e[+\-−]?\d+)/(?:k|c|degc|s|min|h|hr)|"
+    r"(?:[tgmk]?ohm|pa|mpa|kpa)-?(?:cm|m|s)|(?:[tgmk]?ohm)/(?:sq|□|cm|m)|"
+    r"\d+(?:\.\d+)?e[+\-−]?\d+)$",
     re.IGNORECASE,
 )
 _UL_RE = re.compile(r"(?<![A-Za-z0-9])UL\s*-?\s*94(?![A-Za-z0-9])", re.IGNORECASE)
@@ -1083,7 +1106,7 @@ def _has_structured_cue(
         return True
     if _SCREEN_CN.search(prepared) is not None or _SCREEN_EN.search(prepared) is not None:
         return True
-    if _find_grade(prepared, alias_registry) is not None:
+    if _find_grade(prepared, alias_registry, exclude_spans=_consumed_value_spans(prepared)) is not None:
         return True
     return bool(_find_properties(prepared))
 
@@ -1165,7 +1188,9 @@ def parse_structured_query(
         else query_text
     )
     prepared = _prepare(candidate)
-    if _has_unsupported_family(prepared) and not _find_grades(prepared, alias_registry):
+    if _has_unsupported_family(prepared) and not _find_grades(
+        prepared, alias_registry, exclude_spans=_consumed_value_spans(prepared)
+    ):
         raise StructuredParseError("unsupported_polymer_family")
     try:
         parsed = _parse_deterministic(
@@ -1175,7 +1200,7 @@ def parse_structured_query(
             min_trust_level=min_trust_level,
             alias_registry=alias_registry,
         )
-    except (_Incomplete, ValidationError, UnsupportedUnitError):
+    except (_Incomplete, ValidationError, UnsupportedUnitError, InvalidIntervalError, OverflowError):
         parsed = None
     if parsed is not None:
         return _overlay(
@@ -1254,7 +1279,11 @@ def _has_grade_filter(text: str, alias_registry: Mapping[str, Any] | None) -> bo
     screening = _SCREEN_CN.search(prepared) is not None or _SCREEN_EN.search(prepared) is not None
     if screening:
         return True
-    if _find_grade(prepared, alias_registry) is None:
+    if _find_grade(
+        prepared,
+        alias_registry,
+        exclude_spans=_consumed_value_spans(prepared),
+    ) is None:
         return False
     if _LOOKUP_RE.search(prepared):
         return True
@@ -1322,6 +1351,7 @@ def _unit_key(unit: str) -> str:
         .replace("°f", "degf")
         .replace("℉", "degf")
         .replace("Ω", "ohm")
+        .replace("Ω", "ohm")
         .replace("ω", "ohm")
         .replace("·", "*")
         .replace("²", "^2")
@@ -1358,6 +1388,11 @@ def _kind_of_unit(unit: str) -> str:
         "mohm*m", "mohm-m", "mohmm", "kohm*m", "kohm-m", "kohmm",
     }:
         return "resistivity"
+    if key in {
+        "ohm/sq", "tohm/sq", "gohm/sq", "mohm/sq", "kohm/sq",
+        "ohm/□", "tohm/□", "gohm/□", "mohm/□", "kohm/□",
+    }:
+        return "surface_resistivity"
     if key in _FREQ_SCALE:
         return "freq"
     if key == "mm":
@@ -1517,14 +1552,17 @@ def _has_unsupported_family(text: str) -> bool:
     """
 
     prepared = _prepare(text)
+    consumed = _consumed_value_spans(prepared)
     protected: list[_Span] = []
     for start, end, surface in (
         *_brand_middle_spans(prepared),
         *_brand_spans(prepared),
         *_brand_num3_spans(prepared),
-        *_grade_token_spans(prepared, None),
+        *_grade_token_spans(prepared, None, exclude_spans=consumed),
     ):
         if _UNSUPPORTED_FAMILY_RE.fullmatch(surface.strip()):
+            continue
+        if consumed and _covered(start, end, consumed):
             continue
         protected.append(_Span(start, end))
     for standard in _find_standards(prepared):
@@ -1608,9 +1646,9 @@ def _find_dimensionless_quantities(
         for found in pattern.finditer(text):
             tail = text[found.end() : found.end() + 32]
             num_match = re.match(
-                r"(\s*)((?:\d+(?:\.\d+)?(?:\s*[×xX*·]\s*10(?:\^(?:\{[+-]?\d+\}|[+-]?\d+)|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+)|[eE][+-]?\d+)?)"
-                r"|10(?:\^(?:\{[+-]?\d+\}|[+-]?\d+)|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+))"
-                r"(?![A-Za-z0-9%°℃℉Ωω.^⁻⁺−]|\s*(?:[×*·^⁻⁺−]|[xX](?=\s*[\d{+-])))",
+                r"(\s*)((?:\d+(?:\.\d+)?(?:\s*[×xX*·⋅]\s*10(?:\^(?:\{[+\-−]?\d+\}|[+\-−]?\d+)|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|[eE][+\-−]?\d+)?)"
+                r"|10(?:\^(?:\{[+\-−]?\d+\}|[+\-−]?\d+)|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+))"
+                r"(?![A-Za-z0-9%°℃℉ΩΩω.^⁻⁺−]|\s*(?:[×*·⋅^⁻⁺−]|[xX](?=\s*[\d{+\-−])))",
                 tail,
             )
             if num_match is None:
@@ -1695,6 +1733,25 @@ def _brand_middle_spans(text: str) -> list[tuple[int, int, str]]:
     return spans
 
 
+def _is_unit_or_sci_noise_token(token: str) -> bool:
+    return _COMPOUND_UNIT_OR_SCI_RE.fullmatch(token.strip()) is not None
+
+
+def _consumed_value_spans(text: str) -> list[_Span]:
+    betweens = _find_betweens(text)
+    blocked = [_Span(item.start, item.end) for item in betweens]
+    quantities = _find_quantities(text, blocked)
+    consumed = blocked + [_Span(item.start, item.end) for item in quantities]
+    properties = _find_properties(text)
+    try:
+        dimless = _find_dimensionless_quantities(text, consumed, properties)
+    except _Incomplete:
+        return consumed
+    if dimless:
+        consumed = consumed + [_Span(item.start, item.end) for item in dimless]
+    return consumed
+
+
 def _brand_spans(text: str) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
     for found in _BRAND_RE.finditer(text):
@@ -1704,6 +1761,8 @@ def _brand_spans(text: str) -> list[tuple[int, int, str]]:
         if len(code) < 4 or not any(char.isdigit() for char in code):
             continue
         if code.upper() in _NOT_GRADE_TOKENS:
+            continue
+        if _is_unit_or_sci_noise_token(code):
             continue
         spans.append((found.start(), found.end(), " ".join(f"{brand} {code}".split())))
     return spans
@@ -1760,8 +1819,11 @@ def _alias_spans(
 def _grade_token_spans(
     text: str,
     alias_registry: Mapping[str, Any] | None,
+    *,
+    exclude_spans: Sequence[_Span] = (),
 ) -> list[tuple[int, int, str]]:
     standards = [_Span(item.start, item.end) for item in _find_standards(text)]
+    blocked = list(exclude_spans) + standards
     spans: list[tuple[int, int, str]] = []
     for token in _safe_tokens(text, alias_registry):
         if len(token) < 4:
@@ -1770,13 +1832,15 @@ def _grade_token_spans(
             continue
         if token.upper() in _NOT_GRADE_TOKENS:
             continue
+        if _is_unit_or_sci_noise_token(token):
+            continue
         if _UNSUPPORTED_FAMILY_RE.fullmatch(token.strip()):
             continue
         occurrences = list(re.finditer(re.escape(token), text, re.IGNORECASE))
         free = [
             found
             for found in occurrences
-            if not _covered(found.start(), found.end(), standards)
+            if not _covered(found.start(), found.end(), blocked)
         ]
         if occurrences and not free:
             continue
@@ -1785,15 +1849,27 @@ def _grade_token_spans(
     return spans
 
 
-def _find_grades(text: str, alias_registry: Mapping[str, Any] | None) -> list[str]:
+def _find_grades(
+    text: str,
+    alias_registry: Mapping[str, Any] | None,
+    *,
+    exclude_spans: Sequence[_Span] = (),
+) -> list[str]:
     """Distinct grade mentions in left-to-right order, longest span first."""
 
+    standards = [_Span(item.start, item.end) for item in _find_standards(text)]
+    blocked = list(exclude_spans) + standards
     matches: list[tuple[int, int, Any]] = []
-    matches.extend(_brand_middle_spans(text))
-    matches.extend(_brand_spans(text))
-    matches.extend(_brand_num3_spans(text))
-    matches.extend(_alias_spans(text, alias_registry))
-    matches.extend(_grade_token_spans(text, alias_registry))
+    for start, end, surface in (
+        *_brand_middle_spans(text),
+        *_brand_spans(text),
+        *_brand_num3_spans(text),
+        *_alias_spans(text, alias_registry),
+        *_grade_token_spans(text, alias_registry, exclude_spans=exclude_spans),
+    ):
+        if blocked and _covered(start, end, blocked):
+            continue
+        matches.append((start, end, surface))
     grades: list[str] = []
     seen: set[str] = set()
     for _start, _end, surface in _greedy_spans(matches):
@@ -1805,8 +1881,13 @@ def _find_grades(text: str, alias_registry: Mapping[str, Any] | None) -> list[st
     return grades
 
 
-def _find_grade(text: str, alias_registry: Mapping[str, Any] | None) -> str | None:
-    grades = _find_grades(text, alias_registry)
+def _find_grade(
+    text: str,
+    alias_registry: Mapping[str, Any] | None,
+    *,
+    exclude_spans: Sequence[_Span] = (),
+) -> str | None:
+    grades = _find_grades(text, alias_registry, exclude_spans=exclude_spans)
     return grades[0] if grades else None
 
 
@@ -1859,8 +1940,11 @@ def _find_load_kg_conditions(text: str, consumed: list[_Span]) -> list[tuple[int
         op = _comparator_before(text, match.start(1))
         if op not in (None, "eq"):
             continue
-        val = float(match.group(1))
-        if val <= 0:
+        try:
+            val = float(match.group(1))
+        except (ValueError, OverflowError):
+            continue
+        if not math.isfinite(val) or val <= 0:
             continue
         found_loads.append((match.start(), match.end(), val))
     return found_loads
@@ -2001,12 +2085,23 @@ def _split_clauses(text: str, protected: list[_Span]) -> list[tuple[int, int]]:
     return [(start, end) for start, end in ranges if text[start:end].strip()]
 
 
-def _si_value(property_name: str, number_text: str, unit: str, *, allow_bounds: bool) -> float:
+def _parse_finite_number(number_text: str) -> float:
     try:
-        result = normalize_property_value(property_name, number_text, unit)
-    except UnsupportedUnitError as exc:
+        value = parse_value_expression(number_text).raw_lower
+    except (InvalidIntervalError, ValueError, OverflowError) as exc:
         raise _Incomplete from exc
-    if result.si_lower is None:
+    if value is None or not math.isfinite(value):
+        raise _Incomplete
+    return float(value)
+
+
+def _si_value(property_name: str, number_text: str, unit: str, *, allow_bounds: bool) -> float:
+    clean_unit = unit.replace("Ω", "Ω")
+    try:
+        result = normalize_property_value(property_name, number_text, clean_unit)
+    except (UnsupportedUnitError, InvalidIntervalError, ValueError, OverflowError) as exc:
+        raise _Incomplete from exc
+    if result.si_lower is None or not math.isfinite(result.si_lower):
         raise _Incomplete
     if result.ok:
         return float(result.si_lower)
@@ -2274,10 +2369,13 @@ def _apply_leftovers(
                 )
             )
         elif qty.kind == "length":
-            thick.append(float(qty.number_text))
+            thick.append(_parse_finite_number(qty.number_text))
         elif qty.kind == "freq":
             scale = _FREQ_SCALE[_unit_key(qty.unit)]
-            freqs.append(float(qty.number_text) * scale)
+            freq_val = _parse_finite_number(qty.number_text) * scale
+            if not math.isfinite(freq_val) or freq_val < 0 or freq_val > 1e30:
+                raise _Incomplete
+            freqs.append(freq_val)
         elif qty.op is not None:
             raise _Incomplete
         else:
@@ -2532,7 +2630,7 @@ def _parse_deterministic(
     else:
         family = None
         polymer_families = None
-    found_grades = _find_grades(text, alias_registry)
+    found_grades = _find_grades(text, alias_registry, exclude_spans=consumed)
     if len(found_grades) >= 2:
         grade: str | None = None
         grades: list[str] | None = found_grades

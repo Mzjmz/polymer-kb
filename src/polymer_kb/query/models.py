@@ -32,9 +32,9 @@ class PropertyPredicate(BaseModel):
 
     property_name_std: str
     comparator: Literal["eq", "gt", "gte", "lt", "lte", "between"] | None = None
-    value_si: float | None = None
-    value_si_min: float | None = None
-    value_si_max: float | None = None
+    value_si: float | None = Field(default=None, allow_inf_nan=False)
+    value_si_min: float | None = Field(default=None, allow_inf_nan=False)
+    value_si_max: float | None = Field(default=None, allow_inf_nan=False)
     enum_value_std: str | None = None
     enum_values_std: list[str] | None = None
     ul94_at_least: bool = False
@@ -50,18 +50,18 @@ class PropertyPredicate(BaseModel):
     test_standard_raw: str | None = None
     specimen_code: str | None = None
     condition_state: Literal["dry", "conditioned", "unspecified"] | None = None
-    condition_temp_c: float | None = None
-    condition_temp_tol_c: float = 2.0
-    condition_humidity_pct: float | None = None
-    condition_humidity_tol_pct: float = 5.0
-    condition_load_mpa: float | None = None
-    condition_load_tol_mpa: float = 0.05
+    condition_temp_c: float | None = Field(default=None, allow_inf_nan=False)
+    condition_temp_tol_c: float = Field(default=2.0, allow_inf_nan=False)
+    condition_humidity_pct: float | None = Field(default=None, allow_inf_nan=False)
+    condition_humidity_tol_pct: float = Field(default=5.0, allow_inf_nan=False)
+    condition_load_mpa: float | None = Field(default=None, allow_inf_nan=False)
+    condition_load_tol_mpa: float = Field(default=0.05, allow_inf_nan=False)
     condition_load_kg: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     condition_direction: Literal["MD", "TD", "ISO"] | None = None
-    condition_thickness_mm: float | None = None
-    condition_thickness_tol_mm: float = 0.05
-    condition_frequency_hz: float | None = None
-    condition_frequency_rel_tol: float = 0.05
+    condition_thickness_mm: float | None = Field(default=None, allow_inf_nan=False)
+    condition_thickness_tol_mm: float = Field(default=0.05, allow_inf_nan=False)
+    condition_frequency_hz: float | None = Field(default=None, allow_inf_nan=False)
+    condition_frequency_rel_tol: float = Field(default=0.05, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _validate_predicate(self) -> PropertyPredicate:

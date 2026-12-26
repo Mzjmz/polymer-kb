@@ -124,6 +124,166 @@ _UNIT_NOISE_WORDS = frozenset(
     }
 )
 _UNIT_HYPHEN_NOISE_RE = re.compile(r"^\d+(?:\.\d+)?(?:[-/]\d+(?:\.\d+)?)*-([A-Z]+)$")
+_COMPOUND_UNIT_NOISE = frozenset(
+    {
+        "G/CM3",
+        "KG/M3",
+        "MG/M3",
+        "G/CC",
+        "G/M3",
+        "G/M2",
+        "G/L",
+        "MG/L",
+        "G/ML",
+        "KG/L",
+        "KG/M2",
+        "KJ/M2",
+        "J/M2",
+        "KJ/M",
+        "J/M",
+        "J/G",
+        "KJ/KG",
+        "J/KG",
+        "G/10MIN",
+        "CM3/10MIN",
+        "ML/10MIN",
+        "M3/10MIN",
+        "G/10",
+        "CM3/10",
+        "ML/10",
+        "M3/10",
+        "G/24H",
+        "DG/MIN",
+        "KGF/CM2",
+        "LB/FT3",
+        "KV/MM",
+        "KV/CM",
+        "V/MM",
+        "V/MIL",
+        "V/CM",
+        "V/M",
+        "MM/MIN",
+        "CM/MIN",
+        "M/MIN",
+        "M/S",
+        "MM/S",
+        "CM/S",
+        "MM/MM",
+        "CM/CM",
+        "W/MK",
+        "W/M-K",
+        "W/MC",
+        "W/M-C",
+        "W/M2K",
+        "W/M2-K",
+        "N/MM",
+        "N/MM2",
+        "N/CM",
+        "N/M",
+        "KN/M",
+        "KN/MM",
+        "KN/M2",
+        "M3/H",
+        "M3/HR",
+        "L/MIN",
+        "L/H",
+        "ML/MIN",
+        "CM2/S",
+        "MM2/S",
+        "M2/S",
+        "M2/G",
+        "M2/KG",
+        "OHM-CM",
+        "OHM-M",
+        "OHM/SQ",
+        "OHM/CM",
+        "TOHM-CM",
+        "TOHM-M",
+        "GOHM-CM",
+        "GOHM-M",
+        "MOHM-CM",
+        "MOHM-M",
+        "KOHM-CM",
+        "KOHM-M",
+        "PA-S",
+        "MPA-S",
+        "KPA-S",
+        "PA/S",
+        "MPA/S",
+        "PPM/K",
+        "PPM/C",
+        "J/G-K",
+        "J/GK",
+        "KJ/KG-K",
+        "KJ/KGK",
+        "FT-LB/IN",
+        "FT-LBF/IN",
+        "FTLB/IN",
+        "FTLBF/IN",
+        "LB/IN2",
+        "LB/IN3",
+        "LBF/IN2",
+        "J/CM",
+        "J/CM2",
+        "J/CM3",
+        "KJ/CM2",
+        "N-M",
+        "N-MM",
+        "N-M/M",
+        "C/MIN",
+        "K/MIN",
+        "K/S",
+        "C/S",
+        "C/H",
+        "K/H",
+        "MG/CM2",
+        "MG/DM2",
+        "MOL/L",
+        "MMOL/L",
+        "MG/KG",
+        "UG/ML",
+        "MG/ML",
+        "KWH/KG",
+        "MJ/M2",
+        "MJ/KG",
+        "S/M",
+        "S/CM",
+        "MS/CM",
+        "US/CM",
+        "DB/M",
+        "DB/CM",
+        "DB/MM",
+        "RAD/S",
+        "DEG/S",
+        "DEG/MIN",
+        "HZ/S",
+        "MPA/K",
+        "GPA/K",
+    }
+)
+_COMPOUND_UNIT_RE = re.compile(
+    r"^(?:"
+    r"(?:K?G|M?G|U?G|K?J|M?J|N|KN|KV|V|MV|W|KW|MW|MM[23]?|CM[23]?|M[23]?|ML|L|PA|K?PA|M?PA|GPA|"
+    r"[TGMK]?OHM|PPM|MOL|MMOL|DG|DB|RAD|DEG|S|MS|US)"
+    r"/"
+    r"(?:10MIN|10|MIN|SEC|S|HR|H|M[23]?|CM[23]?|MM[23]?|DM[23]?|SQ|MK|M-K|M2K|M2-K|MC|M-C|"
+    r"K|C|IN[23]?|MIL|CC|L|ML|G|KG|GK|G-K|KGK|KG-K)"
+    r"|"
+    r"(?:10-\d+|1?E[+-]?\d+|E-\d+)/(?:K|C|DEGC|S|MIN|H|HR)"
+    r"|"
+    r"\d+(?:\.\d+)?/(?:K|C|DEGC|S|MIN|H|HR)"
+    r"|"
+    r"\d+(?:\.\d+)?E-\d+"
+    r")$"
+)
+_SCI_EXPR_RE = re.compile(
+    r"(?<![A-Z0-9.])"
+    r"(?:"
+    r"(?:\d+(?:\.\d+)?\s*[×X*·⋅]\s*)?10(?:\^(?:\{[+-]?\d+\}|[+-]?\d+)|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+    r"|\d+(?:\.\d+)?E[+-]?\d+"
+    r")"
+    r"(?![A-Z0-9])"
+)
 _STD_LETTER_RE = re.compile(r"^[A-Z]$")
 _LEADING_BODY_RE = re.compile(
     r"(GB/T|ISO|ASTM|IEC|UL|DIN|EN|JIS|GB)[-/]?([A-Z]?\d{2,5}(?:[-/]\d+)*(?:[-/][A-Z0-9]+)?)"
@@ -471,10 +631,16 @@ def _scan_tokens(
     allow_standalone_numbers: bool = True,
 ) -> list[str]:
     tokens: list[str] = []
+    sci_spans = [(m.start(), m.end()) for m in _SCI_EXPR_RE.finditer(prepared)]
     after_std_body = False
     pending_std_letter: str | None = None
     prev_end = 0
     for match in _PIECE_RE.finditer(prepared):
+        if sci_spans and any(not (match.end() <= s or match.start() >= e) for s, e in sci_spans):
+            after_std_body = False
+            pending_std_letter = None
+            prev_end = match.end()
+            continue
         piece = match.group(0)
         gap = prepared[prev_end : match.start()]
         if gap and not gap.isspace():
@@ -525,6 +691,8 @@ def _is_year_token(token: str) -> bool:
 
 
 def _is_unit_or_year_noise_compound(piece: str) -> bool:
+    if piece in _COMPOUND_UNIT_NOISE or _COMPOUND_UNIT_RE.fullmatch(piece) is not None:
+        return True
     unit_match = _UNIT_HYPHEN_NOISE_RE.fullmatch(piece)
     if unit_match is not None and unit_match.group(1) in _UNIT_NOISE_WORDS:
         return True

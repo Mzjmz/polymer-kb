@@ -598,10 +598,10 @@ def _parse_number(raw: str) -> float:
         .replace("\\ ", "")
     )
     text = text.replace(" ", "")
-    text = text.replace("×", "x").replace("·", "x").replace("*", "x")
+    text = text.replace("×", "x").replace("·", "x").replace("⋅", "x").replace("*", "x")
+    text = text.replace("−", "-").replace("–", "-").replace("—", "-")
     text = re.sub(r"\^\{([+-]?\d+)\}", r"^\1", text)
     text = _apply_superscripts(text)
-    text = text.replace("−", "-").replace("–", "-").replace("—", "-")
     scientific = _SCI_MUL_RE.fullmatch(text)
     if scientific is not None:
         mantissa = float(scientific.group(1))

@@ -35,8 +35,11 @@ from typing import Any, Literal
 
 from polymer_kb.clients.dashscope import (
     CacheMissInOfflineModeError,
+    CancelableSettlement,
+    DashScopeCircuitOpenError,
     DashScopeClient,
     NonZeroTemperatureError,
+    UpstreamCircuitBreaker,
 )
 from polymer_kb.domain.families import POLYMER_FAMILIES
 
@@ -1181,7 +1184,24 @@ def _should_disable_thinking(model_id: str, explicit: bool | None) -> bool | Non
     return None
 
 
-def _call_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
+class _PlannerBudgetExhaustedError(TimeoutError):
+    """Internal marker distinguishing local semaphore/thread-cap exhaustion."""
+
+
+def _validate_optional_breaker(
+    circuit_breaker: UpstreamCircuitBreaker | None,
+) -> UpstreamCircuitBreaker | None:
+    if circuit_breaker is not None and not isinstance(circuit_breaker, UpstreamCircuitBreaker):
+        raise TypeError("circuit_breaker must be an UpstreamCircuitBreaker or None")
+    return circuit_breaker
+
+
+def _call_with_timeout(
+    fn: Callable[[], Any],
+    timeout_s: float,
+    *,
+    on_timeout: Callable[[], None] | None = None,
+) -> Any:
     """Run ``fn`` in a bounded daemon thread with a hard wall-clock timeout.
 
     Caller concurrency slots (``_LLM_SEMAPHORE``) are released deterministically
@@ -1193,7 +1213,7 @@ def _call_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
     """
 
     if not _LLM_SEMAPHORE.acquire(blocking=False):
-        raise TimeoutError("query planner concurrency budget exhausted")
+        raise _PlannerBudgetExhaustedError("query planner concurrency budget exhausted")
 
     release_lock = threading.Lock()
     released = False
@@ -1212,7 +1232,7 @@ def _call_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
             "Query planner in-flight thread cap (%d) reached; failing fast to avoid zombie thread growth.",
             _INFLIGHT_THREAD_CAP,
         )
-        raise TimeoutError("query planner in-flight thread cap reached")
+        raise _PlannerBudgetExhaustedError("query planner in-flight thread cap reached")
 
     done = threading.Event()
     result_box: list[Any] = []
@@ -1243,6 +1263,14 @@ def _call_with_timeout(fn: Callable[[], Any], timeout_s: float) -> Any:
         raise
 
     if not done.wait(timeout=max(0.01, timeout_s)):
+        if on_timeout is not None:
+            try:
+                on_timeout()
+            except Exception as exc:  # noqa: BLE001 - timeout cleanup must not mask TimeoutError
+                _logger.debug(
+                    "Query planner on_timeout callback failed (%s).",
+                    exc.__class__.__name__,
+                )
         _release_once()
         _logger.warning(
             "Query planner worker exceeded %.2fs timeout; releasing caller slot immediately.",
@@ -1347,13 +1375,15 @@ def dashscope_query_planner(
     timeout_s: float = 3.0,
     prompt_version: str = "query-plan-v1",
     max_cache_size: int = 512,
+    circuit_breaker: UpstreamCircuitBreaker | None = None,
 ) -> QueryPlanFn:
     """Create a cached, single-pass structured bilingual query planner.
 
     Enforces a hard wall-clock budget ``timeout_s`` across candidate models,
     auto-disables thinking for ``deepseek-*`` / ``qwen3.*`` models (when the
-    client signature accepts ``enable_thinking``), and degrades cleanly to
-    :func:`build_deterministic_query_plan` on timeout, error, or invalid JSON.
+    client signature accepts ``enable_thinking``), isolates upstream failures
+    behind an independent :class:`UpstreamCircuitBreaker`, and degrades cleanly
+    to :func:`build_deterministic_query_plan` on timeout, error, or invalid JSON.
     """
 
     if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
@@ -1361,6 +1391,16 @@ def dashscope_query_planner(
     timeout_val = float(timeout_s)
     if not math.isfinite(timeout_val) or timeout_val <= 0:
         raise ValueError("timeout_s must be a positive finite number")
+    _validate_optional_breaker(circuit_breaker)
+    planner_breaker = (
+        UpstreamCircuitBreaker(
+            failure_threshold=3,
+            reset_timeout_s=30.0,
+            name="query-planner",
+        )
+        if circuit_breaker is None
+        else circuit_breaker
+    )
     effective_timeout_s = min(timeout_val, _MAX_TIMEOUT_S)
 
     primary_model = model_id.strip() if isinstance(model_id, str) else ""
@@ -1368,9 +1408,13 @@ def dashscope_query_planner(
     candidate_models = tuple(
         dict.fromkeys(m for m in (primary_model, fallback_model) if m)
     )
-    accepts_thinking = _client_accepts_kwarg(client.extract_structured, "enable_thinking")
-    accepts_timeout = _client_accepts_kwarg(client.extract_structured, "timeout")
-    accepts_max_retries = _client_accepts_kwarg(client.extract_structured, "max_retries")
+    extract_fn = client.extract_structured
+    accepts_thinking = _client_accepts_kwarg(extract_fn, "enable_thinking")
+    accepts_timeout = _client_accepts_kwarg(extract_fn, "timeout")
+    accepts_max_retries = _client_accepts_kwarg(extract_fn, "max_retries")
+    accepts_cancel_event = _client_accepts_kwarg(extract_fn, "cancel_event")
+    accepts_circuit_breaker = _client_accepts_kwarg(extract_fn, "circuit_breaker")
+    accepts_settlement = _client_accepts_kwarg(extract_fn, "settlement")
     lock = threading.Lock()
     lru: OrderedDict[tuple[str, str, str, str, str], QueryPlan] = OrderedDict()
 
@@ -1429,6 +1473,11 @@ def dashscope_query_planner(
                     candidate_model_id,
                 )
                 break
+            if not accepts_circuit_breaker and not planner_breaker.allow_request():
+                _logger.warning(
+                    "Query planner circuit breaker is open; falling back immediately."
+                )
+                break
 
             content_hash = hashlib.sha256(
                 f"{prompt_version}|{candidate_model_id}|{history_digest}|{normalized_query}".encode()
@@ -1439,11 +1488,20 @@ def dashscope_query_planner(
             else:
                 call_timeout = max(0.01, remaining)
 
+            settlement = CancelableSettlement()
+
+            def _on_timeout(
+                _settlement: CancelableSettlement = settlement,
+                _breaker: UpstreamCircuitBreaker = planner_breaker,
+            ) -> None:
+                _settlement.settle_timeout(_breaker)
+
             def _invoke(
                 _hash: str = content_hash,
                 _model: str = candidate_model_id,
                 _thinking: bool | None = thinking_flag,
                 _timeout: float = call_timeout,
+                _settlement: CancelableSettlement = settlement,
             ) -> Any:
                 kwargs: dict[str, Any] = {
                     "temperature": 0.0,
@@ -1456,6 +1514,12 @@ def dashscope_query_planner(
                     kwargs["timeout"] = _timeout
                 if accepts_max_retries:
                     kwargs["max_retries"] = 0
+                if accepts_cancel_event:
+                    kwargs["cancel_event"] = _settlement.cancel_event
+                if accepts_circuit_breaker:
+                    kwargs["circuit_breaker"] = planner_breaker
+                if accepts_circuit_breaker and accepts_settlement:
+                    kwargs["settlement"] = _settlement
                 return client.extract_structured(
                     _hash,
                     messages,
@@ -1466,9 +1530,15 @@ def dashscope_query_planner(
                 )
 
             try:
-                response = _call_with_timeout(_invoke, call_timeout)
+                response = _call_with_timeout(
+                    _invoke,
+                    call_timeout,
+                    on_timeout=_on_timeout,
+                )
                 payload = _extract_parsed_json(response)
                 if payload is None:
+                    if not accepts_circuit_breaker:
+                        settlement.release_probe(planner_breaker)
                     _logger.debug(
                         "Query planner model %s returned non-JSON output; trying next candidate.",
                         candidate_model_id,
@@ -1481,14 +1551,39 @@ def dashscope_query_planner(
                     model_id=candidate_model_id,
                 )
                 if planned is not None:
+                    if accepts_circuit_breaker or settlement.settle_success(planner_breaker):
+                        break
+                    planned = None
                     break
+                if not accepts_circuit_breaker:
+                    settlement.release_probe(planner_breaker)
                 _logger.debug(
                     "Query planner model %s returned incomplete JSON; trying next candidate.",
                     candidate_model_id,
                 )
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                if not accepts_circuit_breaker:
+                    settlement.release_probe(planner_breaker)
                 raise
+            except DashScopeCircuitOpenError:
+                if not accepts_circuit_breaker:
+                    settlement.release_probe(planner_breaker)
+                _logger.warning(
+                    "Query planner circuit breaker is open; falling back immediately."
+                )
+                planned = None
+                break
+            except _PlannerBudgetExhaustedError:
+                if not accepts_circuit_breaker:
+                    settlement.release_probe(planner_breaker)
+                _logger.warning(
+                    "Query planner local budget exhausted before trying model %s; falling back.",
+                    candidate_model_id,
+                )
+                planned = None
+                break
             except TimeoutError:
+                settlement.settle_timeout(planner_breaker)
                 _logger.warning(
                     "Query planner model %s timed out; trying next candidate.",
                     candidate_model_id,
@@ -1496,6 +1591,8 @@ def dashscope_query_planner(
                 planned = None
                 continue
             except Exception as exc:  # noqa: BLE001 - planner must degrade cleanly to fallback
+                if not accepts_circuit_breaker:
+                    settlement.settle_failure(planner_breaker)
                 _logger.warning(
                     "Query planner model %s failed (%s); trying next candidate.",
                     candidate_model_id,
@@ -1525,6 +1622,7 @@ def dashscope_bilingual_query_rewriter(
     prompt_version: str = "bilingual-rewrite-v2",
     timeout_s: float = DEFAULT_PLANNER_TIMEOUT_S,
     cache_max_size: int = 256,
+    circuit_breaker: UpstreamCircuitBreaker | None = None,
 ) -> BilingualRewriteFn:
     """Create a cached, fail-safe ZH->EN retrieval query rewriter.
 
@@ -1533,7 +1631,9 @@ def dashscope_bilingual_query_rewriter(
     ``fallback_model_id`` (when distinct and non-empty) on timeout, API failure,
     or invalid output. Enforces a hard wall-clock budget ``timeout_s`` (pushing
     ``timeout`` and ``max_retries=0`` down to ``client.extract_structured`` when
-    supported) and degrades gracefully to :func:`build_glossary_fallback_en_query`.
+    supported), isolates failures behind an independent
+    :class:`UpstreamCircuitBreaker`, and degrades gracefully to
+    :func:`build_glossary_fallback_en_query`.
     """
 
     if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
@@ -1541,6 +1641,16 @@ def dashscope_bilingual_query_rewriter(
     timeout_val = float(timeout_s)
     if not math.isfinite(timeout_val) or timeout_val <= 0:
         raise ValueError("timeout_s must be a positive finite number")
+    _validate_optional_breaker(circuit_breaker)
+    rewriter_breaker = (
+        UpstreamCircuitBreaker(
+            failure_threshold=3,
+            reset_timeout_s=30.0,
+            name="bilingual-rewriter",
+        )
+        if circuit_breaker is None
+        else circuit_breaker
+    )
     effective_timeout_s = min(timeout_val, _MAX_TIMEOUT_S)
 
     primary_model = model_id.strip() if isinstance(model_id, str) else ""
@@ -1557,6 +1667,15 @@ def dashscope_bilingual_query_rewriter(
     )
     accepts_max_retries = callable(extract_fn) and _client_accepts_kwarg(
         extract_fn, "max_retries"
+    )
+    accepts_cancel_event = callable(extract_fn) and _client_accepts_kwarg(
+        extract_fn, "cancel_event"
+    )
+    accepts_circuit_breaker = callable(extract_fn) and _client_accepts_kwarg(
+        extract_fn, "circuit_breaker"
+    )
+    accepts_settlement = callable(extract_fn) and _client_accepts_kwarg(
+        extract_fn, "settlement"
     )
     lock = threading.Lock()
     lru: OrderedDict[tuple[str, str, str], str] = OrderedDict()
@@ -1605,6 +1724,11 @@ def dashscope_bilingual_query_rewriter(
                     candidate_model_id,
                 )
                 break
+            if not accepts_circuit_breaker and not rewriter_breaker.allow_request():
+                _logger.warning(
+                    "Bilingual rewrite circuit breaker is open; falling back immediately."
+                )
+                break
             if idx == 0 and len(candidate_models) > 1 and remaining >= 1.2:
                 call_timeout = max(0.01, remaining * 0.6)
             else:
@@ -1613,11 +1737,19 @@ def dashscope_bilingual_query_rewriter(
             content_hash = hashlib.sha256(
                 f"{prompt_version}|{candidate_model_id}|{normalized_query}|{must_use_digest}".encode()
             ).hexdigest()
+            settlement = CancelableSettlement()
+
+            def _on_timeout(
+                _settlement: CancelableSettlement = settlement,
+                _breaker: UpstreamCircuitBreaker = rewriter_breaker,
+            ) -> None:
+                _settlement.settle_timeout(_breaker)
 
             def _invoke(
                 _hash: str = content_hash,
                 _model: str = candidate_model_id,
                 _timeout: float = call_timeout,
+                _settlement: CancelableSettlement = settlement,
             ) -> Any:
                 rewrite_kwargs: dict[str, Any] = {
                     "temperature": 0.0,
@@ -1631,6 +1763,12 @@ def dashscope_bilingual_query_rewriter(
                     rewrite_kwargs["timeout"] = _timeout
                 if accepts_max_retries:
                     rewrite_kwargs["max_retries"] = 0
+                if accepts_cancel_event:
+                    rewrite_kwargs["cancel_event"] = _settlement.cancel_event
+                if accepts_circuit_breaker:
+                    rewrite_kwargs["circuit_breaker"] = rewriter_breaker
+                if accepts_circuit_breaker and accepts_settlement:
+                    rewrite_kwargs["settlement"] = _settlement
                 return client.extract_structured(
                     _hash,
                     messages,
@@ -1641,24 +1779,63 @@ def dashscope_bilingual_query_rewriter(
                 )
 
             try:
-                response = _call_with_timeout(_invoke, call_timeout)
+                response = _call_with_timeout(
+                    _invoke,
+                    call_timeout,
+                    on_timeout=_on_timeout,
+                )
                 en_query = _normalize_candidate_en_query(
                     _extract_en_query_field(response),
                     normalized_query,
                 )
                 if en_query is not None:
+                    if accepts_circuit_breaker or settlement.settle_success(rewriter_breaker):
+                        break
+                    en_query = None
                     break
+                if not accepts_circuit_breaker:
+                    settlement.release_probe(rewriter_breaker)
                 _logger.debug(
                     "Bilingual rewrite model %s returned invalid output; trying next candidate.",
                     candidate_model_id,
                 )
+            except (CacheMissInOfflineModeError, NonZeroTemperatureError) as exc:
+                if not accepts_circuit_breaker:
+                    settlement.release_probe(rewriter_breaker)
+                _logger.warning(
+                    "Bilingual rewrite model %s failed (%s); trying next candidate.",
+                    candidate_model_id,
+                    exc.__class__.__name__,
+                )
+                en_query = None
+            except DashScopeCircuitOpenError:
+                if not accepts_circuit_breaker:
+                    settlement.release_probe(rewriter_breaker)
+                _logger.warning(
+                    "Bilingual rewrite circuit breaker is open; falling back immediately."
+                )
+                en_query = None
+                break
+            except _PlannerBudgetExhaustedError:
+                if not accepts_circuit_breaker:
+                    settlement.release_probe(rewriter_breaker)
+                _logger.warning(
+                    "Bilingual rewrite local budget exhausted before trying model %s; falling back.",
+                    candidate_model_id,
+                )
+                en_query = None
+                break
             except TimeoutError:
+                settlement.settle_timeout(rewriter_breaker)
                 _logger.warning(
                     "Bilingual rewrite model %s timed out; trying next candidate.",
                     candidate_model_id,
                 )
                 en_query = None
+                continue
             except Exception as exc:  # noqa: BLE001 - rewrite must degrade cleanly to fallback
+                if not accepts_circuit_breaker:
+                    settlement.settle_failure(rewriter_breaker)
                 _logger.warning(
                     "Bilingual rewrite model %s failed (%s); trying next candidate.",
                     candidate_model_id,

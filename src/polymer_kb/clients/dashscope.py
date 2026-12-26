@@ -900,6 +900,84 @@ def _require_zero_temperature(temperature: object) -> None:
         raise NonZeroTemperatureError("temperature must be exactly 0")
 
 
+class CancelableSettlement:
+    """Atomic one-shot settlement coordinator between caller timeout and worker."""
+
+    def __init__(self, cancel_event: threading.Event | None = None) -> None:
+        if cancel_event is not None and not isinstance(cancel_event, threading.Event):
+            raise TypeError("cancel_event must be a threading.Event or None")
+        self.cancel_event = threading.Event() if cancel_event is None else cancel_event
+        self._lock = threading.Lock()
+        self._settled = False
+
+    @property
+    def settled(self) -> bool:
+        with self._lock:
+            return self._settled
+
+    def settle_timeout(self, breaker: UpstreamCircuitBreaker) -> bool:
+        """Signal cancel and record one failure iff not already settled."""
+
+        with self._lock:
+            self.cancel_event.set()
+            if self._settled:
+                return False
+            self._settled = True
+            breaker.record_failure()
+            return True
+
+    def settle_success(self, breaker: UpstreamCircuitBreaker) -> bool:
+        """Record success iff not settled/cancelled; otherwise release probe."""
+
+        with self._lock:
+            if self._settled or self.cancel_event.is_set():
+                breaker.release_probe()
+                return False
+            self._settled = True
+            breaker.record_success()
+            return True
+
+    def settle_failure(self, breaker: UpstreamCircuitBreaker) -> bool:
+        """Record failure iff not settled/cancelled; otherwise release probe."""
+
+        with self._lock:
+            if self._settled or self.cancel_event.is_set():
+                breaker.release_probe()
+                return False
+            self._settled = True
+            breaker.record_failure()
+            return True
+
+    def release_probe(self, breaker: UpstreamCircuitBreaker) -> None:
+        """Release a half-open probe slot under the settlement lock."""
+
+        with self._lock:
+            breaker.release_probe()
+
+
+def _validate_circuit_breaker(
+    circuit_breaker: UpstreamCircuitBreaker | None,
+) -> UpstreamCircuitBreaker | None:
+    if circuit_breaker is not None and not isinstance(circuit_breaker, UpstreamCircuitBreaker):
+        raise TypeError("circuit_breaker must be an UpstreamCircuitBreaker or None")
+    return circuit_breaker
+
+
+def _resolve_settlement_and_cancel(
+    cancel_event: threading.Event | None,
+    settlement: CancelableSettlement | None,
+) -> tuple[threading.Event | None, CancelableSettlement | None]:
+    if settlement is None:
+        return cancel_event, None
+    if not isinstance(settlement, CancelableSettlement):
+        raise TypeError("settlement must be a CancelableSettlement or None")
+    if cancel_event is not None and cancel_event is not settlement.cancel_event:
+        raise ValueError(
+            "cancel_event must match settlement.cancel_event when both are provided"
+        )
+    return settlement.cancel_event, settlement
+
+
 def _validate_enable_thinking(
     enable_thinking: bool | None,
     extra: Mapping[str, Any],
@@ -1525,6 +1603,8 @@ class DashScopeClient:
         timeout: float | None = None,
         max_retries: int | None = None,
         cancel_event: threading.Event | None = None,
+        circuit_breaker: UpstreamCircuitBreaker | None = None,
+        settlement: CancelableSettlement | None = None,
     ) -> ExtractionResponse:
         """Extract JSON at temperature 0, replaying ``cache_dir`` on a hit.
 
@@ -1534,6 +1614,11 @@ class DashScopeClient:
         """
 
         _require_zero_temperature(temperature)
+        _validate_circuit_breaker(circuit_breaker)
+        effective_cancel, effective_settlement = _resolve_settlement_and_cancel(
+            cancel_event,
+            settlement,
+        )
         extra = dict(extra_body) if extra_body is not None else {}
         if "temperature" in extra:
             _require_zero_temperature(extra["temperature"])
@@ -1569,7 +1654,9 @@ class DashScopeClient:
             body,
             timeout=timeout,
             max_retries=max_retries,
-            cancel_event=cancel_event,
+            cancel_event=effective_cancel,
+            circuit_breaker=circuit_breaker,
+            settlement=effective_settlement,
         )
         usage = _usage(payload)
         _emit_usage_record(model_id, "extract_structured", usage, cached=False)
@@ -2587,7 +2674,15 @@ class DashScopeClient:
         timeout: float | None = None,
         max_retries: int | None = None,
         cancel_event: threading.Event | None = None,
+        circuit_breaker: UpstreamCircuitBreaker | None = None,
+        settlement: CancelableSettlement | None = None,
     ) -> dict[str, Any]:
+        _validate_circuit_breaker(circuit_breaker)
+        effective_cancel, effective_settlement = _resolve_settlement_and_cancel(
+            cancel_event,
+            settlement,
+        )
+        breaker = self._circuit_breaker if circuit_breaker is None else circuit_breaker
         if self._offline_replay_only:
             raise CacheMissInOfflineModeError(
                 "offline replay has no cached response for this request"
@@ -2596,7 +2691,7 @@ class DashScopeClient:
             raise DashScopeConfigError(
                 "dashscope_api_key is required when the response is not already cached"
             )
-        if cancel_event is not None and cancel_event.is_set():
+        if effective_cancel is not None and effective_cancel.is_set():
             raise DashScopeCancelledError("DashScope request cancelled by caller")
         try:
             encoded = json.dumps(dict(body), ensure_ascii=False, allow_nan=False)
@@ -2616,40 +2711,69 @@ class DashScopeClient:
             if isinstance(timeout, bool) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
                 raise ValueError("timeout must be a positive finite number")
             post_kwargs["timeout"] = httpx.Timeout(float(timeout))
-        if not self._circuit_breaker.allow_request():
+        if not breaker.allow_request():
             raise DashScopeCircuitOpenError("DashScope upstream circuit breaker is open")
+
+        def _record_success() -> bool:
+            if effective_settlement is not None:
+                return effective_settlement.settle_success(breaker)
+            if effective_cancel is not None and effective_cancel.is_set():
+                breaker.release_probe()
+                return False
+            breaker.record_success()
+            return True
+
+        def _record_failure() -> bool:
+            if effective_settlement is not None:
+                return effective_settlement.settle_failure(breaker)
+            if effective_cancel is not None and effective_cancel.is_set():
+                breaker.release_probe()
+                return False
+            breaker.record_failure()
+            return True
+
+        def _release_probe() -> None:
+            if effective_settlement is not None:
+                effective_settlement.release_probe(breaker)
+            else:
+                breaker.release_probe()
+
         probe_resolved = False
         attempt = 0
         try:
             while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    self._circuit_breaker.release_probe()
+                if effective_cancel is not None and effective_cancel.is_set():
+                    _release_probe()
                     probe_resolved = True
                     raise DashScopeCancelledError("DashScope request cancelled by caller")
                 try:
-                    if cancel_event is None:
+                    if effective_cancel is None:
                         response = self._client.post(url, **post_kwargs)
                     else:
-                        response = self._post_cancellable(url, post_kwargs, cancel_event)
+                        response = self._post_cancellable(url, post_kwargs, effective_cancel)
                 except DashScopeCancelledError:
-                    self._circuit_breaker.release_probe()
+                    _release_probe()
                     probe_resolved = True
                     raise
                 except _TRANSIENT_HTTPX as exc:
-                    if cancel_event is not None and cancel_event.is_set():
-                        self._circuit_breaker.release_probe()
+                    if effective_cancel is not None and effective_cancel.is_set():
+                        _release_probe()
                         probe_resolved = True
                         raise DashScopeCancelledError(
                             "DashScope request cancelled by caller"
                         ) from None
                     if attempt >= retry_limit:
-                        self._circuit_breaker.record_failure()
+                        settled = _record_failure()
                         probe_resolved = True
+                        if not settled:
+                            raise DashScopeCancelledError(
+                                "DashScope request cancelled by caller"
+                            ) from None
                         raise DashScopeError(
                             f"DashScope request failed ({type(exc).__name__})"
                         ) from None
-                    if self._sleep_before_retry(attempt, None, cancel_event=cancel_event):
-                        self._circuit_breaker.release_probe()
+                    if self._sleep_before_retry(attempt, None, cancel_event=effective_cancel):
+                        _release_probe()
                         probe_resolved = True
                         raise DashScopeCancelledError(
                             "DashScope request cancelled by caller"
@@ -2657,14 +2781,18 @@ class DashScopeClient:
                     attempt += 1
                     continue
                 except httpx.HTTPError as exc:
-                    if cancel_event is not None and cancel_event.is_set():
-                        self._circuit_breaker.release_probe()
+                    if effective_cancel is not None and effective_cancel.is_set():
+                        _release_probe()
                         probe_resolved = True
                         raise DashScopeCancelledError(
                             "DashScope request cancelled by caller"
                         ) from None
-                    self._circuit_breaker.record_failure()
+                    settled = _record_failure()
                     probe_resolved = True
+                    if not settled:
+                        raise DashScopeCancelledError(
+                            "DashScope request cancelled by caller"
+                        ) from None
                     raise DashScopeError(
                         f"DashScope request failed ({type(exc).__name__})"
                     ) from None
@@ -2672,19 +2800,35 @@ class DashScopeClient:
                     try:
                         payload = response.json()
                     except (json.JSONDecodeError, UnicodeDecodeError):
-                        self._circuit_breaker.record_failure()
+                        settled = _record_failure()
                         probe_resolved = True
+                        if not settled:
+                            raise DashScopeCancelledError(
+                                "DashScope request cancelled by caller"
+                            ) from None
                         raise DashScopeError("DashScope response was not JSON") from None
                     if not isinstance(payload, dict):
-                        self._circuit_breaker.record_failure()
+                        settled = _record_failure()
                         probe_resolved = True
+                        if not settled:
+                            raise DashScopeCancelledError(
+                                "DashScope request cancelled by caller"
+                            ) from None
                         raise DashScopeError("DashScope response was not a JSON object")
-                    self._circuit_breaker.record_success()
+                    settled = _record_success()
                     probe_resolved = True
+                    if not settled:
+                        raise DashScopeCancelledError(
+                            "DashScope request cancelled by caller"
+                        )
                     return payload
                 if response.status_code in _RETRYABLE_STATUS and attempt < retry_limit:
-                    if self._sleep_before_retry(attempt, response, cancel_event=cancel_event):
-                        self._circuit_breaker.release_probe()
+                    if self._sleep_before_retry(
+                        attempt,
+                        response,
+                        cancel_event=effective_cancel,
+                    ):
+                        _release_probe()
                         probe_resolved = True
                         raise DashScopeCancelledError(
                             "DashScope request cancelled by caller"
@@ -2692,15 +2836,19 @@ class DashScopeClient:
                     attempt += 1
                     continue
                 if response.status_code >= 500 or response.status_code == 429:
-                    self._circuit_breaker.record_failure()
+                    settled = _record_failure()
                     probe_resolved = True
+                    if not settled:
+                        raise DashScopeCancelledError(
+                            "DashScope request cancelled by caller"
+                        )
                 else:
-                    self._circuit_breaker.release_probe()
+                    _release_probe()
                     probe_resolved = True
                 self._raise_http(response)
         finally:
             if not probe_resolved:
-                self._circuit_breaker.release_probe()
+                _release_probe()
 
     def _post_cancellable(
         self,
@@ -2930,6 +3078,7 @@ __all__ = [
     "DEFAULT_RERANK_URL",
     "CacheMigrateReport",
     "CacheMissInOfflineModeError",
+    "CancelableSettlement",
     "DashScopeCancelledError",
     "DashScopeCircuitOpenError",
     "DashScopeClient",
