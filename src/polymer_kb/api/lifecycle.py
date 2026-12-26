@@ -592,63 +592,87 @@ def create_lifecycle_router(
         outbox_enqueued = 0
         peer_doc_ids: set[str] = set()
 
-        with _service_connection(service) as conn:
-            blocked = _check_conn_frozen_v1_write(
-                conn,
-                allow_v1_write=allow_v1_write,
-                settings=active_settings,
-            )
-            if blocked is not None:
-                return blocked
-            use_tx = (
-                getattr(service, "_conn", None) is None
-                and callable(getattr(conn, "transaction", None))
-            )
-            tx_ctx = conn.transaction() if use_tx else nullcontext()
-            with tx_ctx:
-                with conn.cursor(row_factory=dict_row) as cursor:
-                    cursor.execute(
-                        """
-                        SELECT doc_id, scope_tag
-                        FROM raw_documents
-                        WHERE doc_id = %(doc_id)s AND scope_tag = %(scope)s
-                        FOR UPDATE
-                        """,
-                        {"doc_id": doc_id, "scope": effective_scope},
-                    )
-                    if cursor.fetchone() is None:
-                        return JSONResponse(
-                            status_code=404,
-                            content={"detail": "document_not_found_or_out_of_scope"},
-                        )
-                    cursor.execute(
-                        """
-                        SELECT COUNT(*)::int AS cnt
-                        FROM review_queue
-                        WHERE doc_id = %(doc_id)s AND status = 'open'
-                        """,
-                        {"doc_id": doc_id},
-                    )
-                    reviews_dismissed = _extract_count(cursor.fetchone())
-
-                retire_summary = retire_document_for_deletion(conn, doc_id)
-                already_retired = bool(retire_summary.get("already_retired", False))
-                blocks_deactivated = int(retire_summary.get("retired_blocks", 0) or 0)
-                properties_superseded = int(retire_summary.get("superseded_properties", 0) or 0)
-                peer_cards = retire_summary.get("touched_peer_cards") or ()
-                for peer_item in peer_cards:
-                    if (
-                        isinstance(peer_item, (tuple, list))
-                        and len(peer_item) >= 2
-                        and isinstance(peer_item[1], str)
-                        and peer_item[1].strip()
-                    ):
-                        peer_doc_ids.add(peer_item[1].strip())
-                outbox_enqueued = (
-                    int(retire_summary.get("deleted_parsed_chunk_events", 0) or 0)
-                    + int(retire_summary.get("deleted_property_card_events", 0) or 0)
-                    + len(peer_cards)
+        retire_protected_error: str | None = None
+        try:
+            with _service_connection(service) as conn:
+                blocked = _check_conn_frozen_v1_write(
+                    conn,
+                    allow_v1_write=allow_v1_write,
+                    settings=active_settings,
                 )
+                if blocked is not None:
+                    return blocked
+                use_tx = (
+                    getattr(service, "_conn", None) is None
+                    and callable(getattr(conn, "transaction", None))
+                )
+                tx_ctx = conn.transaction() if use_tx else nullcontext()
+                with tx_ctx:
+                    with conn.cursor(row_factory=dict_row) as cursor:
+                        cursor.execute(
+                            """
+                            SELECT doc_id, scope_tag
+                            FROM raw_documents
+                            WHERE doc_id = %(doc_id)s AND scope_tag = %(scope)s
+                            FOR UPDATE
+                            """,
+                            {"doc_id": doc_id, "scope": effective_scope},
+                        )
+                        if cursor.fetchone() is None:
+                            return JSONResponse(
+                                status_code=404,
+                                content={"detail": "document_not_found_or_out_of_scope"},
+                            )
+                        cursor.execute(
+                            """
+                            SELECT COUNT(*)::int AS cnt
+                            FROM review_queue
+                            WHERE doc_id = %(doc_id)s AND status = 'open'
+                            """,
+                            {"doc_id": doc_id},
+                        )
+                        reviews_dismissed = _extract_count(cursor.fetchone())
+
+                    try:
+                        retire_summary = retire_document_for_deletion(conn, doc_id)
+                    except ValueError as exc:
+                        msg = str(exc)
+                        lower_msg = msg.lower()
+                        if (
+                            "expert_verified" in lower_msg
+                            or "approved" in lower_msg
+                            or "force_supersede_expert" in lower_msg
+                        ):
+                            retire_protected_error = _safe_redact(msg)
+                        raise
+                    already_retired = bool(retire_summary.get("already_retired", False))
+                    blocks_deactivated = int(retire_summary.get("retired_blocks", 0) or 0)
+                    properties_superseded = int(
+                        retire_summary.get("superseded_properties", 0) or 0
+                    )
+                    peer_cards = retire_summary.get("touched_peer_cards") or ()
+                    for peer_item in peer_cards:
+                        if (
+                            isinstance(peer_item, (tuple, list))
+                            and len(peer_item) >= 2
+                            and isinstance(peer_item[1], str)
+                            and peer_item[1].strip()
+                        ):
+                            peer_doc_ids.add(peer_item[1].strip())
+                    outbox_enqueued = (
+                        int(retire_summary.get("deleted_parsed_chunk_events", 0) or 0)
+                        + int(retire_summary.get("deleted_property_card_events", 0) or 0)
+                        + len(peer_cards)
+                    )
+        except ValueError:
+            if retire_protected_error is not None:
+                return error_envelope(
+                    status_code=409,
+                    code="EXPERT_PROPERTY_PROTECTED",
+                    message=retire_protected_error,
+                    request_id=get_current_request_id(),
+                )
+            raise
 
         synced_chunks = 0
         warnings: list[str] = []
@@ -693,6 +717,12 @@ def create_lifecycle_router(
                         + int(getattr(summary, "deleted_property_cards", 0) or 0)
                         + int(getattr(summary, "upserted_property_cards", 0) or 0)
                     )
+                    failed_chunks = int(getattr(summary, "failed_chunks", 0) or 0)
+                    worker_errors = getattr(summary, "errors", None) or []
+                    if worker_errors:
+                        warnings.extend(_safe_redact(str(err)) for err in worker_errors)
+                    if failed_chunks > 0 and not worker_errors:
+                        warnings.append(f"sync_failed_chunks:{doc_id}:{failed_chunks}")
                 except Exception as exc:  # noqa: BLE001 - PG retirement already committed
                     warnings.append(f"sync_failed: {_safe_redact(str(exc))}")
             elif not warnings:

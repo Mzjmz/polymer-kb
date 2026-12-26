@@ -71,8 +71,15 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
   onSelectProject,
   onProjectMutated,
 }) => {
-  const { scope, credVersion, canWrite, propertyVocabulary, catalogOverview, openCredentialModal } =
-    usePortal();
+  const {
+    scope,
+    credVersion,
+    canWrite,
+    authMeLoading,
+    propertyVocabulary,
+    catalogOverview,
+    openCredentialModal,
+  } = usePortal();
 
   const isFrozenV1 =
     catalogOverview != null &&
@@ -452,7 +459,7 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
 
   return (
     <div className="wb-stack">
-      {!canWrite ? (
+      {!authMeLoading && !canWrite ? (
         <div className="callout callout-warn" role="status">
           <div className="callout-title">
             <IconAlert size={14} />

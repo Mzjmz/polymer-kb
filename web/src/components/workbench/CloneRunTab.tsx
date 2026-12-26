@@ -257,8 +257,15 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   onProjectMutated,
   onJumpToImport,
 }) => {
-  const { scope, credVersion, canWrite, propertyVocabulary, catalogOverview, openCredentialModal } =
-    usePortal();
+  const {
+    scope,
+    credVersion,
+    canWrite,
+    authMeLoading,
+    propertyVocabulary,
+    catalogOverview,
+    openCredentialModal,
+  } = usePortal();
 
   const rowKeySeqRef = useRef(0);
   const nextRowKey = (prefix: string) => {
@@ -268,7 +275,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   const wrapKeyed = <T,>(prefix: string, items: T[]): Array<KeyedRow<T>> =>
     items.map((data) => ({ rowKey: nextRowKey(prefix), data }));
 
-  const readonlyBanner = !canWrite ? (
+  const readonlyBanner = !authMeLoading && !canWrite ? (
     <div className="callout callout-warn" role="status">
       <div className="callout-title">
         <IconAlert size={14} />

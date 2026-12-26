@@ -28,6 +28,7 @@ export const CatalogPage: React.FC = () => {
     scope,
     credVersion,
     canWrite,
+    authMeLoading,
     catalogOverview,
     catalogOverviewLoading,
     catalogOverviewError,
@@ -718,7 +719,7 @@ export const CatalogPage: React.FC = () => {
           </div>
         ) : null}
 
-        {!canWrite ? (
+        {!authMeLoading && !canWrite ? (
           <div className="callout callout-warn" role="status" style={{ marginBottom: 12 }}>
             <div className="callout-title">
               <IconAlert size={14} />
@@ -728,10 +729,22 @@ export const CatalogPage: React.FC = () => {
         ) : null}
 
         {retireOutcome ? (
-          <div className="callout callout-ok" role="status" style={{ marginBottom: 12 }}>
+          <div
+            className={`callout ${
+              retireOutcome.warnings && retireOutcome.warnings.length > 0
+                ? "callout-warn"
+                : "callout-ok"
+            }`}
+            role="status"
+            style={{ marginBottom: 12 }}
+          >
             <div className="callout-head">
               <div className="callout-title">
-                <IconCheck size={14} />
+                {retireOutcome.warnings && retireOutcome.warnings.length > 0 ? (
+                  <IconAlert size={14} />
+                ) : (
+                  <IconCheck size={14} />
+                )}
                 <span>
                   文档 <strong className="mono">{retireOutcome.doc_id}</strong>{" "}
                   {retireOutcome.already_retired
@@ -754,7 +767,7 @@ export const CatalogPage: React.FC = () => {
             </div>
             {retireOutcome.warnings && retireOutcome.warnings.length > 0 ? (
               <div className="section-note" style={{ marginTop: 6 }}>
-                提示：{retireOutcome.warnings.join("；")}
+                警告：{retireOutcome.warnings.join("；")}
               </div>
             ) : null}
           </div>

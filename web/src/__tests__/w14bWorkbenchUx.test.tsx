@@ -355,9 +355,11 @@ describe("Wave 14-B Slice B3 UX & safety upgrades", () => {
       </MemoryRouter>,
     );
 
-    // Switch to PATCH tab and delete existing row
+    // Switch to PATCH tab, wait for auth check to settle, and delete existing row
     fireEvent.click(screen.getByRole("tab", { name: "实测结果回填 (PATCH)" }));
-    fireEvent.click(screen.getByLabelText("删除回填第 1 行物性"));
+    const deleteBtn = await screen.findByLabelText("删除回填第 1 行物性");
+    await waitFor(() => expect(deleteBtn).not.toBeDisabled());
+    fireEvent.click(deleteBtn);
 
     expect(screen.getByText(/PATCH 默认采用增量合并模式/)).toBeTruthy();
 
@@ -637,7 +639,9 @@ describe("Wave 14-B Slice B3 UX & safety upgrades", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "实测结果回填 (PATCH)" }));
     // Add a blank row (raw_value_str = ""), commit PATCH, then remove that blank row
-    fireEvent.click(screen.getByRole("button", { name: "添加实测物性" }));
+    const addRowBtn = await screen.findByRole("button", { name: "添加实测物性" });
+    await waitFor(() => expect(addRowBtn).not.toBeDisabled());
+    fireEvent.click(addRowBtn);
     fireEvent.click(screen.getByRole("button", { name: "提交回填 (PATCH)" }));
     await screen.findByText(/实测结果已原位回填/);
 

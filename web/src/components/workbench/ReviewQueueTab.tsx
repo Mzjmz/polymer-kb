@@ -14,7 +14,8 @@ import { formatConditionState, formatDateTime, formatPropertyLabel, formatReview
 import { FourElementCallout } from "../FourElementCallout";
 import { IconAlert, IconCheck, IconRefresh } from "../Icons";
 
-const PAGE_LIMIT = 20;
+const DEFAULT_PAGE_LIMIT = 20;
+const PAGE_SIZE_OPTIONS = [20, 50, 100, 200] as const;
 const BATCH_DECIDE_CHUNK_SIZE = 200;
 const ABS_ZERO_C = -273.15;
 
@@ -164,8 +165,15 @@ type NullableClearableField = (typeof NULLABLE_CLEARABLE_FIELDS)[number];
 export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
   batchChunkSize = BATCH_DECIDE_CHUNK_SIZE,
 }) => {
-  const { scope, credVersion, canWrite, openEvidence, openCredentialModal, refreshCatalogOverview } =
-    usePortal();
+  const {
+    scope,
+    credVersion,
+    canWrite,
+    authMeLoading,
+    openEvidence,
+    openCredentialModal,
+    refreshCatalogOverview,
+  } = usePortal();
 
   const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>("open");
   const [reasonCodeInput, setReasonCodeInput] = useState("");
@@ -174,6 +182,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
   const [appliedDocId, setAppliedDocId] = useState("");
   const [safeDeferralOnly, setSafeDeferralOnly] = useState(false);
 
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_LIMIT);
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<StructuredError | null>(null);
@@ -187,6 +196,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [batchNote, setBatchNote] = useState("");
+  const [batchSync, setBatchSync] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchSummary, setBatchSummary] = useState<BatchSummary | null>(null);
 
@@ -225,7 +235,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
           reason_code: appliedReasonCode || undefined,
           doc_id: appliedDocId || undefined,
           safe_deferral_only: safeDeferralOnly || undefined,
-          limit: PAGE_LIMIT,
+          limit: pageSize,
           offset,
         },
         ctrl.signal,
@@ -270,7 +280,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
         setLoading(false);
       }
     }
-  }, [scope, credVersion, statusFilter, appliedReasonCode, appliedDocId, safeDeferralOnly, offset]);
+  }, [scope, credVersion, statusFilter, appliedReasonCode, appliedDocId, safeDeferralOnly, pageSize, offset]);
 
   useEffect(() => {
     scopeEpochRef.current += 1;
@@ -577,7 +587,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
               action,
               note,
               allow_v1_write: false,
-              sync: false,
+              sync: batchSync,
             },
             ctrl.signal,
           );
@@ -689,7 +699,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
   };
 
   const startRange = total === 0 ? 0 : offset + 1;
-  const endRange = Math.min(total, offset + PAGE_LIMIT);
+  const endRange = Math.min(total, offset + pageSize);
 
   return (
     <div className="wb-stack">
@@ -737,7 +747,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
           </div>
         </div>
 
-        {!canWrite ? (
+        {!authMeLoading && !canWrite ? (
           <div className="callout callout-warn" role="status" style={{ marginTop: 12 }}>
             <div className="callout-title">
               <IconAlert size={14} />
@@ -833,6 +843,15 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
                 onChange={(e) => setBatchNote(e.target.value)}
                 disabled={batchRunning}
               />
+              <label className="switch-inline" style={{ marginRight: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={batchSync}
+                  disabled={batchRunning}
+                  onChange={(e) => setBatchSync(e.target.checked)}
+                />
+                <span>裁决后立即同步向量库（sync=true）</span>
+              </label>
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
@@ -1415,20 +1434,48 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
             <span className="mono">
               显示第 {startRange}–{endRange} 条，共 {total} 条
             </span>
-            <div style={{ display: "flex", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <label
+                htmlFor="rv-page-size"
+                className="section-note"
+                style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+              >
+                <span>每页</span>
+                <select
+                  id="rv-page-size"
+                  aria-label="每页显示条数"
+                  className="select select-sm mono"
+                  value={pageSize}
+                  disabled={batchRunning}
+                  onChange={(e) => {
+                    const nextSize = Number(e.target.value);
+                    if (Number.isFinite(nextSize) && nextSize > 0) {
+                      setPageSize(nextSize);
+                      setOffset(0);
+                      setSelectedIds(new Set());
+                    }
+                  }}
+                >
+                  {PAGE_SIZE_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt} 条
+                    </option>
+                  ))}
+                </select>
+              </label>
               <button
                 type="button"
                 className="btn btn-sm"
                 disabled={offset <= 0 || batchRunning}
-                onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
+                onClick={() => setOffset((prev) => Math.max(0, prev - pageSize))}
               >
                 上一页
               </button>
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={offset + PAGE_LIMIT >= total || batchRunning}
-                onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
+                disabled={offset + pageSize >= total || batchRunning}
+                onClick={() => setOffset((prev) => prev + pageSize)}
               >
                 下一页
               </button>

@@ -70,9 +70,14 @@ _FOREIGN_GRADE_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:"
     r"Grade[\s-]+[A-Za-z0-9]+|"
     r"(?-i:Grade[A-Z][A-Za-z0-9]*)|"
+    r"(?-i:[A-Z]\d+[A-Z][A-Za-z0-9]*|[A-Z]\d{3,})|"
     r"[A-Za-z]{2,}\d+[A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|"
     r"[A-Za-z]+-(?:[A-Za-z]*\d+[A-Za-z0-9]*|[A-Z]{1,4})"
     r")(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+_STANDARD_OR_RUN_PREFIX_RE = re.compile(
+    r"(?:\b(?:ASTM|ISO|IEC|DIN|GB(?:/T)?|UL|Run|Fig\.?|Table)\s*[-#]?\s*)$",
     re.IGNORECASE,
 )
 _BRIDGE_GRADE_STOPWORDS = frozenset(
@@ -84,8 +89,28 @@ _BRIDGE_GRADE_STOPWORDS = frozenset(
         "gf15", "gf20", "gf30", "gf33", "gf35", "gf40", "gf50",
         "cf10", "cf15", "cf20", "cf30", "cf40",
         "ul-94", "ul94", "v-0", "v-1", "v-2", "5va", "5vb", "iso", "astm",
+        "v0", "v1", "v2", "h2", "o2", "n2", "c1", "k10", "m1", "p1", "f1", "s1", "a1",
+        "h2o", "h2o2", "h2so4", "h3po4", "n2o", "co2", "so2", "no2", "nh3", "ch4",
+        "sio2", "tio2", "al2o3", "b2o3", "p2o5", "caco3", "mgo", "zno",
+        "c60", "m10", "b10", "l10", "g10",
+        "d638", "d790", "d256", "d1238", "d648", "d570", "d792", "d257", "e1131",
+        "d10", "d50", "d90", "t10", "t50", "t90", "c10", "c12", "c16", "c18",
+        "p10", "f10", "s10",
     }
 )
+
+
+def _iter_foreign_grade_tokens(clean_seg: str) -> list[str]:
+    tokens: list[str] = []
+    for match in _FOREIGN_GRADE_TOKEN_RE.finditer(clean_seg):
+        tok = match.group(0).strip().lower()
+        if tok in _BRIDGE_GRADE_STOPWORDS:
+            continue
+        prefix = clean_seg[max(0, match.start() - 16) : match.start()]
+        if _STANDARD_OR_RUN_PREFIX_RE.search(prefix):
+            continue
+        tokens.append(tok)
+    return tokens
 NO_MECHANISM_NOTE = "No grounded literature mechanism was available."
 _NO_MECHANISM_WARNING = "no_grounded_literature_mechanism"
 _MODE_A_EMPTY_GATE_LITERATURE_WARNING = "mode_a_empty_gate_literature_preserved"
@@ -280,7 +305,7 @@ _LINT_UNIT_STR = (
     r"GPa|MPa|kPa|Pa|psi|吉帕|兆帕|千帕|帕"
     r"|kJ/m(?:²|2)|J/m(?:²|2)|kJ/m|J/m"
     r"|g/cm(?:³|3)|kg/m(?:³|3)|g/10[ \t]*min"
-    r"|ppm/K|(?:[TGMkm]?(?:Ω|Ω|Ohm))[\*·⋅\-](?:cm|m)"
+    r"|ppm/K|(?:[TGMkm]?(?:Ω|Ω|Ohm))(?:\s*/\s*(?:sq|□)|[\*·⋅\-](?:cm|m))"
     r"|kV/mm|MV/m|kV|(?-i:V)(?!-\d)"
     r"|wt\.?[ \t]*%|vol\.?[ \t]*%|phr|质量分数|体积分数"
     r"|rad/min|rpm|kg/h|°C|℃|°F|℉|(?-i:K)(?!-[A-Za-z])"
@@ -357,6 +382,10 @@ _SI_UNIT_TABLE: dict[str, tuple[str, str, float]] = {
     "ohm*cm": ("Ohm*cm", "resistivity", 1.0),
     "ω·cm": ("Ohm*cm", "resistivity", 1.0),
     "ohm*m": ("Ohm*cm", "resistivity", 100.0),
+    "ohm/sq": ("Ohm/sq", "surface_resistivity", 1.0),
+    "ω/sq": ("Ohm/sq", "surface_resistivity", 1.0),
+    "ohm/□": ("Ohm/sq", "surface_resistivity", 1.0),
+    "ω/□": ("Ohm/sq", "surface_resistivity", 1.0),
     "kv/mm": ("V/m", "dielectric_strength", 1e6),
     "mv/m": ("V/m", "dielectric_strength", 1e6),
     "kv": ("V", "voltage", 1e3),
@@ -991,6 +1020,9 @@ def _normalize_unit_key(raw_unit: str) -> str:
         .replace("ω·m", "ohm*m")
         .replace("ω-m", "ohm*m")
         .replace("ω*m", "ohm*m")
+        .replace("ω/sq", "ohm/sq")
+        .replace("ω/□", "ohm/sq")
+        .replace("ohm/□", "ohm/sq")
         .replace("℃", "°c")
         .replace("℉", "°f")
     )
@@ -1007,6 +1039,9 @@ def _to_si_value(raw_unit: str, val: float, factor: float) -> float:
 
 _RESISTIVITY_CASE_SENSITIVE_RE = re.compile(
     r"^([TGMkm]?)(?:Ω|Ohm)\*(cm|m)$"
+)
+_SURFACE_RESISTIVITY_CASE_SENSITIVE_RE = re.compile(
+    r"^([TGMkm]?)(?:Ω|Ohm)/(?:sq|□)$"
 )
 _RESISTIVITY_PREFIX_FACTOR: dict[str, float] = {
     "T": 1e12,
@@ -1028,6 +1063,9 @@ def _normalize_resistivity_key(raw_unit: str) -> str | None:
         .replace("ω", "Ω")
     )
     cleaned = re.sub(r"(?i)ohm\*", "Ohm*", cleaned)
+    cleaned = re.sub(r"(?i)ohm/(?:sq|□)$", "Ohm/sq", cleaned)
+    cleaned = re.sub(r"Ω/(?i:sq)$", "Ω/sq", cleaned)
+    cleaned = cleaned.replace("Ω/□", "Ω/sq")
     if cleaned.startswith(("K", "g", "t")):
         _prefix_norm = {"K": "k", "g": "G", "t": "T"}[cleaned[0]]
         cleaned = _prefix_norm + cleaned[1:]
@@ -1036,10 +1074,14 @@ def _normalize_resistivity_key(raw_unit: str) -> str | None:
     elif cleaned.endswith("*M"):
         cleaned = cleaned[:-2] + "*m"
     m = _RESISTIVITY_CASE_SENSITIVE_RE.match(cleaned)
-    if m is None:
-        return None
-    prefix, length = m.group(1), m.group(2)
-    return f"{prefix}Ohm*{length}"
+    if m is not None:
+        prefix, length = m.group(1), m.group(2)
+        return f"{prefix}Ohm*{length}"
+    ms = _SURFACE_RESISTIVITY_CASE_SENSITIVE_RE.match(cleaned)
+    if ms is not None:
+        prefix = ms.group(1)
+        return f"{prefix}Ohm/sq"
+    return None
 
 
 def _unit_spec(raw_unit: str) -> tuple[str, str, float] | None:
@@ -1051,6 +1093,10 @@ def _unit_spec(raw_unit: str) -> tuple[str, str, float] | None:
             if m.group(2) == "m":
                 factor *= 100.0
             return ("Ohm*cm", "resistivity", factor)
+        ms = _SURFACE_RESISTIVITY_CASE_SENSITIVE_RE.match(res_key)
+        if ms is not None:
+            factor = _RESISTIVITY_PREFIX_FACTOR[ms.group(1)]
+            return ("Ohm/sq", "surface_resistivity", factor)
     return _SI_UNIT_TABLE.get(_normalize_unit_key(raw_unit))
 
 
@@ -1265,14 +1311,27 @@ def _select_bridge_measurements_for_segment(
     if matched_grades:
         return matched
     # If segment names a foreign grade code not present in the bridge, do NOT borrow
-    # another grade's verified Mode A values.
-    for tok_match in _FOREIGN_GRADE_TOKEN_RE.finditer(clean_seg):
-        tok = tok_match.group(0).strip().lower()
-        if tok in _BRIDGE_GRADE_STOPWORDS:
-            continue
-        if any(tok == g or tok in g for g, _ in bridge_entries):
-            continue
-        return []
+    # another grade's verified Mode A values; if a single-letter/short grade code
+    # uniquely matches one bridge grade token (e.g., "A3WG6" -> "Ultramid A3WG6"),
+    # resolve to that bridge grade instead of falling through to ambiguity.
+    unique_abbrev_matches: list[tuple[str, list[_Measurement]]] = []
+    for tok in _iter_foreign_grade_tokens(clean_seg):
+        tok_pat = rf"(?<![A-Za-z0-9_-]){re.escape(tok)}(?![A-Za-z0-9_-])"
+        matching_entries = [
+            (g, m) for g, m in bridge_entries if tok == g or re.search(tok_pat, g) is not None
+        ]
+        if not matching_entries:
+            if any(tok in g for g, _ in bridge_entries):
+                continue
+            return []
+        distinct_hits = {g for g, _ in matching_entries}
+        if len(distinct_hits) == 1:
+            unique_abbrev_matches.extend(matching_entries)
+    if unique_abbrev_matches:
+        out_abbrev: list[_Measurement] = []
+        for _g, meas in unique_abbrev_matches:
+            out_abbrev.extend(meas)
+        return out_abbrev
     # When multiple distinct grades share the bridge and their values conflict on
     # a dimension claimed by this segment, do NOT silently merge all grades to
     # wave through a pronoun, generic, or subjectless single-value claim.
@@ -1545,12 +1604,8 @@ def _analyze_draft_lint(
                     _grade_mentioned(g, clean_seg_lower) for g in distinct_bridge_grades
                 )
                 names_foreign_grade = any(
-                    tok not in _BRIDGE_GRADE_STOPWORDS
-                    and not any(tok == g or tok in g for g in distinct_bridge_grades)
-                    for tok in (
-                        m.group(0).strip().lower()
-                        for m in _FOREIGN_GRADE_TOKEN_RE.finditer(clean_seg)
-                    )
+                    not any(tok == g or tok in g for g in distinct_bridge_grades)
+                    for tok in _iter_foreign_grade_tokens(clean_seg)
                 )
                 if not names_any_bridge_grade and not names_foreign_grade:
                     for m in seg_meas:

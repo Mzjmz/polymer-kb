@@ -325,7 +325,9 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
               鉴权模式
             </div>
             <div className="status-summary-value" title={caps.auth_mode}>
-              {caps.auth_mode === "api_key" ? "API Key 强鉴权" : "无鉴权（本地模式）"}
+              {caps.auth_mode === "api_key"
+                ? "API Key / OIDC JWT 强鉴权"
+                : "无鉴权（本地模式）"}
             </div>
           </div>
 
@@ -366,40 +368,50 @@ GATEWAY_ENABLE_OPENAI_COMPAT=true`;
 
               <div className="proto-links">
                 <a className="btn btn-sm" href="/docs" target="_blank" rel="noreferrer">
-                  Swagger /docs ↗
+                  Swagger /docs（需鉴权） ↗
                 </a>
                 <a className="btn btn-sm" href="/redoc" target="_blank" rel="noreferrer">
-                  ReDoc /redoc ↗
+                  ReDoc /redoc（需鉴权） ↗
                 </a>
                 <a className="btn btn-sm" href="/openapi.json" target="_blank" rel="noreferrer">
-                  openapi.json ↗
+                  /openapi.json（需鉴权） ↗
                 </a>
               </div>
 
               <div className="callout callout-subtle" style={{ marginTop: 12 }}>
                 <div className="section-note" style={{ marginBottom: 8 }}>
                   <strong>契约分层说明：</strong>公共{" "}
-                  <span className="mono">/openapi.json</span> 与{" "}
-                  <span className="mono">/docs</span> 严格锁定 <strong>15 路径</strong>
-                  公共只读契约（用于外部集成与稳定 SDK 生成）；完整商业 API 额外涵盖文档上传/下架、课题生命周期、审核裁决与批量审核等管理端点，开启鉴权后需携带有效凭证访问。
+                  <span className="mono">/openapi.json</span>、<span className="mono">/docs</span>{" "}
+                  与 <span className="mono">/redoc</span> 严格锁定 <strong>15 路径</strong>
+                  公共只读契约（用于外部集成与稳定 SDK 生成）；完整商业 API（{" "}
+                  <span className="mono">/openapi-full.json</span> 与{" "}
+                  <span className="mono">/docs-full</span>，共 <strong>36 路径</strong>）额外涵盖文档上传/下架、课题生命周期、审核裁决与批量审核等管理端点。
                 </div>
                 <div className="proto-links" style={{ marginTop: 0 }}>
                   <a className="btn btn-sm" href="/openapi-full.json" target="_blank" rel="noreferrer">
-                    完整规范 /openapi-full.json ↗
+                    完整规范 /openapi-full.json（需鉴权） ↗
                   </a>
                   <a className="btn btn-sm" href="/docs-full" target="_blank" rel="noreferrer">
                     完整文档 /docs-full（需鉴权） ↗
                   </a>
                 </div>
                 <div className="section-note" style={{ marginTop: 8 }}>
-                  说明：浏览器新标签页直接打开链接不会自动附带门户{" "}
-                  <span className="mono">sessionStorage</span> 请求头；开启{" "}
-                  <span className="mono">api_key</span> / <span className="mono">oidc</span>{" "}
-                  鉴权时，请通过反向代理注入请求头、浏览器扩展，或使用以下{" "}
-                  <span className="mono">curl</span> 命令拉取：
+                  说明：上述 5 个文档与规范链接（<span className="mono">/docs</span>、
+                  <span className="mono">/redoc</span>、
+                  <span className="mono">/openapi.json</span>、
+                  <span className="mono">/docs-full</span>、
+                  <span className="mono">/openapi-full.json</span>）在开启{" "}
+                  <span className="mono">api_key</span> 模式（支持 API Key 与 OIDC JWT）下
+                  <strong>均强制鉴权</strong>。浏览器新标签页不会自动附带门户{" "}
+                  <span className="mono">sessionStorage</span> 请求头，请通过反向代理注入请求头，或使用以下命令携带{" "}
+                  <span className="mono">X-API-Key</span> /{" "}
+                  <span className="mono">Authorization: Bearer</span> 拉取：
                 </div>
                 <pre className="code-pre mono" style={{ marginTop: 6 }}>
-                  {`curl -sS -H "X-API-Key: <YOUR_API_KEY>" '${escapeBashSingleQuoted(`${origin}/openapi-full.json`)}'`}
+                  {`# API Key 模式（支持 /docs、/redoc、/openapi.json、/docs-full、/openapi-full.json）
+curl -sS -H "X-API-Key: <YOUR_API_KEY>" '${escapeBashSingleQuoted(`${origin}/openapi-full.json`)}'
+# OIDC JWT 模式
+curl -sS -H "Authorization: Bearer <OIDC_JWT>" '${escapeBashSingleQuoted(`${origin}/openapi.json`)}'`}
                 </pre>
               </div>
             </div>

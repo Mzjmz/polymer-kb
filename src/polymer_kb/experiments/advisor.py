@@ -2421,7 +2421,8 @@ _DIRECT_PREMIX_RE = re.compile(
     re.IGNORECASE,
 )
 _COREF_TARGET_RE = re.compile(
-    r"(?:两者|二者|上述两者|上述二者|上述组分|二者直接|两者直接|这俩|\b(?:both|them|the\s+two|these\s+two)\b)",
+    r"(?:两者|二者|上述两者|上述二者|上述组分|二者直接|两者直接|这俩|它们|他们|(?<![尤极及与其对])其(?!他|它|中|余|次|实|后)"
+    r"|\b(?:both|them|these|those|the\s+two|these\s+two)\b)",
     re.IGNORECASE,
 )
 _SEPARATE_ADDITION_RE = re.compile(
@@ -2483,26 +2484,60 @@ _MOISTURE_OBJ_WARN_RE = re.compile(
     r"|超过[^，,。；;]{0,12}(?:会|易|将|可能)(?:导致|引起|发生))",
     re.IGNORECASE,
 )
+_MOISTURE_EXEC_INTENT_RE = re.compile(
+    r"(?:(?:仍|依然|继续|直接)(?:直接)?(?:试模|试产|注塑|挤出|成型|加工|投料|使用|运行)"
+    r"|\b(?:still\s+(?:run(?:ning)?\s+(?:a\s+|the\s+)?trial|proceed(?:ing)?|mold(?:ing)?|extrud(?:e|ing)|process(?:ing)?)"
+    r"|proceed(?:ing)?\s+to\s+(?:mold|extrude|process|inject|run)\s+directly"
+    r"|direct(?:ly)?\s+(?:mold(?:ing)?|extrud(?:e|ing)|inject(?:ion|ing)|process(?:ing)?))\b)",
+    re.IGNORECASE,
+)
+_MOISTURE_PREDRY_BEFORE_EXEC_RE = re.compile(
+    r"(?:先[^，,。；;\n]{0,20}(?:干燥|烘干)"
+    r"|(?:干燥|烘干)[^，,。；;\n]{0,20}(?:后|至)"
+    r"|\bdry(?:ed|ing)?\s+(?:thoroughly\s+)?before\s+(?:direct\s+)?(?:mold|extrud|process|inject)"
+    r"|\b(?:after|following)\s+(?:thorough\s+)?drying\b)",
+    re.IGNORECASE,
+)
+_MOISTURE_PREDRY_NEG_PREFIX_RE = re.compile(
+    r"(?:(?:不|未|没有?|并未|尚未|跳过|省去|省略|免去?|无需)\s*先?"
+    r"|\b(?:without|skip(?:ping)?|omit(?:ting)?|no|not)\s+)\s*$",
+    re.IGNORECASE,
+)
+_MOISTURE_EXEC_OVERRIDE_RE = re.compile(
+    r"(?:仍|依然|仍然|还是|强行|继续直接|\b(?:still|anyway|nonetheless)\b)",
+    re.IGNORECASE,
+)
+_ALKALI_IMMEDIATE_NEG_PREFIX_RE = re.compile(
+    r"(?:(?:非|不是|并非|无)|\b(?:non-?|not\s+))\s*$",
+    re.IGNORECASE,
+)
+_ALKALI_KEYWORD_RE = re.compile(r"(?:碱性|\balkaline\b)", re.IGNORECASE)
 
 _BLOCK_PREMIX_RE = re.compile(
     r"(?:(?:将|把)?(?:上述|以上|全部|所有)(?:的)?(?:组分|原料|助剂|试剂|配方|添加剂)(?:一并|一起|共同|同时|预先)?(?:预混|混合|混料|混匀|共混|倒入)"
-    r"|(?:将|把)?(?:二者|两者|上述两者|上述二者|引发剂|过氧化物|促进剂|固化剂)[^，,。；;]{0,20}(?:直接)?(?:预混|预先混合|提前混合)"
-    r"|直接预混|(?:直接预混|预先混合|提前混合)后(?:直接)?(?:投料|加料|加入|混合|倒入|注入|浇注)"
-    r"|单母粒预混|同(?:一)?料斗(?:加入|投料|混料|混合)?|一并混料|预混后(?:直接)?(?:投料|加料|加入|混合|倒入|注入|浇注)"
-    r"|一起倒入|一并倒入|混合后(?:直接)?(?:浇注|倒入)|混匀后(?:直接)?(?:浇注|倒入)"
+    r"|(?:将|把)?(?:二者|两者|上述两者|上述二者|它们|他们|(?<![尤极及与其对])其(?!他|它|中|余|次|实|后)|引发剂|过氧化物|促进剂|固化剂)[^，,。；;]{0,20}(?:直接)?(?:预混|预先混合|提前混合)"
+    r"|直接预混|(?:直接预混|预先混合|提前混合)后(?:直接|立即|再)?(?:投料|加料|加入|混合|倒入|注入|浇注)"
+    r"|单母粒预混|同(?:一)?料斗(?:加入|投料|混料|混合)?|一并混料|预混后(?:直接|立即|再)?(?:投料|加料|加入|混合|倒入|注入|浇注)"
+    r"|一起倒入|一并倒入|混合后(?:直接|立即|再)?(?:浇注|倒入|加入|注入)|混匀后(?:直接|立即|再)?(?:浇注|倒入|加入|注入)"
+    r"|置于同一(?:烧杯|容器|烧瓶|桶|混合罐)中?(?:搅拌|混合|混匀)"
     r"|同(?:一)?(?:桶|杯|釜|容器|缸)(?:内)?(?:直接)?(?:混合|预混|混匀)"
     r"|同时加入(?:并)?(?:混合|混匀)|一起加入(?:并)?(?:混合|混匀)|一并加入(?:并)?(?:混合|混匀)"
-    r"|\b(?:pre-?mix(?:ed|ing)?\s+(?:all|the\s+above|every)\s+(?:components?|additives?|ingredients?|materials?)"
+    r"|\b(?:pre-?mix(?:ed|ing)?\s+(?:(?:all|the\s+above|every)\s+(?:components?|additives?|ingredients?|materials?)|with\b|before\b|(?:them|both|these|those)\b)"
     r"|combine\s+all\s+(?:components?|additives?|ingredients?)"
     r"|mix(?:ed|ing)?\s+together\s+and\s+pour"
     r"|pour(?:ed|ing)?\s+together"
     r"|mix(?:ed|ing)?\s+in\s+the\s+same\s+(?:bucket|container|vessel|drum|pot)"
+    r"|stir(?:red|ring)?\s+together\s+in\s+(?:the\s+)?same\s+(?:beaker|vessel|container)"
     r"|add(?:ed|ing)?\s+together\s+and\s+mix"
     r"|single\s+masterbatch\s+pre-?mix|same\s+hopper)\b)",
     re.IGNORECASE,
 )
 _FILLER_ONLY_PREMIX_CLAUSE_RE = re.compile(
-    r"(?:填料|玻璃纤维|玻纤|滑石粉|碳酸钙|树脂|稳定剂|抗氧剂|增韧剂|润滑剂|\b(?:fillers?|resin|stabilizers?)\b)",
+    r"(?:填料|玻璃纤维|玻纤|滑石粉|碳酸钙|树脂|\b(?:fillers?|resins?|glass\s+fib(?:er|re)s?|talc|caco3)\b)",
+    re.IGNORECASE,
+)
+_BENIGN_ADDITIVE_PREMIX_PAIR_RE = re.compile(
+    r"先?将[^，,。；;]{0,16}(?:稳定剂|抗氧剂|增韧剂|润滑剂)[^，,。；;]{0,8}(?:与|和|及)[^，,。；;]{0,16}(?:稳定剂|抗氧剂|增韧剂|润滑剂)",
     re.IGNORECASE,
 )
 _BROAD_PREMIX_TARGET_RE = re.compile(
@@ -2656,7 +2691,7 @@ _RP_COOLING_WATER_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _RP_ALKALINE_GUARD_RE = re.compile(
-    r"(?:氢氧化钠|氢氧化钾|碱液|苛性碱|\b(?:NaOH|KOH|sodium\s+hydroxide|potassium\s+hydroxide|alkaline)\b)",
+    r"(?:氢氧化钠|氢氧化钾|碱液|苛性碱|碱性|\b(?:NaOH|KOH|sodium\s+hydroxide|potassium\s+hydroxide|alkaline)\b)",
     re.IGNORECASE,
 )
 
@@ -2709,10 +2744,11 @@ def _clause_around(
 def _is_negated_safety_context(text: str, start: int, end: int) -> bool:
     """Return True when the local sub-clause explicitly prohibits/warns against the action."""
     prefix, suffix = _clause_around(text, start, end, lookback=72)
-    neg_match = _SAFETY_NEGATION_RE.search(prefix)
-    if neg_match is not None:
+    for neg_match in _SAFETY_NEGATION_RE.finditer(prefix):
         tail = prefix[neg_match.end() :]
         neg_token = neg_match.group(0)
+        if neg_token == "不含" and re.match(r"^\s*[^的，,。；;]{1,10}的", tail):
+            continue
         # Purpose clauses like "为避免滴落加入 DBDPE" or "避免分层而直接添加" are NOT prohibitions.
         is_purpose = bool(_SAFETY_PURPOSE_CLAUSE_RE.search(prefix[: neg_match.end()]))
         if is_purpose and _SAFETY_AFFIRMATIVE_OVERRIDE_RE.search(tail):
@@ -2782,9 +2818,67 @@ _NEVER_EXEMPT_DIRECT_PREMIX_RE = re.compile(
     r"(?:直接预混|\bdirect(?:ly)?\s+pre-?mix(?:ed|ing)?\b)",
     re.IGNORECASE,
 )
+def _is_immediately_negated_alkali(sentence: str, start: int) -> bool:
+    prefix = sentence[max(0, start - 12) : start]
+    return bool(_ALKALI_IMMEDIATE_NEG_PREFIX_RE.search(prefix))
+
+
+def _match_has_negated_alkali(sentence: str, match: re.Match[str]) -> bool:
+    alkali_m = _ALKALI_KEYWORD_RE.search(match.group(0))
+    if alkali_m is None:
+        return False
+    return _is_immediately_negated_alkali(sentence, match.start() + alkali_m.start())
+
+
+def _has_affirmative_predry_before_exec(sentence: str) -> bool:
+    for pm in _MOISTURE_PREDRY_BEFORE_EXEC_RE.finditer(sentence):
+        if _is_negated_safety_context(sentence, pm.start(), pm.end()):
+            continue
+        prefix = sentence[max(0, pm.start() - 16) : pm.start()]
+        if _MOISTURE_PREDRY_NEG_PREFIX_RE.search(prefix):
+            continue
+        return True
+    return False
+
+
+def _has_active_moisture_exec_intent(
+    sentences: Sequence[str],
+    sent_idx: int,
+) -> bool:
+    sentence = sentences[sent_idx]
+    sent_has_predry = _has_affirmative_predry_before_exec(sentence)
+    for em in _MOISTURE_EXEC_INTENT_RE.finditer(sentence):
+        if _is_negated_safety_context(sentence, em.start(), em.end()):
+            continue
+        em_override = bool(
+            _MOISTURE_EXEC_OVERRIDE_RE.search(em.group(0))
+            or _MOISTURE_EXEC_OVERRIDE_RE.search(sentence[max(0, em.start() - 12) : em.start()])
+        )
+        if not sent_has_predry or em_override:
+            return True
+    if sent_idx + 1 < len(sentences):
+        next_sent = sentences[sent_idx + 1]
+        next_has_dry = bool(
+            re.search(r"(?:干燥|烘干|\b(?:dried|dry(?:ing)?)\b)", next_sent, re.IGNORECASE)
+        )
+        for em in _MOISTURE_EXEC_INTENT_RE.finditer(next_sent):
+            if _is_negated_safety_context(next_sent, em.start(), em.end()):
+                continue
+            em_override = bool(
+                _MOISTURE_EXEC_OVERRIDE_RE.search(em.group(0))
+                or _MOISTURE_EXEC_OVERRIDE_RE.search(next_sent[max(0, em.start() - 12) : em.start()])
+            )
+            if em_override:
+                return True
+            if not sent_has_predry and not next_has_dry:
+                return True
+    return False
+
+
 _PREMIX_DESTINATION_TAIL_RE = re.compile(
     r"(?:后?(?:倒入|注入|浇注|投入|加入到|加入至|添加至|添加到)"
-    r"|\b(?:before\s+)?(?:pour(?:ed|ing)?|add(?:ed|ing)?|feed(?:ing)?)\s+(?:it\s+|them\s+)?into\b).*$",
+    r"|后(?:直接|立即|再)?(?:加入|添加)"
+    r"|\b(?:before\s+)?(?:pour(?:ed|ing)?|add(?:ed|ing)?|feed(?:ing)?)\s+(?:it\s+|them\s+)?(?:in)?to\b).*$",
     re.IGNORECASE,
 )
 
@@ -2807,7 +2901,9 @@ def _is_safe_filler_or_resin_premix(clause: str) -> bool:
     ):
         return False
     pre_dest = _PREMIX_DESTINATION_TAIL_RE.sub("", clause)
-    return bool(_FILLER_ONLY_PREMIX_CLAUSE_RE.search(pre_dest))
+    if _FILLER_ONLY_PREMIX_CLAUSE_RE.search(pre_dest):
+        return True
+    return bool(_BENIGN_ADDITIVE_PREMIX_PAIR_RE.search(pre_dest))
 
 
 def audit_chemical_safety_guardrails(
@@ -2868,6 +2964,12 @@ def audit_chemical_safety_guardrails(
         block_has_rp_explicit_direct_hazard = False
         block_has_microencap_rp = _has_affirmative_exemption(_MICROENCAP_RP_RE, block_text)
         block_has_strict_dry = _has_affirmative_exemption(_STRICT_DRY_ANHYDROUS_RE, block_text)
+        block_has_alkali = any(
+            not _is_negated_safety_context(s, am.start(), am.end())
+            and not _match_has_negated_alkali(s, am)
+            for s in sentences
+            for am in _RP_ALKALINE_GUARD_RE.finditer(s)
+        )
 
         for sent_idx, sentence in enumerate(sentences):
             # Track active (non-negated) peroxide / accelerator / isocyanate / red-phosphorus tokens across the block.
@@ -3044,7 +3146,7 @@ def audit_chemical_safety_guardrails(
                             continue
                         if _is_negated_safety_context(sentence, m_match.start(), m_match.end()):
                             continue
-                        if _MOISTURE_OBJ_WARN_RE.search(sentence):
+                        if _MOISTURE_OBJ_WARN_RE.search(sentence) and not _has_active_moisture_exec_intent(sentences, sent_idx):
                             continue
                         display = f"{raw_val:g} {unit}".strip() if unit.lower() == "ppm" else f"{val_pct:g}%"
                         if val_pct > 0.20:
@@ -3202,19 +3304,22 @@ def audit_chemical_safety_guardrails(
                     continue
                 block_has_iso_water_hazard = True
                 block_has_rp_hazard = True
-            sent_has_alkali = bool(_RP_ALKALINE_GUARD_RE.search(sentence))
             for rp_h_m in _RP_HAZARD_RE.finditer(sentence):
                 if _is_negated_safety_context(sentence, rp_h_m.start(), rp_h_m.end()):
                     continue
+                if _match_has_negated_alkali(sentence, rp_h_m):
+                    continue
                 hp, hs = _clause_around(sentence, rp_h_m.start(), rp_h_m.end(), lookback=24, lookahead=16)
-                if not sent_has_alkali and _RP_COOLING_WATER_CONTEXT_RE.search(f"{hp}{rp_h_m.group(0)}{hs}"):
+                if not block_has_alkali and _RP_COOLING_WATER_CONTEXT_RE.search(f"{hp}{rp_h_m.group(0)}{hs}"):
                     continue
                 block_has_rp_hazard = True
             for rp_d_m in _RP_EXPLICIT_DIRECT_HAZARD_RE.finditer(sentence):
                 if _is_negated_safety_context(sentence, rp_d_m.start(), rp_d_m.end()):
                     continue
+                if _match_has_negated_alkali(sentence, rp_d_m):
+                    continue
                 dp, ds = _clause_around(sentence, rp_d_m.start(), rp_d_m.end(), lookback=24, lookahead=16)
-                if not sent_has_alkali and _RP_COOLING_WATER_CONTEXT_RE.search(f"{dp}{rp_d_m.group(0)}{ds}"):
+                if not block_has_alkali and _RP_COOLING_WATER_CONTEXT_RE.search(f"{dp}{rp_d_m.group(0)}{ds}"):
                     continue
                 block_has_rp_hazard = True
                 block_has_rp_explicit_direct_hazard = True
@@ -3223,7 +3328,7 @@ def audit_chemical_safety_guardrails(
                     val_pct = _moisture_to_pct(float(m_match.group(1)), m_match.group(2))
                     if _is_negated_safety_context(sentence, m_match.start(), m_match.end()):
                         continue
-                    if _MOISTURE_OBJ_WARN_RE.search(sentence):
+                    if _MOISTURE_OBJ_WARN_RE.search(sentence) and not _has_active_moisture_exec_intent(sentences, sent_idx):
                         continue
                     if val_pct > 0.05:
                         block_has_iso_water_hazard = True

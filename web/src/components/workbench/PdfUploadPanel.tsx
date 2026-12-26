@@ -72,6 +72,7 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
     polymerFamilies,
     catalogOverview,
     canWrite,
+    authMeLoading,
     openCredentialModal,
     refreshCatalogOverview,
   } = usePortal();
@@ -387,7 +388,7 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
         </div>
       ) : null}
 
-      {!canWrite ? (
+      {!authMeLoading && !canWrite ? (
         <div className="callout callout-warn" role="status" style={{ marginBottom: 12 }}>
           <div className="callout-title">
             <IconAlert size={14} />

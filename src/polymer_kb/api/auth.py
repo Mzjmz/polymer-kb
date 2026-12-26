@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
-from urllib.parse import unquote_plus, urlsplit
+from urllib.parse import unquote, unquote_plus, urlsplit
 
 from polymer_kb.config import get_settings
 
@@ -2016,11 +2016,28 @@ def validate_public_bind_policy(
                         f"Refusing {scope_label} with missing hostname in GATEWAY_REDIS_URL."
                     )
                 raw_redis_password = parsed_redis.password or ""
-                redis_password = unquote_plus(raw_redis_password)
-                weak_redis_passwords = _WEAK_DB_PASSWORDS | {"redis", "secret"}
+                redis_password = unquote(raw_redis_password)
+                weak_redis_passwords = _WEAK_DB_PASSWORDS | {
+                    "redis",
+                    "secret",
+                    "12345678",
+                    "123456789",
+                    "1234567890",
+                    "password123",
+                    "admin123",
+                    "qwerty123",
+                    "redis1234",
+                    "changeme",
+                    "changeme123",
+                    "polymer_local_dev",
+                    "letmein123",
+                    "welcome123",
+                }
                 if (
                     not redis_password.strip()
                     or len(redis_password) < 8
+                    or len(set(redis_password)) < 2
+                    or len(set(redis_password.strip())) < 2
                     or raw_redis_password in weak_redis_passwords
                     or raw_redis_password.strip().lower() in weak_redis_passwords
                     or redis_password in weak_redis_passwords

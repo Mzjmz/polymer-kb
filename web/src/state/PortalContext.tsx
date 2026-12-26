@@ -166,7 +166,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [hasApiKey, setHasApiKey] = useState<boolean>(() => Boolean(getStoredApiKey()));
   const [authTokenType, setAuthTokenType] = useState<AuthTokenType>(() => getStoredAuthTokenType());
   const [authMe, setAuthMe] = useState<AuthMeResponse | null>(null);
-  const [authMeLoading, setAuthMeLoading] = useState<boolean>(false);
+  const [authMeLoading, setAuthMeLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
@@ -819,20 +819,20 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [catalogOverview]);
 
   const canWrite = useMemo(() => {
-    if (authError) {
+    if (authError || authMeLoading) {
       return false;
     }
     if (!authMe || authMe.auth_mode === "none" || !authMe.authenticated) {
       return true;
     }
     return authMe.can_write !== false;
-  }, [authMe, authError]);
+  }, [authMe, authError, authMeLoading]);
 
   const canAdmin = useMemo(() => {
-    if (authError || !authMe) return false;
+    if (authError || authMeLoading || !authMe) return false;
     if (authMe.auth_mode === "none") return true;
     return Boolean(authMe.authenticated && authMe.can_admin);
-  }, [authMe, authError]);
+  }, [authMe, authError, authMeLoading]);
 
   const value = useMemo<PortalContextValue>(
     () => ({

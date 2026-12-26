@@ -1823,14 +1823,14 @@ def _condition_state(text: str) -> str | None:
 
 
 _LOAD_KG_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:kg(?!(?:\s*/\s*[A-Za-z0-9]+|\s*[\-·⋅]\s*(?:cm|m|mm)\b|f\b)|[A-Za-z0-9%²³^])|千克|公斤)",
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:kg(?!(?:\s*/\s*[A-Za-z0-9]+|\s*[\-·⋅*×]\s*(?:cm\d*|m\d*|mm\d*|s|min|h|N)\b|f\b)|[A-Za-z0-9%²³^])|千克|公斤)",
     re.IGNORECASE,
 )
 _DIRECTION_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?<![A-Za-z0-9])(?:cross[\s-]?flow(?:\s+direction)?|transverse(?:\s+direction)?|perpendicular(?:\s+to\s+flow)?|TD)(?![A-Za-z0-9])"
-            r"|垂直(?:于)?流动(?:方向)?|垂直方向|横向(?!对比|比较)|垂直(?!燃烧|阻燃|火焰|试验|ul)",
+            r"|垂直(?:于)?流动(?:方向)?|垂直方向(?!燃烧|试样|样品|放置)|横向(?!对比|比较)|垂直(?!燃烧|阻燃|火焰|试验|ul|样品|试样|放置|方向(?:燃烧|试样|样品|放置))",
             re.IGNORECASE,
         ),
         "TD",
@@ -1893,6 +1893,7 @@ def _assign_extended_conditions(
         items: list[tuple[int, int, Any]],
         attr: str,
         preferred_names: frozenset[str],
+        allowed_names: frozenset[str],
     ) -> None:
         if not items:
             return
@@ -1901,14 +1902,20 @@ def _assign_extended_conditions(
             targets: list[_Prop] = []
             if c_idx is not None:
                 c_start, c_end = clauses[c_idx]
-                local_props = [p for p in properties if c_start <= p.start < c_end]
+                local_props = [
+                    p
+                    for p in properties
+                    if c_start <= p.start < c_end and p.name in allowed_names
+                ]
                 pref_local = [p for p in local_props if p.name in preferred_names]
                 targets = pref_local or local_props
             if not targets:
                 pref_global = [p for p in properties if p.name in preferred_names]
                 targets = pref_global
-            if not targets and len(properties) == 1:
-                targets = list(properties)
+            if not targets:
+                allowed_global = [p for p in properties if p.name in allowed_names]
+                if len(allowed_global) == 1:
+                    targets = allowed_global
             for prop in targets:
                 existing = getattr(prop, attr)
                 if existing is not None:
@@ -1918,8 +1925,24 @@ def _assign_extended_conditions(
                         raise _Incomplete
                 setattr(prop, attr, value)
 
-    _assign_one(load_kgs, "load_kg", frozenset({"melt_flow_rate"}))
-    _assign_one(directions, "direction", frozenset({"mold_shrinkage"}))
+    _load_kg_props = frozenset({"melt_flow_rate", "melt_volume_rate"})
+    _direction_props = frozenset(
+        {
+            "mold_shrinkage",
+            "tensile_strength",
+            "tensile_modulus",
+            "elongation_at_break",
+            "flexural_strength",
+            "flexural_modulus",
+            "flexural_strain",
+            "compressive_strength",
+            "notched_impact_kj_m2",
+            "notched_impact_j_m",
+            "cte",
+        }
+    )
+    _assign_one(load_kgs, "load_kg", _load_kg_props, _load_kg_props)
+    _assign_one(directions, "direction", frozenset({"mold_shrinkage"}), _direction_props)
 
 
 def _assign_condition_states(
@@ -2625,7 +2648,11 @@ def _parse_deterministic(
     is_top_n = _is_top_n_ranking_query(text)
     is_pareto = _is_pareto_ranking_query(text)
     if valued:
-        selected = valued
+        selected = [
+            prop
+            for prop in properties
+            if prop.valued or prop.load_kg is not None or prop.direction is not None
+        ]
     elif properties and (lookup or found_grades or _screening(text) or is_top_n or is_pareto):
         selected = properties
     else:

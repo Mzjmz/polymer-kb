@@ -1835,6 +1835,11 @@ tbody tr:hover td:first-child:not(.hl-cell) {
   border-left-color: var(--sem-ok);
 }
 
+.callout-subtle {
+  border-left-color: var(--border-strong, var(--border));
+  background: var(--surface-subtle);
+}
+
 .callout-head {
   display: flex;
   flex-wrap: wrap;

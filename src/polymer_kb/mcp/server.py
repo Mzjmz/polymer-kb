@@ -327,6 +327,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 has_auth_credentials=bool(auth_policy.has_credentials),
                 trusted_proxies=getattr(settings, "gateway_trusted_proxies", None),
                 minio_secret_key=getattr(settings, "minio_secret_key", None),
+                redis_url=getattr(settings, "gateway_redis_url", None),
+                redis_require_tls=getattr(settings, "gateway_redis_require_tls", True),
+                workers=getattr(settings, "gateway_workers", None),
             )
         except ValueError as exc:
             print(redact_secrets(str(exc)), file=sys.stderr)

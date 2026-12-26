@@ -64,6 +64,80 @@ function Test-IsSystemDriveCPath {
     return $false
 }
 
+function Assert-NoSystemDriveCReparseAncestor {
+    param([string]$Candidate)
+    if ([string]::IsNullOrWhiteSpace($Candidate)) {
+        return
+    }
+    $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $queue.Enqueue($Candidate.Trim())
+
+    while ($queue.Count -gt 0) {
+        $probe = $queue.Dequeue()
+        while (-not [string]::IsNullOrWhiteSpace($probe) -and $visited.Add($probe)) {
+            if (Test-Path -LiteralPath $probe) {
+                try {
+                    $item = Get-Item -LiteralPath $probe -Force -ErrorAction Stop
+                }
+                catch {
+                    $item = $null
+                }
+                if ($null -ne $item) {
+                    $linkTypeProp = $item.PSObject.Properties['LinkType']
+                    $linkType = if ($null -ne $linkTypeProp -and $null -ne $linkTypeProp.Value) {
+                        [string]$linkTypeProp.Value
+                    } else {
+                        ""
+                    }
+                    $isReparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+                    if ($isReparse -or -not [string]::IsNullOrWhiteSpace($linkType)) {
+                        $targetProp = $item.PSObject.Properties['Target']
+                        $rawTargets = if ($null -ne $targetProp -and $null -ne $targetProp.Value) {
+                            @($targetProp.Value) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }
+                        } else {
+                            @()
+                        }
+                        if (@($rawTargets).Count -eq 0) {
+                            throw "Refusing to write backups through reparse point/symlink/junction '$probe' with empty or unverifiable target."
+                        }
+                        foreach ($rt in $rawTargets) {
+                            $tStr = ([string]$rt).Trim()
+                            if (Test-IsSystemDriveCPath -Candidate $tStr) {
+                                throw "Refusing to write backups through symlink/junction '$probe' targeting system drive C: or C$ share ('$tStr')."
+                            }
+                            if ($tStr -match '^\\\\[?.]\\Volume\{') {
+                                throw "Refusing to write backups through symlink/junction '$probe' targeting unverifiable volume GUID path ('$tStr')."
+                            }
+                            $nextTarget = $tStr
+                            $parentOfProbe = Split-Path -Path $probe -Parent
+                            if (-not [string]::IsNullOrWhiteSpace($parentOfProbe) -and -not [System.IO.Path]::IsPathRooted($tStr)) {
+                                try {
+                                    $nextTarget = [System.IO.Path]::GetFullPath((Join-Path -Path $parentOfProbe -ChildPath $tStr))
+                                }
+                                catch {
+                                    throw "Refusing to write backups through symlink/junction '$probe' with unverifiable relative target ('$tStr')."
+                                }
+                                if (Test-IsSystemDriveCPath -Candidate $nextTarget) {
+                                    throw "Refusing to write backups through symlink/junction '$probe' resolving to system drive C: or C$ share ('$nextTarget')."
+                                }
+                            }
+                            if (-not $visited.Contains($nextTarget)) {
+                                $queue.Enqueue($nextTarget)
+                            }
+                        }
+                    }
+                }
+            }
+            $nextParent = Split-Path -Path $probe -Parent
+            if ([string]::IsNullOrWhiteSpace($nextParent) -or $nextParent -eq $probe) {
+                break
+            }
+            $probe = $nextParent
+        }
+    }
+}
+
 # Safety guard: reject blank/NUL paths and refuse ANY path resolving to system drive C:.
 if ([string]::IsNullOrWhiteSpace($TargetDir) -or $TargetDir.Contains([char]0)) {
     throw "TargetDir must be a non-empty path without NUL characters."
@@ -93,6 +167,7 @@ if (
 ) {
     throw "Refusing to write backups to system drive C: or C$ share (resolved: '$normalizedTarget'). Specify a D:\ or H:\ path via -TargetDir."
 }
+Assert-NoSystemDriveCReparseAncestor -Candidate $normalizedTarget
 
 # Validate optional ParsedCacheDir / IncludeParsedCache combination.
 $hasParsedCacheDir = -not [string]::IsNullOrWhiteSpace($ParsedCacheDir)
@@ -111,7 +186,8 @@ if ($hasParsedCacheDir) {
 foreach ($pair in @(
     @{ Name = "Database"; Value = $Database; Pattern = '^[A-Za-z0-9][A-Za-z0-9_]*$' },
     @{ Name = "PgUser"; Value = $PgUser; Pattern = '^[A-Za-z0-9][A-Za-z0-9_-]*$' },
-    @{ Name = "PgContainer"; Value = $PgContainer; Pattern = '^[A-Za-z0-9][A-Za-z0-9._-]*$' }
+    @{ Name = "PgContainer"; Value = $PgContainer; Pattern = '^[A-Za-z0-9][A-Za-z0-9._-]*$' },
+    @{ Name = "MilvusCollection"; Value = $MilvusCollection; Pattern = '^[A-Za-z_][A-Za-z0-9_]*$' }
 )) {
     $v = [string]$pair.Value
     if (
@@ -315,6 +391,10 @@ if ($hasParsedCacheDir) {
                 New-Item -ItemType Directory -Path $destParent -Force | Out-Null
             }
             Copy-Item -LiteralPath $file.FullName -Destination $destFile -Force
+            $destHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destFile).Hash.ToLowerInvariant()
+            if ($destHash -cne $fileHash) {
+                throw "ParsedCache copy integrity mismatch for '$relPosix': dest SHA-256 ($destHash) != source SHA-256 ($fileHash)."
+            }
             $shaLines.Add("$fileHash  parsed_cache/$relPosix")
         }
     }

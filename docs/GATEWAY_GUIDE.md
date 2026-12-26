@@ -63,11 +63,11 @@ flowchart LR
 | 协议面 | 路径 | 默认状态 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **现代 Web 门户 SPA** | `/`、`/explorer`、`/workbench`、`/catalog`、`/integrations`、`/assets/*` | 开启 | React + TypeScript + Vite 构建（`web/dist`），采用 V3 聚合物材料科技美学，内置 **3 套零蓝可切换色板**：`钛白`（`titanium-kapton`：钛白陶瓷 × 聚酰亚胺熔橙）、`碳纤`（`carbon-copper`：碳纤维黑 × 熔铜激光橙）、`偏光`（`dichroic-quartz`：光学石英 × 偏光干涉紫）。当 `web/dist/index.html` 不存在时自动回退至零依赖内联控制台 `src/polymer_kb/api/ui.py`。HTML 入口响应头为 `Cache-Control: no-cache`，带哈希静态资源为 `public, max-age=31536000, immutable` 并拒绝路径穿越。 |
-| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/docs-full`（完整版 Swagger UI）、`/redoc`、`/openapi.json`、`/openapi-full.json`（Wave 15-B 完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json` **锁定 15 条核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次、课题列表/快照/建议、3 个只读目录发现端点 `/api/v1/catalog/*`）。完整业务路由共 30+ 条（以 `include_in_schema=False` 挂载，不污染核心 15 路径契约，由 `/openapi-full.json` 与 `/docs-full` 汇总暴露）：含 SSE 流式（`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream`）、工作台与审核（`api/workflows.py`、`api/wave6d.py`：导入/模板/克隆/PATCH/审核队列/`POST /api/v1/review-queue/batch-decide` 批量审核/报告草稿/DoE）、门户扩展（`api/portal_extras.py`：PDF 单页渲染 `/api/v1/evidence/{block_id}/page-image`、反馈 `/api/v1/feedback`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`），以及 Wave 15-B 交付的身份自检与生命周期端点（`GET /api/v1/auth/me`、`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
+| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/docs-full`（完整版 Swagger UI）、`/redoc`、`/openapi.json`、`/openapi-full.json`（Wave 15-B 完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json` **锁定 15 条核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次、课题列表/快照/建议、3 个只读目录发现端点 `/api/v1/catalog/*`）。完整业务路由共 36 路径（以 `include_in_schema=False` 挂载，不污染核心 15 路径契约，由 `/openapi-full.json` 与 `/docs-full` 汇总暴露）：含 SSE 流式（`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream`）、工作台与审核（`api/workflows.py`、`api/wave6d.py`：导入/模板/克隆/PATCH/审核队列/`POST /api/v1/review-queue/batch-decide` 批量审核/报告草稿/DoE）、门户扩展（`api/portal_extras.py`：PDF 单页渲染 `/api/v1/evidence/{block_id}/page-image`、反馈 `/api/v1/feedback`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`），以及 Wave 15-B 交付的身份自检与生命周期端点（`GET /api/v1/auth/me`、`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
 | **Streamable HTTP MCP** | `/mcp`（内部通过 `_McpPathNormalizeMiddleware` 将精确 `/mcp` 规范化为 `/mcp/`，避免 `307` 重定向） | 开启（可用 `--no-mcp` 或 `GATEWAY_ENABLE_MCP_HTTP=false` 关闭） | **严格保持 4 个原子工具**（与 `stdio` 共用同一份 `create_mcp_server()`）：`resolve_material_entity`、`query_structured_properties`、`search_literature_evidence`、`get_evidence_source`。不暴露智能路由或自然语言合成工具，防止 Agent 将文献段落数字误当成已审核物性。 |
 | **OpenAI 兼容适配器** | `GET /v1/models`、`POST /v1/chat/completions`（`stream=false/true`） | **默认关闭**（需 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` 开启） | `include_in_schema=False` 注册，不污染 `/openapi.json`。对外暴露模型 ID `polymer-kb`，支持纯文本与多模态 `content` 数组中的 `type: "text"` 片段提取（上限 `4000` 字符）。响应 Markdown 显式保留 `[Mode X]`、`[Abstained: ...]`、`### Structured Facts`、`### Mechanism & Literature Context`（注明文献数字未核验）、`### Warnings` 与 `### Citations`；`usage` 字段固定为 `0` 占位。 |
 
-> **关键说明**：关于 15 条公开核心 REST 路径、30+ 完整业务路由与 4 个 MCP 工具的详细字段字典及真实响应抓包，请继续参阅 [`USAGE_GUIDE.md`](./USAGE_GUIDE.md)。
+> **关键说明**：关于 15 条公开核心 REST 路径、36 路径完整业务路由与 4 个 MCP 工具的详细字段字典及真实响应抓包，请继续参阅 [`USAGE_GUIDE.md`](./USAGE_GUIDE.md)。
 
 ---
 
@@ -266,11 +266,12 @@ keys:
 - **请求头传递**（二选一；若同时提供且不一致，返回 `401 UNAUTHORIZED`）：
   - `Authorization: Bearer <YOUR_API_KEY>`
   - `X-API-Key: <YOUR_API_KEY>`
-- **免鉴权安全 GET/HEAD 路径**：`/`、`/explorer`、`/workbench`、`/catalog`、`/integrations`、`/assets/*`（路径规范化后）、`/healthz`、`/docs`、`/docs/oauth2-redirect`、`/redoc`、`/openapi.json`、`/favicon.ico`。
+- **免鉴权安全 GET/HEAD 路径**（与 `src/polymer_kb/api/auth.py` `_AUTH_EXEMPT_GET_PATHS` 严格一致）：`/`、`/explorer`、`/workbench`、`/catalog`、`/integrations`、`/assets/*`（路径规范化后）、`/healthz`、`/favicon.ico`。
+- **API 文档与 OpenAPI 规范鉴权策略**：`/docs`、`/redoc`、`/openapi.json`、`/docs-full`、`/openapi-full.json` 在开启 `api_key` 模式（支持 API Key 与 OIDC JWT）下**均强制鉴权**（未携带有效凭证返回 `401`，防未授权接口枚举）；内网离线环境下 Swagger UI 静态资源需通过反向代理缓存，或直接携带请求头拉取 `/openapi.json` / `/openapi-full.json` JSON 规范。
 - **探针与指标独立鉴权**：
   - `GET /readyz`：除业务 API Key / JWT 外，支持独立 **`X-Probe-Token`**（`GATEWAY_PROBE_TOKEN`）或来源白名单 CIDR（`GATEWAY_PROBE_ALLOW_CIDRS`），即使触发 IP 鉴权失败防爆破限流仍可保活返回 `200`；
   - `GET /metrics`：要求 `role == "admin"` 或独立 **`X-Metrics-Token`**（`GATEWAY_METRICS_TOKEN`）；普通 `reader` Key 访问返回 `403 FORBIDDEN_ROLE`。
-- **需鉴权路径**：启用 `api_key` 模式后，所有 `/api/*`（含 `GET /api/v1/auth/me`）、`/mcp`、`/v1/*` 以及未命中独立探针白名单/口令的 **`/readyz`** 与 **`/metrics`** 均要求通过鉴权。
+- **需鉴权路径**：启用 `api_key` 模式（支持 API Key 与 OIDC JWT）后，所有 `/api/*`（含 `GET /api/v1/auth/me`）、`/mcp`、`/v1/*`、`/docs`、`/redoc`、`/openapi.json`、`/docs-full`、`/openapi-full.json` 以及未命中独立探针白名单/口令的 **`/readyz`** 与 **`/metrics`** 均要求通过鉴权。
 
 ### 3.5 治理中间件与前端凭证策略
 

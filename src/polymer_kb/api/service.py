@@ -128,8 +128,8 @@ from polymer_kb.sync.worker import dashscope_embedder
 _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
 _ANSWER_CACHE_PROMPT_VERSIONS = "answer-v7|answer-verify-v7|bilingual-v2"
-_ANSWER_CACHE_RETRIEVAL_VERSION = "retrieval-v9b"
-_ANSWER_CACHE_ROUTER_VERSION = "router-v14b"
+_ANSWER_CACHE_RETRIEVAL_VERSION = "retrieval-v16a"
+_ANSWER_CACHE_ROUTER_VERSION = "router-v16a"
 
 
 def _compute_ontology_version() -> str:

@@ -918,7 +918,7 @@ export const EvidenceDrawer: React.FC = () => {
                   <span className="mono">{data.scope_tag ?? scope}</span>
                   {data.parser_fingerprint?.trim().toLowerCase().startsWith("pypdf_fallback") ? (
                     <span
-                      className="cond-tag"
+                      className="cond-tag cond-tag-diff"
                       style={{ marginLeft: 8 }}
                       title={data.parser_fingerprint}
                     >

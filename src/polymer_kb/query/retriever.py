@@ -2947,14 +2947,6 @@ class HybridRetriever:
             and canonical_grade is None
         )
         cmp_active = len(comparison_target_matchers) >= 2 and cfg.top_k >= 2
-        best = ranked[0][1]
-        if best < tau_low:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="low_relevance",
-                bilingual_en_query=en_query,
-            )
         penalized_pre_scores: dict[str, float] = {}
         ranked = _apply_pypdf_fallback_penalty(
             ranked,
@@ -2963,8 +2955,28 @@ class HybridRetriever:
             scope_tag=caller_scope_filter,
             penalized_pre_scores=penalized_pre_scores,
         )
-        if len(ranked) == 1 and use_item_floor and ranked[0][1] < tau_floor:
-            if penalized_pre_scores.get(ranked[0][0].chunk_id, -1.0) >= tau_floor:
+        best = ranked[0][1]
+        if best < tau_low:
+            top_cid = ranked[0][0].chunk_id
+            if (
+                len(ranked) == 1
+                and top_cid in penalized_pre_scores
+                and penalized_pre_scores[top_cid] >= tau_low
+                and (not use_item_floor or penalized_pre_scores[top_cid] >= tau_floor)
+            ):
+                # Single surviving pypdf_fallback evidence remains recallable when
+                # its pre-penalty score satisfied both tau_low and tau_floor.
+                use_item_floor = False
+            else:
+                return LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="low_relevance",
+                    bilingual_en_query=en_query,
+                )
+        elif len(ranked) == 1 and use_item_floor and ranked[0][1] < tau_floor:
+            top_cid = ranked[0][0].chunk_id
+            if top_cid in penalized_pre_scores and penalized_pre_scores[top_cid] >= tau_floor:
                 # Single surviving pypdf_fallback evidence remains recallable only when
                 # its pre-penalty score actually satisfied tau_floor.
                 use_item_floor = False

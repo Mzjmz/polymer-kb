@@ -966,7 +966,9 @@ describe("Wave 15-B Slice 15B-2 commercial UX & red-team fixes", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "实测结果回填 (PATCH)" }));
     // Delete 1 of 2 existing rows (partial delete!)
-    fireEvent.click(screen.getByLabelText("删除回填第 1 行物性"));
+    const deleteBtn = await screen.findByLabelText("删除回填第 1 行物性");
+    await waitFor(() => expect(deleteBtn).not.toBeDisabled());
+    fireEvent.click(deleteBtn);
     fireEvent.click(screen.getByRole("button", { name: "一键勾选整体替换" }));
     fireEvent.click(screen.getByRole("button", { name: "提交回填 (PATCH)" }));
 
@@ -1148,7 +1150,9 @@ describe("Wave 15-B Slice 15B-2 commercial UX & red-team fixes", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "实测结果回填 (PATCH)" }));
     // Do NOT click X — clear raw_value_str of row 1 instead
-    fireEvent.change(screen.getByLabelText("回填第 1 行实测值"), { target: { value: "" } });
+    const valInput = await screen.findByLabelText("回填第 1 行实测值");
+    await waitFor(() => expect(valInput).not.toBeDisabled());
+    fireEvent.change(valInput, { target: { value: "" } });
     fireEvent.click(screen.getByRole("checkbox", { name: /整体替换已有测试结果/ }));
     fireEvent.click(screen.getByRole("button", { name: "提交回填 (PATCH)" }));
 

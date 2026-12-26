@@ -26,6 +26,7 @@ from psycopg.rows import dict_row
 from starlette.concurrency import run_in_threadpool
 
 from polymer_kb.api.auth import (
+    ANONYMOUS_PRINCIPAL,
     AuthPolicy,
     GatewayAuthError,
     LazyAuthPolicy,
@@ -821,7 +822,7 @@ def create_workflows_router(
         doc_id: str | None = Query(default=None, max_length=128),
         reason_code: str | None = Query(default=None, max_length=128),
         safe_deferral_only: bool = False,
-        limit: int = Query(default=20, ge=1, le=100),
+        limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0, le=1_000_000),
     ) -> ReviewQueueResponse:
         _reject_nul_fields(
@@ -1220,7 +1221,23 @@ def create_workflows_router(
         principal = get_current_principal()
         scope_sql, scope_params = _build_batch_scope_predicate(policy, principal)
         clean_note = (body.note or "").strip()
-        clean_reviewer = (body.reviewer_id or "").strip()
+        auth_caller_id = (
+            (principal.caller_id or "").strip()
+            if (
+                principal is not None
+                and principal is not ANONYMOUS_PRINCIPAL
+                and principal.authenticated
+                and principal.auth_method != "none"
+                and (principal.caller_id or "").strip()
+            )
+            else ""
+        )
+        if auth_caller_id:
+            clean_reviewer = auth_caller_id
+        elif policy.mode == "none":
+            clean_reviewer = (body.reviewer_id or "").strip()
+        else:
+            clean_reviewer = ""
         if clean_reviewer and clean_note:
             effective_note = f"[{clean_reviewer}] {clean_note}"
         elif clean_reviewer:
@@ -1442,9 +1459,9 @@ def create_workflows_router(
                         worker_errors = getattr(summary, "errors", None) or []
                         if worker_errors:
                             warnings.extend(_safe_redact(str(e)) for e in worker_errors)
-                        if failed_chunks == 0:
+                        if failed_chunks == 0 and not worker_errors:
                             synced_docs += 1
-                        elif not worker_errors:
+                        elif failed_chunks > 0 and not worker_errors:
                             warnings.append(
                                 f"sync_failed_chunks:{target_doc_id}:{failed_chunks}"
                             )

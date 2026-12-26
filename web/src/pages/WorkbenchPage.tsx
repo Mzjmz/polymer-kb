@@ -40,8 +40,16 @@ function parseTabParam(raw: string | null): WorkbenchTabId {
 }
 
 export const WorkbenchPage: React.FC = () => {
-  const { scope, credVersion, canWrite, catalogOverview, polymerFamilies, refreshCatalogOverview, openCredentialModal } =
-    usePortal();
+  const {
+    scope,
+    credVersion,
+    canWrite,
+    authMeLoading,
+    catalogOverview,
+    polymerFamilies,
+    refreshCatalogOverview,
+    openCredentialModal,
+  } = usePortal();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const familyOptions = useMemo(() => {
@@ -473,7 +481,7 @@ export const WorkbenchPage: React.FC = () => {
         </p>
       </div>
 
-      {!canWrite ? (
+      {!authMeLoading && !canWrite ? (
         <div className="callout callout-warn" role="status" style={{ marginBottom: 14 }}>
           <div className="callout-title">
             <IconAlert size={14} />
