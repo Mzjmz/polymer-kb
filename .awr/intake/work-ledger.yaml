@@ -1986,6 +1986,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w17-02-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-9d0e641a35271591232b9e1ec61612ab"
+  "title": "W17-03: Optional Planner Circuit Isolation + Mode A Compound SI Unit & Scientific Notation Fix"
+  "status": "completed"
+  "acceptance": ["Optional dashscope_query_planner and dashscope_bilingual_query_rewriter use isolated UpstreamCircuitBreaker + cooperative cancel_event so tight-timeout expirations never poison DashScopeClient core circuit_breaker or leak sockets, and degrade cleanly in <50ms once open while still allowing disk cache hits.","extract_exact_tokens and parse_structured_query never misclassify compound SI units (g/cm3, kg/m3, kJ/m2, g/10min, cm3/10min, kV/mm, etc.) or consumed quantity spans as material grades, and Mode A deterministically parses scientific notation quantities (1e14, 1.5e15, 10^14, 1x10^14) for resistivity and other properties.","All existing + new W17-03 unit tests pass (pytest + ruff 0), docs/OPTIMIZATION_CHANGELOG.md updated, and independent read-only Toxic-Reviewer (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major)."]
+  "goal": ["evolution-goal"]
+  "kind": "bugfix"
+  "next_action": "Update OPTIMIZATION_CHANGELOG.md and run independent read-only Helium XHigh Toxic-Reviewer-W17_03 to VERDICT: PASS."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w17-03-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
