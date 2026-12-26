@@ -1976,6 +1976,16 @@ work_items:
   "priority": "P1"
   "evidence": [".awr/artifacts/w17-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-72f7d21d068aff26167dbfafa4823fb4"
+  "title": "Wave 17-02: 修复真实商用 TDS 入库暴露的词表外 property_name_std 导致整篇文档事务回滚崩溃 Bug"
+  "status": "completed"
+  "acceptance": ["pipeline.py: _ingest_mineru_payload 在传入 persist_verified_properties 前将不在 PROPERTY_VOCABULARY（含空值）或无效 condition_state 的 draft 从 persistable 安全分流至 _open_block_review (prop_id=NULL)，彻底杜绝单个词表外 LLM 候选(如 dielectric_strength/refractive_index/compressive_modulus/shear_strength)引发 ValueError 回滚整篇文档","新增单测 tests/test_w17_02_unknown_property_deferral.py 覆盖词表外候选与合法候选混合文档入库不崩溃且合法物性正常持久化、异常候选写入 review_queue；更新 OPTIMIZATION_CHANGELOG.md；全量 ruff/pytest/双库对账通过并获独立只读 Toxic-Reviewer-W17_02 (Gemini Helium XHigh) VERDICT: PASS"]
+  "goal": ["evolution-goal"]
+  "kind": "bugfix"
+  "next_action": "完成独立只读 Toxic-Reviewer-W17_02 复审与全量 pytest 后闭环 W17-02 并秒级重导剩余 6 份商用 TDS"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w17-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
