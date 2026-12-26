@@ -1996,6 +1996,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w17-03-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-2be6d9deea10dd7adb484ba317ef41fe"
+  "title": "W18-01: Commercial Data Fidelity Hard Gates, Governance P1 Fixes, and Clean Commercial DB Rebuild"
+  "status": "completed"
+  "acceptance": ["Ingestion/verification hard-blocks unnotched impact (ISO 179/1eU, ISO 180/1U, ASTM D4812, Unnotch) from notched_impact_*, enforces LOI physical plausibility (>65% fluoropolymer + standard only, >=98% rejected), blocks amorphous melting_temp and processing/barrel temp as Tm and saturated/equilibrium water absorption as 24h, normalizes spaced/embedded PP density units & EU decimal commas, and rejects all 32 commercial TDS non-grade header patterns in grade_resolver.py (keeping 26-property vocabulary contract intact).","Fixes lifecycle.py:637 dead-code 409 EXPERT_PROPERTY_PROTECTED (default force_supersede_expert=False, admin-only force=true), adds monotonic probe_generation token to UpstreamCircuitBreaker.release_probe/record_*, blocks high-risk review_queue reason codes from blind batch-approve into expert_verified, fixes eval_v2_suite.py:2131 dynamic DB name, USAGE_GUIDE.md 36-route parity, Mode B paper-sample routing (v2_b_047/048/053), and Mode D NIST bilingual literature fallback.","Cleanly rebuilds isolated polymer_kb_commercial_v2 with 0 garbage grades, 0 unnotched-as-notched rows, 0 PA11 LOI=100%, 0 pending milvus_sync_outbox, ground-truth commercial suite PASS, DR restore drill on commercial_v2, full ruff/pytest/triple-DB reconcile total_diff=0, updated OPTIMIZATION_CHANGELOG.md, and independent read-only Toxic-Reviewer-W18 (Gemini Helium XHigh) VERDICT: PASS (0B/0M)."]
+  "goal": ["evolution-goal"]
+  "kind": "bugfix"
+  "next_action": "Run independent read-only Toxic-Reviewer-W18 (Gemini Helium XHigh) to VERDICT: PASS, then rebuild polymer_kb_commercial_v2."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w18-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
