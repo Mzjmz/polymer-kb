@@ -1936,6 +1936,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w15-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-52e5b8b422ecf2b0d6b1d940c0bddd91"
+  "title": "Wave 15-B: Commercial readiness (/openapi-full.json, /api/v1/auth/me + OIDC/RBAC UI, project/document lifecycle APIs & UI, residual frontend P1 fixes, enterprise Ops/DR/Compliance Runbook & docs sync)"
+  "status": "completed"
+  "acceptance": ["Commercial APIs delivered while keeping public /openapi.json exact 15 paths and zero-IO /healthz: auth-protected GET /openapi-full.json exposing all gateway routes; GET /api/v1/auth/me returning caller identity, role, allowed_scopes, auth_mode, and auth_method; lifecycle routes POST /api/v1/projects, PATCH /api/v1/projects/{project_code}, and DELETE /api/v1/documents/{doc_id} (retire via retire_document_for_deletion + outbox DELETE) with strict RBAC, scope isolation, and frozen-v1 409 guards; edit_approve supports explicitly clearing nullable test_standard/condition fields to NULL.","Frontend OIDC/RBAC UI, lifecycle UI, and residual P1 fixes delivered with zero dangerouslySetInnerHTML/zero CDN: CredentialModal & PortalContext support OIDC Bearer token / API Key login, logout, and /api/v1/auth/me identity+role badge; role-aware RBAC disables/locks write actions for reader role across Workbench and Catalog; Workbench adds Project Create/Edit/Archive modal; Catalog adds Document Retire action and URL query sync; client.ts fixes 400 page_out_of_range (with page_count) and 413 JSON vs upload distinction; EvidenceDrawer retains pageCount on error and adds page jump + zoom; ReviewQueueTab supports clearing nullable fields, batch cancel, and ZH condition_state; CloneRunTab confirms any partial replacement delete and uses stable keys; exportCompare.ts fixes dimensionless mixedNote; rebuilt web/dist passes tsc, vitest, and vite build.","Enterprise documentation and Ops/Compliance Runbook synchronized: docs/GATEWAY_GUIDE.md fixes 12MB->35MB conflict and documents OIDC/probes/metrics/multi-worker Redis/openapi-full; docs/USAGE_GUIDE.md synced to 34 families, 26 properties, zero-predicate grade lookup, V2 models, and full APIs; new docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md, deploy/prometheus_alerts.yml, and scripts/backup_pg_milvus.ps1 verified; all pytest, ruff, tsc, vitest, vite build, docker compose, dual-DB reconcile checks pass and independent read-only Toxic-Reviewer-W15B (Gemini Helium XHigh) returns VERDICT: PASS (0 Blocker, 0 Major)."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Run independent read-only Toxic-Reviewer-W15B (Gemini Helium XHigh) and fix any Blocker/Major until VERDICT: PASS"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w15-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
