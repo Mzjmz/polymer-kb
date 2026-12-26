@@ -1946,6 +1946,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w15-02-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-8dde7d8102d0ffd9872d0baa57e036a8"
+  "title": "Wave 16: 工程精修冲刺 75+ (科学缓存与Mode D安全、Compose/备份闭环、商业API批审与前端401)"
+  "status": "completed"
+  "acceptance": ["S1: extractor/pipeline/router 缓存升版至 ext-v2/mp-v2/router-v2/mpfq-v2，Mode A NL 补齐 load_kg/direction 与 DIN EN 60695/中文合金，Mode D 堵死 4 处实测绕过，retriever conf_b=None 解耦余弦量纲，answerer 补齐电阻率与泛指跨牌号收紧，pypdf_fallback 降级打标/降权与严格拒入开关","S2: docker-compose.gateway.yml Redis 空密码 fail-closed 与缺失运维 env 透传，cli.create_app 签名全量同步，auth.py Redis TLS 与多 Worker 无 Redis 强校验，backup_pg_milvus.ps1 集合名修正/UNC C盘穿透防护/pg_restore校验/缓存清单与真实异库恢复演练，GATEWAY_GUIDE.md 对齐","S3: lifecycle.py 冷启动自动初始化 retriever 且重复 DELETE 幂等零重复入队，新增 reviewer/admin 服务端批量审核 POST /api/v1/review-queue/batch-decide (上限200/逐条scope校验/公共openapi.json保持15路径)，新增鉴权 GET /docs-full 及接入中心入口，前端全局 401 锁写/顶栏警示/auth-me 5xx fail-closed/下架 sync 开关与批审接入","全量验证通过: pytest 0失败、ruff 0错误、web tsc/vitest/build 0错误、docker compose 双 profile 校验、双库 reconcile --check total_diff=0、真实异库恢复演练通过、OPTIMIZATION_CHANGELOG 更新、独立只读 Toxic-Reviewer-W16 (Gemini Helium XHigh) VERDICT: PASS"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "全量 pytest 过绿后派发独立只读 Toxic-Reviewer-W16 (Gemini Helium XHigh) 复审至 VERDICT: PASS"
+  "priority": "P1"
+  "evidence": [".awr/artifacts/w16-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
