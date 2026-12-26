@@ -6,6 +6,8 @@
 > - 📗 **零基础白话版**：[`README_PLAIN.md`](./README_PLAIN.md)
 > - 🚀 **FastAPI & FastMCP 实战手册（含抓包示例）**：[`USAGE_GUIDE.md`](./USAGE_GUIDE.md)
 > - 🌐 **统一公共入口交付与接入指南（当前文档）**：[`GATEWAY_GUIDE.md`](./GATEWAY_GUIDE.md)
+> - 🛡️ **企业级运维、灾备与合规交付手册（Runbook）**：[`ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md`](./ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md)
+> - ⚡ **多 Worker + Redis 基准报告**：[`W14C_MULTIWORKER_REDIS_BENCHMARK.md`](./W14C_MULTIWORKER_REDIS_BENCHMARK.md)
 > - 📋 **演进总账与验收记录**：[`OPTIMIZATION_CHANGELOG.md`](./OPTIMIZATION_CHANGELOG.md)
 
 本文档面向部署运维、后端集成、Agent 宿主接入与安全审计人员，完整说明 `polymer-kb` **单端口统一公共入口（Unified Knowledge Gateway，`GW-01..GW-05`）** 的架构拓扑、全生命周期 CLI、认证与作用域隔离、多协议接入、容器与反向代理模板以及运维验收清单。
@@ -60,12 +62,12 @@ flowchart LR
 
 | 协议面 | 路径 | 默认状态 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **现代 Web 门户 SPA** | `/`、`/explorer`、`/catalog`、`/integrations`、`/assets/*` | 开启 | React + TypeScript + Vite 构建（`web/dist`），采用 V3 聚合物材料科技美学，内置 **3 套零蓝可切换色板**：`钛白`（`titanium-kapton`：钛白陶瓷 × 聚酰亚胺熔橙）、`碳纤`（`carbon-copper`：碳纤维黑 × 熔铜激光橙）、`偏光`（`dichroic-quartz`：光学石英 × 偏光干涉紫）。当 `web/dist/index.html` 不存在时自动回退至零依赖内联控制台 `src/polymer_kb/api/ui.py`。HTML 入口响应头为 `Cache-Control: no-cache`，带哈希静态资源为 `public, max-age=31536000, immutable` 并拒绝路径穿越。 |
-| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/redoc`、`/openapi.json`、`/healthz`、`/readyz` | 开启 | 保留原有核心查询/证据/版次与课题 Mode D 端点，新增 3 个只读目录发现端点：`/api/v1/catalog/overview`、`/api/v1/catalog/documents`、`/api/v1/catalog/grades`；另有 `GET /healthz`（零 IO 存活探针）与 `GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）。SSE 流式接口（`POST /api/v1/answer/stream`）、工作流接口（`api/workflows.py`）与 Wave 6D 接口（`api/wave6d.py`）以 `include_in_schema=False` 挂载，不污染核心 OpenAPI 契约。 |
+| **现代 Web 门户 SPA** | `/`、`/explorer`、`/workbench`、`/catalog`、`/integrations`、`/assets/*` | 开启 | React + TypeScript + Vite 构建（`web/dist`），采用 V3 聚合物材料科技美学，内置 **3 套零蓝可切换色板**：`钛白`（`titanium-kapton`：钛白陶瓷 × 聚酰亚胺熔橙）、`碳纤`（`carbon-copper`：碳纤维黑 × 熔铜激光橙）、`偏光`（`dichroic-quartz`：光学石英 × 偏光干涉紫）。当 `web/dist/index.html` 不存在时自动回退至零依赖内联控制台 `src/polymer_kb/api/ui.py`。HTML 入口响应头为 `Cache-Control: no-cache`，带哈希静态资源为 `public, max-age=31536000, immutable` 并拒绝路径穿越。 |
+| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/redoc`、`/openapi.json`、`/openapi-full.json`（Wave 15-B 完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json` **锁定 15 条核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次、课题列表/快照/建议、3 个只读目录发现端点 `/api/v1/catalog/*`）。完整业务路由共 30+ 条（以 `include_in_schema=False` 挂载，不污染核心 15 路径契约，由 `/openapi-full.json` 汇总暴露）：含 SSE 流式（`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream`）、工作台与审核（`api/workflows.py`、`api/wave6d.py`：导入/模板/克隆/PATCH/审核队列/报告草稿/DoE）、门户扩展（`api/portal_extras.py`：PDF 单页渲染 `/api/v1/evidence/{block_id}/page-image`、反馈 `/api/v1/feedback`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`），以及 Wave 15-B 交付的身份自检与生命周期端点（`GET /api/v1/auth/me`、`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
 | **Streamable HTTP MCP** | `/mcp`（内部通过 `_McpPathNormalizeMiddleware` 将精确 `/mcp` 规范化为 `/mcp/`，避免 `307` 重定向） | 开启（可用 `--no-mcp` 或 `GATEWAY_ENABLE_MCP_HTTP=false` 关闭） | **严格保持 4 个原子工具**（与 `stdio` 共用同一份 `create_mcp_server()`）：`resolve_material_entity`、`query_structured_properties`、`search_literature_evidence`、`get_evidence_source`。不暴露智能路由或自然语言合成工具，防止 Agent 将文献段落数字误当成已审核物性。 |
 | **OpenAI 兼容适配器** | `GET /v1/models`、`POST /v1/chat/completions`（`stream=false/true`） | **默认关闭**（需 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` 开启） | `include_in_schema=False` 注册，不污染 `/openapi.json`。对外暴露模型 ID `polymer-kb`，支持纯文本与多模态 `content` 数组中的 `type: "text"` 片段提取（上限 `4000` 字符）。响应 Markdown 显式保留 `[Mode X]`、`[Abstained: ...]`、`### Structured Facts`、`### Mechanism & Literature Context`（注明文献数字未核验）、`### Warnings` 与 `### Citations`；`usage` 字段固定为 `0` 占位。 |
 
-> **关键说明**：关于 9 个核心 REST 端点与 4 个 MCP 工具的详细字段字典及真实响应抓包，请继续参阅 [`USAGE_GUIDE.md`](./USAGE_GUIDE.md)。
+> **关键说明**：关于 15 条公开核心 REST 路径、30+ 完整业务路由与 4 个 MCP 工具的详细字段字典及真实响应抓包，请继续参阅 [`USAGE_GUIDE.md`](./USAGE_GUIDE.md)。
 
 ---
 
@@ -102,7 +104,9 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 | :--- | :--- | :--- | :--- |
 | **查询** | `polymer-kb ask "<问题>"` | `--profile {v1,stress100}`、`--db-name`、`--collection`、`--direct`、`--no-verify`、`--experiment-id {E0,E1,E2a,E2b,E3,E4a,E4b}`、`--scope`、`--cross-doc`、`--top-k`、`--json` | 单次只读问答并退出 |
 | **查询** | `polymer-kb chat` | 同 `ask`（无 `--json`） | 只读交互式 REPL（内置 `/help`、`/profile`、`/status`、`/evidence <block_id>`、`/reset`、`/clear`、`/quit`、`/exit`；保留最近 6 轮上下文） |
-| **网关** | `polymer-kb serve` | `--profile`、`--db-name`、`--collection`、`--direct`、`--no-verify`、`--host`（默认 `127.0.0.1`）、`--port`（默认 `8000`）、`--auth-mode {none,api_key}`、`--no-mcp`、`--enable-openai-compat`、`--allow-insecure-public` | 启动单端口统一网关（Web + REST + `/mcp` + 可选 `/v1`） |
+| **网关** | `polymer-kb serve` | `--profile`、`--db-name`、`--collection`、`--direct`、`--no-verify`、`--host`（默认 `127.0.0.1`）、`--port`（默认 `8000`）、`--auth-mode {none,api_key}`、`--workers`、`--limit-concurrency`、`--timeout-graceful-shutdown`、`--no-mcp`、`--enable-openai-compat`、`--allow-insecure-public` | 启动单端口统一网关（Web + REST + `/mcp` + 可选 `/v1`，支持多 Worker） |
+| **鉴权工具** | `polymer-kb auth hash-key` | 详见 `--help` | 生成 `pbkdf2_sha256`（或 `sha256`）API Key 哈希，避免配置文件明文存放密钥 |
+| **缓存清理** | `polymer-kb cache-gc` / `cache-migrate` | `--dry-run` 等 | 清理超限/过期 LLM 磁盘缓存或迁移旧缓存目录 |
 | **运维** | `polymer-kb status` | `--profile`、`--db-name`、`--collection`、`--direct`、`--json` | 检查 PostgreSQL、向量索引与 outbox 就绪态（`ready` 返回 `0`，否则 `1`） |
 | **MCP** | `polymer-kb mcp` | `--profile`、`--db-name`、`--collection`、`--direct`、`--no-verify`、`--transport {stdio,http}`（默认 `stdio`）、`--host`（默认 `127.0.0.1`）、`--port`（默认 `8001`）、`--path`（默认 `/mcp`）、`--auth-mode {none,api_key}`、`--allow-insecure-public` | 独立运行 FastMCP 4 工具服务（支持本地 `stdio` 或独立 HTTP） |
 | **数据库** | `polymer-kb db migrate` | `--profile`、`--db-name`、`--database-url` | 执行 `sql/` 目录下尚未应用的增量 SQL 迁移 |
@@ -127,29 +131,55 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `GATEWAY_AUTH_MODE` | `none` | 认证模式：`none`（仅推荐本机回环调试）或 `api_key`（强制校验 API Key 与作用域） |
+| `GATEWAY_DEPLOYMENT_PROFILE` | `local_dev` | 部署档位：`local_dev` 或 `production`（叠加编排 `docker-compose.gateway.yml` 默认为 **`production`**，**Fail-Closed**） |
+| `GATEWAY_AUTH_MODE` | `none` | 认证模式：`none`（仅限 `local_dev` 回环调试）或 `api_key`（强制校验 API Key 哈希/明文或 OIDC/JWT） |
 | `GATEWAY_API_KEYS_JSON` | `""` | 内联 JSON 字符串形式的 API Key 清单（`repr=False`，严禁提交真实值） |
-| `GATEWAY_API_KEYS_FILE` | 空（`None`） | 外部 API Key 配置文件路径（支持 `.json`、`.yaml`、`.yml`；相对路径基于 `PROJECT_ROOT` 解析） |
-| `GATEWAY_ALLOW_INSECURE_PUBLIC_BIND` | `false` | 是否允许在 `GATEWAY_AUTH_MODE=none` 下绑定非回环地址（等价 `--allow-insecure-public`） |
+| `GATEWAY_API_KEYS_FILE` | 空（`None`） | 外部 API Key 配置文件路径（支持 `.json`、`.yaml`、`.yml`；推荐使用 `key_hash` 存放 `pbkdf2_sha256` 或 `sha256` 哈希） |
+| `GATEWAY_OIDC_ISSUER` / `GATEWAY_OIDC_AUDIENCE` | `""` | 零依赖 OIDC/JWT 发行者与受众校验配置（支持 `HS256` / `RS256`） |
+| `GATEWAY_OIDC_HS256_SECRET` | `""` | HS256 对称验签密钥（≥ 32 字节，`repr=False`） |
+| `GATEWAY_OIDC_JWKS_URL` / `GATEWAY_OIDC_JWKS_FILE` / `GATEWAY_OIDC_JWKS_JSON` | `""` / `None` | RS256 JWKS 公钥源（远程 HTTPS URL、本地文件或内联 JSON；响应上限 `1 MiB`） |
+| `GATEWAY_OIDC_ROLE_CLAIM` / `GATEWAY_OIDC_SCOPES_CLAIM` / `GATEWAY_OIDC_DEFAULT_ROLE` / `GATEWAY_OIDC_LEEWAY_S` | `role` / `scopes` / `reader` / `60` | JWT 角色与作用域 Claim 映射、默认角色与时钟容差（`0..600s`） |
+| `GATEWAY_ALLOW_INSECURE_PUBLIC_BIND` | `false` | 仅 `local_dev` 下允许 `auth_mode=none` 绑定非回环地址；**`production` 档位下永不生效** |
+| `GATEWAY_TRUSTED_PROXIES` | `""` | 受信任反代 IP/CIDR 列表（如 `127.0.0.1/32,::1/128`），`production` 必填且禁止 `*` / 过宽网段 |
+| `GATEWAY_REDIS_URL` | `""` | 多 Worker / 多节点共享限流与 auth-fail 防爆破 Redis 7 URL（如 `redis://:${REDIS_PASSWORD}@redis:6379/0`） |
+| `GATEWAY_PROBE_TOKEN` / `GATEWAY_PROBE_ALLOW_CIDRS` | `""` | `/readyz` 探针独立口令（请求头 `X-Probe-Token`）或白名单 CIDR，支持在 IP 防爆破封禁下保活探测 |
+| `GATEWAY_METRICS_TOKEN` | `""` | `/metrics` 独立抓取口令（请求头 `X-Metrics-Token`），免用业务 `admin` Key 暴露给监控采集器 |
+| `GATEWAY_WORKERS` | `1` | Uvicorn Worker 进程数（`1..32`，等价 `--workers`） |
+| `GATEWAY_LIMIT_CONCURRENCY` | `0` | Uvicorn 单进程最大并发连接数（`0` 关闭） |
+| `GATEWAY_TIMEOUT_GRACEFUL_SHUTDOWN` | `30` | 优雅退出超时（秒，`1..300`） |
+| `GATEWAY_AUTH_FAIL_RATE_LIMIT_RPM` | `30` | 每 IP 每分钟鉴权失败防爆破限流（`0` 关闭） |
+| `GATEWAY_AUTH_CONCURRENCY_LIMIT` | `8` | PBKDF2 哈希校验并发上限（`1..256`，防 CPU 放大 DoS） |
+| `GATEWAY_AUTH_NEG_CACHE_TTL_S` / `GATEWAY_AUTH_NEG_CACHE_MAX_SIZE` | `15.0` / `2048` | 无效 API Key 短 TTL 负缓存（减少恶意错密重复 PBKDF2 开销） |
 | `GATEWAY_CORS_ORIGINS` | `""` | 逗号分隔的允许跨域来源列表（如 `http://127.0.0.1:5173,https://portal.example.com`） |
-| `GATEWAY_MAX_CONCURRENT_LLM` | `4` | 重量级 LLM 端点并发信号量上限（`ge=0`；设为 `0` 关闭限制） |
-| `GATEWAY_LLM_RATE_LIMIT_PER_MIN` | `0` | 按调用方（已鉴权为 `caller:<caller_id>`，匿名按 `ip:<host>`）令牌桶每分钟限流（`0` 关闭） |
-| `GATEWAY_LLM_RATE_LIMIT_BURST` | `0` | 令牌桶突发容量（`0` 时自动推导） |
-| `GATEWAY_ENABLE_MCP_HTTP` | `true` | 是否在 `polymer-kb serve` 中挂载 `/mcp` Streamable HTTP |
+| `GATEWAY_MAX_CONCURRENT_LLM` | `12` | 重量级 LLM 端点单 Worker 并发信号量上限（`ge=0`；设为 `0` 关闭限制） |
+| `GATEWAY_LLM_QUEUE_TIMEOUT_S` / `GATEWAY_MAX_QUEUE_DEPTH` | `15.0` / `64` | LLM 并发队列等待超时与最大排队深度 |
+| `GATEWAY_LLM_RATE_LIMIT_PER_MIN` / `GATEWAY_LLM_RATE_LIMIT_BURST` | `0` / `0` | 按调用方（已鉴权为 `caller:<caller_id>`，匿名按 `ip:<host>`）令牌桶每分钟限流与突发容量 |
+| `GATEWAY_FEEDBACK_MIN_ROLE` / `GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN` | `""` / `30` | 反馈提交最小角色与每分钟限流 |
+| `GATEWAY_UPLOAD_REAP_INTERVAL_S` / `GATEWAY_UPLOAD_SHUTDOWN_TIMEOUT_S` | `60.0` / `15.0` | 上传队列僵尸任务回收周期与优雅停机等待 |
+| `GATEWAY_OUTBOX_BG_SYNC_ENABLED` / `GATEWAY_OUTBOX_BG_SYNC_INTERVAL_S` | `false` / `5.0` | 非冻结库后台自动排水 `milvus_sync_outbox` 开关与轮询间隔 |
+| `GATEWAY_CIRCUIT_BREAKER_THRESHOLD` / `GATEWAY_CIRCUIT_BREAKER_RESET_S` | `5` / `30.0` | 上游 LLM/Embedding/Rerank 熔断器失败阈值与半开重置秒数 |
+| `GATEWAY_ENABLE_MCP_HTTP` / `GATEWAY_MCP_STATELESS_HTTP` | `true` / `true` | 是否挂载 `/mcp` Streamable HTTP 以及无状态模式开关 |
 | `GATEWAY_ENABLE_OPENAI_COMPAT` | `false` | 是否启用 `/v1/models` 与 `/v1/chat/completions`（等价 `--enable-openai-compat`） |
-| `GATEWAY_AUDIT_LOG_ENABLED` | `true` | 是否输出结构化 JSON 审计日志（`polymer_kb.gateway.audit`） |
+| `GATEWAY_AUDIT_LOG_ENABLED` / `GATEWAY_AUDIT_LOG_FILE` / `GATEWAY_AUDIT_LOG_PER_WORKER` | `true` / `data/logs/audit.jsonl` / `false` | 结构化 JSONL 审计日志开关、路径与多 Worker 按 PID 分文件（`audit.<pid>.jsonl`） |
 | `GATEWAY_WEB_DIST_DIR` | `web/dist` | 前端 SPA 静态构建目录（缺失 `index.html` 时自动回退 `ui.py`） |
 
-### 3.2 非回环绑定 Fail-Closed 护栏
+### 3.2 `production` Profile 与非回环绑定 Fail-Closed 护栏
 
 `validate_public_bind_policy()`（`src/polymer_kb/api/auth.py`）在 `polymer-kb serve` 与 `polymer-kb mcp --transport http` 启动前强制执行：
 
 - 仅 `localhost` 以及回环 IP（如 `127.0.0.1`、`::1`）被视为回环地址。
-- 当绑定非回环地址（如 `0.0.0.0`、`::` 或局域网 IP）且 `auth_mode == "none"` 时，进程将**直接拒绝启动（退出码 `2`）**，除非：
-  - 配置 `GATEWAY_AUTH_MODE=api_key` 并提供有效 Key（**生产唯一推荐**），或
-  - 显式传入 `--allow-insecure-public` / 设置 `GATEWAY_ALLOW_INSECURE_PUBLIC_BIND=true`（仅限受控隔离环境）。
+- 当 **`GATEWAY_DEPLOYMENT_PROFILE=production`** 时（**即使绑定 `127.0.0.1` 回环地址，`--allow-insecure-public` 也绝不能绕过！**）：
+  1. 拒绝 `auth_mode=none`；
+  2. 强制要求非空且非弱口令的 `PG_PASSWORD`（拒绝空串、`polymer_local_dev`、`postgres`、`password`、`admin`、`minioadmin`、`123456`、`changeme`）；
+  3. 强制要求非空且非弱口令的 `MINIO_SECRET_KEY`；
+  4. 强制要求精确配置 `GATEWAY_TRUSTED_PROXIES`（禁止空值、通配符 `*` 或过宽网段）；
+  5. 若配置了 `GATEWAY_REDIS_URL`，强制校验 URL 合法性、主机名以及非空强密码 `REDIS_PASSWORD`。
+- 在 `local_dev` 模式下，绑定非回环地址（如 `0.0.0.0`）且 `auth_mode=none` 时同样拒绝启动（退出码 `2`），除非显式传入 `--allow-insecure-public` / 设置 `GATEWAY_ALLOW_INSECURE_PUBLIC_BIND=true`。
 
-### 3.3 API Key 配置格式、角色与作用域匹配
+### 3.3 API Key 哈希、零依赖 OIDC/JWT 与作用域匹配
+
+- **API Key 哈希与负缓存**：除兼容明文 `key` 外，**生产推荐通过 `polymer-kb auth hash-key` 生成 `key_hash`（支持 `pbkdf2_sha256` 默认 `200,000` 次迭代 + 随机盐，以及 `sha256` 摘要）**，校验采用 `hmac.compare_digest` 恒定时间比对；内存内同时配备短 TTL 正缓存（30s）与负缓存（默认 15s / 2048 条，由 `GATEWAY_AUTH_NEG_CACHE_*` 控制）以及 `GATEWAY_AUTH_CONCURRENCY_LIMIT`（默认 `8`），抵御错密爆破导致的 CPU 放大攻击。
+- **零依赖 OIDC/JWT 登录与 `/api/v1/auth/me`**：无需安装第三方 JWT/cryptography 库，纯标准库支持 `HS256`（≥32 字节密钥）与 `RS256`（≥2048 位 RSA，JWKS 支持远程 URL / 文件 / 内联 JSON，响应上限 `1 MiB`）。Wave 15-B 同步提供前端登录态自检接口 **`GET /api/v1/auth/me`**（返回当前 `caller_id`、`role`、`allowed_scopes` 与鉴权方式，供前端按角色/作用域裁剪 UI 入口，权限裁决仍 100% 在服务端）。
 
 `AuthPolicy.from_settings()` 支持从 `GATEWAY_API_KEYS_JSON` 与 `GATEWAY_API_KEYS_FILE` 叠加加载（禁止重复 Key，启动即校验）。支持以下 JSON/YAML 结构：
 
@@ -218,8 +248,11 @@ keys:
 - **请求头传递**（二选一；若同时提供且不一致，返回 `401 UNAUTHORIZED`）：
   - `Authorization: Bearer <YOUR_API_KEY>`
   - `X-API-Key: <YOUR_API_KEY>`
-- **免鉴权安全 GET/HEAD 路径**：`/`、`/explorer`、`/catalog`、`/integrations`、`/assets/*`（路径规范化后）、`/healthz`、`/docs`、`/docs/oauth2-redirect`、`/redoc`、`/openapi.json`、`/favicon.ico`。
-- **需鉴权路径**：启用 `api_key` 模式后，所有 `/api/*`、`/mcp`、`/v1/*` 以及 **`/readyz`** 均要求通过鉴权。
+- **免鉴权安全 GET/HEAD 路径**：`/`、`/explorer`、`/workbench`、`/catalog`、`/integrations`、`/assets/*`（路径规范化后）、`/healthz`、`/docs`、`/docs/oauth2-redirect`、`/redoc`、`/openapi.json`、`/favicon.ico`。
+- **探针与指标独立鉴权**：
+  - `GET /readyz`：除业务 API Key / JWT 外，支持独立 **`X-Probe-Token`**（`GATEWAY_PROBE_TOKEN`）或来源白名单 CIDR（`GATEWAY_PROBE_ALLOW_CIDRS`），即使触发 IP 鉴权失败防爆破限流仍可保活返回 `200`；
+  - `GET /metrics`：要求 `role == "admin"` 或独立 **`X-Metrics-Token`**（`GATEWAY_METRICS_TOKEN`）；普通 `reader` Key 访问返回 `403 FORBIDDEN_ROLE`。
+- **需鉴权路径**：启用 `api_key` 模式后，所有 `/api/*`（含 `GET /api/v1/auth/me`）、`/mcp`、`/v1/*` 以及未命中独立探针白名单/口令的 **`/readyz`** 与 **`/metrics`** 均要求通过鉴权。
 
 ### 3.5 治理中间件与前端凭证策略
 
@@ -240,7 +273,11 @@ keys:
   错误消息在输出前经 `redact_secrets()` 自动脱敏（清除已配置的 API Key、数据库密码、`Bearer` 凭证、`x-api-key` 值与 URL `user:pass@`）。
 - **安全响应头**：默认下发 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: same-origin`。
 - **CORS**：由 `GATEWAY_CORS_ORIGINS` 控制，允许方法 `GET, POST, OPTIONS`，允许请求头 `Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id`，暴露响应头 `X-Request-ID, Mcp-Session-Id`。
-- **请求体检查上限**：针对 `/api/` 与 `/v1/` 下 JSON `POST` 的前置作用域检查限制最大 `2 MiB`，超限返回 `413 PAYLOAD_TOO_LARGE`。
+- **分层请求体与上传上限（超限统一返回 `413 PAYLOAD_TOO_LARGE`）**：
+  - **JSON 前置作用域检（中间件 `_MAX_BODY_INSPECT_BYTES`）**：**`2 MiB`**（`/api/` 与 `/v1/` 下 JSON `POST`）；
+  - **Excel 课题导入 / 周报报告草稿（`MAX_IMPORT_BYTES` / `MAX_REPORT_BYTES`）**：**`10 MiB`**（`/api/v1/projects/import`、`/api/v1/projects/{project_code}/report-drafts/extract`）；
+  - **在线 PDF 上传（`MAX_PDF_UPLOAD_BYTES`）**：**`30 MiB`**（`/api/v1/documents/upload`）；
+  - **反向代理层上限**：Caddy `max_size 35MB` / Nginx `client_max_body_size 35m`（为 30 MiB PDF 预留 multipart 封装开销）。
 - **重型 LLM 路径并发与限流保护**：对 `POST /api/v1/answer`、`/api/v1/answer/stream`、`/api/v1/query`、`/api/v1/search/literature`、`/v1/chat/completions`、`/api/v1/projects/*/advise`、`/api/v1/projects/*/report-drafts/extract` 施加 `TokenBucketRateLimiter`（触发返回 `429` + `Retry-After`）与每事件循环 `asyncio.Semaphore`（`GATEWAY_MAX_CONCURRENT_LLM`，获取超时返回 `429 TOO_MANY_REQUESTS`）。
 - **结构化 JSON 审计日志**：记录器名称 `polymer_kb.gateway.audit`，每条记录包含 `timestamp`、`request_id`、`caller_id`、`role`、`protocol`（`web`/`rest`/`mcp`/`openai`/`probe`）、`method`、`path`、`status_code`、`latency_ms`，并在落日志前执行密钥脱敏。
 - **浏览器 `sessionStorage` 凭证策略**：Web 门户凭证弹窗（`web/src/components/CredentialModal.tsx`）仅将 API Key 暂存在当前标签页的 `sessionStorage`（键名 `polymer_kb_api_key`），关闭标签页即清除，**绝不写入 URL 或 `localStorage`**。权限与作用域裁决 100% 由服务端执行。
@@ -421,12 +458,32 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 1. **生产或局域网共享部署（推荐）**：在 `.env` 或编排环境变量中设置 `GATEWAY_AUTH_MODE=api_key`，并通过 `GATEWAY_API_KEYS_FILE`（只读挂载密钥文件）或 `GATEWAY_API_KEYS_JSON` 注入密钥。
 2. **仅本机调试无鉴权**：由于容器内服务通常需要绑定 `0.0.0.0:8000` 才能被端口转发访问，此时触发 Fail-Closed 护栏。只有在宿主机端口映射**严格限定为回环地址 `127.0.0.1:8000:8000`** 时，才允许临时设置 `GATEWAY_ALLOW_INSECURE_PUBLIC_BIND=true`；**严禁**在未开启 `api_key` 的情况下映射为 `0.0.0.0:8000:8000` 或暴露到公网。
 
+### 5.1.1 多 Worker + 带密码 Redis 7 部署指引
+
+`docker-compose.gateway.yml` 预设网关容器 `mem_limit: "2g"` 并内置可选 `redis:7-alpine` 服务（`profiles: ["redis"]`，`mem_limit: "256m"`，强制 `--requirepass`）：
+
+```bash
+# 多 Worker + 共享限流/防爆破 Redis 7 生产启动示例（占位符需替换为高熵强口令）
+export PG_PASSWORD=<strong-unique-secret>
+export MINIO_SECRET_KEY=<strong-unique-secret>
+export REDIS_PASSWORD=<strong-unique-secret>
+export GATEWAY_REDIS_URL="redis://:${REDIS_PASSWORD}@redis:6379/0"
+export GATEWAY_TRUSTED_PROXIES="127.0.0.1/32,::1/128"
+export GATEWAY_WORKERS=2
+export GATEWAY_AUDIT_LOG_PER_WORKER=true
+
+docker compose -f docker-compose.yml -f docker-compose.gateway.yml --profile redis up -d --build
+```
+
+- **实测基准**：单机 2 Worker + Redis 7 在 30 并发下达到 30/30 HTTP `200`（总耗时 `280.202 ms`），burst `10` 全局令牌桶严格收敛为 `10×200 / 20×429`，auth-fail RPM `10` 下 `10×401 / 10×429` 且 `/readyz` 与 `/metrics` 在 IP 封禁期间持续 `200`。详见 [`W14C_MULTIWORKER_REDIS_BENCHMARK.md`](./W14C_MULTIWORKER_REDIS_BENCHMARK.md)。
+- **连接池红线**：`workers * PG_POOL_MAX_SIZE + 20 < pg_max_connections`（PG16 默认 `100`；`workers >= 7` 且保持默认池 `16` 会直接打爆连接上限！）。详见 [`ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md`](./ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#3-容量规划sizing与多-worker-资源公式)。
+
 ### 5.2 反向代理模板要点（Caddy 与 Nginx）
 
-仓库内置反向代理模板 [`deploy/Caddyfile`](../deploy/Caddyfile) 与 [`deploy/nginx.conf`](../deploy/nginx.conf)（部署时替换为实际域名与 TLS 证书）。部署任意反代时，**必须关闭响应缓冲**，否则 SSE（`/api/v1/answer/stream`、`/v1/chat/completions` 流式）与 Streamable HTTP MCP（`/mcp`）会出现首包延迟甚至断流：
+仓库内置反向代理模板 [`deploy/Caddyfile`](../deploy/Caddyfile) 与 [`deploy/nginx.conf`](../deploy/nginx.conf)（部署时替换为实际域名与 TLS 证书）。部署任意反代时，**必须关闭响应缓冲**，否则 SSE（`/api/v1/answer/stream`、`/api/v1/projects/*/advise/stream`、`/v1/chat/completions` 流式）与 Streamable HTTP MCP（`/mcp`）会出现首包延迟甚至断流：
 
-- **Caddy（`deploy/Caddyfile`）**：在 `reverse_proxy` 中配置 `flush_interval -1`（并将流式路由独立于 `encode zstd gzip`），确保 SSE/MCP 逐帧透传；同时通过 `request_body { max_size 12MB }` 与后端上传上限对齐。
-- **Nginx（`deploy/nginx.conf`）**：针对 `/mcp`、`/mcp/`、`/api/v1/answer/stream` 与 `/v1/chat/completions` 配置：
+- **Caddy（`deploy/Caddyfile`）**：在 `reverse_proxy` 中配置 `flush_interval -1`（并将流式路由独立于 `encode zstd gzip`），确保 SSE/MCP 逐帧透传；同时通过 `request_body { max_size 35MB }` 与网关 30 MiB PDF 上传上限及 multipart 封装开销对齐，并在公网阻断 `/metrics`（仅允许 `private_ranges`）。
+- **Nginx（`deploy/nginx.conf`）**：配置 `client_max_body_size 35m;`，针对 `/mcp`、`/mcp/`、`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream` 与 `/v1/chat/completions` 关闭缓冲：
   ```nginx
   proxy_http_version 1.1;
   proxy_set_header Connection "";
@@ -436,7 +493,7 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
   proxy_read_timeout 300s;
   proxy_send_timeout 300s;
   ```
-  并将 `Host`、`X-Forwarded-For`、`X-Forwarded-Proto`、`X-Request-ID` 与 `Mcp-Session-Id` 正确透传给上游网关。注意：上游 SSE 响应已自行携带 `X-Accel-Buffering: no`，**切勿**在 Nginx `location` 块内单独写 `add_header`（否则会覆盖丢弃 `server` 级安全响应头）。
+  并将 `Host`、`X-Forwarded-For`、`X-Forwarded-Proto`、`X-Request-ID` 与 `Mcp-Session-Id` 正确透传给上游网关。注意：若在 Nginx `location` 块内写 `add_header`，必须同时重新声明所有 `server` 级安全响应头（否则触发 Nginx `add_header` 继承覆盖陷阱）。
 
 ---
 
@@ -458,7 +515,7 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 | `403` | `FORBIDDEN_SCOPE` / 角色不足 | 调用方未获目标 `caller_scope_filter`（或 `project:<code>`）授权，或请求中携带了 `*` 通配符 / `\x00`；写操作与审核操作要求 `reviewer` 或 `admin` |
 | `404` | 资源不存在或跨作用域不可见 | `evidence` / `revisions` / `project snapshot` 等接口对无权或不存在资源统一返回 `404`，防止探测泄漏 |
 | `409` | `FROZEN_V1_WRITE_BLOCKED` | 写入冻结 `v1` 数据库被安全拦截；请切换到隔离库或由 `admin` 显式放行 |
-| `413` | `PAYLOAD_TOO_LARGE` | JSON `POST` 请求体超过中间件前置作用域检查上限（`2 MiB`） |
+| `413` | `PAYLOAD_TOO_LARGE` | 请求体超限：**JSON 前置检 2 MiB**、**Excel/周报报告草稿 10 MiB**、**在线 PDF 上传 30 MiB**（反代层 Caddy `35MB` / Nginx `35m`） |
 | `422` | Pydantic / 参数校验失败 | 检查必填字段、枚举值、分页范围及 NUL 字符；OpenAI 兼容接口要求至少一条非空 `user` 消息且长度 `<= 4000` |
 | `429` | `TOO_MANY_REQUESTS` | 触发令牌桶限流（响应含 `Retry-After`）或并发信号量上限 `GATEWAY_MAX_CONCURRENT_LLM`；按退避策略重试或合理调大配置 |
 | `500` | 服务端未捕获异常 | 通过响应头/响应体中的 `request_id` 在 `polymer_kb.gateway.audit` 日志中检索脱敏堆栈 |
@@ -485,6 +542,7 @@ polymer-kb sync reconcile --profile v1 --check --json
 - [ ] 非回环地址（如 `0.0.0.0`）配合 `auth_mode=none` 启动被拒绝（退出码 `2`）
 - [ ] Streamable HTTP `/mcp` 恰好返回 4 个原子工具，无第 5 个工具
 - [ ] 未开启 `--enable-openai-compat` 时 `/v1/models` 不存在；开启后 `stream=false/true` 均返回 Markdown 且保留可信边界说明
-- [ ] 反向代理已关闭缓冲（Caddy `flush_interval -1` / Nginx `proxy_buffering off`），SSE 进度流与 `/mcp` 实时可达
+- [ ] 反向代理已关闭缓冲（Caddy `flush_interval -1` / Nginx `proxy_buffering off`），上传上限对齐 `35MB` / `35m`，SSE 进度流与 `/mcp` 实时可达
+- [ ] 多 Worker 部署已启用 `GATEWAY_REDIS_URL`（带强密码 `REDIS_PASSWORD`）及 `GATEWAY_AUDIT_LOG_PER_WORKER=true`，并完成 [`ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md`](./ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#7-上线前安全核对清单go-live-checklist) 上线前安全核对
 - [ ] `polymer-kb sync reconcile --profile v1 --check --json` 返回 `total_diff=0`
 - [ ] 仓库、文档与前端构建产物中无真实 API Key 或生产口令；前端 API Key 仅驻留 `sessionStorage`

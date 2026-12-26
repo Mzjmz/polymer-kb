@@ -3,17 +3,21 @@ import {
   ApiClientError,
   apiClient,
   getStoredApiKey,
+  getStoredAuthTokenType,
   getStoredScope,
   makeCancelledWaitError,
   makeDegradedReadinessError,
   makeEmptyQueryError,
   setStoredApiKey,
+  setStoredAuthTokenType,
   setStoredScope,
 } from "../api/client";
 import type {
   AnswerResponse,
   AnswerStageEvent,
   AnswerStructuredEvent,
+  AuthMeResponse,
+  AuthTokenType,
   CatalogOverviewResponse,
   ConversationTurnPayload,
   EvidenceHighlightItem,
@@ -84,7 +88,14 @@ export interface PortalContextValue {
   scope: string;
   credVersion: number;
   hasApiKey: boolean;
-  saveCredentials: (apiKey: string, scope: string) => void;
+  authTokenType: AuthTokenType;
+  authMe: AuthMeResponse | null;
+  authMeLoading: boolean;
+  authError: string | null;
+  canWrite: boolean;
+  canAdmin: boolean;
+  refreshAuthMe: () => Promise<void>;
+  saveCredentials: (apiKey: string, scope: string, tokenType?: AuthTokenType) => void;
   resetCredentials: () => void;
 
   readiness: ReadinessResponse | null;
@@ -150,6 +161,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [scope, setScopeState] = useState<string>(() => getStoredScope());
   const [credVersion, setCredVersion] = useState<number>(0);
   const [hasApiKey, setHasApiKey] = useState<boolean>(() => Boolean(getStoredApiKey()));
+  const [authTokenType, setAuthTokenType] = useState<AuthTokenType>(() => getStoredAuthTokenType());
+  const [authMe, setAuthMe] = useState<AuthMeResponse | null>(null);
+  const [authMeLoading, setAuthMeLoading] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
   const [readinessInitialized, setReadinessInitialized] = useState<boolean>(false);
@@ -198,6 +213,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const readinessSeqRef = useRef(0);
   const overviewAbortRef = useRef<AbortController | null>(null);
   const overviewSeqRef = useRef(0);
+  const authMeAbortRef = useRef<AbortController | null>(null);
+  const authMeSeqRef = useRef(0);
   const lastFocusRef = useRef<HTMLElement | null>(null);
   const revFocusRef = useRef<HTMLElement | null>(null);
   const credFocusRef = useRef<HTMLElement | null>(null);
@@ -295,14 +312,57 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [scope],
   );
 
+  const refreshAuthMe = useCallback(async () => {
+    authMeAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    authMeAbortRef.current = ctrl;
+    const seq = ++authMeSeqRef.current;
+
+    setAuthMeLoading(true);
+    try {
+      const res = await apiClient.getAuthMe(ctrl.signal);
+      if (seq !== authMeSeqRef.current || ctrl.signal.aborted) return;
+      const data = res.data;
+      if (
+        data &&
+        typeof data === "object" &&
+        typeof data.auth_mode === "string" &&
+        typeof data.role === "string"
+      ) {
+        setAuthMe(data);
+        setAuthError(null);
+      } else {
+        setAuthMe(null);
+        setAuthError(null);
+      }
+    } catch (err) {
+      if (seq !== authMeSeqRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiClientError && err.structured.status === 401) {
+        setAuthMe(null);
+        setAuthError("当前凭证无效或已过期，请重新配置 API Key 或 OIDC Token");
+      } else {
+        // Silently degrade when /api/v1/auth/me is absent (404) or unreachable
+        // so legacy offline/mock tests remain unaffected.
+        setAuthMe(null);
+        setAuthError(null);
+      }
+    } finally {
+      if (seq === authMeSeqRef.current && !ctrl.signal.aborted) {
+        setAuthMeLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     void refreshReadiness();
     void refreshCatalogOverview(scope);
+    void refreshAuthMe();
     return () => {
       readinessAbortRef.current?.abort();
       overviewAbortRef.current?.abort();
+      authMeAbortRef.current?.abort();
     };
-  }, [refreshReadiness, refreshCatalogOverview, scope, credVersion]);
+  }, [refreshReadiness, refreshCatalogOverview, refreshAuthMe, scope, credVersion]);
 
   const clearScopeBoundState = useCallback(
     (clearHistory: boolean) => {
@@ -343,45 +403,58 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const saveCredentials = useCallback(
-    (apiKey: string, nextScope: string) => {
+    (apiKey: string, nextScope: string, tokenType?: AuthTokenType) => {
       const cleanKey = apiKey.trim();
       const cleanScope = nextScope.trim() || "public";
+      const nextType: AuthTokenType = tokenType ?? getStoredAuthTokenType();
       const prevKey = getStoredApiKey();
-      const keyChanged = cleanKey !== prevKey;
+      const prevType = getStoredAuthTokenType();
+      const keyChanged = cleanKey !== prevKey || nextType !== prevType;
       const scopeChanged = cleanScope !== scope;
       setStoredApiKey(cleanKey);
+      setStoredAuthTokenType(nextType);
       setStoredScope(cleanScope);
       setHasApiKey(Boolean(cleanKey));
+      setAuthTokenType(nextType);
       if (!keyChanged && !scopeChanged) {
         void refreshReadiness();
         void refreshCatalogOverview(cleanScope);
+        void refreshAuthMe();
         return;
       }
-      // Security: always purge cached qaHistory & sessionStorage on any key or scope change
+      // Security: always purge cached qaHistory & sessionStorage on any key/type/scope change
       clearScopeBoundState(true);
+      setAuthMe(null);
+      setAuthError(null);
       setScopeState(cleanScope);
       setCredVersion((v) => v + 1);
     },
-    [scope, clearScopeBoundState, refreshReadiness, refreshCatalogOverview],
+    [scope, clearScopeBoundState, refreshReadiness, refreshCatalogOverview, refreshAuthMe],
   );
 
   const resetCredentials = useCallback(() => {
     const prevKey = getStoredApiKey();
-    const keyChanged = Boolean(prevKey);
+    const prevType = getStoredAuthTokenType();
+    const keyChanged = Boolean(prevKey) || prevType !== "api_key";
     const scopeChanged = scope !== "public";
     setStoredApiKey("");
+    setStoredAuthTokenType("api_key");
     setStoredScope("public");
     setHasApiKey(false);
+    setAuthTokenType("api_key");
+    setAuthMe(null);
+    setAuthError(null);
     if (!keyChanged && !scopeChanged) {
       void refreshReadiness();
       void refreshCatalogOverview("public");
+      void refreshAuthMe();
       return;
     }
     // Security: always purge cached qaHistory & sessionStorage on any key or scope change
     clearScopeBoundState(true);
     setScopeState("public");
     setCredVersion((v) => v + 1);
-  }, [scope, clearScopeBoundState, refreshReadiness, refreshCatalogOverview]);
+  }, [scope, clearScopeBoundState, refreshReadiness, refreshCatalogOverview, refreshAuthMe]);
 
   const openEvidence = useCallback((target: EvidenceTarget) => {
     if (document.activeElement instanceof HTMLElement) {
@@ -437,6 +510,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       qaAbortRef.current?.abort();
       readinessAbortRef.current?.abort();
       overviewAbortRef.current?.abort();
+      authMeAbortRef.current?.abort();
     };
   }, [stopStopwatch]);
 
@@ -725,6 +799,22 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return EXTENDED_PROPERTY_VOCABULARY;
   }, [catalogOverview]);
 
+  const canWrite = useMemo(() => {
+    if (authError) {
+      return false;
+    }
+    if (!authMe || authMe.auth_mode === "none" || !authMe.authenticated) {
+      return true;
+    }
+    return authMe.can_write !== false;
+  }, [authMe, authError]);
+
+  const canAdmin = useMemo(() => {
+    if (authError || !authMe) return false;
+    if (authMe.auth_mode === "none") return true;
+    return Boolean(authMe.authenticated && authMe.can_admin);
+  }, [authMe, authError]);
+
   const value = useMemo<PortalContextValue>(
     () => ({
       palette,
@@ -732,6 +822,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       scope,
       credVersion,
       hasApiKey,
+      authTokenType,
+      authMe,
+      authMeLoading,
+      authError,
+      canWrite,
+      canAdmin,
+      refreshAuthMe,
       saveCredentials,
       resetCredentials,
       readiness,
@@ -789,6 +886,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       scope,
       credVersion,
       hasApiKey,
+      authTokenType,
+      authMe,
+      authMeLoading,
+      authError,
+      canWrite,
+      canAdmin,
+      refreshAuthMe,
       saveCredentials,
       resetCredentials,
       readiness,

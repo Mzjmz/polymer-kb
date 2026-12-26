@@ -528,6 +528,67 @@ export interface CatalogGradesResponse {
   items: CatalogGradeItem[];
 }
 
+export type AuthTokenType = "api_key" | "bearer";
+export type UserRole = "reader" | "reviewer" | "admin";
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  auth_mode: "none" | "api_key";
+  caller_id: string;
+  role: UserRole;
+  allowed_scopes: string[];
+  auth_method: "none" | "api_key" | "oidc";
+  can_write: boolean;
+  can_admin: boolean;
+}
+
+export interface ProjectCreateRequest {
+  project_code: string;
+  title: string;
+  polymer_family: string;
+  status?: "active" | "completed" | "archived";
+  target_spec?: TargetSpecItem[];
+  constraints?: Record<string, unknown>;
+  notes?: string | null;
+  allow_v1_write?: boolean;
+}
+
+export interface ProjectUpdateRequest {
+  title?: string;
+  polymer_family?: string;
+  status?: "active" | "completed" | "archived";
+  target_spec?: TargetSpecItem[];
+  constraints?: Record<string, unknown>;
+  notes?: string | null;
+  allow_v1_write?: boolean;
+}
+
+export interface ProjectLifecycleResponse {
+  project_id: string;
+  project_code: string;
+  scope_tag: string;
+  title: string;
+  polymer_family: string;
+  status: "active" | "completed" | "archived";
+  target_spec: TargetSpecItem[];
+  constraints: Record<string, unknown>;
+  notes: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface DocumentRetireResponse {
+  doc_id: string;
+  scope_tag: string;
+  retired: boolean;
+  blocks_deactivated: number;
+  properties_superseded: number;
+  reviews_dismissed: number;
+  outbox_enqueued: number;
+  synced_chunks: number;
+  warnings: string[];
+}
+
 export interface StructuredError {
   kind:
     | "validation"
@@ -543,6 +604,7 @@ export interface StructuredError {
   status?: number;
   code?: string;
   requestId?: string | null;
+  pageCount?: number | null;
   step: string;
   reason: string;
   impact: string;
@@ -655,6 +717,7 @@ export interface ProjectListEntry {
   polymer_family: string;
   status: string;
   run_count: number;
+  notes?: string | null;
 }
 
 export interface ProjectListResponse {
@@ -1091,6 +1154,7 @@ export interface ReviewDecisionRequest {
   condition_load_mpa?: number | null;
   condition_load_kg?: number | null;
   condition_direction?: "MD" | "TD" | "ISO" | null;
+  clear_fields?: string[];
   reviewer_note?: string;
   supersede_existing?: string[];
 }

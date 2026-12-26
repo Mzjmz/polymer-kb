@@ -15,7 +15,7 @@ import type {
 import type { ClonePrefill } from "../../pages/WorkbenchPage";
 import { usePortal } from "../../state/PortalContext";
 import { formatPropertyLabel, shortenFileName } from "../../utils/format";
-import { makeCitationKey, renderSafeMarkdown } from "../../utils/safeMarkdown";
+import { extractCitationKeys, makeCitationKey, renderSafeMarkdown } from "../../utils/safeMarkdown";
 import { FourElementCallout } from "../FourElementCallout";
 import { IconAlert, IconRefresh, IconX } from "../Icons";
 
@@ -48,6 +48,9 @@ interface ModeDTabProps {
   onRefresh: () => void;
   onJumpToImport: () => void;
   onPrefillClone: (prefill: ClonePrefill) => void;
+  canWrite?: boolean;
+  onOpenCreateProject?: () => void;
+  onOpenEditProject?: () => void;
 }
 
 function severityPillClass(severity: string): string {
@@ -76,6 +79,9 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
   onRefresh,
   onJumpToImport,
   onPrefillClone,
+  canWrite = true,
+  onOpenCreateProject,
+  onOpenEditProject,
 }) => {
   const { scope, credVersion, openEvidence, openCredentialModal } = usePortal();
 
@@ -372,13 +378,11 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
   const displayedLitRefs = adviseResult?.literature_refs ?? liveLiterature;
   const litCitationMeta = useMemo(() => {
     const citations: AnswerCitationPayload[] = [];
-    const indexMap = new Map<string, number>();
+    const availableKeys = new Set<string>();
     displayedLitRefs.forEach((ref) => {
       const pageNo = Number.isFinite(ref.page_no) ? ref.page_no : 1;
       const key = makeCitationKey(ref.doc_id, ref.block_id, pageNo);
-      if (!indexMap.has(key)) {
-        indexMap.set(key, indexMap.size + 1);
-      }
+      availableKeys.add(key);
       citations.push({
         doc_id: ref.doc_id,
         block_id: ref.block_id,
@@ -388,8 +392,25 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
         file_name: ref.file_name,
       });
     });
+
+    const indexMap = new Map<string, number>();
+    // Match QaStudioPage ordering: assign badge indices by first appearance in proposal text
+    if (displayedProposal) {
+      for (const key of extractCitationKeys(displayedProposal)) {
+        if (!indexMap.has(key) && availableKeys.has(key)) {
+          indexMap.set(key, indexMap.size + 1);
+        }
+      }
+    }
+    displayedLitRefs.forEach((ref) => {
+      const pageNo = Number.isFinite(ref.page_no) ? ref.page_no : 1;
+      const key = makeCitationKey(ref.doc_id, ref.block_id, pageNo);
+      if (!indexMap.has(key)) {
+        indexMap.set(key, indexMap.size + 1);
+      }
+    });
     return { citations, indexMap };
-  }, [displayedLitRefs]);
+  }, [displayedLitRefs, displayedProposal]);
   const isBlocked = adviseResult?.blocked_by_guardrail ?? liveBlocked;
   const isRepairAttempted = adviseResult?.self_repair_attempted ?? liveRepairAttempted;
   const isRepairSucceeded = adviseResult?.self_repair_succeeded ?? liveRepairSucceeded;
@@ -426,6 +447,28 @@ export const ModeDTab: React.FC<ModeDTabProps> = ({
             ) : null}
           </div>
           <div className="wb-toolbar-right">
+            {onOpenCreateProject ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!canWrite}
+                title={!canWrite ? "当前为只读角色 (reader)，无权新建课题" : "新建实验课题"}
+                onClick={onOpenCreateProject}
+              >
+                + 新建课题
+              </button>
+            ) : null}
+            {onOpenEditProject && selectedProjectCode ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!canWrite}
+                title={!canWrite ? "当前为只读角色 (reader)，无权编辑或归档课题" : "编辑或归档当前课题"}
+                onClick={onOpenEditProject}
+              >
+                编辑 / 归档课题
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn-sm"

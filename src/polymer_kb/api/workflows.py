@@ -1073,6 +1073,7 @@ def create_workflows_router(
                             condition_load_mpa=body.condition_load_mpa,
                             condition_load_kg=body.condition_load_kg,
                             condition_direction=body.condition_direction,
+                            clear_fields=body.clear_fields,
                             reviewer_note=body.reviewer_note,
                             supersede_existing=validated_supersede,
                         )

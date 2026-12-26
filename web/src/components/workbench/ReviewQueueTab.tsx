@@ -10,7 +10,7 @@ import type {
 import { usePortal } from "../../state/PortalContext";
 import { ownLookup } from "../../utils/conditions";
 import { CONDITION_STATES, VALUE_ROLE_LABELS } from "../../utils/constants";
-import { formatDateTime, formatPropertyLabel, formatReviewStatus } from "../../utils/format";
+import { formatConditionState, formatDateTime, formatPropertyLabel, formatReviewStatus } from "../../utils/format";
 import { FourElementCallout } from "../FourElementCallout";
 import { IconAlert, IconCheck, IconRefresh } from "../Icons";
 
@@ -146,8 +146,20 @@ function formatPayloadJson(payload: unknown): string {
   }
 }
 
+const NULLABLE_CLEARABLE_FIELDS = [
+  "test_standard_raw",
+  "condition_temp_c",
+  "condition_thickness_mm",
+  "condition_frequency_hz",
+  "condition_load_mpa",
+  "condition_load_kg",
+  "condition_direction",
+] as const;
+
+type NullableClearableField = (typeof NULLABLE_CLEARABLE_FIELDS)[number];
+
 export const ReviewQueueTab: React.FC = () => {
-  const { scope, credVersion, openEvidence, openCredentialModal, refreshCatalogOverview } =
+  const { scope, credVersion, canWrite, openEvidence, openCredentialModal, refreshCatalogOverview } =
     usePortal();
 
   const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>("open");
@@ -176,10 +188,12 @@ export const ReviewQueueTab: React.FC = () => {
   const abortRef = useRef<AbortController | null>(null);
   const submitAbortRef = useRef<AbortController | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
+  const batchCancelRef = useRef(false);
   const seqRef = useRef(0);
   const scopeEpochRef = useRef(0);
 
   const abortAllRequests = useCallback(() => {
+    batchCancelRef.current = true;
     abortRef.current?.abort();
     abortRef.current = null;
     submitAbortRef.current?.abort();
@@ -347,7 +361,7 @@ export const ReviewQueueTab: React.FC = () => {
   };
 
   const handleSubmitDecision = async (item: ReviewQueueItemPayload) => {
-    if (submittingId !== null || batchRunning) return;
+    if (!canWrite || submittingId !== null || batchRunning) return;
     const draft = drafts[item.review_id] ?? makeDefaultDraft(item);
 
     // Client-side prop_id gating safeguard
@@ -408,24 +422,57 @@ export const ReviewQueueTab: React.FC = () => {
       body.raw_unit = draft.raw_unit.trim() || undefined;
       body.value_role = draft.value_role;
       body.condition_state = draft.condition_state;
-      body.test_standard_raw = draft.test_standard_raw.trim() || undefined;
+
+      const clearFields: NullableClearableField[] = [];
+      const hadOriginalString = (val: string | null | undefined) =>
+        typeof val === "string" && val.trim() !== "";
+      const hadOriginalNumber = (val: number | null | undefined) =>
+        typeof val === "number" && Number.isFinite(val);
+
+      if (draft.test_standard_raw.trim()) {
+        body.test_standard_raw = draft.test_standard_raw.trim();
+      } else if (hadOriginalString(item.test_standard_raw)) {
+        clearFields.push("test_standard_raw");
+      }
+
       if (tempCheck.ok && tempCheck.value !== undefined) {
         body.condition_temp_c = tempCheck.value;
+      } else if (hadOriginalNumber(item.condition_temp_c)) {
+        clearFields.push("condition_temp_c");
       }
+
       if (thickCheck.ok && thickCheck.value !== undefined) {
         body.condition_thickness_mm = thickCheck.value;
+      } else if (hadOriginalNumber(item.condition_thickness_mm)) {
+        clearFields.push("condition_thickness_mm");
       }
+
       if (freqCheck.ok && freqCheck.value !== undefined) {
         body.condition_frequency_hz = freqCheck.value;
+      } else if (hadOriginalNumber(item.condition_frequency_hz)) {
+        clearFields.push("condition_frequency_hz");
       }
+
       if (loadMpaCheck.ok && loadMpaCheck.value !== undefined) {
         body.condition_load_mpa = loadMpaCheck.value;
+      } else if (hadOriginalNumber(item.condition_load_mpa)) {
+        clearFields.push("condition_load_mpa");
       }
+
       if (loadKgCheck.ok && loadKgCheck.value !== undefined) {
         body.condition_load_kg = loadKgCheck.value;
+      } else if (hadOriginalNumber(item.condition_load_kg)) {
+        clearFields.push("condition_load_kg");
       }
+
       if (draft.condition_direction) {
         body.condition_direction = draft.condition_direction;
+      } else if (hadOriginalString(item.condition_direction)) {
+        clearFields.push("condition_direction");
+      }
+
+      if (clearFields.length > 0) {
+        body.clear_fields = clearFields;
       }
     }
 
@@ -469,14 +516,21 @@ export const ReviewQueueTab: React.FC = () => {
     }
   };
 
+  const handleCancelBatch = () => {
+    if (!batchRunning) return;
+    batchCancelRef.current = true;
+    batchAbortRef.current?.abort();
+  };
+
   const handleBatchDecision = async (action: "approve" | "reject" | "dismiss") => {
-    if (batchRunning || submittingId !== null) return;
+    if (batchRunning || submittingId !== null || !canWrite) return;
     const targets = openItems.filter((item) => {
       if (!selectedIds.has(item.review_id)) return false;
       return action === "dismiss" ? item.prop_id == null : item.prop_id != null;
     });
     if (targets.length === 0) return;
 
+    batchCancelRef.current = false;
     batchAbortRef.current?.abort();
     const ctrl = new AbortController();
     batchAbortRef.current = ctrl;
@@ -493,11 +547,16 @@ export const ReviewQueueTab: React.FC = () => {
 
     const note = batchNote.trim() || undefined;
     let succeeded = 0;
+    const succeededIds = new Set<number>();
     const failed: Array<{ reviewId: number; message: string }> = [];
+    let cancelled = false;
 
     try {
       for (let i = 0; i < targets.length; i += 1) {
-        if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
+        if (epoch !== scopeEpochRef.current || ctrl.signal.aborted || batchCancelRef.current) {
+          cancelled = true;
+          break;
+        }
         const item = targets[i];
         try {
           await apiClient.postReviewDecision(
@@ -509,11 +568,19 @@ export const ReviewQueueTab: React.FC = () => {
             },
             ctrl.signal,
           );
-          if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
+          if (epoch !== scopeEpochRef.current) return;
           succeeded += 1;
+          succeededIds.add(item.review_id);
         } catch (err) {
-          if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
-          if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
+          if (epoch !== scopeEpochRef.current) return;
+          if (
+            (err instanceof ApiClientError && err.structured.kind === "cancelled") ||
+            batchCancelRef.current ||
+            ctrl.signal.aborted
+          ) {
+            cancelled = true;
+            break;
+          }
           const msg =
             err instanceof ApiClientError
               ? err.structured.reason
@@ -523,7 +590,7 @@ export const ReviewQueueTab: React.FC = () => {
           failed.push({ reviewId: item.review_id, message: msg });
         }
 
-        if (epoch !== scopeEpochRef.current || ctrl.signal.aborted) return;
+        if (epoch !== scopeEpochRef.current) return;
         setBatchSummary({
           action,
           total: targets.length,
@@ -533,14 +600,38 @@ export const ReviewQueueTab: React.FC = () => {
         });
       }
 
-      if (epoch === scopeEpochRef.current && !ctrl.signal.aborted) {
-        setSelectedIds(new Set());
-        await loadQueue();
-        void refreshCatalogOverview();
+      if (epoch === scopeEpochRef.current) {
+        if (cancelled) {
+          // Keep un-succeeded items checked so user can resume or inspect
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const sid of succeededIds) next.delete(sid);
+            return next;
+          });
+          setBatchSummary({
+            action,
+            total: targets.length,
+            done: succeeded + failed.length,
+            succeeded,
+            failed: [...failed],
+          });
+          if (succeeded > 0) {
+            void refreshCatalogOverview();
+          }
+        } else {
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const sid of succeededIds) next.delete(sid);
+            return next;
+          });
+          await loadQueue();
+          void refreshCatalogOverview();
+        }
       }
     } finally {
-      if (epoch === scopeEpochRef.current && !ctrl.signal.aborted) {
+      if (epoch === scopeEpochRef.current) {
         setBatchRunning(false);
+        batchCancelRef.current = false;
       }
     }
   };
@@ -593,6 +684,15 @@ export const ReviewQueueTab: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {!canWrite ? (
+          <div className="callout callout-warn" role="status" style={{ marginTop: 12 }}>
+            <div className="callout-title">
+              <IconAlert size={14} />
+              <span>当前账号为只读权限（reader），仅可查看审核队列，已禁用裁决提交。</span>
+            </div>
+          </div>
+        ) : null}
 
         {/* Filter bar for backlog triage */}
         <form className="wb-review-filter-bar" onSubmit={handleApplyFilters} aria-label="审核队列筛选条件">
@@ -684,7 +784,7 @@ export const ReviewQueueTab: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={batchRunning || submittingId !== null || selectionStats.withProp === 0}
+                disabled={!canWrite || batchRunning || submittingId !== null || selectionStats.withProp === 0}
                 onClick={() => void handleBatchDecision("approve")}
               >
                 批量批准 ({selectionStats.withProp})
@@ -692,7 +792,7 @@ export const ReviewQueueTab: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={batchRunning || submittingId !== null || selectionStats.withProp === 0}
+                disabled={!canWrite || batchRunning || submittingId !== null || selectionStats.withProp === 0}
                 onClick={() => void handleBatchDecision("reject")}
               >
                 批量驳回 ({selectionStats.withProp})
@@ -700,11 +800,20 @@ export const ReviewQueueTab: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={batchRunning || submittingId !== null || selectionStats.withoutProp === 0}
+                disabled={!canWrite || batchRunning || submittingId !== null || selectionStats.withoutProp === 0}
                 onClick={() => void handleBatchDecision("dismiss")}
               >
                 批量忽略 ({selectionStats.withoutProp})
               </button>
+              {batchRunning ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={handleCancelBatch}
+                >
+                  取消批量
+                </button>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -903,7 +1012,7 @@ export const ReviewQueueTab: React.FC = () => {
                     <div className="cond-line" style={{ marginTop: 6 }}>
                       <span className="cond-tag">数值角色：{roleLabel}</span>
                       <span className="cond-tag">
-                        条件状态：{item.condition_state ?? "unspecified"}
+                        条件状态：{formatConditionState(item.condition_state)}
                       </span>
                       {item.test_standard_raw ? (
                         <span className="cond-tag mono">标准：{item.test_standard_raw}</span>
@@ -1023,7 +1132,8 @@ export const ReviewQueueTab: React.FC = () => {
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
-                          disabled={isBusy}
+                          disabled={!canWrite || isBusy}
+                          title={!canWrite ? "只读角色 (reader) 无法提交审核裁决" : undefined}
                           onClick={() => void handleSubmitDecision(item)}
                         >
                           {submittingId === item.review_id ? "提交中…" : "提交审核裁决"}

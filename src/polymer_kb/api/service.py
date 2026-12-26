@@ -1721,6 +1721,48 @@ class PolymerKBService:
             items=items,
         )
 
+    @staticmethod
+    def _load_project_notes(
+        conn: Any,
+        rows: Sequence[dict[str, Any]],
+    ) -> dict[str, str | None]:
+        """Fetch ``notes`` for projects whose summary rows omit the column."""
+
+        notes_by_id: dict[str, str | None] = {}
+        missing_scopes: dict[str, str] = {}
+        for row in rows:
+            pid = str(row["project_id"])
+            if "notes" in row:
+                raw_note = row.get("notes")
+                notes_by_id[pid] = None if raw_note is None else str(raw_note)
+            else:
+                missing_scopes[pid] = str(row["scope_tag"])
+        if not missing_scopes or not isinstance(conn, psycopg.Connection):
+            return notes_by_id
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                """
+                SELECT project_id, scope_tag, notes
+                FROM research_projects
+                WHERE project_id = ANY(%(project_ids)s)
+                  AND scope_tag = ANY(%(scope_tags)s)
+                """,
+                {
+                    "project_ids": sorted(missing_scopes),
+                    "scope_tags": sorted(set(missing_scopes.values())),
+                },
+            )
+            for fetched in cur.fetchall() or ():
+                if not isinstance(fetched, dict):
+                    continue
+                pid = str(fetched.get("project_id") or "")
+                scope = str(fetched.get("scope_tag") or "")
+                if missing_scopes.get(pid) != scope:
+                    continue
+                raw_note = fetched.get("notes")
+                notes_by_id[pid] = None if raw_note is None else str(raw_note)
+        return notes_by_id
+
     def list_projects(self, *, caller_scope_filter: str = "public") -> ProjectListResponse:
         """List experiment projects visible under ``caller_scope_filter``.
 
@@ -1733,6 +1775,7 @@ class PolymerKBService:
 
         with self._connection() as conn:
             rows = list_projects_in_scope(conn, caller_scope_filter=caller_scope_filter)
+            notes_by_id = self._load_project_notes(conn, rows)
         entries = [
             ProjectListEntry(
                 project_id=str(row["project_id"]),
@@ -1742,6 +1785,7 @@ class PolymerKBService:
                 polymer_family=str(row["polymer_family"]),
                 status=str(row["status"]),
                 run_count=int(row.get("run_count", 0)),
+                notes=notes_by_id.get(str(row["project_id"])),
             )
             for row in rows
         ]
@@ -1768,6 +1812,7 @@ class PolymerKBService:
 
         with self._connection() as conn:
             rows = list_projects_for_scopes(conn, allows_scope=principal.allows_scope)
+            notes_by_id = self._load_project_notes(conn, rows)
         entries = [
             ProjectListEntry(
                 project_id=str(row["project_id"]),
@@ -1777,6 +1822,7 @@ class PolymerKBService:
                 polymer_family=str(row["polymer_family"]),
                 status=str(row["status"]),
                 run_count=int(row.get("run_count", 0)),
+                notes=notes_by_id.get(str(row["project_id"])),
             )
             for row in rows
         ]

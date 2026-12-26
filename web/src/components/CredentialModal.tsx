@@ -1,12 +1,36 @@
 import React, { useEffect, useRef, useState } from "react";
-import { getStoredApiKey } from "../api/client";
+import { getStoredApiKey, getStoredAuthTokenType } from "../api/client";
+import type { AuthTokenType, UserRole } from "../api/types";
 import { usePortal } from "../state/PortalContext";
-import { IconX } from "./Icons";
+import { IconAlert, IconX } from "./Icons";
+
+function formatRoleBadge(role: UserRole): { label: string; pillClass: string } {
+  switch (role) {
+    case "admin":
+      return { label: "管理员 (admin)", pillClass: "pill-ok" };
+    case "reviewer":
+      return { label: "审核与写入 (reviewer)", pillClass: "pill-hybrid" };
+    case "reader":
+    default:
+      return { label: "只读 (reader)", pillClass: "pill-warn" };
+  }
+}
 
 export const CredentialModal: React.FC = () => {
-  const { credentialModalOpen, closeCredentialModal, scope, saveCredentials, resetCredentials } =
-    usePortal();
+  const {
+    credentialModalOpen,
+    closeCredentialModal,
+    scope,
+    authMe,
+    authMeLoading,
+    authError,
+    saveCredentials,
+    resetCredentials,
+  } = usePortal();
+  const [tokenType, setTokenType] = useState<AuthTokenType>("api_key");
+  // Keep API Key and OIDC Bearer inputs isolated so switching tabs never leaks one into the other
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [bearerTokenInput, setBearerTokenInput] = useState("");
   const [scopeInput, setScopeInput] = useState(scope);
   const [validationError, setValidationError] = useState<string | null>(null);
   const keyRef = useRef<HTMLInputElement | null>(null);
@@ -14,10 +38,20 @@ export const CredentialModal: React.FC = () => {
   useEffect(() => {
     if (!credentialModalOpen) {
       setApiKeyInput("");
+      setBearerTokenInput("");
       setValidationError(null);
       return;
     }
-    setApiKeyInput(getStoredApiKey());
+    const storedType = getStoredAuthTokenType();
+    const storedSecret = getStoredApiKey();
+    setTokenType(storedType);
+    if (storedType === "bearer") {
+      setApiKeyInput("");
+      setBearerTokenInput(storedSecret);
+    } else {
+      setApiKeyInput(storedSecret);
+      setBearerTokenInput("");
+    }
     setScopeInput(scope);
     setValidationError(null);
     window.setTimeout(() => keyRef.current?.focus(), 0);
@@ -59,6 +93,8 @@ export const CredentialModal: React.FC = () => {
 
   if (!credentialModalOpen) return null;
 
+  const activeSecret = tokenType === "bearer" ? bearerTokenInput : apiKeyInput;
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedScope = scopeInput.trim();
@@ -66,17 +102,21 @@ export const CredentialModal: React.FC = () => {
       setValidationError("保存未执行：数据作用域（caller_scope_filter）不能为空；请输入有效作用域（默认 public）。");
       return;
     }
-    saveCredentials(apiKeyInput, cleanedScope);
+    saveCredentials(activeSecret, cleanedScope, tokenType);
     closeCredentialModal();
   };
 
   const handleReset = () => {
     resetCredentials();
+    setTokenType("api_key");
     setApiKeyInput("");
+    setBearerTokenInput("");
     setScopeInput("public");
     setValidationError(null);
     closeCredentialModal();
   };
+
+  const roleBadge = authMe ? formatRoleBadge(authMe.role) : null;
 
   return (
     <div
@@ -98,7 +138,7 @@ export const CredentialModal: React.FC = () => {
               访问凭证与作用域
             </h2>
             <p className="section-note" style={{ margin: "6px 0 0" }}>
-              权限与作用域裁决 100% 由服务端执行。API Key 仅暂存于当前标签页{" "}
+              权限与作用域裁决 100% 由服务端执行。凭证仅暂存于当前标签页{" "}
               <span className="mono">sessionStorage</span>，关闭即清除，不写入 URL 或{" "}
               <span className="mono">localStorage</span>。
             </p>
@@ -113,17 +153,95 @@ export const CredentialModal: React.FC = () => {
           </button>
         </div>
 
+        {authError ? (
+          <div className="callout callout-err" role="alert" style={{ marginBottom: 12 }}>
+            <div className="callout-title">
+              <IconAlert size={14} />
+              <span>{authError}</span>
+            </div>
+          </div>
+        ) : null}
+
+        {authMeLoading ? (
+          <div className="section-note" role="status" style={{ marginBottom: 12 }}>
+            正在识别当前身份与角色权限…
+          </div>
+        ) : authMe ? (
+          <div className="cred-identity-box" role="status" aria-label="当前已识别身份">
+            <div className="cred-identity-head">
+              <span className="kv-k">当前身份</span>
+              <span className="mono" style={{ fontWeight: 600 }}>
+                {authMe.caller_id || "anonymous"}
+              </span>
+              {roleBadge ? <span className={`pill ${roleBadge.pillClass}`}>{roleBadge.label}</span> : null}
+              <span className="cond-tag mono">
+                {authMe.auth_method === "oidc"
+                  ? "OIDC Bearer"
+                  : authMe.auth_method === "api_key"
+                    ? "API Key"
+                    : "免鉴权"}
+              </span>
+            </div>
+            {authMe.allowed_scopes && authMe.allowed_scopes.length > 0 ? (
+              <div className="cond-line" style={{ marginTop: 6 }}>
+                <span className="section-note">已授权作用域：</span>
+                {authMe.allowed_scopes.map((sc) => (
+                  <span key={sc} className="cond-tag mono">
+                    {sc}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="field">
-          <label htmlFor="cred-key-input">API Key（服务端开启鉴权时必填）</label>
+          <span className="field-label">凭证类型</span>
+          <div className="filter-pill-group" role="tablist" aria-label="凭证认证方式切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tokenType === "api_key"}
+              className={`filter-pill${tokenType === "api_key" ? " is-active" : ""}`}
+              onClick={() => setTokenType("api_key")}
+            >
+              API Key
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tokenType === "bearer"}
+              className={`filter-pill${tokenType === "bearer" ? " is-active" : ""}`}
+              onClick={() => setTokenType("bearer")}
+            >
+              OIDC / JWT Bearer Token
+            </button>
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="cred-key-input">
+            {tokenType === "bearer"
+              ? "OIDC / JWT Bearer Token（发送 Authorization: Bearer）"
+              : "API Key（发送 X-API-Key，服务端开启鉴权时必填）"}
+          </label>
           <input
             ref={keyRef}
             id="cred-key-input"
             type="password"
             autoComplete="off"
             className="input mono"
-            placeholder="pkb_live_••••••••••••"
-            value={apiKeyInput}
-            onChange={(e) => setApiKeyInput(e.target.value)}
+            placeholder={
+              tokenType === "bearer" ? "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9…" : "pkb_live_••••••••••••"
+            }
+            value={activeSecret}
+            onChange={(e) => {
+              if (tokenType === "bearer") {
+                setBearerTokenInput(e.target.value);
+              } else {
+                setApiKeyInput(e.target.value);
+              }
+            }}
           />
         </div>
 
@@ -148,7 +266,12 @@ export const CredentialModal: React.FC = () => {
         </div>
 
         <div className="modal-foot">
-          <button type="button" className="btn btn-sm btn-ghost" onClick={handleReset}>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={handleReset}
+            title="登出并清除当前 API Key / OIDC Bearer 凭证"
+          >
             清除凭证并重置为 public
           </button>
           <button type="submit" className="btn btn-primary btn-sm">

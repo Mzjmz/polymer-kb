@@ -42,6 +42,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     setPalette,
     scope,
     hasApiKey,
+    authMe,
+    canWrite,
     readiness,
     readinessInitialized,
     readinessLoading,
@@ -284,8 +286,26 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <IconKey size={12} />
               <span>凭证与作用域:</span>
               <span className="top-pill-scope-val mono">{scope}</span>
+              {authMe?.authenticated ? (
+                <span
+                  className={`pill topbar-role-pill ${
+                    authMe.role === "admin"
+                      ? "pill-ok"
+                      : authMe.role === "reviewer"
+                        ? "pill-hybrid"
+                        : "pill-warn"
+                  }`}
+                  title={`身份：${authMe.caller_id} · 方式：${authMe.auth_method}${!canWrite ? "（只读权限）" : ""}`}
+                >
+                  {authMe.role === "reader"
+                    ? "只读 · reader"
+                    : authMe.role === "reviewer"
+                      ? "reviewer"
+                      : "admin"}
+                </span>
+              ) : null}
               {authMode === "api_key" && !hasApiKey ? (
-                <span className="dot dot-warn" title="网关已启用鉴权，尚未填写 API Key" />
+                <span className="dot dot-warn" title="网关已启用鉴权，尚未填写凭证" />
               ) : null}
             </button>
 

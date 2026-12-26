@@ -66,13 +66,26 @@ const PROCESS_STAGES = [
 ] as const;
 
 const STATUS_OPTIONS: Array<{ value: RunOverallStatus; label: string }> = [
-  { value: "pending_test", label: "待测试 (pending_test)" },
-  { value: "passed", label: "通过 (passed)" },
-  { value: "partial", label: "部分达标 (partial)" },
-  { value: "failed", label: "未通过 (failed)" },
-  { value: "aborted", label: "中止 (aborted)" },
-  { value: "completed", label: "已完成 (completed)" },
+  { value: "pending_test", label: "待测试" },
+  { value: "passed", label: "通过" },
+  { value: "partial", label: "部分达标" },
+  { value: "failed", label: "未通过" },
+  { value: "aborted", label: "中止" },
+  { value: "completed", label: "已完成" },
 ];
+
+const SEVERITY_OPTIONS: Array<{ value: "info" | "warning" | "blocker"; label: string }> = [
+  { value: "info", label: "提示 (info)" },
+  { value: "warning", label: "警告 (warning)" },
+  { value: "blocker", label: "红线阻断 (blocker)" },
+];
+
+type KeyedRow<T> = { rowKey: string; data: T };
+
+function formatRunStatusLabel(status: string): string {
+  const found = STATUS_OPTIONS.find((opt) => opt.value === status);
+  return found ? found.label : status;
+}
 
 function suggestNextRunCode(parentCode: string, existingCodes: string[]): string {
   const existing = new Set(existingCodes);
@@ -244,8 +257,25 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   onProjectMutated,
   onJumpToImport,
 }) => {
-  const { scope, credVersion, propertyVocabulary, catalogOverview, openCredentialModal } =
+  const { scope, credVersion, canWrite, propertyVocabulary, catalogOverview, openCredentialModal } =
     usePortal();
+
+  const rowKeySeqRef = useRef(0);
+  const nextRowKey = (prefix: string) => {
+    rowKeySeqRef.current += 1;
+    return `${prefix}-${rowKeySeqRef.current}`;
+  };
+  const wrapKeyed = <T,>(prefix: string, items: T[]): Array<KeyedRow<T>> =>
+    items.map((data) => ({ rowKey: nextRowKey(prefix), data }));
+
+  const readonlyBanner = !canWrite ? (
+    <div className="callout callout-warn" role="status">
+      <div className="callout-title">
+        <IconAlert size={14} />
+        <span>当前账号为只读权限（reader），已禁用批次克隆与实测结果回填写入。</span>
+      </div>
+    </div>
+  ) : null;
 
   const isFrozenV1 =
     catalogOverview != null &&
@@ -292,10 +322,24 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   const [hypothesisText, setHypothesisText] = useState<string>("");
   const [syncAfterWrite, setSyncAfterWrite] = useState<boolean>(false);
 
-  const [formulation, setFormulation] = useState<FormulationComponentInput[]>([]);
-  const [processParams, setProcessParams] = useState<ProcessParamInput[]>([]);
-  const [testResults, setTestResults] = useState<TestResultInput[]>([]);
-  const [outcomes, setOutcomes] = useState<OutcomeNoteInput[]>([]);
+  const [formulationRows, setFormulationRows] = useState<Array<KeyedRow<FormulationComponentInput>>>([]);
+  const [processParamRows, setProcessParamRows] = useState<Array<KeyedRow<ProcessParamInput>>>([]);
+  const [testResultRows, setTestResultRows] = useState<Array<KeyedRow<TestResultInput>>>([]);
+  const [outcomeRows, setOutcomeRows] = useState<Array<KeyedRow<OutcomeNoteInput>>>([]);
+
+  const formulation = useMemo(() => formulationRows.map((r) => r.data), [formulationRows]);
+  const processParams = useMemo(() => processParamRows.map((r) => r.data), [processParamRows]);
+  const testResults = useMemo(() => testResultRows.map((r) => r.data), [testResultRows]);
+  const outcomes = useMemo(() => outcomeRows.map((r) => r.data), [outcomeRows]);
+
+  const setFormulation = (items: FormulationComponentInput[]) =>
+    setFormulationRows(wrapKeyed("form", items));
+  const setProcessParams = (items: ProcessParamInput[]) =>
+    setProcessParamRows(wrapKeyed("proc", items));
+  const setTestResults = (items: TestResultInput[]) =>
+    setTestResultRows(wrapKeyed("tr", items));
+  const setOutcomes = (items: OutcomeNoteInput[]) =>
+    setOutcomeRows(wrapKeyed("out", items));
 
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<CloneRunResponse | null>(null);
@@ -309,8 +353,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   const [patchSync, setPatchSync] = useState<boolean>(false);
   const [patchTestResults, setPatchTestResults] = useState<PatchTestResultRow[]>([]);
   const [patchInitialExistingKeys, setPatchInitialExistingKeys] = useState<string[]>([]);
-  const [confirmReplaceEmpty, setConfirmReplaceEmpty] = useState<boolean>(false);
-  const [patchOutcomes, setPatchOutcomes] = useState<OutcomeNoteInput[]>([]);
+  const [confirmReplaceOpen, setConfirmReplaceOpen] = useState<boolean>(false);
+  const [patchOutcomes, setPatchOutcomes] = useState<Array<KeyedRow<OutcomeNoteInput>>>([]);
   const [patchSubmitting, setPatchSubmitting] = useState<boolean>(false);
   const [patchResult, setPatchResult] = useState<PatchRunResultsResponse | null>(null);
   const [patchError, setPatchError] = useState<StructuredError | null>(null);
@@ -357,7 +401,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
     setPatchReplaceResults(false);
     setPatchTestResults([]);
     setPatchInitialExistingKeys([]);
-    setConfirmReplaceEmpty(false);
+    setConfirmReplaceOpen(false);
     setPatchOutcomes([]);
     setPatchResult(null);
     setPatchError(null);
@@ -383,7 +427,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
         setPatchRunCode("");
         setPatchTestResults([]);
         setPatchInitialExistingKeys([]);
-        setConfirmReplaceEmpty(false);
+        setConfirmReplaceOpen(false);
         setPatchOutcomes([]);
         setPatchSummaryNotes("");
         setPatchReplaceResults(false);
@@ -422,7 +466,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
       const initialRows = chosen.properties.map((prop, idx) => makePatchRowFromProp(prop, idx));
       setPatchTestResults(initialRows);
       setPatchInitialExistingKeys(initialRows.map((r) => r.rowKey));
-      setConfirmReplaceEmpty(false);
+      setConfirmReplaceOpen(false);
       setPatchOutcomes([]);
       setPatchSummaryNotes("");
       setPatchReplaceResults(false);
@@ -511,7 +555,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
     const initialRows = chosen.properties.map((prop, idx) => makePatchRowFromProp(prop, idx));
     setPatchTestResults(initialRows);
     setPatchInitialExistingKeys(initialRows.map((r) => r.rowKey));
-    setConfirmReplaceEmpty(false);
+    setConfirmReplaceOpen(false);
     setPatchOutcomes([]);
     setPatchSummaryNotes("");
     setPatchReplaceResults(false);
@@ -519,28 +563,43 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
     setPatchError(null);
   };
 
-  const deletedPatchExistingCount = useMemo(() => {
+  const removedPatchRowsCount = useMemo(() => {
     if (patchInitialExistingKeys.length === 0) return 0;
     const currentKeys = new Set(patchTestResults.map((r) => r.rowKey));
     return patchInitialExistingKeys.filter((k) => !currentKeys.has(k)).length;
   }, [patchInitialExistingKeys, patchTestResults]);
 
-  const effectivePatchSubmitResults = useMemo(() => {
+  const effectivePatchSubmitRows = useMemo(() => {
     const rowsToSubmit = patchReplaceResults
       ? patchTestResults
       : patchTestResults.filter((row) => row.isNew || row.dirty);
-    return rowsToSubmit
-      .map((row) => row.data)
-      .filter((t) => t.property_name_std.trim() !== "" && t.raw_value_str.trim() !== "");
+    return rowsToSubmit.filter(
+      (row) => row.data.property_name_std.trim() !== "" && row.data.raw_value_str.trim() !== "",
+    );
   }, [patchReplaceResults, patchTestResults]);
+
+  const effectivePatchSubmitResults = useMemo(
+    () => effectivePatchSubmitRows.map((row) => row.data),
+    [effectivePatchSubmitRows],
+  );
+
+  // Under replace_test_results=true, clearing an existing row's value causes it to be filtered
+  // out of submittedRows and permanently deleted on the server — include those in the count.
+  const deletedPatchExistingCount = useMemo(() => {
+    if (patchInitialExistingKeys.length === 0) return 0;
+    if (!patchReplaceResults) return removedPatchRowsCount;
+    const submittedKeySet = new Set(effectivePatchSubmitRows.map((r) => r.rowKey));
+    return patchInitialExistingKeys.filter((k) => !submittedKeySet.has(k)).length;
+  }, [patchInitialExistingKeys, patchReplaceResults, removedPatchRowsCount, effectivePatchSubmitRows]);
 
   const dirtyPatchCount = useMemo(
     () => patchTestResults.filter((row) => row.isNew || row.dirty).length,
     [patchTestResults],
   );
 
-  const runPatchAction = async (dryRun: boolean, confirmedEmptyReplace = false) => {
+  const runPatchAction = async (dryRun: boolean, confirmedReplace = false) => {
     if (!selectedProjectCode || !patchRunCode || patchSubmitting) return;
+    if (!dryRun && !canWrite) return;
     const rowsToSubmit = patchReplaceResults
       ? patchTestResults
       : patchTestResults.filter((row) => row.isNew || row.dirty);
@@ -558,18 +617,23 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
         condition_state: t.condition_state || "dry",
       }));
 
+    const willDeleteExistingCount = patchInitialExistingKeys.filter(
+      (k) => !submittedKeySet.has(k),
+    ).length;
+
     if (
       !dryRun &&
       patchReplaceResults &&
-      cleanResults.length === 0 &&
-      !confirmedEmptyReplace
+      (cleanResults.length === 0 || willDeleteExistingCount > 0) &&
+      !confirmedReplace
     ) {
-      setConfirmReplaceEmpty(true);
+      setConfirmReplaceOpen(true);
       return;
     }
-    setConfirmReplaceEmpty(false);
+    setConfirmReplaceOpen(false);
 
     const cleanOutcomes = patchOutcomes
+      .map((row) => row.data)
       .filter((o) => o.summary_text.trim() !== "")
       .map((o) => ({
         ...o,
@@ -763,6 +827,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
   if (projects.length === 0) {
     return (
       <div className="wb-stack">
+        {readonlyBanner}
         {frozenBanner}
         <section className="surface-panel">
           <div className="empty-state" role="status">
@@ -781,6 +846,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
 
   return (
     <div className="wb-stack">
+      {readonlyBanner}
       {frozenBanner}
       <section className="surface-panel" aria-label={panelMode === "clone" ? "批次克隆微调表单" : "湿实验实测结果回填"}>
         <div className="section-head">
@@ -852,7 +918,9 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   ) : (
                     sortedRunsForPatch.map((r) => (
                       <option key={r.run_id} value={r.run_code}>
-                        {r.overall_status === "pending_test" ? `[待测试] ${r.run_code}` : `${r.run_code} (${r.overall_status})`}
+                        {r.overall_status === "pending_test"
+                          ? `[待测试] ${r.run_code}`
+                          : `${r.run_code} (${formatRunStatusLabel(r.overall_status)})`}
                       </option>
                     ))
                   )}
@@ -904,7 +972,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                       checked={patchReplaceResults}
                       onChange={(e) => {
                         setPatchReplaceResults(e.target.checked);
-                        if (!e.target.checked) setConfirmReplaceEmpty(false);
+                        if (!e.target.checked) setConfirmReplaceOpen(false);
                       }}
                     />
                     <span>整体替换已有测试结果</span>
@@ -912,6 +980,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={!canWrite}
+                    title={!canWrite ? "只读角色 (reader) 无法修改实测草稿" : undefined}
                     onClick={() =>
                       setPatchTestResults((prev) => [
                         ...prev,
@@ -935,12 +1005,12 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                 </div>
               </div>
 
-              {deletedPatchExistingCount > 0 && !patchReplaceResults ? (
+              {removedPatchRowsCount > 0 && !patchReplaceResults ? (
                 <div className="frozen-v1-banner" role="alert" style={{ marginBottom: 10 }}>
                   <IconAlert size={15} />
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, flex: 1 }}>
                     <span>
-                      你已从列表中移除了 <strong>{deletedPatchExistingCount}</strong> 条已有实测行。PATCH 默认采用增量合并模式，<strong>不会删除省略的行</strong>；如需真正删除，请勾选「整体替换已有测试结果 (replace_test_results)」。
+                      你已从列表中移除了 <strong>{removedPatchRowsCount}</strong> 条已有实测行。PATCH 默认采用增量合并模式，<strong>不会删除省略的行</strong>；如需真正删除，请勾选「整体替换已有测试结果 (replace_test_results)」。
                     </span>
                     <button
                       type="button"
@@ -1081,9 +1151,9 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                                 )
                               }
                             >
-                              <option value="dry">干态 (dry)</option>
+                              <option value="dry">干态</option>
                               <option value="conditioned">调湿态</option>
-                              <option value="unspecified">未指定</option>
+                              <option value="unspecified">未标注</option>
                             </select>
                           </td>
                           <td>
@@ -1112,6 +1182,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                             <button
                               type="button"
                               className="btn btn-sm btn-ghost"
+                              disabled={!canWrite}
+                              title={!canWrite ? "只读角色 (reader) 无法删除实测行" : undefined}
                               aria-label={`删除回填第 ${idx + 1} 行物性`}
                               onClick={() =>
                                 setPatchTestResults((prev) => prev.filter((_, i) => i !== idx))
@@ -1135,10 +1207,15 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                 <button
                   type="button"
                   className="btn btn-sm"
+                  disabled={!canWrite}
+                  title={!canWrite ? "只读角色 (reader) 无法添加现象备注" : undefined}
                   onClick={() =>
                     setPatchOutcomes((prev) => [
                       ...prev,
-                      { outcome_type: "observation", severity: "info", summary_text: "" },
+                      {
+                        rowKey: nextRowKey("pout"),
+                        data: { outcome_type: "observation", severity: "info", summary_text: "" },
+                      },
                     ])
                   }
                 >
@@ -1146,8 +1223,10 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   <span>添加现象备注</span>
                 </button>
               </div>
-              {patchOutcomes.map((o, idx) => (
-                <div key={`pout-${idx}`} className="wb-inline-row">
+              {patchOutcomes.map((row, idx) => {
+                const o = row.data;
+                return (
+                <div key={row.rowKey} className="wb-inline-row">
                   <select
                     className="select select-sm"
                     aria-label={`回填第 ${idx + 1} 行结论级别`}
@@ -1156,15 +1235,23 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                       setPatchOutcomes((prev) =>
                         prev.map((item, i) =>
                           i === idx
-                            ? { ...item, severity: e.target.value as "info" | "warning" | "blocker" }
+                            ? {
+                                ...item,
+                                data: {
+                                  ...item.data,
+                                  severity: e.target.value as "info" | "warning" | "blocker",
+                                },
+                              }
                             : item,
                         ),
                       )
                     }
                   >
-                    <option value="info">info</option>
-                    <option value="warning">warning</option>
-                    <option value="blocker">blocker</option>
+                    {SEVERITY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                   <input
                     className="input input-sm"
@@ -1175,7 +1262,9 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                     onChange={(e) =>
                       setPatchOutcomes((prev) =>
                         prev.map((item, i) =>
-                          i === idx ? { ...item, summary_text: e.target.value } : item,
+                          i === idx
+                            ? { ...item, data: { ...item.data, summary_text: e.target.value } }
+                            : item,
                         ),
                       )
                     }
@@ -1183,13 +1272,15 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm btn-ghost"
+                    disabled={!canWrite}
                     aria-label={`删除回填第 ${idx + 1} 行现象`}
                     onClick={() => setPatchOutcomes((prev) => prev.filter((_, i) => i !== idx))}
                   >
                     <IconX size={12} />
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="wb-action-bar">
@@ -1213,7 +1304,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={patchSubmitting || !patchRunCode}
+                  disabled={!canWrite || patchSubmitting || !patchRunCode}
+                  title={!canWrite ? "只读角色 (reader) 无法提交回填" : undefined}
                   onClick={() => void runPatchAction(false)}
                 >
                   {patchSubmitting ? "提交中…" : "提交回填 (PATCH)"}
@@ -1221,15 +1313,38 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
               </div>
             </div>
 
-            {confirmReplaceEmpty && patchReplaceResults && effectivePatchSubmitResults.length === 0 ? (
-              <div className="callout callout-err" role="alertdialog" aria-label="确认清空全部实测结果" style={{ marginTop: 12 }}>
+            {confirmReplaceOpen &&
+            patchReplaceResults &&
+            (effectivePatchSubmitResults.length === 0 || deletedPatchExistingCount > 0) ? (
+              <div
+                className="callout callout-err"
+                role="alertdialog"
+                aria-label={
+                  effectivePatchSubmitResults.length === 0
+                    ? "确认清空全部实测结果"
+                    : "确认替换并删除已有实测结果"
+                }
+                style={{ marginTop: 12 }}
+              >
                 <div className="callout-title">
                   <IconAlert size={14} />
-                  <span>确认清空该批次全部已有实测结果？</span>
+                  <span>
+                    {effectivePatchSubmitResults.length === 0
+                      ? "确认清空该批次全部已有实测结果？"
+                      : `确认整体替换并删除 ${deletedPatchExistingCount} 条已有实测结果？`}
+                  </span>
                 </div>
                 <div className="callout-body">
                   <p style={{ margin: "6px 0 10px" }}>
-                    你已启用 <code>replace_test_results=true</code>，且即将提交的有效实测行列表为空。继续提交将<strong>永久清空</strong>批次 <strong className="mono">{patchRunCode}</strong> 原有的全部实测物性数据。
+                    {effectivePatchSubmitResults.length === 0 ? (
+                      <>
+                        你已启用 <code>replace_test_results=true</code>，且即将提交的有效实测行列表为空。继续提交将<strong>永久清空</strong>批次 <strong className="mono">{patchRunCode}</strong> 原有的全部实测物性数据（共 {deletedPatchExistingCount || patchInitialExistingKeys.length} 条）。
+                      </>
+                    ) : (
+                      <>
+                        你已启用 <code>replace_test_results=true</code>，相对基准快照共删减了 <strong>{deletedPatchExistingCount}</strong> 条已有实测行。继续提交将永久删除这 <strong>{deletedPatchExistingCount}</strong> 条记录并以当前列表整体替换批次 <strong className="mono">{patchRunCode}</strong>。
+                      </>
+                    )}
                   </p>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <button
@@ -1238,13 +1353,13 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                       disabled={patchSubmitting}
                       onClick={() => void runPatchAction(false, true)}
                     >
-                      确认清空并保存
+                      {effectivePatchSubmitResults.length === 0 ? "确认清空并保存" : "确认替换并保存"}
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm"
                       disabled={patchSubmitting}
-                      onClick={() => setConfirmReplaceEmpty(false)}
+                      onClick={() => setConfirmReplaceOpen(false)}
                     >
                       取消
                     </button>
@@ -1376,7 +1491,7 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
               ) : (
                 runs.map((r) => (
                   <option key={r.run_id} value={r.run_code}>
-                    {r.run_code} ({r.overall_status})
+                    {r.run_code} ({formatRunStatusLabel(r.overall_status)})
                   </option>
                 ))
               )}
@@ -1470,14 +1585,19 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
             <button
               type="button"
               className="btn btn-sm"
+              disabled={!canWrite}
+              title={!canWrite ? "只读角色 (reader) 无法添加组分" : undefined}
               onClick={() =>
-                setFormulation((prev) => [
+                setFormulationRows((prev) => [
                   ...prev,
                   {
-                    component_role: prev.length === 0 ? "matrix" : "other",
-                    material_name: "",
-                    amount_value: 0,
-                    amount_unit: "wt%",
+                    rowKey: nextRowKey("form"),
+                    data: {
+                      component_role: prev.length === 0 ? "matrix" : "other",
+                      material_name: "",
+                      amount_value: 0,
+                      amount_unit: "wt%",
+                    },
                   },
                 ])
               }
@@ -1517,17 +1637,21 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  formulation.map((row, idx) => (
-                    <tr key={`form-${idx}`}>
+                  formulationRows.map((entry, idx) => {
+                    const row = entry.data;
+                    return (
+                    <tr key={entry.rowKey}>
                       <td>
                         <select
                           className="select select-sm"
                           aria-label={`第 ${idx + 1} 行组分角色`}
                           value={row.component_role}
                           onChange={(e) =>
-                            setFormulation((prev) =>
+                            setFormulationRows((prev) =>
                               prev.map((item, i) =>
-                                i === idx ? { ...item, component_role: e.target.value } : item,
+                                i === idx
+                                  ? { ...item, data: { ...item.data, component_role: e.target.value } }
+                                  : item,
                               ),
                             )
                           }
@@ -1550,9 +1674,11 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                           aria-label={`第 ${idx + 1} 行原料名称`}
                           value={row.material_name}
                           onChange={(e) =>
-                            setFormulation((prev) =>
+                            setFormulationRows((prev) =>
                               prev.map((item, i) =>
-                                i === idx ? { ...item, material_name: e.target.value } : item,
+                                i === idx
+                                  ? { ...item, data: { ...item.data, material_name: e.target.value } }
+                                  : item,
                               ),
                             )
                           }
@@ -1568,10 +1694,16 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                           value={Number.isFinite(row.amount_value) ? row.amount_value : ""}
                           onChange={(e) => {
                             const num = Number.parseFloat(e.target.value);
-                            setFormulation((prev) =>
+                            setFormulationRows((prev) =>
                               prev.map((item, i) =>
                                 i === idx
-                                  ? { ...item, amount_value: Number.isFinite(num) ? num : 0 }
+                                  ? {
+                                      ...item,
+                                      data: {
+                                        ...item.data,
+                                        amount_value: Number.isFinite(num) ? num : 0,
+                                      },
+                                    }
                                   : item,
                               ),
                             );
@@ -1585,9 +1717,11 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                           aria-label={`第 ${idx + 1} 行用量单位`}
                           value={row.amount_unit ?? "wt%"}
                           onChange={(e) =>
-                            setFormulation((prev) =>
+                            setFormulationRows((prev) =>
                               prev.map((item, i) =>
-                                i === idx ? { ...item, amount_unit: e.target.value } : item,
+                                i === idx
+                                  ? { ...item, data: { ...item.data, amount_unit: e.target.value } }
+                                  : item,
                               ),
                             )
                           }
@@ -1597,16 +1731,18 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                         <button
                           type="button"
                           className="btn btn-sm btn-ghost"
+                          disabled={!canWrite}
                           aria-label={`删除第 ${idx + 1} 行配方组分`}
                           onClick={() =>
-                            setFormulation((prev) => prev.filter((_, i) => i !== idx))
+                            setFormulationRows((prev) => prev.filter((_, i) => i !== idx))
                           }
                         >
                           <IconX size={12} />
                         </button>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1622,15 +1758,20 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
             <button
               type="button"
               className="btn btn-sm"
+              disabled={!canWrite}
+              title={!canWrite ? "只读角色 (reader) 无法添加工艺参数" : undefined}
               onClick={() =>
-                setProcessParams((prev) => [
+                setProcessParamRows((prev) => [
                   ...prev,
                   {
-                    stage: "compounding",
-                    param_name_std: "",
-                    raw_value_str: "",
-                    si_value: null,
-                    si_unit: "",
+                    rowKey: nextRowKey("proc"),
+                    data: {
+                      stage: "compounding",
+                      param_name_std: "",
+                      raw_value_str: "",
+                      si_value: null,
+                      si_unit: "",
+                    },
                   },
                 ])
               }
@@ -1661,17 +1802,21 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  processParams.map((row, idx) => (
-                    <tr key={`proc-${idx}`}>
+                  processParamRows.map((entry, idx) => {
+                    const row = entry.data;
+                    return (
+                    <tr key={entry.rowKey}>
                       <td>
                         <select
                           className="select select-sm"
                           aria-label={`第 ${idx + 1} 行工序阶段`}
                           value={row.stage}
                           onChange={(e) =>
-                            setProcessParams((prev) =>
+                            setProcessParamRows((prev) =>
                               prev.map((item, i) =>
-                                i === idx ? { ...item, stage: e.target.value } : item,
+                                i === idx
+                                  ? { ...item, data: { ...item.data, stage: e.target.value } }
+                                  : item,
                               ),
                             )
                           }
@@ -1693,9 +1838,11 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                           aria-label={`第 ${idx + 1} 行工艺参数名`}
                           value={row.param_name_std}
                           onChange={(e) =>
-                            setProcessParams((prev) =>
+                            setProcessParamRows((prev) =>
                               prev.map((item, i) =>
-                                i === idx ? { ...item, param_name_std: e.target.value } : item,
+                                i === idx
+                                  ? { ...item, data: { ...item.data, param_name_std: e.target.value } }
+                                  : item,
                               ),
                             )
                           }
@@ -1707,9 +1854,11 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                           aria-label={`第 ${idx + 1} 行工艺原始值`}
                           value={row.raw_value_str}
                           onChange={(e) =>
-                            setProcessParams((prev) =>
+                            setProcessParamRows((prev) =>
                               prev.map((item, i) =>
-                                i === idx ? { ...item, raw_value_str: e.target.value } : item,
+                                i === idx
+                                  ? { ...item, data: { ...item.data, raw_value_str: e.target.value } }
+                                  : item,
                               ),
                             )
                           }
@@ -1726,10 +1875,16 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                           onChange={(e) => {
                             const raw = e.target.value.trim();
                             const num = raw ? Number.parseFloat(raw) : null;
-                            setProcessParams((prev) =>
+                            setProcessParamRows((prev) =>
                               prev.map((item, i) =>
                                 i === idx
-                                  ? { ...item, si_value: num !== null && Number.isFinite(num) ? num : null }
+                                  ? {
+                                      ...item,
+                                      data: {
+                                        ...item.data,
+                                        si_value: num !== null && Number.isFinite(num) ? num : null,
+                                      },
+                                    }
                                   : item,
                               ),
                             );
@@ -1743,9 +1898,11 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                           aria-label={`第 ${idx + 1} 行工艺 SI 单位`}
                           value={row.si_unit ?? ""}
                           onChange={(e) =>
-                            setProcessParams((prev) =>
+                            setProcessParamRows((prev) =>
                               prev.map((item, i) =>
-                                i === idx ? { ...item, si_unit: e.target.value || null } : item,
+                                i === idx
+                                  ? { ...item, data: { ...item.data, si_unit: e.target.value || null } }
+                                  : item,
                               ),
                             )
                           }
@@ -1755,16 +1912,18 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                         <button
                           type="button"
                           className="btn btn-sm btn-ghost"
+                          disabled={!canWrite}
                           aria-label={`删除第 ${idx + 1} 行工艺参数`}
                           onClick={() =>
-                            setProcessParams((prev) => prev.filter((_, i) => i !== idx))
+                            setProcessParamRows((prev) => prev.filter((_, i) => i !== idx))
                           }
                         >
                           <IconX size={12} />
                         </button>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1785,14 +1944,19 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                 <button
                   type="button"
                   className="btn btn-sm"
+                  disabled={!canWrite}
+                  title={!canWrite ? "只读角色 (reader) 无法添加实测项" : undefined}
                   onClick={() =>
-                    setTestResults((prev) => [
+                    setTestResultRows((prev) => [
                       ...prev,
                       {
-                        property_name_std: "tensile_strength",
-                        raw_value_str: "",
-                        raw_unit: "MPa",
-                        condition_state: "dry",
+                        rowKey: nextRowKey("tr"),
+                        data: {
+                          property_name_std: "tensile_strength",
+                          raw_value_str: "",
+                          raw_unit: "MPa",
+                          condition_state: "dry",
+                        },
                       },
                     ])
                   }
@@ -1823,8 +1987,10 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {testResults.map((tr, idx) => (
-                        <tr key={`tr-${idx}`}>
+                      {testResultRows.map((entry, idx) => {
+                        const tr = entry.data;
+                        return (
+                        <tr key={entry.rowKey}>
                           <td>
                             <select
                               className="select select-sm"
@@ -1839,13 +2005,16 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                                   spec && !spec.is_enum
                                     ? formatDisplayUnit(spec.si_unit) || spec.si_unit
                                     : "";
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
                                       ? {
                                           ...item,
-                                          property_name_std: nextProp,
-                                          raw_unit: defaultUnit || null,
+                                          data: {
+                                            ...item.data,
+                                            property_name_std: nextProp,
+                                            raw_unit: defaultUnit || null,
+                                          },
                                         }
                                       : item,
                                   ),
@@ -1874,9 +2043,11 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                               placeholder="实测值"
                               value={tr.raw_value_str}
                               onChange={(e) =>
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
-                                    i === idx ? { ...item, raw_value_str: e.target.value } : item,
+                                    i === idx
+                                      ? { ...item, data: { ...item.data, raw_value_str: e.target.value } }
+                                      : item,
                                   ),
                                 )
                               }
@@ -1890,9 +2061,11 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                               placeholder="单位"
                               value={tr.raw_unit ?? ""}
                               onChange={(e) =>
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
-                                    i === idx ? { ...item, raw_unit: e.target.value || null } : item,
+                                    i === idx
+                                      ? { ...item, data: { ...item.data, raw_unit: e.target.value || null } }
+                                      : item,
                                   ),
                                 )
                               }
@@ -1904,18 +2077,24 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                               aria-label={`克隆第 ${idx + 1} 行测试状态`}
                               value={tr.condition_state ?? "unspecified"}
                               onChange={(e) =>
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
-                                      ? { ...item, condition_state: e.target.value as ConditionState }
+                                      ? {
+                                          ...item,
+                                          data: {
+                                            ...item.data,
+                                            condition_state: e.target.value as ConditionState,
+                                          },
+                                        }
                                       : item,
                                   ),
                                 )
                               }
                             >
-                              <option value="dry">干态 (dry)</option>
+                              <option value="dry">干态</option>
                               <option value="conditioned">调湿态</option>
-                              <option value="unspecified">未指定</option>
+                              <option value="unspecified">未标注</option>
                             </select>
                           </td>
                           <td>
@@ -1926,10 +2105,16 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                               placeholder="ISO 527"
                               value={tr.test_standard_raw ?? ""}
                               onChange={(e) =>
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
-                                      ? { ...item, test_standard_raw: e.target.value || null }
+                                      ? {
+                                          ...item,
+                                          data: {
+                                            ...item.data,
+                                            test_standard_raw: e.target.value || null,
+                                          },
+                                        }
                                       : item,
                                   ),
                                 )
@@ -1948,13 +2133,16 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                               onChange={(e) => {
                                 const raw = e.target.value.trim();
                                 const num = raw ? Number.parseFloat(raw) : null;
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
                                       ? {
                                           ...item,
-                                          condition_temp_c:
-                                            num !== null && Number.isFinite(num) ? num : null,
+                                          data: {
+                                            ...item.data,
+                                            condition_temp_c:
+                                              num !== null && Number.isFinite(num) ? num : null,
+                                          },
                                         }
                                       : item,
                                   ),
@@ -1974,13 +2162,16 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                               onChange={(e) => {
                                 const raw = e.target.value.trim();
                                 const num = raw ? Number.parseFloat(raw) : null;
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
                                       ? {
                                           ...item,
-                                          condition_thickness_mm:
-                                            num !== null && Number.isFinite(num) ? num : null,
+                                          data: {
+                                            ...item.data,
+                                            condition_thickness_mm:
+                                              num !== null && Number.isFinite(num) ? num : null,
+                                          },
                                         }
                                       : item,
                                   ),
@@ -2000,13 +2191,16 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                               onChange={(e) => {
                                 const raw = e.target.value.trim();
                                 const num = raw ? Number.parseFloat(raw) : null;
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
                                       ? {
                                           ...item,
-                                          condition_frequency_hz:
-                                            num !== null && Number.isFinite(num) ? num : null,
+                                          data: {
+                                            ...item.data,
+                                            condition_frequency_hz:
+                                              num !== null && Number.isFinite(num) ? num : null,
+                                          },
                                         }
                                       : item,
                                   ),
@@ -2026,13 +2220,16 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                               onChange={(e) => {
                                 const raw = e.target.value.trim();
                                 const num = raw ? Number.parseFloat(raw) : null;
-                                setTestResults((prev) =>
+                                setTestResultRows((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
                                       ? {
                                           ...item,
-                                          condition_load_mpa:
-                                            num !== null && Number.isFinite(num) ? num : null,
+                                          data: {
+                                            ...item.data,
+                                            condition_load_mpa:
+                                              num !== null && Number.isFinite(num) ? num : null,
+                                          },
                                         }
                                       : item,
                                   ),
@@ -2044,16 +2241,18 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                             <button
                               type="button"
                               className="btn btn-sm btn-ghost"
+                              disabled={!canWrite}
                               aria-label={`删除克隆第 ${idx + 1} 行物性`}
                               onClick={() =>
-                                setTestResults((prev) => prev.filter((_, i) => i !== idx))
+                                setTestResultRows((prev) => prev.filter((_, i) => i !== idx))
                               }
                             >
                               <IconX size={12} />
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -2066,10 +2265,15 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                 <button
                   type="button"
                   className="btn btn-sm"
+                  disabled={!canWrite}
+                  title={!canWrite ? "只读角色 (reader) 无法添加结论" : undefined}
                   onClick={() =>
-                    setOutcomes((prev) => [
+                    setOutcomeRows((prev) => [
                       ...prev,
-                      { outcome_type: "observation", severity: "info", summary_text: "" },
+                      {
+                        rowKey: nextRowKey("out"),
+                        data: { outcome_type: "observation", severity: "info", summary_text: "" },
+                      },
                     ])
                   }
                 >
@@ -2077,24 +2281,34 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   <span>添加结论</span>
                 </button>
               </div>
-              {outcomes.map((o, idx) => (
-                <div key={`out-${idx}`} className="wb-inline-row">
+              {outcomeRows.map((entry, idx) => {
+                const o = entry.data;
+                return (
+                <div key={entry.rowKey} className="wb-inline-row">
                   <select
                     className="select select-sm"
                     value={o.severity ?? "info"}
                     onChange={(e) =>
-                      setOutcomes((prev) =>
+                      setOutcomeRows((prev) =>
                         prev.map((item, i) =>
                           i === idx
-                            ? { ...item, severity: e.target.value as "info" | "warning" | "blocker" }
+                            ? {
+                                ...item,
+                                data: {
+                                  ...item.data,
+                                  severity: e.target.value as "info" | "warning" | "blocker",
+                                },
+                              }
                             : item,
                         ),
                       )
                     }
                   >
-                    <option value="info">info</option>
-                    <option value="warning">warning</option>
-                    <option value="blocker">blocker</option>
+                    {SEVERITY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                   <input
                     className="input input-sm"
@@ -2102,9 +2316,11 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                     placeholder="现象或失败原因描述…"
                     value={o.summary_text}
                     onChange={(e) =>
-                      setOutcomes((prev) =>
+                      setOutcomeRows((prev) =>
                         prev.map((item, i) =>
-                          i === idx ? { ...item, summary_text: e.target.value } : item,
+                          i === idx
+                            ? { ...item, data: { ...item.data, summary_text: e.target.value } }
+                            : item,
                         ),
                       )
                     }
@@ -2112,12 +2328,15 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm btn-ghost"
-                    onClick={() => setOutcomes((prev) => prev.filter((_, i) => i !== idx))}
+                    disabled={!canWrite}
+                    aria-label={`删除克隆第 ${idx + 1} 行结论`}
+                    onClick={() => setOutcomeRows((prev) => prev.filter((_, i) => i !== idx))}
                   >
                     <IconX size={12} />
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </details>
@@ -2144,7 +2363,8 @@ export const CloneRunTab: React.FC<CloneRunTabProps> = ({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={submitting || !parentRunCode}
+              disabled={!canWrite || submitting || !parentRunCode}
+              title={!canWrite ? "只读角色 (reader) 无法提交写入" : undefined}
               onClick={() => void runCloneAction(false)}
             >
               {submitting ? "写入中…" : "确认提交写入"}

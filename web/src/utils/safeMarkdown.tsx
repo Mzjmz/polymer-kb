@@ -553,9 +553,26 @@ function splitTableCells(line: string): string[] {
   for (let i = 0; i < inner.length; i += 1) {
     const ch = inner[i];
 
-    if (ch === "\\" && i + 1 < inner.length && inner[i + 1] === "|") {
-      current += "|";
-      i += 1;
+    // Properly handle runs of backslashes before `|`:
+    // odd count -> escaped literal `|`; even count -> literal backslashes + column separator `|`.
+    if (ch === "\\") {
+      let end = i;
+      while (end < inner.length && inner[end] === "\\") {
+        end += 1;
+      }
+      if (end < inner.length && inner[end] === "|") {
+        const bsCount = end - i;
+        if (bsCount % 2 === 1) {
+          current += "\\".repeat((bsCount - 1) / 2) + "|";
+          i = end;
+          continue;
+        }
+        current += "\\".repeat(bsCount / 2);
+        i = end - 1;
+        continue;
+      }
+      current += inner.slice(i, end);
+      i = end - 1;
       continue;
     }
 
@@ -626,9 +643,8 @@ function parseTableSeparator(line: string): TableAlign[] | null {
   return aligns;
 }
 
-function preprocessMarkdownLines(raw: string): string[] {
-  const normalized = raw
-    .replace(/\r\n/g, "\n")
+function cleanupProsePunctuation(line: string): string {
+  return line
     .replace(
       /(\[(?:[^|\]]+\|)?[^|\]]+\|[^|\]]+\|p\.\d+\])\s+([）)】》」』”’)\]。，；、：！？,.;:!?])/g,
       "$1$2",
@@ -636,38 +652,43 @@ function preprocessMarkdownLines(raw: string): string[] {
     .replace(/；。/g, "。")
     .replace(/，。/g, "。")
     .replace(/;\./g, ".");
+}
 
-  const rawLines = normalized.split("\n");
+function preprocessMarkdownLines(raw: string): string[] {
+  const rawLines = raw.replace(/\r\n/g, "\n").split("\n");
   const cleanedLines: string[] = [];
   let inDisplayMath = false;
   let activeFence: { char: string; len: number } | null = null;
 
   for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx += 1) {
-    const line = rawLines[lineIdx];
-    const trimmed = line.trim();
+    const rawLine = rawLines[lineIdx];
+    const trimmedRaw = rawLine.trim();
 
     if (activeFence) {
-      cleanedLines.push(line);
-      if (isCodeFenceClose(line, activeFence.char, activeFence.len)) {
+      cleanedLines.push(rawLine);
+      if (isCodeFenceClose(rawLine, activeFence.char, activeFence.len)) {
         activeFence = null;
       }
       continue;
     }
 
     if (inDisplayMath) {
-      cleanedLines.push(line);
-      if (findUnescapedDisplayDelimiter(trimmed, 0) !== -1) {
+      cleanedLines.push(rawLine);
+      if (findUnescapedDisplayDelimiter(trimmedRaw, 0) !== -1) {
         inDisplayMath = false;
       }
       continue;
     }
 
-    const fenceOpen = matchCodeFenceOpen(line);
+    const fenceOpen = matchCodeFenceOpen(rawLine);
     if (fenceOpen) {
       activeFence = { char: fenceOpen.char, len: fenceOpen.len };
-      cleanedLines.push(line);
+      cleanedLines.push(rawLine);
       continue;
     }
+
+    const line = cleanupProsePunctuation(rawLine);
+    const trimmed = line.trim();
 
     if (trimmed.startsWith("$$")) {
       const singleLineMatch = matchDisplayMathAt(trimmed, 0);

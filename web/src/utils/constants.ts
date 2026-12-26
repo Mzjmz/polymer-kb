@@ -330,6 +330,7 @@ export const MCP_ATOMIC_TOOLS: McpToolSpec[] = [
 export const STORAGE_KEYS = {
   PALETTE: "polymer_kb_palette",
   API_KEY: "polymer_kb_api_key",
+  AUTH_TOKEN_TYPE: "polymer_kb_auth_token_type",
   SCOPE: "polymer_kb_scope",
   HISTORY: "polymer_kb_qa_history",
 } as const;

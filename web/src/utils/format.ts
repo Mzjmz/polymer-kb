@@ -10,7 +10,12 @@ import {
   EXTENDED_PROPERTY_LABELS,
 } from "./ontology";
 
-export { formatConditionTagItems, type ConditionDimKey, type ConditionTagItem } from "./conditions";
+export {
+  formatConditionState,
+  formatConditionTagItems,
+  type ConditionDimKey,
+  type ConditionTagItem,
+} from "./conditions";
 export {
   EXTENDED_POLYMER_FAMILIES,
   EXTENDED_POLYMER_FAMILY_LABELS,

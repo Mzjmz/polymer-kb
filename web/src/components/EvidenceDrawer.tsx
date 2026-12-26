@@ -471,6 +471,9 @@ export const EvidenceDrawer: React.FC = () => {
   const [idCopyFallback, setIdCopyFallback] = useState(false);
   const [viewTab, setViewTab] = useState<"text" | "pdf">("text");
   const [activePdfPage, setActivePdfPage] = useState<number | null>(null);
+  const [pdfScale, setPdfScale] = useState<number>(1.5);
+  const [pageJumpInput, setPageJumpInput] = useState<string>("");
+  const [lastKnownPageCount, setLastKnownPageCount] = useState<number | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState<StructuredError | null>(null);
   const [pdfImage, setPdfImage] = useState<PdfPageImageResult | null>(null);
@@ -584,6 +587,9 @@ export const EvidenceDrawer: React.FC = () => {
     setWide(false);
     setViewTab("text");
     setActivePdfPage(null);
+    setPdfScale(1.5);
+    setPageJumpInput("");
+    setLastKnownPageCount(null);
     pdfAbortRef.current?.abort();
     pdfAbortRef.current = null;
     pdfSeqRef.current += 1;
@@ -616,7 +622,7 @@ export const EvidenceDrawer: React.FC = () => {
   }, [evidenceTarget, loadEvidence, clearCopyTimer, revokePdfBlobUrl]);
 
   const loadPdfPageImage = useCallback(
-    async (pageNo: number) => {
+    async (pageNo: number, scale: number) => {
       if (!evidenceTarget) return;
       pdfAbortRef.current?.abort();
       const ctrl = new AbortController();
@@ -631,7 +637,7 @@ export const EvidenceDrawer: React.FC = () => {
           {
             page_no: pageNo,
             caller_scope_filter: scope,
-            scale: 1.5,
+            scale,
           },
           ctrl.signal,
         );
@@ -646,12 +652,18 @@ export const EvidenceDrawer: React.FC = () => {
         revokePdfBlobUrl();
         pdfBlobUrlRef.current = res.blobUrl;
         setPdfImage(res);
+        if (res.pageCount > 0) {
+          setLastKnownPageCount(res.pageCount);
+        }
       } catch (err) {
         if (seq !== pdfSeqRef.current || ctrl.signal.aborted) return;
         if (err instanceof ApiClientError && err.structured.kind === "cancelled") return;
         revokePdfBlobUrl();
         setPdfImage(null);
         if (err instanceof ApiClientError) {
+          if (err.structured.pageCount && err.structured.pageCount > 0) {
+            setLastKnownPageCount(err.structured.pageCount);
+          }
           setPdfError(err.structured);
         } else {
           setPdfError({
@@ -674,15 +686,34 @@ export const EvidenceDrawer: React.FC = () => {
 
   const canViewPdf = Boolean(data?.doc_id && data?.page_no);
   const resolvedPdfPage = activePdfPage ?? data?.page_no ?? 1;
+  const effectivePageCount =
+    pdfImage && pdfImage.pageCount > 0 ? pdfImage.pageCount : lastKnownPageCount;
+
+  useEffect(() => {
+    setPageJumpInput(String(resolvedPdfPage));
+  }, [resolvedPdfPage]);
 
   useEffect(() => {
     if (viewTab !== "pdf" || !canViewPdf || !evidenceTarget) return;
-    void loadPdfPageImage(resolvedPdfPage);
+    void loadPdfPageImage(resolvedPdfPage, pdfScale);
     return () => {
       pdfAbortRef.current?.abort();
       pdfAbortRef.current = null;
     };
-  }, [viewTab, canViewPdf, evidenceTarget, resolvedPdfPage, loadPdfPageImage]);
+  }, [viewTab, canViewPdf, evidenceTarget, resolvedPdfPage, pdfScale, loadPdfPageImage]);
+
+  const handleJumpPage = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const parsed = Number.parseInt(pageJumpInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setPageJumpInput(String(resolvedPdfPage));
+      return;
+    }
+    const maxPage = effectivePageCount && effectivePageCount > 0 ? effectivePageCount : null;
+    const clamped = maxPage !== null ? Math.max(1, Math.min(maxPage, parsed)) : Math.max(1, parsed);
+    setPageJumpInput(String(clamped));
+    setActivePdfPage(clamped);
+  };
 
   const pageSpanNumbers = useMemo(
     () => extractPageSpanNumbers(data?.page_span, data?.page_no ?? null),
@@ -955,21 +986,55 @@ export const EvidenceDrawer: React.FC = () => {
                       </button>
                       <span className="pill pill-subtle mono">
                         第 {resolvedPdfPage}
-                        {pdfImage && pdfImage.pageCount > 0 ? ` / ${pdfImage.pageCount}` : ""} 页
+                        {effectivePageCount && effectivePageCount > 0 ? ` / ${effectivePageCount}` : ""} 页
                       </span>
                       <button
                         type="button"
                         className="btn btn-sm"
                         disabled={
                           pdfLoading ||
-                          (pdfImage !== null &&
-                            pdfImage.pageCount > 0 &&
-                            resolvedPdfPage >= pdfImage.pageCount)
+                          (effectivePageCount !== null &&
+                            effectivePageCount > 0 &&
+                            resolvedPdfPage >= effectivePageCount)
                         }
                         onClick={() => setActivePdfPage(resolvedPdfPage + 1)}
                       >
                         下一页
                       </button>
+                      <form
+                        className="pdf-page-jump-form"
+                        noValidate
+                        onSubmit={handleJumpPage}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                      >
+                        <input
+                          type="number"
+                          min={1}
+                          max={effectivePageCount && effectivePageCount > 0 ? effectivePageCount : undefined}
+                          className="input input-sm mono"
+                          style={{ width: 58 }}
+                          aria-label="跳转 PDF 页码"
+                          value={pageJumpInput}
+                          onChange={(e) => setPageJumpInput(e.target.value)}
+                        />
+                        <button type="submit" className="btn btn-sm" disabled={pdfLoading}>
+                          跳转
+                        </button>
+                      </form>
+                      <select
+                        className="select select-sm mono"
+                        aria-label="PDF 渲染缩放"
+                        value={String(pdfScale)}
+                        disabled={pdfLoading}
+                        onChange={(e) => {
+                          const next = Number.parseFloat(e.target.value);
+                          if (Number.isFinite(next) && next > 0) setPdfScale(next);
+                        }}
+                      >
+                        <option value="1">1.0x</option>
+                        <option value="1.5">1.5x</option>
+                        <option value="2">2.0x</option>
+                      </select>
                       {data.page_no && resolvedPdfPage !== data.page_no ? (
                         <button
                           type="button"
@@ -1009,7 +1074,7 @@ export const EvidenceDrawer: React.FC = () => {
                     <div>
                       <FourElementCallout
                         error={pdfError}
-                        onRetry={() => void loadPdfPageImage(resolvedPdfPage)}
+                        onRetry={() => void loadPdfPageImage(resolvedPdfPage, pdfScale)}
                         onOpenCredentials={openCredentialModal}
                       />
                       <div style={{ marginTop: 10 }}>

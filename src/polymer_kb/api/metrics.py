@@ -49,6 +49,8 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
         "/docs/oauth2-redirect",
         "/redoc",
         "/openapi.json",
+        "/openapi-full.json",
+        "/api/v1/auth/me",
         "/favicon.ico",
         "/explorer",
         "/catalog",
@@ -78,10 +80,12 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
 
 _EVIDENCE_PAGE_IMAGE_RE = re.compile(r"^/api/v1/evidence/[^/]+/page-image$")
 _PROJECT_SUBPATH_RE = re.compile(r"^/api/v1/projects/[^/]+/(.+)$")
+_PROJECT_ITEM_RE = re.compile(r"^/api/v1/projects/[^/]+$")
 _PROJECT_CONFIRM_RE = re.compile(r"^report-drafts/[^/]+/confirm$")
 _PROJECT_RUN_RE = re.compile(r"^runs/[^/]+$")
 _REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
 _DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
+_DOCUMENT_ITEM_RE = re.compile(r"^/api/v1/documents/[^/]+$")
 _DOCUMENT_JOB_RE = re.compile(r"^/api/v1/documents/jobs/[^/]+$")
 _CJK_CHAR_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]")
 _SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9._:/-]+")
@@ -184,8 +188,12 @@ def _normalize_path_group(path: str) -> str:
         return "/api/v1/documents/{id}/revisions"
     if _DOCUMENT_JOB_RE.match(cleaned):
         return "/api/v1/documents/jobs/{job_id}"
+    if _DOCUMENT_ITEM_RE.match(cleaned):
+        return "/api/v1/documents/{id}"
     if _REVIEW_DECISION_RE.match(cleaned):
         return "/api/v1/review/{id}/decision"
+    if _PROJECT_ITEM_RE.match(cleaned):
+        return "/api/v1/projects/{code}"
     project_match = _PROJECT_SUBPATH_RE.match(cleaned)
     if project_match:
         sub = project_match.group(1)

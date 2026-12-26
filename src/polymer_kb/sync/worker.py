@@ -1605,6 +1605,7 @@ def retire_document_for_deletion(
         SELECT block_id
         FROM parsed_blocks
         WHERE doc_id = %(doc_id)s
+          AND is_active_parse = TRUE
         ORDER BY block_id
         FOR UPDATE
         """,
@@ -1617,6 +1618,7 @@ def retire_document_for_deletion(
             UPDATE parsed_blocks
             SET is_active_parse = FALSE
             WHERE doc_id = %(doc_id)s
+              AND is_active_parse = TRUE
             """,
             {"doc_id": doc_id},
         )

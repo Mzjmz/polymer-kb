@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 
 from polymer_kb.experiments.models import ExperimentAdviseResult, ProjectAnalysisSnapshot
 from polymer_kb.query.models import GatedPropertyFact, GatedQueryResult, MultiPropertyFilterQuery
@@ -325,6 +325,7 @@ class ProjectListEntry(BaseModel):
     polymer_family: str
     status: str
     run_count: int = 0
+    notes: str | None = None
 
 
 class ProjectListResponse(BaseModel):
@@ -531,6 +532,30 @@ class ReviewQueueResponse(BaseModel):
     items: list[ReviewQueueItemPayload] = Field(default_factory=list)
 
 
+ClearableReviewField = Literal[
+    "test_standard_raw",
+    "condition_temp_c",
+    "condition_thickness_mm",
+    "condition_frequency_hz",
+    "condition_load_mpa",
+    "condition_load_kg",
+    "condition_direction",
+]
+
+
+class AuthMeResponse(BaseModel):
+    """Caller identity and effective role/scope capabilities for ``GET /api/v1/auth/me``."""
+
+    authenticated: bool
+    auth_mode: Literal["none", "api_key"]
+    caller_id: str
+    role: Literal["reader", "reviewer", "admin"]
+    allowed_scopes: list[str] = Field(default_factory=list)
+    auth_method: Literal["none", "api_key", "oidc"]
+    can_write: bool
+    can_admin: bool
+
+
 class ReviewDecisionRequest(BaseModel):
     """Reviewer action body for ``POST /api/v1/review/{review_id}/decision``."""
 
@@ -547,8 +572,18 @@ class ReviewDecisionRequest(BaseModel):
     condition_load_mpa: float | None = Field(default=None, allow_inf_nan=False)
     condition_load_kg: float | None = Field(default=None, allow_inf_nan=False)
     condition_direction: Literal["MD", "TD", "ISO"] | None = None
+    clear_fields: list[ClearableReviewField] = Field(default_factory=list)
     reviewer_note: str = Field(default="", max_length=2000)
     supersede_existing: list[str] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _reject_clear_field_conflicts(self) -> ReviewDecisionRequest:
+        for field_name in self.clear_fields:
+            if getattr(self, field_name) is not None:
+                raise ValueError(
+                    f"field {field_name!r} cannot be both set and included in clear_fields"
+                )
+        return self
 
 
 class ReviewDecisionResponse(BaseModel):
@@ -572,6 +607,7 @@ __all__ = [
     "AnswerCitationPayload",
     "AnswerRequest",
     "AnswerResponse",
+    "AuthMeResponse",
     "CatalogCapabilities",
     "CatalogCounts",
     "CatalogDocTypeSummary",
@@ -582,6 +618,7 @@ __all__ = [
     "CatalogGradesResponse",
     "CatalogOverviewResponse",
     "CatalogPropertyVocabularyItem",
+    "ClearableReviewField",
     "ConversationTurnPayload",
     "DocumentRevisionEntry",
     "DocumentRevisionsResponse",

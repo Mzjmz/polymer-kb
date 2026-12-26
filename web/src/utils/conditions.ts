@@ -335,9 +335,13 @@ function testConditionKeysEqual(c1: TestConditionKey, c2: TestConditionKey): boo
   return true;
 }
 
-function formatStateLabel(state: unknown): string {
+export function formatConditionState(state: unknown): string {
   const normalized = normalizeConditionState(state);
   return ownLookup(STATE_LABELS, normalized) ?? normalized;
+}
+
+function formatStateLabel(state: unknown): string {
+  return formatConditionState(state);
 }
 
 function formatDimValue(dim: ConditionDimKey, cond: TestConditionKey): string {

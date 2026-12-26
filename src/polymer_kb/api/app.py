@@ -7,6 +7,7 @@ Milvus. The default service builds a retriever on the first retrieval call.
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import logging
 import math
@@ -18,7 +19,9 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 
 from polymer_kb.api.auth import (
     ANONYMOUS_PRINCIPAL,
@@ -36,6 +39,7 @@ from polymer_kb.api.document_upload import (
     create_document_upload_router,
     create_upload_job_manager_for_service,
 )
+from polymer_kb.api.lifecycle import create_lifecycle_router
 from polymer_kb.api.metrics import (
     PROMETHEUS_CONTENT_TYPE,
     GatewayMetricsRegistry,
@@ -48,6 +52,7 @@ from polymer_kb.api.portal_extras import create_portal_extras_router
 from polymer_kb.api.schemas import (
     AnswerRequest,
     AnswerResponse,
+    AuthMeResponse,
     CatalogCapabilities,
     CatalogDocumentsResponse,
     CatalogGradesResponse,
@@ -74,6 +79,18 @@ from polymer_kb.api.workflows import _extract_dbname_from_dsn, create_workflows_
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
 _DEFAULT_WEB_DIST_DIR = Path(__file__).resolve().parents[3] / "web" / "dist"
+_OPENAPI_FULL_EXCLUDED_PATHS: frozenset[str] = frozenset(
+    {
+        "/openapi-full.json",
+        "/",
+        "/explorer",
+        "/catalog",
+        "/integrations",
+        "/workbench",
+        "/favicon.ico",
+        "/assets/{asset_path:path}",
+    }
+)
 _logger = logging.getLogger(__name__)
 _OUTBOX_STATUS_METRICS_SQL = """
 SELECT status, COUNT(*)::int AS cnt
@@ -556,6 +573,64 @@ def create_app(
     def healthz() -> HealthResponse:
         return resolved.health()
 
+    full_openapi_cache: dict[str, Any] | None = None
+
+    @app.get("/openapi-full.json", include_in_schema=False)
+    def openapi_full() -> JSONResponse:
+        nonlocal full_openapi_cache
+        _require_authenticated()
+        if full_openapi_cache is None:
+            cloned_routes: list[RouteContext] = []
+            for route_ctx in iter_route_contexts(app.routes):
+                original = route_ctx.original_route
+                if not isinstance(original, APIRoute):
+                    continue
+                route_path = route_ctx.path or original.path
+                if route_path in _OPENAPI_FULL_EXCLUDED_PATHS:
+                    continue
+                route_copy = copy.copy(original)
+                route_copy.include_in_schema = True
+                if route_path != route_copy.path:
+                    route_copy.path = route_path
+                cloned_routes.append(RouteContext(route=route_copy))
+            full_openapi_cache = get_openapi(
+                title=app.title,
+                version=app.version,
+                openapi_version=app.openapi_version,
+                description=app.description,
+                routes=cloned_routes,
+            )
+        return JSONResponse(content=full_openapi_cache)
+
+    @app.get("/api/v1/auth/me", response_model=AuthMeResponse, include_in_schema=False)
+    def auth_me() -> AuthMeResponse:
+        _require_authenticated()
+        policy = policy_provider.get()
+        if policy.mode == "none":
+            return AuthMeResponse(
+                authenticated=False,
+                auth_mode="none",
+                caller_id="anonymous",
+                role="admin",
+                allowed_scopes=["*"],
+                auth_method="none",
+                can_write=True,
+                can_admin=True,
+            )
+        principal = get_current_principal()
+        if principal is None or not principal.authenticated:
+            raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
+        return AuthMeResponse(
+            authenticated=True,
+            auth_mode=policy.mode,
+            caller_id=principal.caller_id,
+            role=principal.role,
+            allowed_scopes=sorted(principal.allowed_scopes),
+            auth_method=principal.auth_method,
+            can_write=principal.role in {"reviewer", "admin"},
+            can_admin=principal.role == "admin",
+        )
+
     @app.get("/metrics", include_in_schema=False)
     def metrics() -> Response:
         _require_authenticated()
@@ -885,6 +960,15 @@ def create_app(
     )
     app.include_router(
         create_workflows_router(
+            resolved,
+            policy_provider=policy_provider,
+            require_authenticated=_require_authenticated,
+            enforce_scope=_enforce_scope,
+            ui_db_name=ui_db_name,
+        )
+    )
+    app.include_router(
+        create_lifecycle_router(
             resolved,
             policy_provider=policy_provider,
             require_authenticated=_require_authenticated,

@@ -71,7 +71,7 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
   onSelectProject,
   onProjectMutated,
 }) => {
-  const { scope, credVersion, propertyVocabulary, catalogOverview, openCredentialModal } =
+  const { scope, credVersion, canWrite, propertyVocabulary, catalogOverview, openCredentialModal } =
     usePortal();
 
   const isFrozenV1 =
@@ -452,6 +452,14 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
 
   return (
     <div className="wb-stack">
+      {!canWrite ? (
+        <div className="callout callout-warn" role="status">
+          <div className="callout-title">
+            <IconAlert size={14} />
+            <span>当前账号为只读权限（reader），已禁用实验导入、周报抽取与确认写入操作。</span>
+          </div>
+        </div>
+      ) : null}
       {isFrozenV1 ? (
         <div className="frozen-v1-banner" role="status">
           <IconAlert size={15} />
@@ -549,7 +557,8 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!importFile || importing}
+              disabled={!canWrite || !importFile || importing}
+              title={!canWrite ? "只读角色 (reader) 无法执行导入" : undefined}
               onClick={() => void handleRunImport(false)}
             >
               {importing ? "导入中…" : "执行导入"}
@@ -698,7 +707,8 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={!reportFile || extracting}
+              disabled={!canWrite || !reportFile || extracting}
+              title={!canWrite ? "只读角色 (reader) 无法抽取周报草案" : undefined}
             >
               {extracting ? "抽取中…" : "上传抽取草案"}
             </button>
@@ -1333,7 +1343,8 @@ export const ImportDraftTab: React.FC<ImportDraftTabProps> = ({
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!jsonValidation.ok || confirming}
+                disabled={!canWrite || !jsonValidation.ok || confirming}
+                title={!canWrite ? "只读角色 (reader) 无法确认写入草案" : undefined}
                 onClick={() => void handleConfirmDraft()}
               >
                 {confirming ? "提交中…" : "人工确认并写入 L5"}

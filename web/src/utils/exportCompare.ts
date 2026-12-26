@@ -135,10 +135,26 @@ export function buildGradeComparisonMatrix(
         existingCell.display = existingCell.entries.join(" / ");
         existingCell.value = `${existingCell.value} / ${formattedVal.display}`;
         existingCell.conditions = [existingCell.conditions, condStr].filter(Boolean).join(" | ");
-        existingCell.citation = [existingCell.citation, citeStr].filter(Boolean).join("; ");
+        const existingCites = existingCell.citation
+          .split("; ")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!existingCites.includes(citeStr)) {
+          existingCites.push(citeStr);
+          existingCell.citation = existingCites.join("; ");
+        }
         // Merged multi-value cells must not silently collapse to a single number.
         existingCell.numericValue = null;
         existingCell.siUnit = null;
+      } else {
+        const existingCites = existingCell.citation
+          .split("; ")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!existingCites.includes(citeStr)) {
+          existingCites.push(citeStr);
+          existingCell.citation = existingCites.join("; ");
+        }
       }
     } else {
       row.cells[fact.property_name_std] = {
@@ -524,9 +540,12 @@ export function buildComparisonXlsxBytes(
       const mixedNote = propHasMixedText.get(p.propertyNameStd)
         ? "（含多值/文本，统计请见明细表）"
         : "";
+      if (uniformUnit === null || uniformUnit === undefined) {
+        return `${p.label} (${p.propertyNameStd})`;
+      }
       return uniformUnit
         ? `${p.label} (${p.propertyNameStd}) [${uniformUnit}]${mixedNote}`
-        : `${p.label} (${p.propertyNameStd})`;
+        : `${p.label} (${p.propertyNameStd})${mixedNote}`;
     }),
     "测试条件摘要",
     "溯源文档",

@@ -14,12 +14,15 @@ import type {
   AnswerStageEvent,
   AnswerStructuredEvent,
   AnswerTokenEvent,
+  AuthMeResponse,
+  AuthTokenType,
   CatalogDocumentsResponse,
   CatalogGradesResponse,
   CatalogOverviewResponse,
   CloneRunRequest,
   CloneRunResponse,
   ConfirmDraftRequest,
+  DocumentRetireResponse,
   DocumentRevisionsResponse,
   DocumentUploadDocType,
   DocumentUploadJobListResponse,
@@ -35,8 +38,11 @@ import type {
   PatchRunResultsResponse,
   PdfPageImageResult,
   ProjectAnalysisSnapshot,
+  ProjectCreateRequest,
   ProjectImportResponse,
+  ProjectLifecycleResponse,
   ProjectListResponse,
+  ProjectUpdateRequest,
   ProposalRevisedEvent,
   ReadinessResponse,
   ReportDraftExtractResponse,
@@ -83,6 +89,37 @@ export function setStoredApiKey(value: string): void {
     }
   } catch {
     // Ignore storage quota / restriction errors
+  }
+}
+
+export function getStoredAuthTokenType(): AuthTokenType {
+  try {
+    const raw = window.sessionStorage.getItem(STORAGE_KEYS.AUTH_TOKEN_TYPE)?.trim();
+    return raw === "bearer" ? "bearer" : "api_key";
+  } catch {
+    return "api_key";
+  }
+}
+
+export function setStoredAuthTokenType(value: AuthTokenType): void {
+  try {
+    if (value === "bearer") {
+      window.sessionStorage.setItem(STORAGE_KEYS.AUTH_TOKEN_TYPE, "bearer");
+    } else {
+      window.sessionStorage.setItem(STORAGE_KEYS.AUTH_TOKEN_TYPE, "api_key");
+    }
+  } catch {
+    // Ignore storage quota / restriction errors
+  }
+}
+
+function applyAuthHeader(headers: Record<string, string>): void {
+  const secret = getStoredApiKey();
+  if (!secret) return;
+  if (getStoredAuthTokenType() === "bearer") {
+    headers["Authorization"] = `Bearer ${secret}`;
+  } else {
+    headers["X-API-Key"] = secret;
   }
 }
 
@@ -169,6 +206,7 @@ function extractErrorEnvelope(payload: unknown): {
   message?: string;
   requestId?: string | null;
   detailText?: string;
+  pageCount?: number | null;
 } {
   if (!payload || typeof payload !== "object") return {};
   const obj = payload as Record<string, unknown>;
@@ -187,6 +225,15 @@ function extractErrorEnvelope(payload: unknown): {
         : undefined;
   const requestId = typeof errObj?.request_id === "string" ? errObj.request_id : null;
 
+  let pageCount: number | null = null;
+  const rawPageCount = errObj?.page_count ?? obj.page_count;
+  if (typeof rawPageCount === "number" && Number.isInteger(rawPageCount) && rawPageCount > 0) {
+    pageCount = rawPageCount;
+  } else if (typeof rawPageCount === "string" && /^\d+$/.test(rawPageCount.trim())) {
+    const parsed = Number.parseInt(rawPageCount.trim(), 10);
+    if (Number.isInteger(parsed) && parsed > 0) pageCount = parsed;
+  }
+
   let detailText: string | undefined;
   if (typeof obj.detail === "string") {
     detailText = obj.detail;
@@ -201,8 +248,29 @@ function extractErrorEnvelope(payload: unknown): {
       })
       .filter(Boolean);
     if (parts.length > 0) detailText = parts.join("；");
+  } else if (obj.detail && typeof obj.detail === "object") {
+    const detailRec = obj.detail as Record<string, unknown>;
+    if (pageCount === null && typeof detailRec.page_count === "number" && Number.isInteger(detailRec.page_count) && detailRec.page_count > 0) {
+      pageCount = detailRec.page_count;
+    }
+    if (typeof detailRec.error === "string") {
+      detailText = detailRec.error;
+    } else if (typeof detailRec.code === "string") {
+      detailText = detailRec.code;
+    }
   }
-  return { code, message, requestId, detailText };
+
+  if (pageCount === null) {
+    const textForPageCount = `${message ?? ""} ${detailText ?? ""}`;
+    const pcMatch = /page_count\s*[=:]\s*(\d+)|共\s*(\d+)\s*页/i.exec(textForPageCount);
+    const matchedStr = pcMatch?.[1] ?? pcMatch?.[2];
+    if (matchedStr) {
+      const parsed = Number.parseInt(matchedStr, 10);
+      if (Number.isInteger(parsed) && parsed > 0) pageCount = parsed;
+    }
+  }
+
+  return { code, message, requestId, detailText, pageCount };
 }
 
 function parseRetryAfterSeconds(raw: string | null | undefined): number | null {
@@ -254,20 +322,29 @@ export function buildHttpStructuredError(params: {
   }
 
   if (params.status === 403) {
-    const isPageOutOfBounds =
-      env.detailText === "page_out_of_block_window" ||
+    const isPageOutOfRange =
       env.detailText === "page_out_of_range" ||
-      env.code === "page_out_of_block_window" ||
       env.code === "page_out_of_range" ||
-      /page_out_of_(?:block_window|range)/i.test(rawDetail ?? "");
+      /page_out_of_range/i.test(rawDetail ?? "");
+    const isPageOutOfBounds =
+      isPageOutOfRange ||
+      env.detailText === "page_out_of_block_window" ||
+      env.code === "page_out_of_block_window" ||
+      /page_out_of_block_window/i.test(rawDetail ?? "");
     if (isPageOutOfBounds) {
+      const rangeReason = isPageOutOfRange
+        ? env.pageCount
+          ? `请求的页码超出该文档总页数（共 ${env.pageCount} 页）`
+          : "请求的 PDF 页码超出该文档总页数范围"
+        : "请求的 PDF 页码超出当前文档或证据块允许翻阅的页码范围";
       return {
         kind: "forbidden",
         status: 403,
-        code: env.code ?? (env.detailText === "page_out_of_range" ? "page_out_of_range" : "page_out_of_block_window"),
+        code: env.code ?? (isPageOutOfRange ? "page_out_of_range" : "page_out_of_block_window"),
         requestId: reqId === "未知" ? null : reqId,
+        pageCount: env.pageCount ?? null,
         step: "页码超出允许范围",
-        reason: "请求的 PDF 页码超出当前文档或证据块允许翻阅的页码范围",
+        reason: rangeReason,
         impact: "当前证据文本溯源不受影响，未切换凭证或作用域",
         nextStep: "请回到合法页码范围（如点击“回到证据页”）或切回文本溯源查看。",
         retryable: false,
@@ -312,15 +389,46 @@ export function buildHttpStructuredError(params: {
   }
 
   if (params.status === 413) {
+    const reqPath = params.path ?? "";
+    const isPdfUpload = /\/documents\/upload/i.test(reqPath);
+    const isExcelOrReportUpload = /\/projects\/import|\/report-drafts\/extract/i.test(reqPath);
+    if (isPdfUpload) {
+      return {
+        kind: "validation",
+        status: 413,
+        code: env.code ?? "PAYLOAD_TOO_LARGE",
+        requestId: reqId === "未知" ? null : reqId,
+        step: "上传文件超过大小上限",
+        reason: "上传 PDF 超过大小上限（PDF 上限 30 MiB，Excel 表格上限 10 MiB）",
+        impact: "本次 PDF 文件未上传入库，已有知识库数据未受影响",
+        nextStep: "请压缩 PDF 体积或拆分超大文档后重新上传。",
+        retryable: false,
+        rawDetail,
+      };
+    }
+    if (isExcelOrReportUpload) {
+      return {
+        kind: "validation",
+        status: 413,
+        code: env.code ?? "PAYLOAD_TOO_LARGE",
+        requestId: reqId === "未知" ? null : reqId,
+        step: "上传文件超过大小上限",
+        reason: "上传 Excel/周报文件超过大小上限（Excel/周报上限 10 MiB，PDF 上限 30 MiB）",
+        impact: "本次文件未上传入库，已有课题数据未受影响",
+        nextStep: "请精简工作表、压缩图片或拆分文件后重新上传。",
+        retryable: false,
+        rawDetail,
+      };
+    }
     return {
       kind: "validation",
       status: 413,
       code: env.code ?? "PAYLOAD_TOO_LARGE",
       requestId: reqId === "未知" ? null : reqId,
-      step: "上传文件超过大小上限",
-      reason: "上传文件超过大小上限（PDF 上限 30 MiB，Excel 表格上限 10 MiB）",
-      impact: "本次文件未上传入库，已有知识库与课题数据未受影响",
-      nextStep: "请压缩文件体积、拆分超大 PDF 或剔除冗余工作表后重新上传。",
+      step: "请求体超过大小上限",
+      reason: "请求体 JSON 超过网关 2 MiB 上限，请精简筛选条件或分页查询",
+      impact: "当前页面输入已保留，本次请求未执行",
+      nextStep: "请减少筛选条件数量、缩短输入文本或改用分页查询后重试。",
       retryable: false,
       rawDetail,
     };
@@ -397,6 +505,30 @@ export function buildHttpStructuredError(params: {
   }
 
   if (params.status === 422 || params.status === 400) {
+    const isPageOutOfRange =
+      params.status === 400 &&
+      (env.detailText === "page_out_of_range" ||
+        env.code === "page_out_of_range" ||
+        /page_out_of_range/i.test(rawDetail ?? ""));
+    if (isPageOutOfRange) {
+      return {
+        kind: "validation",
+        status: 400,
+        code: env.code ?? "page_out_of_range",
+        requestId: reqId === "未知" ? null : reqId,
+        pageCount: env.pageCount ?? null,
+        step: "页码超出文档范围",
+        reason: env.pageCount
+          ? `请求的页码超出该文档总页数（共 ${env.pageCount} 页）`
+          : "请求的页码超出该文档总页数范围",
+        impact: "当前证据文本溯源不受影响，未切换凭证或作用域",
+        nextStep: env.pageCount
+          ? `请输入 1 至 ${env.pageCount} 之间的页码，或点击“回到证据页”。`
+          : "请点击“回到证据页”或切回文本溯源查看。",
+        retryable: false,
+        rawDetail,
+      };
+    }
     return {
       kind: "validation",
       status: params.status,
@@ -483,7 +615,7 @@ export function buildHttpStructuredError(params: {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "PATCH";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
   formData?: FormData;
   signal?: AbortSignal;
@@ -499,10 +631,7 @@ async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<A
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
-  const apiKey = getStoredApiKey();
-  if (apiKey) {
-    headers["X-API-Key"] = apiKey;
-  }
+  applyAuthHeader(headers);
   let requestBody: BodyInit | undefined;
   if (opts.formData !== undefined) {
     requestBody = opts.formData;
@@ -643,10 +772,7 @@ export const apiClient = {
       Accept: "text/event-stream",
       "Content-Type": "application/json",
     };
-    const apiKey = getStoredApiKey();
-    if (apiKey) {
-      headers["X-API-Key"] = apiKey;
-    }
+    applyAuthHeader(headers);
 
     const startedAt = performance.now();
     let res: Response;
@@ -1153,10 +1279,7 @@ export const apiClient = {
     const headers: Record<string, string> = {
       Accept: "image/png",
     };
-    const apiKey = getStoredApiKey();
-    if (apiKey) {
-      headers["X-API-Key"] = apiKey;
-    }
+    applyAuthHeader(headers);
 
     let res: Response;
     try {
@@ -1401,10 +1524,7 @@ export const apiClient = {
       Accept: "text/event-stream",
       "Content-Type": "application/json",
     };
-    const apiKey = getStoredApiKey();
-    if (apiKey) {
-      headers["X-API-Key"] = apiKey;
-    }
+    applyAuthHeader(headers);
 
     const url = `/api/v1/projects/${encodeURIComponent(projectCode)}/advise/stream`;
     const startedAt = performance.now();
@@ -1784,10 +1904,7 @@ export const apiClient = {
 
   async downloadTemplateXlsx(signal?: AbortSignal, sample = true): Promise<Blob> {
     const headers: Record<string, string> = {};
-    const apiKey = getStoredApiKey();
-    if (apiKey) {
-      headers["X-API-Key"] = apiKey;
-    }
+    applyAuthHeader(headers);
     const qs = sample ? "" : "?sample=false";
     let res: Response;
     try {
@@ -2045,6 +2162,66 @@ export const apiClient = {
         body,
         signal,
         scope: `project:${projectCode}`,
+      },
+    );
+  },
+
+  /* ------------------------------------------------------------------------
+   * Wave 15-B Endpoints: Auth Introspection, Project Lifecycle, Doc Retire
+   * ------------------------------------------------------------------------ */
+
+  getAuthMe(signal?: AbortSignal): Promise<ApiResult<AuthMeResponse>> {
+    return apiRequest<AuthMeResponse>("/api/v1/auth/me", {
+      signal,
+      scope: getStoredScope(),
+    });
+  },
+
+  createProject(
+    body: ProjectCreateRequest,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ProjectLifecycleResponse>> {
+    return apiRequest<ProjectLifecycleResponse>("/api/v1/projects", {
+      method: "POST",
+      body,
+      signal,
+      scope: `project:${body.project_code}`,
+    });
+  },
+
+  updateProject(
+    projectCode: string,
+    body: ProjectUpdateRequest,
+    signal?: AbortSignal,
+  ): Promise<ApiResult<ProjectLifecycleResponse>> {
+    return apiRequest<ProjectLifecycleResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectCode)}`,
+      {
+        method: "PATCH",
+        body,
+        signal,
+        scope: `project:${projectCode}`,
+      },
+    );
+  },
+
+  retireDocument(
+    docId: string,
+    callerScopeFilter: string,
+    sync = false,
+    opts?: { allowV1Write?: boolean; signal?: AbortSignal },
+  ): Promise<ApiResult<DocumentRetireResponse>> {
+    const qs = buildQueryString({
+      caller_scope_filter: callerScopeFilter,
+      sync,
+      allow_v1_write: opts?.allowV1Write ? true : undefined,
+    });
+    return apiRequest<DocumentRetireResponse>(
+      `/api/v1/documents/${encodeURIComponent(docId)}${qs}`,
+      {
+        method: "DELETE",
+        signal: opts?.signal,
+        scope: callerScopeFilter,
       },
     );
   },

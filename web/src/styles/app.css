@@ -4154,3 +4154,49 @@ span.math-display {
     grid-template-columns: 1fr;
   }
 }
+
+/* Wave 15-B: Identity badge, credential panel, danger link action */
+.cred-identity-box {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.cred-identity-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  margin-bottom: 6px;
+}
+
+.topbar-role-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  margin-left: 2px;
+}
+
+.link-action-danger {
+  color: var(--sem-err);
+}
+
+.link-action-danger:disabled {
+  color: var(--ink-3);
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
+.pdf-page-jump-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}

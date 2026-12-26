@@ -6,20 +6,21 @@
 > - 📗 **零基础大白话完整版**：[`README_PLAIN.md`](README_PLAIN.md)
 > - 🚀 **FastAPI & FastMCP 超详细实战使用手册（当前文档）**：[`USAGE_GUIDE.md`](USAGE_GUIDE.md)
 > - 🌐 **统一公共入口交付与接入指南（单端口 Web + REST + `/mcp` + 鉴权/部署）**：[`GATEWAY_GUIDE.md`](GATEWAY_GUIDE.md)
+> - 🛡️ **企业级运维、灾备与合规交付手册（Runbook）**：[`ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md`](./ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md)
 
 ## 目录
 
 - [第 1 章：文档定位、FastAPI vs FastMCP 一眼看懂](#第-1-章文档定位fastapi-vs-fastmcp-一眼看懂)
-  - [1.1 九个 HTTP 端点 ↔ 四个 MCP 工具](#11-九个-http-端点--四个-mcp-工具)
+  - [1.1 公开 15 核心路径、完整 30+ 路由 ↔ 四个 MCP 工具](#11-公开-15-核心路径完整-30-路由--四个-mcp-工具)
   - [1.2 为什么 /api/v1/query 只放在 HTTP 里](#12-为什么-apiv1query-只放在-http-里)
 - [第 2 章：服务怎么启动、地址在哪儿、怎么接入](#第-2-章服务怎么启动地址在哪儿怎么接入)
   - [2.1 启动前 3 步检查](#21-启动前-3-步检查)
   - [2.2 FastAPI 启动命令与全部地址](#22-fastapi-启动命令与全部地址)
   - [2.3 Swagger /docs 五步（别看错区域）](#23-swagger-docs-五步别看错区域)
-  - [2.4 FastMCP 为什么没有 HTTP URL](#24-fastmcp-为什么没有-http-url)
+  - [2.4 FastMCP 的两种传输方式（stdio 子进程与 Streamable HTTP `/mcp` URL）](#24-fastmcp-的两种传输方式stdio-子进程与-streamable-http-mcp-url)
   - [2.5 宿主配置（Cursor / Claude Desktop / Windsurf / Cline 通用）](#25-宿主配置cursor--claude-desktop--windsurf--cline-通用)
   - [2.6 不打开 IDE，用 Python 直接验证](#26-不打开-ide用-python-直接验证)
-- [第 3 章：FastAPI 全部 9 个接口](#第-3-章fastapi-全部-9-个接口)
+- [第 3 章：FastAPI 核心接口与完整业务路由全览](#第-3-章fastapi-核心接口与完整业务路由全览)
   - [3.1 GET /healthz](#31-get-healthz)
   - [3.2 GET /readyz](#32-get-readyz)
   - [3.3 GET /api/v1/entities/resolve](#33-get-apiv1entitiesresolve)
@@ -58,24 +59,50 @@
 | | FastAPI REST | FastMCP |
 | :--- | :--- | :--- |
 | 适合谁 | 浏览器调试、前后端业务系统、脚本批处理 | Cursor、Claude Desktop、Windsurf、Cline 以及任何 MCP 宿主里的 Agent |
-| 传输 | HTTP JSON | **stdio**：宿主把 Python 拉成子进程，用标准输入/输出传 JSON-RPC |
-| 有没有 URL | 有，默认 `http://127.0.0.1:8000` | **没有。** 不监听端口 |
-| 入口代码 | `polymer_kb.api.app:app` | `python -m polymer_kb.mcp.server` |
+| 传输 | HTTP JSON / SSE | **stdio 或 Streamable HTTP (`/mcp`)**：既支持宿主拉起本地子进程，也支持通过统一网关 `polymer-kb serve` 暴露 `http://127.0.0.1:8000/mcp` |
+| 有没有 URL | 有，默认 `http://127.0.0.1:8000` | **有**：`polymer-kb serve` 默认挂载 `http://127.0.0.1:8000/mcp`（也可 `polymer-kb mcp --transport http` 独立监听 `:8001/mcp`）；`stdio` 模式无端口 |
+| 入口代码 | `polymer_kb.api.app:app` | `polymer-kb mcp` / `python -m polymer_kb.mcp.server`（统一网关复用 `create_mcp_http_app()`） |
 | 智能路由 | 有，`POST /api/v1/query` | **不暴露。** Agent 自己决定先消歧、再查数、再打开原文、再查文献 |
 
-### 1.1 九个 HTTP 端点 ↔ 四个 MCP 工具
+> **V2 实测模型基线**（对齐 `docs/EVAL_V2_PRODUCTION_REPORT.md` 与 `src/polymer_kb/config.py`）：
+> - **Embedding**：V2 实测基线 `qwen3.7-text-embedding`（`config.py` 默认占位为 `text-embedding-v3`，可通过 `EMBEDDING_MODEL` 切换）
+> - **Rerank**：`qwen3.7-text-rerank`
+> - **改写 / 异构核验**：`deepseek-v4.1-flash`（`REWRITE_MODEL` 默认；核验可通过 `VERIFIER_MODEL` / `VERIFIER_BASE_URL` / `VERIFIER_API_KEY` 配置异构端点）
+> - **答案合成**：`qwen-plus`（`ANSWER_MODEL` 默认）
+
+### 1.1 公开 15 核心路径、完整 30+ 路由 ↔ 四个 MCP 工具
+
+`polymer-kb` 的 OpenAPI 契约采用**双层披露设计**：
+- **公开核心 `/openapi.json`**：**严格锁定 15 条核心路径**（下方 #1–#9 含原有 9 条 + 3 条课题 Mode D + 3 条只读目录发现 `/api/v1/catalog/*`）。
+- **完整业务 `/openapi-full.json`（Wave 15-B 完整契约）**：汇总全部 **30+ 条路由**，包含工作台导入/克隆/PATCH/审核、在线 PDF 上传、PDF 单页渲染、反馈、SSE 流式、指标 `/metrics`、登录态自检 `GET /api/v1/auth/me`、课题/文档生命周期（`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）与可选 OpenAI 兼容层 `/v1/*`。
 
 | # | FastAPI | 走哪里 | 会不会调百炼 | 对应 MCP 工具 |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | `GET /healthz` | 不连 PostgreSQL，也不连 Milvus | 否 | 无。宿主自己看子进程是否拉起 |
+| 1 | `GET /healthz` | 不连 PostgreSQL，也不连 Milvus | 否 | 无。宿主自己看子进程或探针 |
 | 2 | `GET /readyz` | 实查 PG 的 4 项计数，并探测向量索引 | 否 | 无。就绪状态留给编排系统 |
 | 3 | `GET /api/v1/entities/resolve` | 只读 `material_grades` / `entity_aliases` / `entity_relations` | 否 | `resolve_material_entity` |
-| 4 | `POST /api/v1/query/properties` | 只读 PostgreSQL 硬门控。顶层 8 个字段，含 `grades` | 否 | `query_structured_properties`（7 个参数，不含 `grades`） |
-| 5 | `POST /api/v1/query` | 先路由。Mode A 走门控，Mode B 走 Milvus，Mode C 两边都走。返回结构化 JSON，不合成自然语言 | 要检索时调嵌入和（默认）精排。Mode A 问句只点到 17 族以外的树脂时，在 `llm_parser` 与向量检索之前返回 `unsupported_polymer_family`（0 次百炼）。其余确定性解析失败才交给 `qwen-plus` `llm_parser`（`temperature=0`，`prompt_version="router-v1"`）；仍不合法则 `structured_parse_failed`，**不**回落 Mode B | **故意不提供。** 见下文 |
-| 6 | `POST /api/v1/answer` | 同一次路由之后渲染或合成回答 | Mode A 为 0 次聊天模型（合成与核查都不跑）。Mode B/C 为两段 `qwen-plus`、`temperature=0`，且都按内容哈希走本地缓存：先合成 `answer-v3`，默认再核查 `answer-verify-v1` | **故意不提供。** 4 个原子工具仍返回 JSON 证据 |
+| 4 | `POST /api/v1/query/properties` | 只读 PostgreSQL 硬门控。顶层 8 个字段（含 `grades`）；当 `grade`/`grades` 非空时允许 `predicates=[]` 直接查询该牌号全量已收录物性 | 否 | `query_structured_properties`（7 个参数，不含 `grades`） |
+| 5 | `POST /api/v1/query` | 先路由。Mode A 走门控，Mode B 走 Milvus，Mode C 两边都走。返回结构化 JSON，不合成自然语言 | 要检索时调 `qwen3.7-text-embedding` 和（默认）`qwen3.7-text-rerank`。Mode A 问句只点到 34 族以外的树脂时，在 `llm_parser` 与向量检索之前返回 `unsupported_polymer_family`（0 次百炼）。其余确定性解析失败才交给 `deepseek-v4.1-flash` 改写 / `llm_parser`；仍不合法则 `structured_parse_failed`，**不**回落 Mode B | **故意不提供。** 见下文 |
+| 6 | `POST /api/v1/answer` | 同一次路由之后渲染或合成回答 | Mode A 为 0 次聊天模型（合成与核查都不跑）。Mode B/C 默认先由 `qwen-plus` 合成，再执行核验（可配 `VERIFIER_MODEL=deepseek-v4.1-flash` 做异构二阶段核验），均按内容哈希走本地磁盘缓存 | **故意不提供。** 4 个原子工具仍返回 JSON 证据 |
 | 7 | `POST /api/v1/search/literature` | 路由关掉，固定 Mode B 混合检索 | 嵌入 + 默认精排 | `search_literature_evidence`（无 `experiment_id`） |
 | 8 | `GET /api/v1/evidence/{block_id}` | 只读 PostgreSQL 原文块 | 否 | `get_evidence_source` |
 | 9 | `GET /api/v1/documents/{doc_id}/revisions` | 只读版次与计数 | 否 | 无。版次审计留给业务系统，不塞进 Agent 工具列表 |
+| 10–12 | `GET /api/v1/projects`、`GET /api/v1/projects/{project_code}/snapshot`、`POST /api/v1/projects/{project_code}/advise` | 课题 Mode D 列表、快照与双源建议（严格 `project:<code>` 作用域隔离） | `advise` 按需调检索与合成 | 无 |
+| 13–15 | `GET /api/v1/catalog/overview`、`GET /api/v1/catalog/documents`、`GET /api/v1/catalog/grades` | 只读目录发现（支持按 34 族、厂商、关键字与作用域分页） | 否 | 无 |
+
+#### 完整业务路由补充清单（`/openapi-full.json` 汇总的 30+ 路由）
+
+| 分组 | 方法与路径 | 说明 |
+| :--- | :--- | :--- |
+| **运维与契约** | `GET /metrics`、`GET /openapi-full.json`（Wave 15-B） | Prometheus 0.0.4 指标（admin / `X-Metrics-Token`）与全量路由契约 |
+| **身份自检（Wave 15-B）** | `GET /api/v1/auth/me` | 返回当前调用方 `caller_id`、`role`、`allowed_scopes` 与鉴权方式（API Key / OIDC） |
+| **SSE 流式** | `POST /api/v1/answer/stream`、`POST /api/v1/projects/{project_code}/advise/stream` | 实时阶段进度与逐 token 流式推送（反代须禁缓冲） |
+| **门户扩展（`portal_extras.py`）** | `GET /api/v1/evidence/{block_id}/page-image`、`POST /api/v1/feedback`、`GET /api/v1/feedback` | PDF 单页渲染溯源图像与用户反馈提交/查询 |
+| **在线 PDF 上传（`document_upload.py`）** | `POST /api/v1/documents/upload`（上限 `30 MiB`）、`GET /api/v1/documents/jobs`、`GET /api/v1/documents/jobs/{job_id}` | 异步上传、队列状态与任务追踪 |
+| **工作台与审核（`workflows.py` / `wave6d.py`）** | `GET /api/v1/projects/template.xlsx`、`POST /api/v1/projects/import`（上限 `10 MiB`）、`GET /api/v1/review/queue`、`POST /api/v1/review/{review_id}/decision`、`GET /api/v1/projects/{project_code}/doe`、`POST /api/v1/projects/{project_code}/runs/clone`、`PATCH /api/v1/projects/{project_code}/runs/{run_code}`、`POST /api/v1/projects/{project_code}/report-drafts/extract`（上限 `10 MiB`）、`POST /api/v1/projects/{project_code}/report-drafts/{review_id}/confirm` | 课题模板下载、Excel 导入、人工审核队列、DoE、克隆配方、PATCH 实验结果、周报草稿提取与确认 |
+| **生命周期管理（Wave 15-B）** | `POST /api/v1/projects`、`PATCH /api/v1/projects/{project_code}`、`DELETE /api/v1/documents/{doc_id}` | 课题创建/更新与文档软删除下架（受冻结 `v1` 写保护守卫约束） |
+| **可选 OpenAI 兼容** | `GET /v1/models`、`POST /v1/chat/completions` | 默认关闭，需 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` |
+| **Streamable HTTP MCP** | `POST/GET /mcp` | 严格 4 个原子工具（与 `stdio` 同源） |
 
 ### 1.2 为什么 `/api/v1/query` 只放在 HTTP 里
 
@@ -166,14 +193,14 @@ cd D:\codeSpace\BigModel\polymer-kb
 
 页面最下方的 **Example Value / Schema** 会写满 `"string"` 和 `0`。那是静态模板，不是你的查询结果。
 
-### 2.4 FastMCP 为什么没有 HTTP URL
+### 2.4 FastMCP 的两种传输方式（stdio 子进程与 Streamable HTTP `/mcp` URL）
 
-> **补充说明**：本地 `stdio` 模式（`polymer-kb mcp --profile v1` 或 `python -m polymer_kb.mcp.server`）仍完全保留且无需监听端口；同时现在也支持两种 HTTP 接入方式：
-> 1. 通过统一网关 `polymer-kb serve` 在同一端口挂载 Streamable HTTP `/mcp`（可用 `--no-mcp` 关闭）；
-> 2. 通过 `polymer-kb mcp --transport http` 或 `python -m polymer_kb.mcp.server --transport http` 独立启动（默认 `127.0.0.1:8001/mcp`）。
-> 鉴权、Cursor/Claude HTTP JSON 配置与 `StreamableHttpTransport` 示例见 [`GATEWAY_GUIDE.md`](./GATEWAY_GUIDE.md)。
+`polymer-kb` 同时支持 **Streamable HTTP `/mcp` URL** 与本地 **`stdio` 子进程**两种接入方式，均复用同一份 `create_mcp_server()`（严格 4 个原子工具）：
+1. **统一网关 Streamable HTTP（推荐远程/多客户端）**：`polymer-kb serve --host 127.0.0.1 --port 8000` 自动挂载 **`http://127.0.0.1:8000/mcp`**（可用 `--no-mcp` 关闭）；
+2. **独立 HTTP MCP 服务**：`polymer-kb mcp --transport http --host 127.0.0.1 --port 8001 --path /mcp`；
+3. **本地 `stdio` 子进程（单机 IDE，无需监听端口）**：`polymer-kb mcp --profile v1` 或 `python -m polymer_kb.mcp.server`。
 
-`python -m polymer_kb.mcp.server` 调用的是 `mcp.run(transport="stdio")`。进程不执行 `bind`，没有 `http://127.0.0.1:某个端口/mcp`。Cursor 或 Claude 按下面的 JSON 自己启动这个解释器，把工具调用写进子进程的 stdin，再从 stdout 读结果。stderr 上会看到 FastMCP 3.x/4.x 的启动横幅，那不是错误。
+鉴权、Cursor/Claude HTTP JSON 配置与 `StreamableHttpTransport` 示例见 [`GATEWAY_GUIDE.md`](./GATEWAY_GUIDE.md)。
 
 本机实测的工具名恰好是这 4 个，顺序与源码注册顺序一致：
 
@@ -266,7 +293,9 @@ PowerShell 里调用 HTTP 时，中文 JSON 要用 UTF-8 字节，不要把普�
 
 ---
 
-## 第 3 章：FastAPI 全部 9 个接口
+## 第 3 章：FastAPI 核心接口与完整业务路由全览
+
+> 以下 3.1–3.9 保留原有 9 个高频核心端点的逐字段抓包说明；其余公开目录、课题 Mode D、工作台、上传、反馈、身份自检与生命周期路由清单见 §1.1 汇总表及 [`GATEWAY_GUIDE.md`](./GATEWAY_GUIDE.md)。
 
 ### 3.1 `GET /healthz`
 
@@ -365,13 +394,13 @@ curl.exe -s -D - http://127.0.0.1:8000/readyz
 | 位置 | 名字 | 类型 | 必填 | 默认 | 约束 | 含义 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Query | `query` | string | 必填 | 无 | 空字符串会 200 且 `matches: []` | 用户输入的牌号表面 |
-| Query | `polymer_family` | string 或省略 | 可选 | 不筛选 | 与库存值大小写不敏感比较。库内只有下面 17 个代码；别的代码得到空列表，不是 422 | 只在这个材料家族里找 |
+| Query | `polymer_family` | string 或省略 | 可选 | 不筛选 | 与库存值大小写不敏感比较。库内标准代码见下方 **34 族**清单；别的代码得到空列表，不是 422 | 只在这个材料家族里找 |
 | Query | `manufacturer` | string 或省略 | 可选 | 不筛选 | 去掉首尾空白后大小写不敏感 | 只在这个厂商里找 |
 | Query | `limit` | integer | 可选 | `10` | `1` 到 `100`，越界 **422** | 返回前 N 条。排序是匹配种类优先，然后 `canonical_grade`、`grade_id` |
 
 `limit` 的上下界由 FastAPI `Query(ge=1, le=100)` 执行。MCP 同名参数在 schema 里没有这道上下界，服务层只拒绝非正整数。
 
-库内 `polymer_family` 只有 17 个代码：`PA66`、`PC`、`EPOXY`、`MULTI`、`PA6`、`PLA`、`PEEK`、`TPU`、`PU`、`PSU`、`PBAT`、`PET`、`PE`、`PP`、`PI`、`PDMS`、`PVDF`。`MULTI` 收共混、跨家族，以及入库时未能归入具名树脂的文档。这 17 个代码同样用于 §3.4、§3.5、§3.7 和带 `polymer_family` 的 MCP 工具。接口不做枚举校验，比较忽略大小写。
+本体 `POLYMER_FAMILIES`（`src/polymer_kb/domain/families.py`）当前共支持 **34 族**：`ABS`、`EPOXY`、`LCP`、`MULTI`、`PA10T`、`PA11`、`PA12`、`PA46`、`PA6`、`PA612`、`PA66`、`PA9T`、`PBAT`、`PBT`、`PC`、`PDMS`、`PE`、`PEEK`、`PEI`、`PES`、`PET`、`PI`、`PLA`、`PMMA`、`POM`、`PP`、`PPA`、`PPS`、`PPSU`、`PSU`、`PTFE`、`PU`、`PVDF`、`TPU`。`MULTI` 收共混、跨家族，以及入库时未能归入具名树脂的文档。这 34 个代码同样用于 §3.4、§3.5、§3.7 和带 `polymer_family` 的 MCP 工具。接口不做枚举校验，比较忽略大小写。
 
 `PAPER` 里的泛称样品编号和裸基体简称（如 `S1`、`E2`、`EP`、`Neat EP`、`PEEK`）以 `{标签} [{doc_id}]` 单独建档，避免跨论文撞号。查某一篇里的这类试样时，把该标准名交给本接口，取回 `canonical_grade` 与 `grade_id`。只传裸标签 `S1` 对不上，因为精确词元还含文档 id 片段。商业牌号（如 `Zytel 70G33L`）和唯一配方（如 `EP/10TEOPP`）不按文档改名，TDS 也不改。
 
@@ -470,7 +499,7 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 | `matches` | 命中列表，强者在前。没有命中就是 `[]`，仍然 HTTP 200 |
 | `matches[].grade_id` | 牌号主键，例如 `grade_e81715b8f1db` |
 | `matches[].canonical_grade` | 标准牌号 |
-| `matches[].polymer_family` | 材料家族。17 个代码见本节清单，如 `PA66` |
+| `matches[].polymer_family` | 材料家族。34 个标准代码见本节清单，如 `PA66` |
 | `matches[].manufacturer` | 厂商；库里为空则 `null` |
 | `matches[].base_grade_code` | 基体牌号代码；本机这条为 `null` |
 | `matches[].color_variant_code` | 颜色/后缀变体；未登记则为 `null`。未批准的 `NC010` 不会并进母牌号 |
@@ -501,10 +530,10 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 
 | 字段 | 类型 | 必填 | 默认 | 约束 | 含义 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `predicates` | `PropertyPredicate[]` | 必填 | 无 | 至少 1 条 | 要同时满足的物性条件 |
+| `predicates` | `PropertyPredicate[]` | 条件必填 | `[]` | **当 `grade`/`grades` 非空时允许 `predicates=[]` 直接查询该牌号全量已收录物性**；否则至少 1 条 | 要同时满足的物性条件 |
 | `grade` | string 或 null | 可选 | `null` | 无枚举 | 限定一个标准牌号。与 `grades` 合并时排在前面 |
 | `grades` | `list[str]` 或 null | 可选 | `null` | 去空白、去空串、列表内按原文字符串去重 | 多牌号并行对比。SQL 再按 casefold 与 `grade` 去重 |
-| `polymer_family` | string 或 null | 可选 | `null` | 17 个代码，见 §3.3。大小写不敏感；库外代码得到空交集，不是 422 | 限定材料家族 |
+| `polymer_family` | string 或 null | 可选 | `null` | 34 个标准代码，见 §3.3。大小写不敏感；库外代码得到空交集，不是 422 | 限定材料家族 |
 | `manufacturer` | string 或 null | 可选 | `null` | 无枚举 | 限定厂商 |
 | `allow_cross_doc_join` | bool | 可选 | `false` |  | `false`：不同物性必须来自同一份文档。`true`：允许跨文档拼 |
 | `caller_scope_filter` | string | 可选 | `"public"` | 这是过滤值，不是登录鉴权 | 只看这个 `scope_tag` |
@@ -522,11 +551,11 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 {"abstained": false, "abstention_reason": null, "rows": [{"prop_id": "mp-9290eeff78894400a49f068d946f9682", "canonical_grade": "Ultramid A3WG6", "manufacturer": "BASF-Bench", "property_name_std": "tensile_strength", "raw_value_str": "185", "raw_unit": "MPa", "value_role": "typical", "predicate_idx": 0, "match_certainty": "strict_guaranteed", "condition_state": "dry", "block_id": "doc_f58a43e2c572_p1_table_804dadf5d03d"}, {"prop_id": "mp-4d8571d12bb643fa80884124cd17ce93", "canonical_grade": "Zytel 70G33L", "manufacturer": "Celanese-Bench", "property_name_std": "tensile_strength", "raw_value_str": "195", "raw_unit": "MPa", "value_role": "typical", "predicate_idx": 0, "match_certainty": "strict_guaranteed", "condition_state": "dry", "block_id": "doc_ad97454d247b_p1_table_55caaaa3399b"}]}
 ```
 
-#### `PropertyPredicate` 的 23 个字段
+#### `PropertyPredicate` 的 25 个字段（含 `condition_load_kg` 与 `condition_direction`）
 
 | 字段 | 类型 | 必填 | 默认 | 约束 | 含义 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `property_name_std` | string | 必填 | 无 | 必须是下面 17 个名字之一，否则 **422** | 标准物性名 |
+| `property_name_std` | string | 必填 | 无 | 必须是下面 **26 个**标准物性名之一，否则 **422** | 标准物性名 |
 | `comparator` | string 或 null | 可选 | `null` | `eq` `gt` `gte` `lt` `lte` `between` | 数值比较。枚举物性可以不填比较符，只填 `enum_value_std` |
 | `value_si` | number 或 null | 视比较符 | `null` | `eq/gt/gte/lt/lte` 必填 | 单边界，单位已经是该物性的 SI |
 | `value_si_min` | number 或 null | 视比较符 | `null` | `between` 必填，且 `<= value_si_max` | 区间下界 |
@@ -549,6 +578,8 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 | `condition_thickness_tol_mm` | number | 可选 | **`0.05`** | `>= 0` | 厚度绝对容差 |
 | `condition_frequency_hz` | number 或 null | 可选 | `null` |  | 频率 Hz |
 | `condition_frequency_rel_tol` | number | 可选 | **`0.05`** | `>= 0` | 频率相对容差 |
+| `condition_load_kg` | number 或 null | 可选 | `null` | `> 0` | 载荷 kg（例如 `melt_flow_rate` 常用 `2.16` / `5.0` kg） |
+| `condition_direction` | string 或 null | 可选 | `null` | `MD`、`TD`、`ISO` | 测试方向（纵向 MD / 横向 TD / 各向同性 ISO） |
 
 五项目默认容差就是上表加粗的 `2.0 / 5.0 / 0.05 / 0.05 / 0.05`。只有对应的测量值不是 `null` 时，容差才会进入 SQL。
 
@@ -565,7 +596,7 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 
 实测：干态拉伸 `gt 190` 且 `overlap_candidate` 时，只返回 `Zytel 70G33L = 195`，`match_certainty` 为 `possible_overlap`。`Ultramid A3EG6 = 190` 不满足「大于 190」。
 
-#### 17 个 `property_name_std`
+#### 26 个 `property_name_std`（对齐 `PROPERTY_VOCABULARY`）
 
 | 名字 | 类别 | SI 单位 |
 | :--- | :--- | :--- |
@@ -577,15 +608,24 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 | `elongation_at_break` | Mechanical | `%` |
 | `flexural_strength` | Mechanical | `MPa` |
 | `flexural_modulus` | Mechanical | `MPa` |
+| `flexural_strain` | Mechanical | `%` |
+| `compressive_strength` | Mechanical | `MPa` |
 | `notched_impact_kj_m2` | Mechanical | `kJ/m2` |
 | `notched_impact_j_m` | Mechanical | `J/m` |
 | `hdt` | Thermal | `degC` |
+| `vicat_softening_temp` | Thermal | `degC` |
 | `glass_transition_temp` | Thermal | `degC` |
 | `melting_temp` | Thermal | `degC` |
 | `cte` | Thermal | `ppm/K` |
 | `volume_resistivity` | Electrical | `Ohm*cm` |
 | `dielectric_constant` | Electrical | `dimensionless` |
+| `dissipation_factor` | Electrical | `1` |
+| `comparative_tracking_index` | Electrical | `V` |
 | `ul94_rating` | Flame | `enum` |
+| `limiting_oxygen_index` | Flame | `%` |
+| `glow_wire_ignition_temp` | Flame | `degC` |
+| `glow_wire_flammability_index` | Flame | `degC` |
+| `melt_flow_rate` | Processing | `g/10min` |
 
 UL94 六个合法等级：`V-0`、`V-1`、`V-2`、`HB`、`5VA`、`5VB`。
 
@@ -795,7 +835,7 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query/properties -H "Content-Ty
 
 `trigger_reasons` 的真实代码只有这四类：`comparator_or_range`、`value_with_unit_or_enum`、`grade_filter_or_lookup`、以及调用方自带结构体时补上的 `explicit_structured_query`。没有 `comparator` / `unit_value` / `selection_intent` 这几个旧名字。
 
-Mode A / Mode C 进入门控解析时，问句里的树脂会收成 §3.3 的 17 个家族代码（`PA66` 先于 `PA6`，`TPU` 先于 `PU`，`PSU` 不会被 `PS` 吃掉）。`glass-transition-temperature`、`glass transition temperature` 与 `glass-transition` 都对应 `glass_transition_temp`。问句只出现 17 族之外的树脂（如 `PVC`、`ABS`、`PMMA`、`PTFE`、`POM`、`PBT`、`PPS`、`PPO`、`LCP`、`PEI`、`PBS`、`PHBV`、`PA11` / `PA12` / `PA46` / `PA610`、聚苯乙烯 `PS`、聚氯乙烯、聚甲醛、芳纶、天然橡胶），并且没有同时点到 17 族之内的家族或具体牌号时，解析直接以 `unsupported_polymer_family` 结束：不调用 `llm_parser`，不做向量检索，`gated_structured_facts` 为 `null`。路由关闭（`E0`–`E4a`）时句子留在 Mode B，不会走这道拒答。请求自带 `structured_query` 时也不走这道自然语言检查。
+Mode A / Mode C 进入门控解析时，问句里的树脂会收成 §3.3 的 **34 个家族代码**（`PA66` 先于 `PA6`，`TPU` 先于 `PU`，`PSU` 不会被 `PS` 吃掉）。`glass-transition-temperature`、`glass transition temperature` 与 `glass-transition` 都对应 `glass_transition_temp`。问句只出现 34 族之外的树脂（如 `PVC`、聚苯乙烯 `PS`、聚氯乙烯、`PBS`、`PHBV`、芳纶、天然橡胶等），并且没有同时点到 34 族之内的家族或具体牌号时，解析直接以 `unsupported_polymer_family` 结束：不调用 `llm_parser`，不做向量检索，`gated_structured_facts` 为 `null`。路由关闭（`E0`–`E4a`）时句子留在 Mode B，不会走这道拒答。请求自带 `structured_query` 时也不走这道自然语言检查。
 
 Mode A 解析失败、家族拒答或交集为空时，**不会**去嵌入，也不会精排。Mode B、Mode C 的机理通道，以及 `POST /api/v1/search/literature`，在进入 Top-K 与精排之前用 `is_literature_noise_hit` 丢掉论文样板噪声。默认配置和除 `E0` 以外的实验组都开着这道过滤；`E0` 关闭。属性卡（`property_card`）和表格块保留。丢掉的包括中文参考文献、基金项目、作者简介、关键词，以及英文 `Received: … Accepted:` 收稿日期、ORCID、通讯作者与版权声明、孤立的 `Figure` / `Fig.` / `Scheme` 题注。过滤后若这一页里已经没有实质段落，则退回过滤前的那一页。Mode B 的精排最高分 `< 0.25`（`min_relevance_score`）则 `low_relevance`，并且 `mechanism_context` 为空。
 
@@ -993,7 +1033,7 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 
 #### 场景 4：库外拒答，以及解析失败
 
-**17 族之外的树脂（真实 HTTP，0 次向量检索，0 次百炼）。** 比较符、`50 MPa` 和「筛选…牌号」把路由定成 Mode A。`PVC` 不在 §3.3 的 17 族里，解析在 `llm_parser` 之前结束。HTTP 200，`gated_structured_facts` 为 `null`。
+**34 族之外的树脂（真实 HTTP，0 次向量检索，0 次百炼）。** 比较符、`50 MPa` 和「筛选…牌号」把路由定成 Mode A。`PVC` 不在 §3.3 的 34 族里，解析在 `llm_parser` 之前结束。HTTP 200，`gated_structured_facts` 为 `null`。
 
 ```json
 {"query": "筛选干态拉伸强度不低于 50 MPa 的 PVC 牌号", "top_k": 5}
@@ -1043,7 +1083,7 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 
 这里有两层 `empty_intersection`：路由响应一层，`gated_structured_facts` 里面又一层。
 
-**`structured_parse_failed`。** 官方盲测 `s502o-20261215T131415Z-E4b` 的题目 `test-lookup-araldite-loi-blocked`，问句是 `What is the limiting oxygen index of Araldite LY 556?`，轨迹里的 `abstention_reason` 就是 `structured_parse_failed`。LOI 不在 17 项词表里。`route_query` 给出 `mode=A`、`trigger_reasons=["grade_filter_or_lookup"]`。当前默认 `build_default_retriever` 会传入 `llm_parser=dashscope_structured_query_parser`（`qwen-plus`，`temperature=0`，`prompt_version="router-v1"`，`schema_version="mpfq-v1"`）。确定性解析遇到不完整、校验失败或不支持的单位时，才调用它，并且只接受带 `predicates` 的 `MultiPropertyFilterQuery`。模型输出仍不合法、显式 `unparseable`，或调用失败，结果仍是 `structured_parse_failed`：模式保持 A，`gated_structured_facts` 为 `null`，不调用 Milvus，也不回落 Mode B。命中本地缓存时这次解析不再发 HTTP。按 `retriever._run_gate` 的失败分支，HTTP 200 的正文形状是：
+**`structured_parse_failed`（历史 V1 抓包说明）。** 早期 V1 盲测（当时词表为 17 项、未收录 `limiting_oxygen_index`）中，题目 `test-lookup-araldite-loi-blocked` 曾触发 `structured_parse_failed`；当前 Wave 13+ 词表已扩展至 **26 项**（已包含 `limiting_oxygen_index`、`melt_flow_rate`、`comparative_tracking_index`、`glow_wire_*`、`vicat_softening_temp`、`flexural_strain`、`compressive_strength`、`dissipation_factor`）。若请求包含词表外未知物性或无法合法结构化，仍保持 `mode=A`、`abstention_reason="structured_parse_failed"`、`gated_structured_facts=null`，不调用 Milvus，也不回落 Mode B。按 `retriever._run_gate` 的失败分支，HTTP 200 的正文形状是：
 
 ```json
 {
@@ -1172,7 +1212,7 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 | `body_text` | 送进阅读的正文 |
 | `footnote_text` | 脚注；没有则 `""` |
 | `retrieval_score` | 粗排分。多路时是 RRF，单路稠密时是相似度 |
-| `rerank_score` | 百炼 `gte-rerank-v2` 的 0–1 分。没开精排则 `null` |
+| `rerank_score` | V2 基线模型 `qwen3.7-text-rerank` 的 0–1 分（早期历史抓包默认曾使用 `gte-rerank-v2`，仅作兼容/历史说明）。没开精排则 `null` |
 | `channels` | 实际命中的通道：`dense`、`bm25`、`exact` 的子集 |
 
 **怎么判断是不是我想要的。**
@@ -1181,7 +1221,7 @@ curl.exe -s -X POST http://127.0.0.1:8000/api/v1/query -H "Content-Type: applica
 - 机理题：`mode` 是 `B`，`gated_structured_facts` 是 `null`，`mechanism_context[].rerank_score` 都应 `≥ 0.25`，且 `can_promote_numbers_as_verified_fact` 对普通段落为 `false`。
 - 又要数又要机理：`mode` 是 `C`，两个数组都有东西，而且不要交叉引用。
 - 库外低相关：`abstained` 为 `true`，`abstention_reason` 为 `low_relevance`，`mechanism_context` 为 `[]`。没有 Mode A 触发的 PTFE 问句走这条，不走 `unsupported_polymer_family`。
-- 17 族之外的筛选题：原因是 `unsupported_polymer_family`，门控对象是 `null`，HTTP 仍是 200。
+- 34 族之外的筛选题：原因是 `unsupported_polymer_family`，门控对象是 `null`，HTTP 仍是 200。
 - 解析失败：原因是 `structured_parse_failed`，门控对象是 `null`。
 - 空交集：原因是 `empty_intersection`，门控对象还在，但 `rows` 为空。
 - 消融：`experiment_id` 等于你传的值；`E1` 的 `rerank_score` 必须是 `null`。
@@ -1321,7 +1361,7 @@ raw_value_str=10500 raw_unit=MPa si_lower=10500 si_lower_inclusive=true si_upper
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `query` | string | 必填 | 无 |  | 检索句 |
 | `caller_scope_filter` | string | 可选 | `"public"` |  | 可见域 |
-| `polymer_family` | string 或 null | 可选 | `null` | 17 个代码，见 §3.3 | `null` 不加家族条件 |
+| `polymer_family` | string 或 null | 可选 | `null` | 34 个代码，见 §3.3 | `null` 不加家族条件 |
 | `doc_type` | string 或 null | 可选 | `null` | `TDS` `PAPER` `PATENT` | 文档类型 |
 | `grade` | string 或 null | 可选 | `null` |  | 映射到 `canonical_grade`。空白字符串当成没传 |
 | `include_property_cards` | bool | 可选 | `true` |  | `false` 时只查 `parsed_chunk` |
@@ -1743,7 +1783,7 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 | 参数 | 类型 | 必填 | 默认 | 含义 |
 | :--- | :--- | :--- | :--- | :--- |
 | `query` | string | 是 | 无 | 牌号表面 |
-| `polymer_family` | string 或 null | 否 | `null` | 17 个代码，见 §3.3 |
+| `polymer_family` | string 或 null | 否 | `null` | 34 个代码，见 §3.3 |
 | `manufacturer` | string 或 null | 否 | `null` | 厂商过滤 |
 | `limit` | integer | 否 | `10` | 条数。schema 未写上下界 |
 
@@ -1774,9 +1814,9 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 
 | 参数 | 类型 | 必填 | 默认 | 含义 |
 | :--- | :--- | :--- | :--- | :--- |
-| `predicates` | `PropertyPredicate[]` | 是 | 无 | 至少 1 条。23 个字段、17 个物性名、6 个比较符、2 个区间策略、6 个角色、6 个 UL94、5 个默认容差全部同 3.4 |
-| `grade` | string 或 null | 否 | `null` | 牌号。论文泛称试样用 §3.3 的 `{标签} [{doc_id}]` |
-| `polymer_family` | string 或 null | 否 | `null` | 17 个代码，见 §3.3 |
+| `predicates` | `PropertyPredicate[]` | 否（`grade` 非空时可 `[]`） | `[]` | 当 `grade` 为空时至少 1 条。25 个字段（含 `condition_load_kg` / `condition_direction`）、26 个物性名、6 个比较符、2 个区间策略、6 个角色、6 个 UL94、5 个默认容差全部同 §3.4 |
+| `grade` | string 或 null | 否 | `null` | 牌号。非空时允许 `predicates=[]` 直接查询该牌号全量已收录物性。论文泛称试样用 §3.3 的 `{标签} [{doc_id}]` |
+| `polymer_family` | string 或 null | 否 | `null` | 34 个代码，见 §3.3 |
 | `manufacturer` | string 或 null | 否 | `null` | 厂商 |
 | `allow_cross_doc_join` | bool | 否 | `false` | 跨文档 |
 | `caller_scope_filter` | string | 否 | `"public"` | 域 |
@@ -1815,7 +1855,7 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 }
 ```
 
-不在 17 项词表里的名字，以及 `between` 缺少 `value_si_max`，都会在工具层校验失败。
+不在 26 项词表里的名字，以及 `between` 缺少 `value_si_max`，都会在工具层校验失败。
 
 ### 4.3 `search_literature_evidence`
 
@@ -1825,7 +1865,7 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 | :--- | :--- | :--- | :--- | :--- |
 | `query` | string | 是 | 无 | 检索句 |
 | `caller_scope_filter` | string | 否 | `"public"` | 域 |
-| `polymer_family` | string 或 null | 否 | `null` | 17 个代码，见 §3.3 |
+| `polymer_family` | string 或 null | 否 | `null` | 34 个代码，见 §3.3 |
 | `doc_type` | `TDS` / `PAPER` / `PATENT` 或 null | 否 | `null` | 文档类型 |
 | `grade` | string 或 null | 否 | `null` | `canonical_grade` 过滤 |
 | `include_property_cards` | bool | 否 | `true` | 是否包含属性卡 |
@@ -1918,8 +1958,8 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 | :--- | :--- | :--- |
 | `abstained: false` 且 `abstention_reason: null` | 有可交付结果 | 再按模式读对应数组 |
 | `abstention_reason: "empty_intersection"` | 硬门控交集为空 | 如实说没有牌号满足。不要放宽条件再偷偷查一次然后当成功 |
-| `abstention_reason: "structured_parse_failed"` | 句子像筛选题，但没变成合法结构体（含 17 项以外的物性，如 LOI） | 门控对象为 `null`。请用户改写成 17 项词表里的条件，或改走文献工具 |
-| `abstention_reason: "unsupported_polymer_family"` | Mode A/C 问句只点到 17 族以外的树脂（如 PVC 筛选） | HTTP 200。门控对象为 `null`。0 次向量、0 次百炼。请改问 §3.3 的 17 族，或改走没有筛选触发的文献检索 |
+| `abstention_reason: "structured_parse_failed"` | 句子像筛选题，但没变成合法结构体（含 26 项以外的未知物性） | 门控对象为 `null`。请用户改写成 26 项词表里的条件，或改走文献工具 |
+| `abstention_reason: "unsupported_polymer_family"` | Mode A/C 问句只点到 34 族以外的树脂（如 PVC 筛选） | HTTP 200。门控对象为 `null`。0 次向量、0 次百炼。请改问 §3.3 的 34 族，或改走没有筛选触发的文献检索 |
 | `abstention_reason: "no_evidence"` | 过滤后一路都没有，或精排返回空列表 | 放宽过滤或承认库里没有这段文献 |
 | `abstention_reason: "low_relevance"` | 精排最高分 `< 0.25` | `mechanism_context` / `results` 必须为空。PTFE 那句就是这个原因 |
 | `multi_source_values: true` | 同一条件桶里有多条不同 `prop_id` | 全部列出，不要平均 |
@@ -1957,7 +1997,7 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 
 ### 6.1 真实 422
 
-未知物性名（不在 17 项里）：
+未知物性名（不在 26 项里）：
 
 ```json
 {
@@ -1986,7 +2026,7 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 }
 ```
 
-源码里还会返回 422 的情况：`value_si_min > value_si_max`（消息 `value_si_min must be <= value_si_max`）；`gte` 却没有 `value_si`；容差为负数（`condition_temp_tol_c must be >= 0` 等）；`ul94_rating` 的 `enum_value_std` 不是六个等级之一；`predicates` 为空数组（`min_length` 为 1）；`top_k` 为 0 或 51。
+源码里还会返回 422 的情况：`value_si_min > value_si_max`（消息 `value_si_min must be <= value_si_max`）；`gte` 却没有 `value_si`；容差为负数（`condition_temp_tol_c must be >= 0` 等）；`ul94_rating` 的 `enum_value_std` 不是六个等级之一；**在 `grade` 与 `grades` 均为空时** `predicates` 为空数组（提示 `predicates must be non-empty unless grade or grades is specified`）；`top_k` 为 0 或 51。
 
 ### 6.2 真实 404
 
@@ -1996,14 +2036,14 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 
 | 日志或现象 | 原因 | 处理 |
 | :--- | :--- | :--- |
-| `DashScope HTTP 400` 且正文含 `Arrearage` | 百炼账户欠费，或额度不含 `text-embedding-v3` / `gte-rerank-v2` | 结清后再查。已经落在 `data/llm_cache/` 的问句不会再次扣费。`/healthz` 与硬门控不依赖百炼 |
+| `DashScope HTTP 400` 且正文含 `Arrearage` | 百炼账户欠费，或额度不含 `qwen3.7-text-embedding` / `qwen3.7-text-rerank` / `deepseek-v4.1-flash` / `qwen-plus` | 结清后再查。已经落在 `data/llm_cache/` 的问句不会再次扣费。`/healthz` 与硬门控不依赖百炼 |
 | `Connection refused` 指向 `5432` | PostgreSQL 容器没起来 | `docker compose ps`，必要时 `docker compose up -d postgres` |
 | 连接 Milvus 失败 | `MILVUS_PORT` 与 `MILVUS_URI` 不一致，或容器没有映射到该端口 | 两边写成同一个端口。默认是 `19530`。宿主机端口被占用时改成同一个其他端口（例如 `19531`），然后重启 uvicorn |
 | 入库后文献检索一直空 | Outbox 还没刷进 Milvus | `python -m polymer_kb.sync.worker --drain --json`，再 `reconcile --check` |
 | 表上有 `275 ± 10` 但筛选没有 | 行在 `pending_review`，视图不放行 | 用证据接口看 `property_audit`，不要改查询去“绕过” |
-| 筛选 PVC、ABS、PTFE 等得到 `unsupported_polymer_family` | 问句触发了 Mode A，树脂不在 §3.3 的 17 族 | HTTP 200，门控为 `null`。不是 422，也不是 404。没有筛选触发的 PTFE 问句仍可能是 `low_relevance` |
+| 筛选 PVC、PS 等得到 `unsupported_polymer_family` | 问句触发了 Mode A，树脂不在 §3.3 的 34 族 | HTTP 200，门控为 `null`。不是 422，也不是 404。没有筛选触发的库外问句仍可能是 `low_relevance` |
 | 机理初稿变成 `insufficient_evidence` | 阶段 2 `answer-verify-v1` 删改后没有支撑声明，或阶段 1 自己写出了拒答句 | HTTP 200。核查器超时或异常时回退阶段 1 已验真初稿，不会把 `POST /api/v1/answer` 打成 500 |
 | PowerShell 中文查询 422 或乱码 | `-Body` 用了系统代码页 | 按本文把字符串转成 UTF-8 字节；或把 JSON 存成 UTF-8 文件交给 `curl.exe --data-binary` |
-| MCP 客户端显示连不上 URL | 这个服务没有 HTTP 传输 | 用第 2.5 节的 `command` / `args` / `cwd`，不要填 `http://127.0.0.1:8000` |
+| MCP 客户端显示连不上 URL | 统一网关未开启 `/mcp` 或未带 `X-API-Key` | 若用 HTTP 接入请确认启动命令未传 `--no-mcp` 且地址为 `http://127.0.0.1:8000/mcp`；若用 `stdio` 子进程模式请按第 2.5 节配置 `command` / `args` / `cwd` |
 
 业务拒答不是 500，也不是 404，也不是 422，也不是 503。`unsupported_polymer_family`、`low_relevance`、`empty_intersection`、`structured_parse_failed`、`insufficient_evidence`、`unverified_citations` 都是 HTTP 200。`unsupported_polymer_family` 不是未知物性名那种 422，也不是找不到文档那种 404。声明核查器抛错时回退阶段 1 初稿，不会把 `POST /api/v1/answer` 打成 500。503 只用于 `GET /readyz` 降级。

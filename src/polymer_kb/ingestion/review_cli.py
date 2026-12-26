@@ -43,6 +43,17 @@ _ROLES = ("typical", "nominal", "min", "max", "unspecified")
 _STATES = ("dry", "conditioned", "unspecified")
 _DIRECTIONS = ("MD", "TD", "ISO")
 _ABS_ZERO_C = -273.15
+_CLEARABLE_FIELDS: frozenset[str] = frozenset(
+    {
+        "test_standard_raw",
+        "condition_temp_c",
+        "condition_thickness_mm",
+        "condition_frequency_hz",
+        "condition_load_mpa",
+        "condition_load_kg",
+        "condition_direction",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +185,7 @@ def edit_approve_property(
     condition_load_mpa: float | None = None,
     condition_load_kg: float | None = None,
     condition_direction: str | None = None,
+    clear_fields: Sequence[str] = (),
     reviewer_note: str = "",
     supersede_existing: Sequence[str] = (),
 ) -> ReviewActionResult:
@@ -195,7 +207,9 @@ def edit_approve_property(
             condition_load_mpa=condition_load_mpa,
             condition_load_kg=condition_load_kg,
             condition_direction=condition_direction,
+            clear_fields=clear_fields,
         )
+        _check_mandatory_conditions(edited)
         if not row_can_be_approved(edited):
             raise ValueError(
                 f"prop {prop_id} is still not approvable after edit "
@@ -354,6 +368,34 @@ def _validate_direction(value: str | None) -> str | None:
     return value
 
 
+def _check_mandatory_conditions(row: PropertyRowSnapshot) -> None:
+    """Enforce mandatory physical test conditions from ``verifier._MANDATORY``."""
+
+    from polymer_kb.ingestion.verifier import _MANDATORY
+
+    required_fields = _MANDATORY.get(row.property_name_std)
+    if not required_fields:
+        return
+    extra = row.condition_extra_json if isinstance(row.condition_extra_json, dict) else {}
+    missing: list[str] = []
+    for field_name in required_fields:
+        if field_name == "condition_load_kg":
+            value = (
+                row.condition_load_kg
+                if row.condition_load_kg is not None
+                else extra.get("load_kg")
+            )
+        else:
+            value = getattr(row, field_name, None)
+        if value is None:
+            missing.append(field_name)
+    if missing:
+        raise ValueError(
+            f"missing_mandatory_condition: {row.property_name_std} requires "
+            + ", ".join(missing)
+        )
+
+
 def _with_edits(
     row: PropertyRowSnapshot,
     *,
@@ -368,7 +410,28 @@ def _with_edits(
     condition_load_mpa: float | None = None,
     condition_load_kg: float | None = None,
     condition_direction: str | None = None,
+    clear_fields: Sequence[str] = (),
 ) -> PropertyRowSnapshot:
+    clear_list = list(dict.fromkeys(clear_fields))
+    for field_name in clear_list:
+        if field_name not in _CLEARABLE_FIELDS:
+            raise ValueError(f"unsupported clear_fields entry: {field_name!r}")
+    supplied_clearable: dict[str, Any] = {
+        "test_standard_raw": test_standard_raw,
+        "condition_temp_c": condition_temp_c,
+        "condition_thickness_mm": condition_thickness_mm,
+        "condition_frequency_hz": condition_frequency_hz,
+        "condition_load_mpa": condition_load_mpa,
+        "condition_load_kg": condition_load_kg,
+        "condition_direction": condition_direction,
+    }
+    for field_name in clear_list:
+        if supplied_clearable[field_name] is not None:
+            raise ValueError(
+                f"field {field_name!r} cannot be both set and included in clear_fields"
+            )
+    clear_set = set(clear_list)
+
     updated = row
     if raw_value_str is not None or raw_unit is not None:
         value_text = row.raw_value_str if raw_value_str is None else raw_value_str
@@ -402,7 +465,14 @@ def _with_edits(
         if condition_state not in _STATES:
             raise ValueError(f"unsupported condition_state: {condition_state!r}")
         updated = replace(updated, condition_state=condition_state)
-    if test_standard_raw is not None:
+    if "test_standard_raw" in clear_set:
+        updated = replace(
+            updated,
+            test_standard_raw=None,
+            test_standard_family=None,
+            specimen_code=None,
+        )
+    elif test_standard_raw is not None:
         if "\x00" in test_standard_raw:
             raise ValueError("test_standard_raw must not contain NUL bytes")
         stripped_std = test_standard_raw.strip()
@@ -417,26 +487,46 @@ def _with_edits(
                 norm.specimen_code if norm.specimen_code is not None else updated.specimen_code
             ),
         )
-    temp_val = _validate_temp_c(condition_temp_c)
-    if temp_val is not None:
-        updated = replace(updated, condition_temp_c=temp_val)
-    thickness_val = _validate_positive_finite("condition_thickness_mm", condition_thickness_mm)
-    if thickness_val is not None:
-        updated = replace(updated, condition_thickness_mm=thickness_val)
-    freq_val = _validate_positive_finite("condition_frequency_hz", condition_frequency_hz)
-    if freq_val is not None:
-        updated = replace(updated, condition_frequency_hz=freq_val)
-    load_mpa_val = _validate_positive_finite("condition_load_mpa", condition_load_mpa)
-    if load_mpa_val is not None:
-        updated = replace(updated, condition_load_mpa=load_mpa_val)
+    if "condition_temp_c" in clear_set:
+        updated = replace(updated, condition_temp_c=None)
+    else:
+        temp_val = _validate_temp_c(condition_temp_c)
+        if temp_val is not None:
+            updated = replace(updated, condition_temp_c=temp_val)
+    if "condition_thickness_mm" in clear_set:
+        updated = replace(updated, condition_thickness_mm=None)
+    else:
+        thickness_val = _validate_positive_finite("condition_thickness_mm", condition_thickness_mm)
+        if thickness_val is not None:
+            updated = replace(updated, condition_thickness_mm=thickness_val)
+    if "condition_frequency_hz" in clear_set:
+        updated = replace(updated, condition_frequency_hz=None)
+    else:
+        freq_val = _validate_positive_finite("condition_frequency_hz", condition_frequency_hz)
+        if freq_val is not None:
+            updated = replace(updated, condition_frequency_hz=freq_val)
+    if "condition_load_mpa" in clear_set:
+        updated = replace(updated, condition_load_mpa=None)
+    else:
+        load_mpa_val = _validate_positive_finite("condition_load_mpa", condition_load_mpa)
+        if load_mpa_val is not None:
+            updated = replace(updated, condition_load_mpa=load_mpa_val)
     load_kg_val = _validate_positive_finite("condition_load_kg", condition_load_kg)
     dir_val = _validate_direction(condition_direction)
-    if load_kg_val is not None or dir_val is not None:
+    clearing_load_kg = "condition_load_kg" in clear_set
+    clearing_dir = "condition_direction" in clear_set
+    if load_kg_val is not None or dir_val is not None or clearing_load_kg or clearing_dir:
         extra = dict(updated.condition_extra_json or {})
-        if load_kg_val is not None:
+        if clearing_load_kg:
+            extra.pop("load_kg", None)
+            updated = replace(updated, condition_load_kg=None)
+        elif load_kg_val is not None:
             extra["load_kg"] = load_kg_val
             updated = replace(updated, condition_load_kg=load_kg_val)
-        if dir_val is not None:
+        if clearing_dir:
+            extra.pop("direction", None)
+            updated = replace(updated, condition_direction=None)
+        elif dir_val is not None:
             extra["direction"] = dir_val
             updated = replace(updated, condition_direction=dir_val)
         updated = replace(updated, condition_extra_json=extra)
@@ -629,6 +719,7 @@ def _dispatch(conn: Connection[Any], args: argparse.Namespace) -> dict[str, Any]
         return {"ok": True, "command": "approve", **result.as_dict()}
     if args.command == "edit-approve":
         raw_value = args.raw_value_str if args.raw_value_str is not None else args.raw_value
+        clear_fields = tuple(getattr(args, "clear_fields", None) or ())
         result = edit_approve_property(
             conn,
             args.prop_id,
@@ -643,6 +734,7 @@ def _dispatch(conn: Connection[Any], args: argparse.Namespace) -> dict[str, Any]
             condition_load_mpa=args.condition_load_mpa,
             condition_load_kg=args.condition_load_kg,
             condition_direction=args.condition_direction,
+            clear_fields=clear_fields,
             reviewer_note=args.reviewer_note,
             supersede_existing=supersede,
         )
@@ -696,6 +788,13 @@ def _parser() -> argparse.ArgumentParser:
     edit.add_argument("--condition-load-mpa", type=float, default=None)
     edit.add_argument("--condition-load-kg", type=float, default=None)
     edit.add_argument("--condition-direction", default=None, choices=_DIRECTIONS)
+    edit.add_argument(
+        "--clear-field",
+        dest="clear_fields",
+        action="append",
+        choices=sorted(_CLEARABLE_FIELDS),
+        default=None,
+    )
     edit.add_argument("--reviewer-note", default="")
     edit.add_argument("--supersede-existing", action="append", default=None)
 

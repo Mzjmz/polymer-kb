@@ -88,7 +88,11 @@ _HEAVY_PROJECT_SUFFIXES: tuple[str, ...] = (
 _HEAVY_REPORT_CONFIRM_RE = re.compile(r"^/api/v1/projects/[^/]+/report-drafts/[^/]+/confirm$")
 _HEAVY_REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
 _PROJECT_CODE_RE = re.compile(r"^/api/v1/projects/([^/]+)(?:/|$)")
+_NORMALIZED_PROJECT_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
+_PROJECT_ITEM_RE = re.compile(r"^/api/v1/projects/([^/]+)$")
 _RESERVED_PROJECT_SEGMENTS: frozenset[str] = frozenset({"import", "template.xlsx"})
+_DOCUMENT_ITEM_RE = re.compile(r"^/api/v1/documents/([^/]+)$")
+_RESERVED_DOCUMENT_SEGMENTS: frozenset[str] = frozenset({"upload", "jobs"})
 _DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
 _DOCUMENT_JOB_RE = re.compile(r"^/api/v1/documents/jobs/[^/]+$")
 _EVIDENCE_PAGE_IMAGE_RE = re.compile(r"^/api/v1/evidence/[^/]+/page-image$")
@@ -248,7 +252,7 @@ _POST_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
     }
 )
 _TRUTHY_QUERY_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
-_CORS_ALLOW_METHODS = "GET, POST, PATCH, OPTIONS"
+_CORS_ALLOW_METHODS = "GET, POST, PATCH, DELETE, OPTIONS"
 _CORS_ALLOW_HEADERS = "Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id"
 _CORS_BASE_EXPOSE_HEADERS = "X-Request-ID, Mcp-Session-Id"
 _CORS_EXPOSE_HEADERS = (
@@ -426,14 +430,37 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
     return bool(_HEAVY_REVIEW_DECISION_RE.match(path))
 
 
+def _is_project_item_path(path: str) -> bool:
+    match = _PROJECT_ITEM_RE.match(path)
+    return bool(match and match.group(1) not in _RESERVED_PROJECT_SEGMENTS)
+
+
+def _is_document_item_path(path: str) -> bool:
+    match = _DOCUMENT_ITEM_RE.match(path)
+    return bool(match and match.group(1) not in _RESERVED_DOCUMENT_SEGMENTS)
+
+
+def _derive_project_scope_from_code(raw_code: Any) -> str | None:
+    if not isinstance(raw_code, str) or "\x00" in raw_code:
+        return None
+    cleaned = re.sub(r"\s+", "_", raw_code.strip().lower())
+    if not _NORMALIZED_PROJECT_CODE_RE.fullmatch(cleaned):
+        return None
+    return f"project:{cleaned}"
+
+
 def _is_rate_limited_path(path: str, method: str) -> bool:
     """Return True for mutating endpoints guarded by the token-bucket rate limiter."""
 
     m = method.upper()
-    if m == "PATCH" and _PROJECT_RUN_RE.match(path):
+    if m == "PATCH" and (_PROJECT_RUN_RE.match(path) or _is_project_item_path(path)):
+        return True
+    if m == "DELETE" and _is_document_item_path(path):
         return True
     if m != "POST":
         return False
+    if path == "/api/v1/projects":
+        return True
     return path in _RATE_LIMITED_EXACT_POST_PATHS or is_heavy_llm_path(path, method)
 
 
@@ -532,6 +559,10 @@ def _classify_action(method: str, path: str) -> str:
         return "readyz"
     if path == "/metrics":
         return "metrics"
+    if path == "/openapi-full.json":
+        return "openapi_full"
+    if path == "/api/v1/auth/me":
+        return "auth_me"
     if path == "/mcp" or path.startswith("/mcp/"):
         return "mcp"
     if path == "/v1/chat/completions":
@@ -564,12 +595,16 @@ def _classify_action(method: str, path: str) -> str:
         return "get_document_job"
     if _DOCUMENT_REVISIONS_RE.match(path):
         return "document_revisions"
+    if _is_document_item_path(path) and m == "DELETE":
+        return "retire_document"
     if path == "/api/v1/projects":
-        return "list_projects"
+        return "create_project" if m == "POST" else "list_projects"
     if path == "/api/v1/projects/import":
         return "import_project"
     if path == "/api/v1/projects/template.xlsx":
         return "download_template"
+    if _is_project_item_path(path) and m == "PATCH":
+        return "update_project"
     if _PROJECT_SNAPSHOT_RE.match(path):
         return "project_snapshot"
     if _PROJECT_DOE_RE.match(path):
@@ -1730,13 +1765,27 @@ class GatewayGovernanceMiddleware:
                 if not message.get("more_body", False):
                     break
 
+        if not disconnected:
+            raw_body = b"".join(chunks)
+            parsed_body: Any = None
+            if raw_body.strip():
+                try:
+                    parsed_body = json.loads(raw_body)
+                except (ValueError, UnicodeDecodeError):
+                    parsed_body = None
+            if (
+                path == "/api/v1/projects"
+                and scope is not None
+                and isinstance(parsed_body, dict)
+            ):
+                derived_scope = _derive_project_scope_from_code(parsed_body.get("project_code"))
+                if derived_scope is not None:
+                    scope.setdefault("_polymer_kb_audit_scope_tag", derived_scope)
+
         if not disconnected and enforce_scope and policy is not None and principal is not None:
             raw_body = b"".join(chunks)
             if raw_body.strip():
-                try:
-                    parsed = json.loads(raw_body)
-                except (ValueError, UnicodeDecodeError):
-                    parsed = None
+                parsed = parsed_body
                 if isinstance(parsed, dict):
                     if "caller_scope_filter" in parsed:
                         val = parsed["caller_scope_filter"]
@@ -2059,6 +2108,8 @@ class GatewayGovernanceMiddleware:
                 qs_params = parse_qs(query_str, keep_blank_values=True)
                 if qs_params.get("caller_scope_filter"):
                     audit_scope_tag = qs_params["caller_scope_filter"][-1].strip() or None
+                if method == "PATCH" and _is_project_item_path(path) and not audit_scope_tag:
+                    audit_scope_tag = _derive_project_scope_from_code(_extract_project_code(path))
 
                 if policy.mode == "api_key":
                     if "caller_scope_filter" in qs_params:
@@ -2073,6 +2124,8 @@ class GatewayGovernanceMiddleware:
                         )
                         if not is_project_discover:
                             audit_scope_tag = policy.enforce_scope(principal, "public")
+                    elif method == "DELETE" and _is_document_item_path(path):
+                        audit_scope_tag = policy.enforce_scope(principal, "public")
 
                     is_mcp = path == "/mcp" or path.startswith("/mcp/")
                     if (
@@ -2117,6 +2170,13 @@ class GatewayGovernanceMiddleware:
                                 scope=scope,
                                 enforce_scope=False,
                             )
+                            stashed_scope = scope.pop("_polymer_kb_audit_scope_tag", None)
+                            if (
+                                isinstance(stashed_scope, str)
+                                and stashed_scope
+                                and not audit_scope_tag
+                            ):
+                                audit_scope_tag = stashed_scope
                             if disconnected:
                                 status_code = 499
                                 return

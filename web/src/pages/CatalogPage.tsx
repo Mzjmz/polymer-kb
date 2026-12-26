@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { ApiClientError, apiClient } from "../api/client";
 import type {
   CatalogDocumentItem,
   CatalogGradeItem,
+  DocumentRetireResponse,
   StructuredError,
 } from "../api/types";
 import { FourElementCallout } from "../components/FourElementCallout";
+import { IconAlert, IconCheck, IconX } from "../components/Icons";
 import { PdfUploadPanel } from "../components/workbench/PdfUploadPanel";
 import { usePortal } from "../state/PortalContext";
 import { DOC_TYPES } from "../utils/constants";
@@ -25,6 +27,7 @@ export const CatalogPage: React.FC = () => {
   const {
     scope,
     credVersion,
+    canWrite,
     catalogOverview,
     catalogOverviewLoading,
     catalogOverviewError,
@@ -34,14 +37,22 @@ export const CatalogPage: React.FC = () => {
     openCredentialModal,
   } = usePortal();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<"docs" | "grades">("docs");
-  const [selectedFamily, setSelectedFamily] = useState<string>("");
+  const urlTab: "docs" | "grades" =
+    searchParams.get("tab") === "grades" ? "grades" : "docs";
+  const urlFamily = searchParams.get("family")?.trim() || "";
+  const urlQ = searchParams.get("q")?.trim() || "";
+  const urlMfg = searchParams.get("mfg")?.trim() || "";
+  const urlSyncKey = `${urlTab}|${urlFamily}|${urlQ}|${urlTab === "grades" ? urlMfg : ""}`;
+
+  const [tab, setTab] = useState<"docs" | "grades">(urlTab);
+  const [selectedFamily, setSelectedFamily] = useState<string>(urlFamily);
   const [docType, setDocType] = useState<string>("");
-  const [manufacturerInput, setManufacturerInput] = useState<string>("");
-  const [appliedManufacturer, setAppliedManufacturer] = useState<string>("");
-  const [searchInput, setSearchInput] = useState<string>("");
-  const [appliedSearch, setAppliedSearch] = useState<string>("");
+  const [manufacturerInput, setManufacturerInput] = useState<string>(urlMfg);
+  const [appliedManufacturer, setAppliedManufacturer] = useState<string>(urlMfg);
+  const [searchInput, setSearchInput] = useState<string>(urlQ);
+  const [appliedSearch, setAppliedSearch] = useState<string>(urlQ);
   const [gradeSourceFilter, setGradeSourceFilter] = useState<GradeSourceFilter>("all");
   const [offset, setOffset] = useState<number>(0);
 
@@ -51,8 +62,97 @@ export const CatalogPage: React.FC = () => {
   const [gradeItems, setGradeItems] = useState<CatalogGradeItem[]>([]);
   const [total, setTotal] = useState<number>(0);
 
+  // Document retire modal & outcome state
+  const [retireTarget, setRetireTarget] = useState<CatalogDocumentItem | null>(null);
+  const [retiring, setRetiring] = useState(false);
+  const [retireError, setRetireError] = useState<StructuredError | null>(null);
+  const [retireOutcome, setRetireOutcome] = useState<DocumentRetireResponse | null>(null);
+
   const listAbortRef = useRef<AbortController | null>(null);
   const listSeqRef = useRef(0);
+  const lastSyncedUrlRef = useRef<string>(urlSyncKey);
+
+  // Sync external URL changes (browser Back/Forward or in-app links) -> component state
+  useEffect(() => {
+    if (urlSyncKey === lastSyncedUrlRef.current) return;
+    lastSyncedUrlRef.current = urlSyncKey;
+    setTab(urlTab);
+    setSelectedFamily(urlFamily);
+    setSearchInput(urlQ);
+    setAppliedSearch(urlQ);
+    if (urlTab === "grades") {
+      setDocType("");
+      setManufacturerInput(urlMfg);
+      setAppliedManufacturer(urlMfg);
+    } else {
+      setManufacturerInput("");
+      setAppliedManufacturer("");
+      setGradeSourceFilter("all");
+    }
+    setOffset(0);
+  }, [urlSyncKey, urlTab, urlFamily, urlQ, urlMfg]);
+
+  // Sync component filter state -> URL without infinite loops
+  useEffect(() => {
+    const stateSyncKey = `${tab}|${selectedFamily}|${appliedSearch}|${tab === "grades" ? appliedManufacturer : ""}`;
+    if (stateSyncKey === lastSyncedUrlRef.current) return;
+    lastSyncedUrlRef.current = stateSyncKey;
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (tab === "grades") next.set("tab", "grades");
+        else next.delete("tab");
+        if (appliedSearch) next.set("q", appliedSearch);
+        else next.delete("q");
+        if (selectedFamily) next.set("family", selectedFamily);
+        else next.delete("family");
+        if (tab === "grades" && appliedManufacturer) next.set("mfg", appliedManufacturer);
+        else next.delete("mfg");
+        return next.toString() === prev.toString() ? prev : next;
+      },
+      { replace: true },
+    );
+  }, [tab, appliedSearch, selectedFamily, appliedManufacturer, setSearchParams]);
+
+  useEffect(() => {
+    if (!retireTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !retiring) {
+        e.preventDefault();
+        setRetireTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [retireTarget, retiring]);
+
+  const handleConfirmRetire = async () => {
+    if (!retireTarget || !canWrite || retiring) return;
+    setRetiring(true);
+    setRetireError(null);
+    try {
+      const res = await apiClient.retireDocument(retireTarget.doc_id, scope, false);
+      setRetireOutcome(res.data);
+      setRetireTarget(null);
+      await fetchList();
+      void refreshCatalogOverview();
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setRetireError(err.structured);
+      } else {
+        setRetireError({
+          kind: "network",
+          step: "文档下架失败",
+          reason: "无法连接网关执行文档下架",
+          impact: "该文档保持原有状态未下架",
+          nextStep: "请检查服务连通性后重试。",
+          retryable: true,
+        });
+      }
+    } finally {
+      setRetiring(false);
+    }
+  };
 
   const fetchList = useCallback(async () => {
     listAbortRef.current?.abort();
@@ -144,6 +244,10 @@ export const CatalogPage: React.FC = () => {
     setTotal(0);
     setOffset(0);
     setError(null);
+    setRetireTarget(null);
+    setRetireError(null);
+    setRetireOutcome(null);
+    setRetiring(false);
   }, [scope, credVersion]);
 
   useEffect(() => {
@@ -612,6 +716,44 @@ export const CatalogPage: React.FC = () => {
           </div>
         ) : null}
 
+        {!canWrite ? (
+          <div className="callout callout-warn" role="status" style={{ marginBottom: 12 }}>
+            <div className="callout-title">
+              <IconAlert size={14} />
+              <span>当前账号为只读权限（reader），已禁用文档下架与上传操作。</span>
+            </div>
+          </div>
+        ) : null}
+
+        {retireOutcome ? (
+          <div className="callout callout-ok" role="status" style={{ marginBottom: 12 }}>
+            <div className="callout-head">
+              <div className="callout-title">
+                <IconCheck size={14} />
+                <span>
+                  文档 <strong className="mono">{retireOutcome.doc_id}</strong> 已下架（停用解析块{" "}
+                  {retireOutcome.blocks_deactivated} · 替代物性 {retireOutcome.properties_superseded} ·
+                  忽略审核单 {retireOutcome.reviews_dismissed} · Outbox{" "}
+                  {retireOutcome.outbox_enqueued}）
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setRetireOutcome(null)}
+                aria-label="关闭下架提示"
+              >
+                <IconX size={12} />
+              </button>
+            </div>
+            {retireOutcome.warnings && retireOutcome.warnings.length > 0 ? (
+              <div className="section-note" style={{ marginTop: 6 }}>
+                提示：{retireOutcome.warnings.join("；")}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {loading ? (
           <div className="loading-box" role="status">
             <span className="pulse-ring" aria-hidden="true" />
@@ -687,13 +829,27 @@ export const CatalogPage: React.FC = () => {
                         {formatDateTime(doc.created_at)}
                       </td>
                       <td className="num">
-                        <button
-                          type="button"
-                          className="link-action"
-                          onClick={() => openRevisionModal(doc.doc_id)}
-                        >
-                          版次审计
-                        </button>
+                        <div style={{ display: "inline-flex", gap: 10, alignItems: "center", whiteSpace: "nowrap" }}>
+                          <button
+                            type="button"
+                            className="link-action"
+                            onClick={() => openRevisionModal(doc.doc_id)}
+                          >
+                            版次审计
+                          </button>
+                          <button
+                            type="button"
+                            className="link-action link-action-danger"
+                            disabled={!canWrite}
+                            title={!canWrite ? "只读角色 (reader) 无法下架文档" : `下架文档 ${doc.doc_id}`}
+                            onClick={() => {
+                              setRetireError(null);
+                              setRetireTarget(doc);
+                            }}
+                          >
+                            下架文档
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -818,6 +974,82 @@ export const CatalogPage: React.FC = () => {
           </div>
         ) : null}
       </section>
+
+      {retireTarget ? (
+        <div
+          className="modal-scrim"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !retiring) setRetireTarget(null);
+          }}
+        >
+          <div
+            className="modal-box"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="retire-doc-title"
+          >
+            <div className="modal-head">
+              <div>
+                <h2 className="modal-title" id="retire-doc-title">
+                  确认下架文档
+                </h2>
+                <p className="section-note" style={{ margin: "6px 0 0" }}>
+                  下架操作将停用该文档在作用域 <span className="mono">{scope}</span> 下的活跃解析块、将关联物性标记为已替代，并关闭关联的待复核单。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={retiring}
+                onClick={() => setRetireTarget(null)}
+                aria-label="关闭下架确认弹窗"
+              >
+                <IconX size={13} />
+              </button>
+            </div>
+
+            <div className="kv-grid" style={{ marginBottom: 14 }}>
+              <span className="kv-k">文件名</span>
+              <span className="kv-v">{retireTarget.file_name ?? retireTarget.doc_id}</span>
+              <span className="kv-k">文档编号</span>
+              <span className="kv-v mono">{retireTarget.doc_id}</span>
+              <span className="kv-k">活跃解析块</span>
+              <span className="kv-v mono">{retireTarget.active_block_count}</span>
+              <span className="kv-k">放行物性数</span>
+              <span className="kv-v mono">{retireTarget.searchable_property_count}</span>
+            </div>
+
+            {retireError ? (
+              <div style={{ marginBottom: 12 }}>
+                <FourElementCallout
+                  error={retireError}
+                  compact
+                  onOpenCredentials={openCredentialModal}
+                />
+              </div>
+            ) : null}
+
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={retiring}
+                onClick={() => setRetireTarget(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={retiring}
+                onClick={() => void handleConfirmRetire()}
+              >
+                {retiring ? "下架中…" : "确认下架文档"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </main>
   );
 };

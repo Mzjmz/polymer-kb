@@ -1,0 +1,133 @@
+# Prometheus Alerting Rules for polymer-kb Unified Knowledge Gateway.
+# Load via `rule_files` in prometheus.yml and verify with:
+#   promtool check rules deploy/prometheus_alerts.yml
+#
+# All metric names and labels are strictly aligned with
+# src/polymer_kb/api/metrics.py (Prometheus Exposition Format 0.0.4).
+
+groups:
+  - name: polymer_kb_gateway_availability
+    interval: 30s
+    rules:
+      - alert: PolymerKBHigh5xxErrorRate
+        expr: |
+          (
+            sum(rate(polymer_kb_http_requests_total{status_class="5xx"}[5m]))
+            / clamp_min(sum(rate(polymer_kb_http_requests_total[5m])), 1e-6)
+          ) > 0.05
+          and sum(rate(polymer_kb_http_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb 网关 5xx 错误率超过 5%"
+          description: "过去 5 分钟 5xx 占比为 {{ $value | humanizePercentage }}，请立即检查网关审计日志、PG 与 Milvus 就绪状态（/readyz）。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#5-故障排查与值班-sop"
+
+      - alert: PolymerKBHighApiLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, path_group) (
+              rate(polymer_kb_http_request_duration_seconds_bucket[5m])
+            )
+          ) > 5.0
+          and sum by (path_group) (
+            rate(polymer_kb_http_request_duration_seconds_count[5m])
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb 路由 {{ $labels.path_group }} P95 延迟超过 5s"
+          description: "非 SSE 接口 {{ $labels.path_group }} 过去 5 分钟 P95 延迟达到 {{ $value | humanizeDuration }}，请排查 LLM 队列排队、Milvus 检索耗时与 PG 连接池。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#4-监控告警与-slosli-指标体系"
+
+      - alert: PolymerKBLlmQueueRejections
+        expr: rate(polymer_kb_llm_queue_rejected_total[5m]) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb LLM 并发队列持续拒绝请求"
+          description: "过去 5 分钟 LLM 并发槽溢出/超时拒绝速率为 {{ $value | printf \"%.2f\" }}/s，请评估 GATEWAY_MAX_CONCURRENT_LLM、GATEWAY_MAX_QUEUE_DEPTH 与 Worker 数。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#3-容量规划sizing与多-worker-资源公式"
+
+  - name: polymer_kb_dependencies_and_resilience
+    interval: 30s
+    rules:
+      - alert: PolymerKBCircuitBreakerOpen
+        expr: polymer_kb_circuit_breaker_state{state="open"} == 1
+        for: 1m
+        labels:
+          severity: critical
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb 上游熔断器 {{ $labels.endpoint }} 已打开"
+          description: "上游端点 {{ $labels.endpoint }} 熔断器处于 open 状态超过 1 分钟，LLM/Embedding/Rerank 调用可能被快速失败，请检查云端配额、网络出口或切换备用端点。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#5-故障排查与值班-sop"
+
+      - alert: PolymerKBRedisRateLimiterFallback
+        expr: polymer_kb_redis_fallback_active == 1
+        for: 2m
+        labels:
+          severity: warning
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb Redis 限流器 {{ $labels.limiter }} 已降级为本地内存模式"
+          description: "多 Worker / 多节点部署下全局限流与鉴权失败防爆破收敛已退化为进程本地桶，请检查 Redis 7 连通性、REDIS_PASSWORD 与 GATEWAY_REDIS_URL。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#5-故障排查与值班-sop"
+
+      - alert: PolymerKBPgPoolNearSaturation
+        expr: |
+          (
+            polymer_kb_pg_pool_connections{state="active"}
+            / ignoring(state) clamp_min(polymer_kb_pg_pool_connections{state="max_size"}, 1)
+          ) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb PostgreSQL 连接池使用率超过 85%"
+          description: "单进程活跃连接占 max_size 比例为 {{ $value | humanizePercentage }}，请核对 workers * PG_POOL_MAX_SIZE + admin_headroom < max_connections 与慢查询。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#3-容量规划sizing与多-worker-资源公式"
+
+      - alert: PolymerKBMilvusErrorRateElevated
+        expr: sum by (operation) (rate(polymer_kb_milvus_errors_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb Milvus {{ $labels.operation }} 错误速率升高"
+          description: "过去 5 分钟 Milvus {{ $labels.operation }} 错误速率为 {{ $value | printf \"%.2f\" }}/s，请检查 milvus-standalone/etcd/minio 健康状态与 Collection Alias 加载情况。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#5-故障排查与值班-sop"
+
+  - name: polymer_kb_pipelines_and_sync
+    interval: 60s
+    rules:
+      - alert: PolymerKBOutboxFailedEvents
+        expr: polymer_kb_outbox_events{status="failed"} > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb Milvus 同步 Outbox 存在失败死信事件"
+          description: "milvus_sync_outbox 当前有 {{ $value }} 条 status='failed' 事件，PG 与 Milvus 可能存在检索漂移，请按 Runbook 排查死信并执行 reconcile。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#5-故障排查与值班-sop"
+
+      - alert: PolymerKBStaleUploadJobs
+        expr: polymer_kb_upload_queue_jobs{state="stale"} > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: polymer-kb
+        annotations:
+          summary: "polymer-kb 文档上传队列存在僵尸任务"
+          description: "document_upload_jobs 当前检测到 {{ $value }} 个 stale 僵尸任务，请检查网关背景回收器（GATEWAY_UPLOAD_REAP_INTERVAL_S）及 MinerU 外部解析状态。"
+          runbook: "docs/ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#5-故障排查与值班-sop"

@@ -71,6 +71,7 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
     credVersion,
     polymerFamilies,
     catalogOverview,
+    canWrite,
     openCredentialModal,
     refreshCatalogOverview,
   } = usePortal();
@@ -386,6 +387,15 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
         </div>
       ) : null}
 
+      {!canWrite ? (
+        <div className="callout callout-warn" role="status" style={{ marginBottom: 12 }}>
+          <div className="callout-title">
+            <IconAlert size={14} />
+            <span>当前账号为只读权限（reader），已禁用文档上传与入库操作。</span>
+          </div>
+        </div>
+      ) : null}
+
       {!hideFrozenBanner && isFrozenV1 ? (
         <div className="frozen-v1-banner" role="status">
           <IconAlert size={15} />
@@ -525,7 +535,8 @@ export const PdfUploadPanel: React.FC<PdfUploadPanelProps> = ({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={!selectedFile || submitting}
+              disabled={!canWrite || !selectedFile || submitting}
+              title={!canWrite ? "只读角色 (reader) 无法上传文档" : undefined}
             >
               {submitting ? "提交中…" : "上传并解析入库"}
             </button>
