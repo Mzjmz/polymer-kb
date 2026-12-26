@@ -2078,6 +2078,9 @@ def _run_upload_pipeline(
                     resolved_cache_root,
                     api_key=mineru_token,
                     base_url=settings.mineru_api_base_url,
+                    allow_fake_ip_proxy=(
+                        getattr(settings, "mineru_allow_fake_ip_proxy", False) is True
+                    ),
                 ) as mineru_client:
                     parsed = mineru_client.parse_pdf(raw_bytes, file_name=file_name)
                 payload = parsed.payload

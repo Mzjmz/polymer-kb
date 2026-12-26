@@ -616,6 +616,9 @@ def freeze_corpus() -> dict[str, Any]:
         settings.parsed_cache_dir,
         api_key=settings.mineru_api_key,
         base_url=settings.mineru_api_base_url,
+        allow_fake_ip_proxy=(
+            getattr(settings, "mineru_allow_fake_ip_proxy", False) is True
+        ),
         timeout=300.0,
         max_polls=600,
         poll_interval_s=5.0,

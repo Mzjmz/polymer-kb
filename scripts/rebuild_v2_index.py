@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from typing import Any
@@ -77,6 +78,68 @@ def _docker_milvus_mem() -> str:
         return f"unavailable ({exc})"
 
 
+_OPTIONAL_PROP_COLUMNS: tuple[str, ...] = (
+    "condition_load_kg",
+    "condition_direction",
+)
+
+_PROBE_PROP_COLUMNS_SQL = """
+SELECT attname
+FROM pg_catalog.pg_attribute
+WHERE attrelid = to_regclass('material_properties')
+  AND attnum > 0
+  AND NOT attisdropped
+  AND attname = ANY(%s)
+"""
+
+
+def _probe_material_property_columns(conn: Any) -> set[str]:
+    rows = conn.execute(
+        _PROBE_PROP_COLUMNS_SQL,
+        (list(_OPTIONAL_PROP_COLUMNS),),
+    ).fetchall()
+    cols: set[str] = set()
+    for row in rows:
+        name = row.get("attname") if isinstance(row, dict) else row[0]
+        if isinstance(name, str) and name in _OPTIONAL_PROP_COLUMNS:
+            cols.add(name)
+    return cols
+
+
+def _build_property_select_sql(existing_optional_columns: Collection[str]) -> str:
+    present = set(existing_optional_columns)
+    optional_exprs = ",\n                   ".join(
+        f"mp.{col}" if col in present else f"NULL AS {col}"
+        for col in _OPTIONAL_PROP_COLUMNS
+    )
+    return f"""
+            SELECT mp.prop_id, mp.doc_id, mp.block_id, mp.grade_id,
+                   mp.property_category, mp.property_name_std, mp.value_role,
+                   mp.raw_value_str, mp.raw_unit, mp.value_relation,
+                   mp.si_lower, mp.si_upper, mp.si_unit, mp.enum_value_std,
+                   mp.test_standard_raw, mp.test_standard_family,
+                   mp.specimen_code, mp.condition_state, mp.condition_temp_c,
+                   mp.condition_humidity_pct, mp.condition_load_mpa,
+                   mp.condition_thickness_mm, mp.condition_frequency_hz,
+                   mp.condition_extra_json,
+                   {optional_exprs},
+                   mp.evidence_page, mp.trust_level, mp.review_status,
+                   mp.conflict_group_id, mp.is_latest_revision,
+                   mg.canonical_grade, mg.polymer_family AS grade_polymer_family,
+                   mg.manufacturer AS grade_manufacturer
+            FROM material_properties mp
+            JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+            JOIN material_grades mg ON mg.grade_id = mp.grade_id
+            WHERE mp.value_role IN ('typical', 'nominal')
+              AND mp.review_status IN ('auto_approved', 'approved')
+              AND mp.conflict_group_id IS NULL
+              AND mp.is_latest_revision = TRUE
+              AND rd.is_latest_revision = TRUE
+              AND rd.parse_status = 'ready_for_index'
+            ORDER BY mp.doc_id, mp.grade_id, mp.property_name_std, mp.prop_id
+            """
+
+
 def _load_stress100_snapshot(dsn: str) -> tuple[
     dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -112,32 +175,9 @@ def _load_stress100_snapshot(dsn: str) -> tuple[
         ).fetchall()
         block_list = [dict(r) for r in blocks]
 
-        prop_rows = conn.execute(
-            """
-            SELECT mp.prop_id, mp.doc_id, mp.block_id, mp.grade_id,
-                   mp.property_category, mp.property_name_std, mp.value_role,
-                   mp.raw_value_str, mp.raw_unit, mp.value_relation,
-                   mp.si_lower, mp.si_upper, mp.si_unit, mp.enum_value_std,
-                   mp.test_standard_raw, mp.test_standard_family,
-                   mp.specimen_code, mp.condition_state, mp.condition_temp_c,
-                   mp.condition_humidity_pct, mp.condition_load_mpa,
-                   mp.condition_thickness_mm, mp.condition_frequency_hz,
-                   mp.evidence_page, mp.trust_level, mp.review_status,
-                   mp.conflict_group_id, mp.is_latest_revision,
-                   mg.canonical_grade, mg.polymer_family AS grade_polymer_family,
-                   mg.manufacturer AS grade_manufacturer
-            FROM material_properties mp
-            JOIN raw_documents rd ON rd.doc_id = mp.doc_id
-            JOIN material_grades mg ON mg.grade_id = mp.grade_id
-            WHERE mp.value_role IN ('typical', 'nominal')
-              AND mp.review_status IN ('auto_approved', 'approved')
-              AND mp.conflict_group_id IS NULL
-              AND mp.is_latest_revision = TRUE
-              AND rd.is_latest_revision = TRUE
-              AND rd.parse_status = 'ready_for_index'
-            ORDER BY mp.doc_id, mp.grade_id, mp.property_name_std, mp.prop_id
-            """
-        ).fetchall()
+        optional_cols = _probe_material_property_columns(conn)
+        prop_sql = _build_property_select_sql(optional_cols)
+        prop_rows = conn.execute(prop_sql).fetchall()
         grouped_props: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         for row in prop_rows:
             key = (str(row["grade_id"]), str(row["doc_id"]))

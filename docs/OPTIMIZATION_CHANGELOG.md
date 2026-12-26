@@ -4,7 +4,7 @@
 > 1. **AWR 全流程闭环强制令**：无论是每一次的**版本优化、性能优化、Bug 修复还是前端建设**，全部必须通过 **AWR**（`.awr/intake/work-ledger.yaml` 建单 → `awr work prepare/claim` 认领 → 实施与实测 → 落盘 `.awr/artifacts/*-report.json` 验收证据 → `awr work prepare-completion` / `awr work complete` 关单）进行全生命周期闭环管理，同时严守 `src/polymer_kb/` 与 `eval/` **零 `import awr`** 的物理隔离红线。
 > 2. **三层协作开发模式铁律**：严格执行 **「`Neon (XHigh)` 做大脑 + `Helium (High)` 并发开发 + `Helium (XHigh)` 挑刺复审」**（疑难架构决策交 `Neon (XHigh)` 拍板），每次大改必须全量 `ruff` + `pytest` + 冻结 `v1` 对账 `total_diff=0` 后提交。
 > 3. **双账同步**：每次验收提交前，必须同步更新本文档与 `.awr/intake/work-ledger.yaml`（对应工作项 ID：`W7B-01..03`、`W7C-01..04`、`W6D-01`、`GW-01..07`、`W7D-01..03`、`W7E-01..03`、`W7F-01`、`W8-01..10`）。
-> 4. **当前最新基线**：`main`（`2026-12-26`，Wave 16 `W16-01` 已闭环 @ `9674cca` / `31254d8`，`2,470 passed`，`Toxic-Reviewer-W16 VERDICT: PASS`；Wave 16.5 `W16.5-01` Slice 1+2 残余清零收口落盘；冻结 `v1` `1,055+22 / total_diff=0` & 活库 `stress100_v2` `20,387+253 / total_diff=0`）。
+> 4. **当前最新基线**：`main`（`2026-12-26`，Wave 16 `W16-01` 已闭环 @ `9674cca` / `31254d8`，`2,470 passed`，`Toxic-Reviewer-W16 VERDICT: PASS`；Wave 16.5 `W16.5-01` Slice 1+2 残余清零收口落盘；Wave 17 `W17-01` MinerU Fake-IP 显式 Opt-In 与 `rebuild_v2_index.py` `sql/009` 列兼容透传已落盘；冻结 `v1` `1,055+22 / total_diff=0` & 活库 `stress100_v2` `20,387+253 / total_diff=0`）。
 
 ---
 
@@ -150,6 +150,11 @@
 - **`W16.5-01`**（Wave 16.5，Post-W16 红队审计实锤残余清零 — 科学护栏与路由精修 + 商业 API 错误映射、MCP/Auth 安全加固、备份加固、文档口径统一与前端 UX 精修）：
   - **Slice 1（科学/路由/护栏/检索精修）**：覆盖 `advisor.py`、`router.py`、`families.py`、`answerer.py`、`retriever.py`、`service.py` 残余科学边界与路由精修收口。
   - **Slice 2（商业 API 错误映射、安全加固、运维备份、文档统一与前端 UX 精修）**：`lifecycle.py` 捕获 `retire_document_for_deletion` `ValueError` 并映射标准 `409 EXPERT_PROPERTY_PROTECTED`（含事务回滚防 500）；`mcp/server.py` 为独立 HTTP MCP `validate_public_bind_policy` 透传 `redis_url`/`redis_require_tls`/`workers`；`workflows.py` 批审署名绑定已鉴权 `principal.caller_id`（防 `body.reviewer_id` 伪造，仅 `auth_mode=none` 允许回退）且 `sync=True` 仅在 `failed_chunks==0 && not errors` 时计入 `synced_docs`；`auth.py` 扩充 `>=8` 位弱 Redis 口令黑名单与全同字符弱串拦截；`backup_pg_milvus.ps1` 纳入 `$MilvusCollection` 标识符白名单、拦截指向 `C:`/`C$` 的符号链接/Junction 目标祖先并校验 `-IncludeParsedCache` 复制后 SHA-256；`docs/GATEWAY_GUIDE.md` 精确对齐 `_AUTH_EXEMPT_GET_PATHS`（明确 `/docs`/`/redoc`/`/openapi.json`/`/docs-full`/`/openapi-full.json` 强制鉴权）与 `36 路径` 完整契约；前端 `EvidenceDrawer` 降级标签切 `.cond-tag-diff`、`ReviewQueueTab` 支持 `20/50/100/200` 页大小与 `sync=true` 开关、`CatalogPage` 含 `warnings` 下架切暖琥珀 `.callout-warn`、`PortalContext` 首屏 `authMeLoading` fail-closed 锁写、`IntegrationsPage`/`app.css` 补齐 `.callout-subtle` 样式、标明 `API Key / OIDC JWT 强鉴权` 并给出覆盖全部 5 个文档/规范链接的双认证头 `curl` 示例，重建 `web/dist`。
+
+- **`W17-01`**（Wave 17，真实商用 TDS 入库暴露缺陷修复：MinerU Fake-IP 代理兼容与 `rebuild_v2_index.py` `sql/009` 列透传）：
+  - **MinerU Fake-IP 显式 Opt-In（默认 fail-closed）**：`config.py` 新增 `mineru_allow_fake_ip_proxy: bool = False`（环境变量 `MINERU_ALLOW_FAKE_IP_PROXY`）；`clients/mineru.py` 新增 `_FAKE_IP_BENCHMARK_NET = ipaddress.ip_network("198.18.0.0/15")`、显式封堵 CGNAT `100.64.0.0/10`、拦截混淆 IPv4 字面量（纯整数/十六进制/八进制/简写点分）并强制 `allow_fake_ip_proxy` 布尔类型校验（默认 `False`），仅在同时满足「`allow_fake_ip_proxy is True`、协议为 `https`、非字面/混淆 IP 域名、命中白名单域名、DNS 解析结果为标准 `IPv4Address` 且位于 `198.18.0.0/15`」5 项条件时放行（字面 IP `https://198.18.0.123/...`、`[::ffff:198.18.0.123]`、混淆 IPv4、明文 `http`、非白名单域名、`::ffff:198.18.x.x` 与私网/IMDS/CGNAT 依然 100% 拒绝）；`ingestion/pipeline.py`、`api/document_upload.py`、`eval/stress100.py`、`eval/corpus_freeze.py`、`docker-compose.gateway.yml`、`.env.example` 与 `docs/GATEWAY_GUIDE.md` 全链路严格布尔透传与文档化。
+  - **`scripts/rebuild_v2_index.py` `sql/009` 列兼容透传**：始终查询 `sql/001` 基线列 `mp.condition_extra_json`，并通过只读 `pg_catalog.pg_attribute` + `to_regclass('material_properties')`（不依赖 `current_schema()`，兼容 `dict_row`/`tuple_row` 与非 `public` `search_path`）探测 `sql/009` 新增可选列 `condition_load_kg` 与 `condition_direction`，存在则 `SELECT mp.<col>`、缺失则补 `NULL AS <col>`，确保 `build_v2_property_card_chunks` 重建 V2 物性卡完整呈现 MFR 载荷与 `MD`/`TD` 方向。
+  - **专项回归测试**：新增 `tests/test_w17_01_mineru_fakeip_and_rebuild.py` 全覆盖默认拒绝、严格布尔校验、5 条件放行、重定向与上传 SSRF 对抗边界、混淆 IPv4 与混合 DNS 拒绝、全调用点透传、`docker-compose.gateway.yml`/`.env.example` 默认值及 pre/post-009 重建投影。
 
 ---
 

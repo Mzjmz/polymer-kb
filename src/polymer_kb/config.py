@@ -52,6 +52,7 @@ class Settings(BaseSettings):
 
     mineru_api_base_url: str = "https://mineru.net/api/v4"
     mineru_api_key: str = Field(default="", repr=False)
+    mineru_allow_fake_ip_proxy: bool = False
     dashscope_api_key: str = Field(default="", repr=False)
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     dashscope_rerank_url: str = (

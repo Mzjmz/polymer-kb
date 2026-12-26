@@ -475,6 +475,9 @@ def run_parse(manifest: SequenceManifest, *, parse_workers: int) -> dict[str, An
                 settings.parsed_cache_dir,
                 api_key=settings.mineru_api_key,
                 base_url=settings.mineru_api_base_url,
+                allow_fake_ip_proxy=(
+                    getattr(settings, "mineru_allow_fake_ip_proxy", False) is True
+                ),
                 freeze_lock_path=None,
                 timeout=180.0,
                 max_polls=200,
@@ -549,6 +552,9 @@ def run_ingest(
         settings.parsed_cache_dir,
         api_key=settings.mineru_api_key,
         base_url=settings.mineru_api_base_url,
+        allow_fake_ip_proxy=(
+            getattr(settings, "mineru_allow_fake_ip_proxy", False) is True
+        ),
         freeze_lock_path=None,
         timeout=180.0,
         max_polls=200,

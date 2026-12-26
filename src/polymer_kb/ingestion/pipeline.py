@@ -487,6 +487,9 @@ def ingest_pdf_file(
             settings.parsed_cache_dir,
             api_key=settings.mineru_api_key,
             base_url=settings.mineru_api_base_url,
+            allow_fake_ip_proxy=(
+                getattr(settings, "mineru_allow_fake_ip_proxy", False) is True
+            ),
         )
     if dashscope_client is None:
         dashscope_client = DashScopeClient(

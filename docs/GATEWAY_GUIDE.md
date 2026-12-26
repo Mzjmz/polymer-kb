@@ -165,6 +165,12 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 | `GATEWAY_AUDIT_LOG_ENABLED` / `GATEWAY_AUDIT_LOG_FILE` / `GATEWAY_AUDIT_LOG_PER_WORKER` | `true` / `data/logs/audit.jsonl` / `false` | 结构化 JSONL 审计日志开关、路径与多 Worker 按 PID 分文件（`audit.<pid>.jsonl`） |
 | `GATEWAY_WEB_DIST_DIR` | `web/dist` | 前端 SPA 静态构建目录（缺失 `index.html` 时自动回退 `ui.py`） |
 
+**MinerU 代理 DNS 兼容变量（默认 fail-closed）**：
+
+| 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `MINERU_ALLOW_FAKE_IP_PROXY` | `false` | 仅用于工作站/企业代理使用 Clash/Mihomo 等 RFC 2544 `198.18.0.0/15` Fake-IP DNS 的环境。开启后仅对**允许域名白名单内的 HTTPS 域名**放行 DNS 解析落入标准 IPv4 `198.18.0.0/15` 的结果；仍严格拦截字面 IP（如 `https://198.18.0.123/...`）、明文 `http://`、非白名单域名、IPv4-mapped IPv6（`::ffff:198.18.x.x`）以及全部私网/环回/链路本地/IMDS（`169.254.169.254`）网段。 |
+
 ### 3.2 `production` Profile 与非回环绑定 Fail-Closed 护栏
 
 `validate_public_bind_policy()`（`src/polymer_kb/api/auth.py`）在 `polymer-kb serve` 与 `polymer-kb mcp --transport http` 启动前强制执行：

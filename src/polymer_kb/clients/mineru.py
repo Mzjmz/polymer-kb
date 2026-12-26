@@ -526,6 +526,22 @@ def _select_item(
     raise MinerUExtractionError("MinerU batch result has no matching file")
 
 
+_HEX_LABEL_RE = re.compile(r"^0x[0-9a-f]+$")
+_DIGIT_LABEL_RE = re.compile(r"^[0-9]+$")
+_FAKE_IP_BENCHMARK_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _is_obfuscated_ipv4_literal(host: str) -> bool:
+    labels = host.split(".")
+    if not labels:
+        return False
+    last = labels[-1]
+    if _DIGIT_LABEL_RE.fullmatch(last) or _HEX_LABEL_RE.fullmatch(last):
+        return True
+    return not any("a" <= ch <= "z" for ch in last)
+_DISALLOWED_IPV4_NETS: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("100.64.0.0/10"),  # RFC 6598 shared address space (CGNAT)
+)
 _DISALLOWED_IPV6_NETS: tuple[ipaddress.IPv6Network, ...] = (
     ipaddress.IPv6Network("::/96"),          # IPv4-compatible (deprecated)
     ipaddress.IPv6Network("64:ff9b::/96"),   # NAT64 well-known prefix
@@ -547,6 +563,8 @@ def _is_disallowed_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
                 return True
         if any(addr in net for net in _DISALLOWED_IPV6_NETS):
             return True
+    elif any(addr in net for net in _DISALLOWED_IPV4_NETS):
+        return True
     return bool(
         addr.is_private
         or addr.is_loopback
@@ -622,6 +640,7 @@ class MinerUClient:
         allowed_download_hosts: Sequence[str] | None = None,
         dns_resolver: Callable[[str, int], Sequence[tuple[Any, ...]]] | None = None,
         allow_insecure_download_urls: bool = False,
+        allow_fake_ip_proxy: bool = False,
     ) -> None:
         if http_client is not None and transport is not None:
             raise MinerUConfigError("pass only one of http_client or transport")
@@ -639,6 +658,8 @@ class MinerUClient:
             or retry_backoff_s < 0
         ):
             raise MinerUConfigError("retry_backoff_s must be a number >= 0")
+        if not isinstance(allow_fake_ip_proxy, bool):
+            raise MinerUConfigError("allow_fake_ip_proxy must be a boolean")
         self._cache_dir = Path(parsed_cache_dir)
         self._api_key = (api_key or "").strip()
         self._base_url = str(base_url).rstrip("/")
@@ -675,6 +696,7 @@ class MinerUClient:
             self._allowed_download_hosts = _normalize_allowed_hosts(allowed_download_hosts)
         self._dns_resolver = dns_resolver
         self._allow_insecure_download_urls = bool(allow_insecure_download_urls)
+        self._allow_fake_ip_proxy = allow_fake_ip_proxy
         self._closed = False
 
     def __enter__(self) -> Self:
@@ -914,6 +936,8 @@ class MinerUClient:
             ip_literal = None
         if ip_literal is not None and _is_disallowed_ip(ip_literal):
             raise MinerUExtractionError("MinerU download URL points to a disallowed IP address")
+        if ip_literal is None and _is_obfuscated_ipv4_literal(host):
+            raise MinerUExtractionError("MinerU download URL points to a disallowed IP address")
 
         if not _host_matches_allowlist(host, self._allowed_download_hosts):
             raise MinerUExtractionError(f"MinerU download host is not allowed: {host}")
@@ -944,9 +968,17 @@ class MinerUClient:
                         f"MinerU download host returned invalid IP: {ip_str!r}"
                     ) from None
                 if _is_disallowed_ip(resolved_ip):
-                    raise MinerUExtractionError(
-                        "MinerU download URL resolves to a disallowed IP address"
+                    allow_fake_ip = (
+                        self._allow_fake_ip_proxy is True
+                        and scheme == "https"
+                        and ip_literal is None
+                        and isinstance(resolved_ip, ipaddress.IPv4Address)
+                        and resolved_ip in _FAKE_IP_BENCHMARK_NET
                     )
+                    if not allow_fake_ip:
+                        raise MinerUExtractionError(
+                            "MinerU download URL resolves to a disallowed IP address"
+                        )
         return url
 
     def _download_zip(self, zip_url: str) -> bytes:
