@@ -1956,6 +1956,16 @@ work_items:
   "priority": "P1"
   "evidence": [".awr/artifacts/w16-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-1af8c27647633b644eab0e4591f23f8c"
+  "title": "Wave 16.5: 清零 Post-W16 红队 6 项代码尾项，工程分实打实站上 75+"
+  "status": "completed"
+  "acceptance": ["S1(Science/Safety/Cache): advisor.py 封堵 5 处纵深正则绕过(预混后加入/它们/混匀后加入与同一烧杯/Rule3警示+试模/跨句碱守卫); router.py 排除 kg* 乘号单位与无主条件错挂并保留混问 MFR; families.py 补中文 ABS 共聚物; answerer.py 补单字母前缀牌号与表面电阻率; retriever.py 修正 pypdf 降权顺序与显式保底判断; service.py 升版应答缓存版本","S2(API/Security/Docs/UX): lifecycle.py:634 捕获 ValueError 映射 409; mcp/server.py 透传 redis_url/redis_require_tls; workflows.py 批审署名绑定 principal.caller_id 与校验 summary.errors; auth.py 扩充常见弱 Redis 口令黑名单; GATEWAY_GUIDE.md 对齐 /docs/redoc/openapi.json 强鉴权与 36 路径; backup_pg_milvus.ps1 校验 MilvusCollection 标识符/复制后 SHA-256/C 盘符号链接; 前端 pypdf 警示色/批审可选页大小 20-200 与 sync 开关/下架告警琥珀提示/authMeLoading fail-closed/IntegrationsPage 全量鉴权提示并重建 web/dist; 更新 OPTIMIZATION_CHANGELOG.md","全量验证通过: pytest 0失败、ruff 0错误、web tsc/vitest/build 0错误、公共 openapi.json 严守15路径、docker compose 双 profile 校验、双库 reconcile total_diff=0、独立只读 Toxic-Reviewer-W16_5 (Gemini Helium XHigh) VERDICT: PASS"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "全量测试与双库对账过绿后派发独立只读 Toxic-Reviewer-W16_5 (Gemini Helium XHigh) 复审至 VERDICT: PASS"
+  "priority": "P1"
+  "evidence": [".awr/artifacts/w16-5-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
