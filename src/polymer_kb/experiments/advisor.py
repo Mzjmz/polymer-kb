@@ -521,7 +521,15 @@ _PROP_SEARCH_HINTS: dict[str, str] = {
     "hdt": "heat deflection temperature 热变形温度",
     "ul94_rating": "UL94 flame retardant 阻燃机理",
     "loi": "LOI flame retardant 阻燃",
+    "limiting_oxygen_index": "LOI flame retardant 阻燃",
     "elongation_at_break": "elongation toughness 断裂伸长率 增韧",
+    "thermal_conductivity": "thermal conductivity 导热",
+    "glass_transition_temp": "glass transition temperature Tg 玻璃化转变温度",
+    "melting_temp": "melting temperature 熔融温度",
+    "water_absorption_24h": "water absorption 吸水率",
+    "dielectric_constant": "dielectric constant 介电常数",
+    "dissipation_factor": "dissipation factor 介电损耗",
+    "compressive_strength": "compressive strength 抗压强度",
 }
 
 _ROLE_SEARCH_HINTS: dict[str, str] = {
@@ -587,6 +595,53 @@ _PROPOSED_RUN_AFTER_RE = re.compile(
 _PROPOSAL_TABLE_RUN_ROW_RE = re.compile(r"^\|\s*(\[Run[-\s]?\d+\])\s*\|", re.IGNORECASE)
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
 
+_INTERNAL_FAMILY_TOKENS: frozenset[str] = frozenset(
+    {"MULTI", "MULTIPLE", "MIXED", "OTHER", "UNKNOWN", "N/A"}
+)
+
+_INTERNAL_PREFIX_NORM_RE = re.compile(
+    r"(?<![A-Za-z0-9])FM[-_](?=(?:TPE|TPU|PP|PE|PA|PC|ABS|EPOXY)\b)",
+    re.IGNORECASE,
+)
+
+_DOMAIN_MATERIAL_HINTS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"环氧树脂|环氧|\bepoxy\b", re.IGNORECASE), "epoxy resin", "环氧树脂"),
+    (re.compile(r"氧化铝|\bAl2O3\b|Al₂O₃|\balumina\b", re.IGNORECASE), "Al2O3 alumina", "氧化铝"),
+    (re.compile(r"氮化硼|(?<![A-Za-z0-9])(?:h-)?BN(?![A-Za-z0-9])|boron\s+nitride", re.IGNORECASE), "boron nitride BN", "氮化硼"),
+    (re.compile(r"二氧化硅|\bSiO2\b|SiO₂|\bsilica\b", re.IGNORECASE), "silica SiO2", "二氧化硅"),
+    (re.compile(r"碳纳米管|\b(?:MW)?CNTs?\b|carbon\s+nanotube", re.IGNORECASE), "CNT", "碳纳米管"),
+    (re.compile(r"石墨烯|\bgraphene\b", re.IGNORECASE), "graphene", "石墨烯"),
+    (re.compile(r"石墨|\bgraphite\b", re.IGNORECASE), "graphite", "石墨"),
+    (re.compile(r"热塑性弹性体|弹性体|\bTPE\b|\belastomers?\b", re.IGNORECASE), "TPE elastomer", "弹性体"),
+    (re.compile(r"热塑性聚氨酯|\bTPU\b", re.IGNORECASE), "TPU", "热塑性聚氨酯"),
+    (re.compile(r"聚烯烃弹性体|\bPOE\b", re.IGNORECASE), "POE", "聚烯烃弹性体"),
+    (re.compile(r"聚酰胺\s*66|尼龙\s*66|\bPA66\b", re.IGNORECASE), "PA66", "尼龙66"),
+    (re.compile(r"聚酰胺\s*6(?!\d)|尼龙\s*6(?!\d)|\bPA6\b", re.IGNORECASE), "PA6", "尼龙6"),
+    (re.compile(r"聚四氟乙烯|\bPTFE\b", re.IGNORECASE), "PTFE", "聚四氟乙烯"),
+    (re.compile(r"聚碳酸酯|(?<![A-Za-z0-9])PC(?![A-Za-z0-9])", re.IGNORECASE), "polycarbonate PC", "聚碳酸酯"),
+    (re.compile(r"聚丙烯|(?<![A-Za-z0-9])PP(?![A-Za-z0-9])", re.IGNORECASE), "polypropylene PP", "聚丙烯"),
+    (re.compile(r"聚乙烯|(?<![A-Za-z0-9])(?:HDPE|LDPE|PE)(?![A-Za-z0-9])", re.IGNORECASE), "polyethylene PE", "聚乙烯"),
+    (re.compile(r"聚对苯二甲酸乙二醇酯|(?<![A-Za-z0-9])r?PET(?![A-Za-z0-9])", re.IGNORECASE), "PET", "聚对苯二甲酸乙二醇酯"),
+    (re.compile(r"玻璃纤维|玻纤|(?<![A-Za-z0-9])GF\d*(?![A-Za-z0-9])|glass\s+fiber", re.IGNORECASE), "glass fiber", "玻纤"),
+    (re.compile(r"碳纤维|(?<![A-Za-z0-9])CF\d*(?![A-Za-z0-9])|carbon\s+fiber", re.IGNORECASE), "carbon fiber", "碳纤维"),
+    (re.compile(r"复合材料|复合|\bcomposites?\b", re.IGNORECASE), "composite", "复合材料"),
+)
+
+_TOPIC_MECHANISM_HINTS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"湿热老化|湿热|\bhygrothermal\b", re.IGNORECASE), "hygrothermal aging", "湿热老化"),
+    (re.compile(r"高温老化|热老化|老化|\bthermal\s+aging\b|\baging\b", re.IGNORECASE), "thermal aging", "热老化"),
+    (
+        re.compile(
+            r"玻璃化转变温度|玻璃化温度|\bglass[\s-]+transition\b|(?<![A-Za-z0-9])Tg(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        ),
+        "glass transition temperature Tg",
+        "玻璃化转变温度",
+    ),
+    (re.compile(r"导热系数|热导率|导热|\bthermal\s+conductiv\w*", re.IGNORECASE), "thermal conductivity", "导热"),
+    (re.compile(r"稳定性|保持率|\bstability\b|\bretention\b", re.IGNORECASE), "stability", "稳定性"),
+)
+
 _INTERNAL_QUERY_NOISE_RE = re.compile(
     r"(?:"
     r"\bRun[-\s]?\d+\b"
@@ -594,25 +649,61 @@ _INTERNAL_QUERY_NOISE_RE = re.compile(
     r"|请?结合本课题[^，。,.;；]*"
     r"|给出[^，。,.;；]*方案[^，。,.;；]*"
     r"|与风险提示|红线|梯度数据"
-    r"|(?:>=|<=|≥|≤|>|<)\s*\d+(?:\.\d+)?\s*(?:MPa|GPa|kJ/m[²2]|J/m|°C|℃|C|wt%|%)"
+    r"|(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?)+"
+    r"|(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*/\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)+"
+    r"|(?:>=|<=|≥|≤|>|<)\s*\d+(?:\.\d+)?\s*(?:MPa|GPa|kPa|kJ/m[²2]|J/m|W/\(?m[·⋅*]K\)?|°\s*C|℃|°\s*F|℉|C(?![A-Za-z0-9])|wt\.?\s*%|vol\.?\s*%|%|days?|hrs?|h(?![A-Za-z0-9])|天|小时)?"
+    r"|(?<![A-Za-z0-9])(?:\d+(?:\.\d+)?\s*[-~～–—到至]\s*)?\d+(?:\.\d+)?\s*(?:°\s*[CF]|℃|℉)(?:\s*/\s*\d+(?:\.\d+)?\s*%\s*RH)?"
+    r"|(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*%\s*RH(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])(?:\d+(?:\.\d+)?\s*[-~～–—到至]\s*)?\d+(?:\.\d+)?\s*(?:天|日|周|个月|小时|分钟)"
+    r"|(?<![A-Za-z0-9])(?:\d+(?:\.\d+)?\s*[-~～–—到至]\s*)?\d+(?:\.\d+)?\s*(?:days?|weeks?|months?|hrs?|hours?|(?-i:[hd])(?!打印))(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])MULTI(?![A-Za-z0-9])"
     r"|从\s*\d+(?:\.\d+)?\s*(?:MPa|GPa|kJ/m[²2]|°C|℃)?\s*提升到\s*\d+(?:\.\d+)?\s*(?:MPa|GPa|kJ/m[²2]|°C|℃)?(?:以上)?"
     r")",
     re.IGNORECASE,
 )
 
 
-def build_external_literature_query(
-    snapshot: ProjectAnalysisSnapshot,
-    user_query: str,
-) -> str:
-    """Build a targeted public-literature search query from project state + user query."""
+def _is_generic_polymer_family(family: str) -> bool:
+    cleaned = family.strip().upper()
+    return not cleaned or cleaned in _INTERNAL_FAMILY_TOKENS
 
-    parts: list[str] = []
-    if snapshot.polymer_family.strip():
-        parts.append(snapshot.polymer_family.strip())
 
-    # Prioritize: (1) globally unmet must targets, (2) joint_best_run_code failed
-    # must bottlenecks (even if another run met them individually), (3) other unmet targets.
+def _truncate_word_boundary(text: str, max_chars: int = 80) -> str:
+    """Truncate without splitting ASCII/chemical tokens (e.g. ``Al2O3``)."""
+
+    stripped = text.strip()
+    if len(stripped) <= max_chars:
+        return stripped
+    cut = stripped[:max_chars]
+    if re.match(r"[A-Za-z0-9]", stripped[max_chars : max_chars + 1]):
+        last_space = cut.rfind(" ")
+        if last_space > 0:
+            cut = cut[:last_space]
+        else:
+            trimmed = re.sub(r"[A-Za-z0-9\-_]+$", "", cut).rstrip()
+            if trimmed:
+                cut = trimmed
+    return cut.rstrip()
+
+
+def _clean_literature_query_text(text: str) -> tuple[str, bool]:
+    """Strip internal run IDs, ratios, temperatures, durations, and MULTI tokens."""
+
+    had_noise = _INTERNAL_QUERY_NOISE_RE.search(text) is not None
+    cleaned = _INTERNAL_QUERY_NOISE_RE.sub(" ", text)
+    if _INTERNAL_PREFIX_NORM_RE.search(cleaned) is not None:
+        had_noise = True
+        cleaned = _INTERNAL_PREFIX_NORM_RE.sub("", cleaned)
+    cleaned = re.sub(r"[，。、；;：:（）()\[\]]+", " ", cleaned)
+    cleaned = re.sub(r"(?:^|\s)[/<>=≤≥~～]+(?=\s|$)", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned, had_noise
+
+
+def _select_prioritized_props(snapshot: ProjectAnalysisSnapshot) -> list[str]:
+    """Prioritize unmet must gaps, joint_best bottlenecks, then other unmet/target gaps."""
+
     unmet_props: list[str] = []
     for gap in snapshot.target_gaps:
         if gap.priority == "must" and not gap.met and gap.property_name_std not in unmet_props:
@@ -642,6 +733,127 @@ def build_external_literature_query(
         for gap in snapshot.target_gaps[:2]:
             if gap.property_name_std not in unmet_props:
                 unmet_props.append(gap.property_name_std)
+    return unmet_props
+
+
+def _snapshot_domain_blob(
+    snapshot: ProjectAnalysisSnapshot,
+    cleaned_user_query: str,
+) -> str:
+    fragments: list[str] = []
+    if not _is_generic_polymer_family(snapshot.polymer_family):
+        fragments.append(snapshot.polymer_family.strip())
+    if snapshot.title.strip():
+        fragments.append(snapshot.title.strip())
+    comp_names: list[str] = []
+    seen_comp: set[str] = set()
+    for run in snapshot.runs:
+        for comp in run.formulation:
+            name = comp.material_name.strip()
+            if not name:
+                continue
+            key = name.casefold()
+            if key not in seen_comp:
+                seen_comp.add(key)
+                comp_names.append(name)
+            if len(comp_names) >= 20:
+                break
+        if len(comp_names) >= 20:
+            break
+    fragments.extend(comp_names)
+    if cleaned_user_query:
+        fragments.append(cleaned_user_query)
+    raw = " ".join(fragments)
+    return _INTERNAL_PREFIX_NORM_RE.sub("", raw)
+
+
+def _match_hint_pairs(
+    text: str,
+    table: tuple[tuple[re.Pattern[str], str, str], ...],
+    *,
+    limit: int = 3,
+) -> list[tuple[str, str]]:
+    hits: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for pattern, en_term, zh_term in table:
+        if pattern.search(text) is None:
+            continue
+        if en_term in seen:
+            continue
+        seen.add(en_term)
+        hits.append((en_term, zh_term))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _append_unique_tokens(target: list[str], seen: set[str], phrase: str) -> None:
+    for tok in phrase.split():
+        low = tok.lower()
+        if low in seen or low == "multi":
+            continue
+        seen.add(low)
+        target.append(tok)
+
+
+def _build_mechanism_topic_query(
+    snapshot: ProjectAnalysisSnapshot,
+    cleaned_user_query: str,
+    unmet_props: list[str],
+) -> str:
+    """Build a concise bilingual (EN + ZH) query from real resin/filler + topic/target terms."""
+
+    domain_blob = _snapshot_domain_blob(snapshot, cleaned_user_query)
+    mat_hits = _match_hint_pairs(domain_blob, _DOMAIN_MATERIAL_HINTS, limit=3)
+    topic_hits = _match_hint_pairs(domain_blob, _TOPIC_MECHANISM_HINTS, limit=3)
+
+    en_tokens: list[str] = []
+    zh_tokens: list[str] = []
+    seen_en: set[str] = set()
+    seen_zh: set[str] = set()
+
+    if not mat_hits and not _is_generic_polymer_family(snapshot.polymer_family):
+        _append_unique_tokens(en_tokens, seen_en, snapshot.polymer_family.strip())
+    for en_term, zh_term in mat_hits:
+        _append_unique_tokens(en_tokens, seen_en, en_term)
+        _append_unique_tokens(zh_tokens, seen_zh, zh_term)
+
+    for en_term, zh_term in topic_hits:
+        _append_unique_tokens(en_tokens, seen_en, en_term)
+        _append_unique_tokens(zh_tokens, seen_zh, zh_term)
+
+    for prop in unmet_props[:2]:
+        hint = _PROP_SEARCH_HINTS.get(prop, prop.replace("_", " "))
+        for tok in hint.split():
+            if tok.isascii():
+                _append_unique_tokens(en_tokens, seen_en, tok)
+            else:
+                _append_unique_tokens(zh_tokens, seen_zh, tok)
+
+    combined = " ".join(en_tokens + zh_tokens).strip()
+    return combined[:160].strip()
+
+
+def build_external_literature_query(
+    snapshot: ProjectAnalysisSnapshot,
+    user_query: str,
+) -> str:
+    """Build a targeted public-literature search query from project state + user query."""
+
+    parts: list[str] = []
+    family = snapshot.polymer_family.strip()
+    cleaned_query, _had_noise = _clean_literature_query_text(user_query)
+    is_multi = _is_generic_polymer_family(family)
+    if family and not is_multi:
+        parts.append(family)
+    else:
+        domain_blob = _snapshot_domain_blob(snapshot, cleaned_query)
+        for en_term, _zh_term in _match_hint_pairs(domain_blob, _DOMAIN_MATERIAL_HINTS, limit=3):
+            parts.append(en_term)
+
+    # Prioritize: (1) globally unmet must targets, (2) joint_best_run_code failed
+    # must bottlenecks (even if another run met them individually), (3) other unmet targets.
+    unmet_props = _select_prioritized_props(snapshot)
     for prop in unmet_props:
         parts.append(_PROP_SEARCH_HINTS.get(prop, prop.replace("_", " ")))
 
@@ -657,22 +869,38 @@ def build_external_literature_query(
     for role in roles_seen:
         parts.append(_ROLE_SEARCH_HINTS[role])
 
-    cleaned_query = _INTERNAL_QUERY_NOISE_RE.sub(" ", user_query)
-    cleaned_query = re.sub(r"[，。、；;：:\s]+", " ", cleaned_query).strip()
     if cleaned_query:
-        parts.append(cleaned_query[:80])
+        parts.append(_truncate_word_boundary(cleaned_query, 80))
         en_fallback = build_glossary_fallback_en_query(cleaned_query)
         if en_fallback:
             existing_lower = " ".join(parts).lower()
             extra_terms = [
                 tok
                 for tok in en_fallback.split()
-                if tok.lower() not in existing_lower
+                if tok.lower() not in existing_lower and tok.lower() != "multi"
             ]
             if extra_terms:
-                parts.append(" ".join(extra_terms)[:80])
+                parts.append(_truncate_word_boundary(" ".join(extra_terms), 80))
 
-    return " ".join(parts).strip()
+    # Ensure key domain filler/aging/conductivity/Tg hints from formulation or title are represented
+    # even when the user query omits them or polymer_family is MULTI.
+    domain_blob = _snapshot_domain_blob(snapshot, cleaned_query)
+    existing_lower = " ".join(parts).lower()
+    if _match_hint_pairs(domain_blob, _TOPIC_MECHANISM_HINTS, limit=1) or is_multi:
+        extra_domain: list[str] = []
+        for en_term, _zh_term in (
+            _match_hint_pairs(domain_blob, _DOMAIN_MATERIAL_HINTS, limit=3)
+            + _match_hint_pairs(domain_blob, _TOPIC_MECHANISM_HINTS, limit=3)
+        ):
+            for tok in en_term.split():
+                if not _token_in_text(tok, existing_lower) and tok.lower() not in {
+                    t.lower() for t in extra_domain
+                }:
+                    extra_domain.append(tok)
+        if extra_domain:
+            parts.append(_truncate_word_boundary(" ".join(extra_domain), 80))
+
+    return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
 
 def _token_in_text(tok: str, text_lower: str) -> bool:
@@ -693,7 +921,7 @@ def build_external_literature_queries(
     snapshot: ProjectAnalysisSnapshot,
     user_query: str,
 ) -> list[str]:
-    """Return 1–2 targeted bilingual external-literature queries (gap + optional redline)."""
+    """Return 1–2 targeted bilingual external-literature queries (gap + optional redline/topic)."""
 
     primary = build_external_literature_query(snapshot, user_query)
     queries: list[str] = [primary] if primary else []
@@ -726,6 +954,7 @@ def build_external_literature_queries(
 
     if matched_redline and redline_phrases:
         family = snapshot.polymer_family.strip()
+        is_multi = _is_generic_polymer_family(family)
         deduped_tokens: list[str] = []
         seen_tok: set[str] = set()
         for phrase in redline_phrases[:4]:
@@ -735,7 +964,7 @@ def build_external_literature_queries(
                     seen_tok.add(low)
                     deduped_tokens.append(tok)
         term_str = " ".join(deduped_tokens)[:100].strip()
-        q2 = f"{family} {term_str}".strip() if family else term_str
+        q2 = f"{family} {term_str}".strip() if (family and not is_multi) else term_str
         primary_lower = primary.lower()
         family_lower = family.lower()
         q2_novel = [
@@ -745,6 +974,17 @@ def build_external_literature_queries(
         ]
         if q2 and q2.lower() != primary_lower and q2_novel:
             queries.append(q2)
+
+    if len(queries) < 2:
+        cleaned_query, had_noise = _clean_literature_query_text(user_query)
+        domain_blob = _snapshot_domain_blob(snapshot, cleaned_query)
+        is_multi = _is_generic_polymer_family(snapshot.polymer_family)
+        has_topic_cue = bool(_match_hint_pairs(domain_blob, _TOPIC_MECHANISM_HINTS, limit=1))
+        if is_multi or has_topic_cue or (had_noise and len(user_query.strip()) > 25):
+            unmet_props = _select_prioritized_props(snapshot)
+            topic_q2 = _build_mechanism_topic_query(snapshot, cleaned_query, unmet_props)
+            if topic_q2 and topic_q2.lower() != primary.lower():
+                queries.append(topic_q2)
 
     return queries[:2]
 

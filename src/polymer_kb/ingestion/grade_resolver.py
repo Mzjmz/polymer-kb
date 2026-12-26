@@ -164,6 +164,59 @@ _NON_GRADE_DIRECTION_OR_PLACEHOLDER = frozenset(
 _PURE_NUMBER_RE = re.compile(r"^\d+(?:[.,]\d+)?$")
 _BARE_ANGLE_RE = re.compile(r"^[±+\-]?\d+(?:\.\d+)?\s*°$")
 _ONE_LETTER_RE = re.compile(r"^[A-Za-z]$")
+_NON_GRADE_LEADING_CHARS = frozenset({")", "(", ".", ",", "/", "$", "*", "=", "+"})
+_NON_GRADE_VALUES_TOKEN_RE = re.compile(r"(?i)(?<![A-Za-z])values\d*(?![A-Za-z])")
+_SPACED_SCI_NOTATION_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
+_PURE_RATIO_PCT_RE = re.compile(
+    r"(?i)^\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)*\s*(?:wt\.?\s*%|vol\.?\s*%|mol\.?\s*%|%|phr)$"
+)
+_NON_GRADE_SUBSTRINGS: tuple[str, ...] = (
+    "hdt/af",
+    "hdt/bf",
+    "hdt,",
+    "heat deflection",
+    "charpy",
+    "izod",
+    "vicat",
+    "shrinkage",
+    "relative permittivity",
+    "dielectric constant",
+    "dissipation factor",
+    "water absorption",
+    "moisture absorption",
+    "volume resistivity",
+    "surface resistivity",
+    "thermal conductivity",
+    "tensile modulus",
+    "tensile strength",
+    "flexural modulus",
+    "flexural strength",
+    "melt flow",
+    "melt volume",
+    "sim. to iso",
+    "similar to iso",
+    "unnotch",
+    "v-notch",
+    "edgew",
+    "flatw",
+    "unannealed",
+    "sp=",
+)
+_FREQ_UNIT_START_RE = re.compile(r"(?i)^(?:hz|khz|mhz|ghz)(?:\b|[\s(\d])")
+_FREQ_OR_TIME_SUFFIX_RE = re.compile(
+    r"(?:"
+    r"(?i:(?:^|\s|\d)(?:hz|khz|mhz|ghz)\s*$)"
+    r"|(?i:^\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*$)"
+    r"|(?i:(?:/\s*\d+(?:\.\d+)?\s*(?:hrs?|hours?)|\b(?:after|for|soaked|at)\s+\d+(?:\.\d+)?\s*(?:hrs?|hours?))\s*$)"
+    r"|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*$"
+    r"|(?i:(?:%\s*rh\b|\d+\s+rh\s*$))"
+    r")"
+)
+_TRAILING_FR_RATING_RE = re.compile(
+    r"(?i)^(?P<prefix>.+?)\s+(?:HB|V-?[012]|5VA|5VB)$"
+)
+_BARE_FR_RATING_RE = re.compile(r"(?i)^(?:HB|V-?[012]|5VA|5VB)$")
+_EMPTY_PARENS_RE = re.compile(r"\(\s*\)|（\s*）")
 _STANDARD_BODIES = frozenset({"iso", "astm", "iec", "ul", "din", "en", "jis", "gb"})
 _ACADEMIC_HEADER_KEYS = frozenset(
     {
@@ -800,9 +853,13 @@ def _complete_primary(
         if doc_context.primary_grade_id is None:
             return _unresolved(raw_grade, "missing_primary_grade")
         existing = store.get(doc_context.primary_grade_id)
-        if existing is None:
+        if existing is None or _is_non_grade_header(
+            clean_grade_surface(existing.canonical_grade)
+        ):
             return _unresolved(raw_grade, "missing_primary_grade")
         return _from_record(raw_grade, existing, match_kind, created=False)
+    if _is_non_grade_header(clean_grade_surface(canonical)):
+        return _unresolved(raw_grade, "missing_primary_grade")
 
     existing = store.find_by_canonical(canonical)
     if existing is not None:
@@ -857,6 +914,38 @@ def _register_academic_sample(
 
 def _is_non_grade_header(cleaned: str) -> bool:
     compact = cleaned.strip()
+    if not compact:
+        return True
+    if compact[0] in _NON_GRADE_LEADING_CHARS:
+        return True
+    if "$" in compact or "\\circ" in compact or "^{-" in compact:
+        return True
+    if (
+        compact.count("(") != compact.count(")")
+        or compact.count("（") != compact.count("）")
+        or _EMPTY_PARENS_RE.search(compact) is not None
+    ):
+        return True
+    if _NON_GRADE_VALUES_TOKEN_RE.search(compact) is not None:
+        return True
+    squashed = re.sub(r"\s+", "", compact)
+    if _SPACED_SCI_NOTATION_RE.fullmatch(squashed) is not None:
+        return True
+    if _PURE_RATIO_PCT_RE.fullmatch(compact) is not None:
+        return True
+    folded = compact.casefold()
+    if any(needle in folded for needle in _NON_GRADE_SUBSTRINGS):
+        return True
+    if (
+        _FREQ_UNIT_START_RE.match(compact) is not None
+        or _FREQ_OR_TIME_SUFFIX_RE.search(compact) is not None
+    ):
+        return True
+    if _BARE_FR_RATING_RE.fullmatch(compact) is not None:
+        return True
+    fr_match = _TRAILING_FR_RATING_RE.fullmatch(compact)
+    if fr_match is not None and not any(ch.isdigit() for ch in fr_match.group("prefix")):
+        return True
     if (
         _PURE_NUMBER_RE.fullmatch(compact)
         or _BARE_ANGLE_RE.fullmatch(compact)

@@ -371,6 +371,8 @@ class UpstreamCircuitBreaker:
         self._state: Literal["closed", "open", "half_open"] = "closed"
         self._opened_at: float | None = None
         self._half_open_probe_in_flight = False
+        self._probe_generation: int = 0
+        self._state_epoch: int = 0
         with _BREAKERS_LOCK:
             _LIVE_BREAKERS.add(self)
 
@@ -401,44 +403,75 @@ class UpstreamCircuitBreaker:
         with self._lock:
             return self._opened_at
 
-    def allow_request(self) -> bool:
+    @property
+    def probe_generation(self) -> int:
+        with self._lock:
+            return self._probe_generation
+
+    @property
+    def state_epoch(self) -> int:
+        with self._lock:
+            return self._state_epoch
+
+    def allow_request_with_token(self) -> tuple[bool, int | None]:
+        """Authorize a request and return ``(allowed, state_epoch_token)``."""
+
         now = self._clock()
         with self._lock:
             if self._state == "closed":
-                return True
+                return (True, self._state_epoch)
             if self._state == "open":
                 if self._opened_at is not None and (now - self._opened_at) >= self._reset_timeout_s:
                     self._state = "half_open"
+                    self._state_epoch += 1
+                    self._probe_generation += 1
                     self._half_open_probe_in_flight = True
-                    return True
-                return False
+                    return (True, self._state_epoch)
+                return (False, None)
             if not self._half_open_probe_in_flight:
+                self._state_epoch += 1
+                self._probe_generation += 1
                 self._half_open_probe_in_flight = True
-                return True
-            return False
+                return (True, self._state_epoch)
+            return (False, None)
 
-    def record_success(self) -> None:
+    def allow_request(self) -> bool:
+        return self.allow_request_with_token()[0]
+
+    def record_success(self, probe_token: int | None = None) -> None:
         with self._lock:
+            if probe_token is not None and probe_token != self._state_epoch:
+                return
+            prev_state = self._state
             self._consecutive_failures = 0
             self._state = "closed"
             self._opened_at = None
             self._half_open_probe_in_flight = False
+            if prev_state != "closed":
+                self._state_epoch += 1
 
-    def record_failure(self) -> None:
+    def record_failure(self, probe_token: int | None = None) -> None:
         now = self._clock()
         with self._lock:
+            if probe_token is not None and probe_token != self._state_epoch:
+                return
             self._consecutive_failures += 1
             if (
                 self._state == "half_open"
                 or self._consecutive_failures >= self._failure_threshold
             ):
+                prev_state = self._state
                 self._state = "open"
                 self._opened_at = now
                 self._half_open_probe_in_flight = False
+                if prev_state != "open":
+                    self._state_epoch += 1
 
-    def release_probe(self) -> None:
+    def release_probe(self, probe_token: int | None = None) -> None:
         """Release a half-open probe slot when a call did not hit upstream outcome."""
         with self._lock:
+            if probe_token is not None and probe_token != self._state_epoch:
+                return
             if self._state == "half_open":
                 self._half_open_probe_in_flight = False
 
@@ -903,17 +936,32 @@ def _require_zero_temperature(temperature: object) -> None:
 class CancelableSettlement:
     """Atomic one-shot settlement coordinator between caller timeout and worker."""
 
-    def __init__(self, cancel_event: threading.Event | None = None) -> None:
+    def __init__(
+        self,
+        cancel_event: threading.Event | None = None,
+        *,
+        require_bound_token: bool = False,
+    ) -> None:
         if cancel_event is not None and not isinstance(cancel_event, threading.Event):
             raise TypeError("cancel_event must be a threading.Event or None")
         self.cancel_event = threading.Event() if cancel_event is None else cancel_event
         self._lock = threading.Lock()
         self._settled = False
+        self._probe_token: int | None = None
+        self._probe_token_bound = False
+        self._require_bound_token = bool(require_bound_token)
 
     @property
     def settled(self) -> bool:
         with self._lock:
             return self._settled
+
+    def bind_probe_token(self, probe_token: int | None) -> None:
+        """Bind the circuit-breaker epoch token owned by this settlement."""
+
+        with self._lock:
+            self._probe_token = probe_token
+            self._probe_token_bound = True
 
     def settle_timeout(self, breaker: UpstreamCircuitBreaker) -> bool:
         """Signal cancel and record one failure iff not already settled."""
@@ -923,36 +971,65 @@ class CancelableSettlement:
             if self._settled:
                 return False
             self._settled = True
-            breaker.record_failure()
+            if not self._probe_token_bound:
+                if self._require_bound_token:
+                    return True
+                breaker.record_failure(None)
+            else:
+                breaker.record_failure(self._probe_token)
             return True
 
     def settle_success(self, breaker: UpstreamCircuitBreaker) -> bool:
         """Record success iff not settled/cancelled; otherwise release probe."""
 
         with self._lock:
+            if not self._probe_token_bound:
+                if self._require_bound_token:
+                    if self._settled or self.cancel_event.is_set():
+                        return False
+                    self._settled = True
+                    return True
+                tok: int | None = None
+            else:
+                tok = self._probe_token
             if self._settled or self.cancel_event.is_set():
-                breaker.release_probe()
+                if not self._probe_token_bound or tok is not None:
+                    breaker.release_probe(tok)
                 return False
             self._settled = True
-            breaker.record_success()
+            breaker.record_success(tok)
             return True
 
     def settle_failure(self, breaker: UpstreamCircuitBreaker) -> bool:
         """Record failure iff not settled/cancelled; otherwise release probe."""
 
         with self._lock:
+            if not self._probe_token_bound:
+                if self._require_bound_token:
+                    if self._settled or self.cancel_event.is_set():
+                        return False
+                    self._settled = True
+                    return True
+                tok: int | None = None
+            else:
+                tok = self._probe_token
             if self._settled or self.cancel_event.is_set():
-                breaker.release_probe()
+                if not self._probe_token_bound or tok is not None:
+                    breaker.release_probe(tok)
                 return False
             self._settled = True
-            breaker.record_failure()
+            breaker.record_failure(tok)
             return True
 
     def release_probe(self, breaker: UpstreamCircuitBreaker) -> None:
         """Release a half-open probe slot under the settlement lock."""
 
         with self._lock:
-            breaker.release_probe()
+            if not self._probe_token_bound and self._require_bound_token:
+                return
+            if self._probe_token_bound and self._probe_token is None:
+                return
+            breaker.release_probe(self._probe_token if self._probe_token_bound else None)
 
 
 def _validate_circuit_breaker(
@@ -1782,25 +1859,27 @@ class DashScopeClient:
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 break
-            if not self._circuit_breaker.allow_request():
+            allowed, probe_token = self._circuit_breaker.allow_request_with_token()
+            if not allowed:
                 raise DashScopeCircuitOpenError(
                     "DashScope upstream circuit breaker is open"
                 )
             probe_resolved = False
 
-            def _record_success() -> None:
+            def _record_success(_tok: int | None = probe_token) -> None:
                 nonlocal probe_resolved
-                self._circuit_breaker.record_success()
+                self._circuit_breaker.record_success(_tok)
                 probe_resolved = True
 
-            def _record_failure() -> None:
+            def _record_failure(_tok: int | None = probe_token) -> None:
                 nonlocal probe_resolved
-                self._circuit_breaker.record_failure()
+                self._circuit_breaker.record_failure(_tok)
                 probe_resolved = True
 
-            def _release_probe() -> None:
+            def _release_probe(_tok: int | None = probe_token) -> None:
                 nonlocal probe_resolved
-                self._circuit_breaker.release_probe()
+                if _tok is not None:
+                    self._circuit_breaker.release_probe(_tok)
                 probe_resolved = True
 
             try:
@@ -1998,8 +2077,8 @@ class DashScopeClient:
                         f"DashScope stream request failed ({type(exc).__name__})"
                     ) from None
             finally:
-                if not probe_resolved:
-                    self._circuit_breaker.release_probe()
+                if not probe_resolved and probe_token is not None:
+                    self._circuit_breaker.release_probe(probe_token)
 
         content = "".join(chunks)
         parsed = _parse_json_text(content)
@@ -2711,32 +2790,39 @@ class DashScopeClient:
             if isinstance(timeout, bool) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
                 raise ValueError("timeout must be a positive finite number")
             post_kwargs["timeout"] = httpx.Timeout(float(timeout))
-        if not breaker.allow_request():
+        if effective_cancel is not None and effective_cancel.is_set():
+            raise DashScopeCancelledError("DashScope request cancelled by caller")
+        allowed, probe_token = breaker.allow_request_with_token()
+        if not allowed:
             raise DashScopeCircuitOpenError("DashScope upstream circuit breaker is open")
+        if effective_settlement is not None:
+            effective_settlement.bind_probe_token(probe_token)
 
         def _record_success() -> bool:
             if effective_settlement is not None:
                 return effective_settlement.settle_success(breaker)
             if effective_cancel is not None and effective_cancel.is_set():
-                breaker.release_probe()
+                if probe_token is not None:
+                    breaker.release_probe(probe_token)
                 return False
-            breaker.record_success()
+            breaker.record_success(probe_token)
             return True
 
         def _record_failure() -> bool:
             if effective_settlement is not None:
                 return effective_settlement.settle_failure(breaker)
             if effective_cancel is not None and effective_cancel.is_set():
-                breaker.release_probe()
+                if probe_token is not None:
+                    breaker.release_probe(probe_token)
                 return False
-            breaker.record_failure()
+            breaker.record_failure(probe_token)
             return True
 
         def _release_probe() -> None:
             if effective_settlement is not None:
                 effective_settlement.release_probe(breaker)
-            else:
-                breaker.release_probe()
+            elif probe_token is not None:
+                breaker.release_probe(probe_token)
 
         probe_resolved = False
         attempt = 0

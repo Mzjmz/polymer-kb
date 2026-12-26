@@ -84,6 +84,86 @@ _WRITER_ROLES: frozenset[str] = frozenset({"reviewer", "admin"})
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _EMPTY_SETTINGS = object()
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_BATCH_APPROVE_BLOCKED_REASONS: frozenset[str] = frozenset(
+    {
+        "grade_header_mismatch",
+        "unnotched_impact_mismatch",
+        "loi_out_of_bounds",
+        "processing_temp_as_melting_temp",
+        "amorphous_polymer_melting_temp",
+        "saturated_water_absorption_as_24h",
+        "invalid_interval",
+        "out_of_physical_bounds",
+        "unsupported_unit",
+        "unknown_property",
+        "unit_inconsistent",
+        "cell_value_mismatch",
+    }
+)
+_REASON_CODE_SPLIT_RE = re.compile(r"[,;|\s]+")
+
+
+def _parse_json_object(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    return None
+
+
+def _collect_reason_tokens(value: Any, out: list[str]) -> None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except (json.JSONDecodeError, ValueError):
+                parsed = None
+            if isinstance(parsed, list):
+                for item in parsed:
+                    _collect_reason_tokens(item, out)
+                return
+        for part in _REASON_CODE_SPLIT_RE.split(stripped):
+            token = part.strip().lower()
+            if token:
+                out.append(token)
+        return
+    if isinstance(value, (list, tuple, set)):
+        for item in value:
+            _collect_reason_tokens(item, out)
+
+
+def _extract_all_review_reason_codes(
+    reason_code: Any,
+    verifier_report_json: Any,
+) -> list[str]:
+    tokens: list[str] = []
+    _collect_reason_tokens(reason_code, tokens)
+    report = _parse_json_object(verifier_report_json)
+    if report is not None:
+        _collect_reason_tokens(report.get("reason_codes"), tokens)
+        checks = report.get("checks")
+        if isinstance(checks, dict):
+            for check_entry in checks.values():
+                if isinstance(check_entry, dict):
+                    _collect_reason_tokens(check_entry.get("reasons"), tokens)
+    return tokens
+
+
+def _blocked_batch_approve_reason(
+    raw_reason_code: Any,
+    verifier_report_json: Any = None,
+) -> str | None:
+    for token in _extract_all_review_reason_codes(raw_reason_code, verifier_report_json):
+        if token in _BATCH_APPROVE_BLOCKED_REASONS:
+            return token
+    return None
 
 
 def _safe_redact(message: str) -> str:
@@ -1270,8 +1350,8 @@ def create_workflows_router(
                     cursor.execute(
                         f"""
                         SELECT
-                            q.review_id, q.prop_id, q.status, q.doc_id, rd.scope_tag,
-                            mp.grade_id, mp.property_name_std
+                            q.review_id, q.prop_id, q.status, q.doc_id, q.reason_code, rd.scope_tag,
+                            mp.grade_id, mp.property_name_std, mp.verifier_report_json
                         FROM review_queue q
                         JOIN raw_documents rd ON rd.doc_id = q.doc_id
                         LEFT JOIN material_properties mp ON mp.prop_id = q.prop_id
@@ -1367,6 +1447,24 @@ def create_workflows_router(
                             )
                         )
                         continue
+
+                    if body.action == "approve":
+                        blocked_reason = _blocked_batch_approve_reason(
+                            row.get("reason_code"),
+                            row.get("verifier_report_json"),
+                        )
+                        if blocked_reason is not None:
+                            failed.append(
+                                ReviewBatchItemFailure(
+                                    review_id=rid,
+                                    code="high_risk_requires_manual_edit",
+                                    detail=(
+                                        f"reason_code '{blocked_reason}' cannot be bulk-approved; "
+                                        "use edit_approve after manual verification"
+                                    ),
+                                )
+                            )
+                            continue
 
                     try:
                         item_ctx = conn.transaction() if use_tx else nullcontext()

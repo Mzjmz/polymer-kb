@@ -9,6 +9,7 @@ Importing this module performs no disk, database, or network IO.
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -21,7 +22,12 @@ from psycopg import errors as pg_errors
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from polymer_kb.api.auth import AuthPolicy, LazyAuthPolicy, get_current_request_id
+from polymer_kb.api.auth import (
+    AuthPolicy,
+    LazyAuthPolicy,
+    get_current_principal,
+    get_current_request_id,
+)
 from polymer_kb.api.middleware import error_envelope
 from polymer_kb.api.workflows import (
     _check_conn_frozen_v1_write,
@@ -46,7 +52,9 @@ from polymer_kb.experiments.models import (
     normalize_project_code,
     project_scope_tag,
 )
-from polymer_kb.sync.worker import retire_document_for_deletion
+from polymer_kb.sync.worker import ExpertPropertyProtectedError, retire_document_for_deletion
+
+_audit_logger = logging.getLogger("polymer_kb.gateway.audit")
 
 ProjectStatusName = Literal["active", "archived", "completed"]
 _UPDATABLE_PROJECT_FIELDS: frozenset[str] = frozenset(
@@ -563,6 +571,7 @@ def create_lifecycle_router(
         caller_scope_filter: str = Query(default="public", max_length=100),
         sync: bool = False,
         allow_v1_write: bool = False,
+        force: bool = Query(default=False),
     ) -> DocumentRetireResponse | JSONResponse:
         _reject_nul_fields(
             {
@@ -574,7 +583,7 @@ def create_lifecycle_router(
         policy = _resolve_policy(policy_provider)
         effective_scope = enforce_scope(caller_scope_filter)
         _require_writer_role(policy)
-        if allow_v1_write and policy.mode == "api_key":
+        if (allow_v1_write or force) and policy.mode == "api_key":
             _require_admin_role(policy)
 
         active_settings = get_settings()
@@ -634,7 +643,14 @@ def create_lifecycle_router(
                         reviews_dismissed = _extract_count(cursor.fetchone())
 
                     try:
-                        retire_summary = retire_document_for_deletion(conn, doc_id)
+                        retire_summary = retire_document_for_deletion(
+                            conn,
+                            doc_id,
+                            force_supersede_expert=bool(force),
+                        )
+                    except ExpertPropertyProtectedError as exc:
+                        retire_protected_error = _safe_redact(str(exc))
+                        raise
                     except ValueError as exc:
                         msg = str(exc)
                         lower_msg = msg.lower()
@@ -673,6 +689,37 @@ def create_lifecycle_router(
                     request_id=get_current_request_id(),
                 )
             raise
+
+        if force:
+            principal = get_current_principal()
+            caller_id = (
+                principal.caller_id
+                if principal is not None and principal.authenticated
+                else "anonymous"
+            )
+            role = (
+                principal.role
+                if principal is not None and principal.authenticated
+                else "none"
+            )
+            _audit_logger.warning(
+                "%s",
+                json.dumps(
+                    {
+                        "event": "document_force_retire",
+                        "doc_id": _safe_redact(doc_id),
+                        "scope_tag": _safe_redact(effective_scope),
+                        "caller_id": _safe_redact(str(caller_id)),
+                        "role": str(role),
+                        "allow_v1_write": bool(allow_v1_write),
+                        "properties_superseded": properties_superseded,
+                        "already_retired": already_retired,
+                        "request_id": get_current_request_id(),
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ),
+            )
 
         synced_chunks = 0
         warnings: list[str] = []

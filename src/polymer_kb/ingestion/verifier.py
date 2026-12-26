@@ -164,6 +164,45 @@ _DIR_ISO_RE = re.compile(
     r"(?i)(?<![A-Za-z])isotropic(?![A-Za-z])|\(\s*ISO\s*\)|各向同性"
 )
 _VALID_DIRECTIONS = frozenset({"MD", "TD", "ISO"})
+_AMORPHOUS_POLYMER_FAMILIES = frozenset(
+    {"PC", "ABS", "PS", "PMMA", "PEI", "PES", "PSU", "PPSU", "SAN", "PVC", "PPO"}
+)
+_LOI_FLUOROPOLYMER_FAMILIES = frozenset({"PTFE", "PVDF", "FEP", "PFA", "ETFE"})
+_UNNOTCHED_SPECIMEN_CODES = frozenset({"1eu", "1fu", "1u", "2u", "u"})
+_UNNOTCHED_CONTEXT_RE = re.compile(
+    r"(?i)(?:"
+    r"ISO\s*1(?:79|80)(?:\s*-\s*\d+)?\s*[-/]\s*(?:1\s*[ef]?U|2\s*U|U)\b"
+    r"|\b(?:1\s*[ef]U|1U|2U)\b"
+    r"|\b(?:ASTM\s*)?D\s*-?\s*4812\b"
+    r"|\b(?:ASTM\s*)?D\s*-?\s*256\s*-\s*E\b"
+    r"|\bun-?notch\w*\b"
+    r"|无缺口|非缺口"
+    r")"
+)
+_ASTM_D256_RE = re.compile(r"(?i)\bD\s*-?\s*256\b")
+_METHOD_E_RE = re.compile(r"(?i)\bmethod\s*e\b")
+_LOI_EXPLICIT_STD_RE = re.compile(r"(?i)(?:D\s*-?\s*2863|\b4589\b|\b2406\b)")
+_PROCESSING_MELT_TEMP_RE = re.compile(
+    r"(?i)(?:"
+    r"melt\s+temp(?:erature)?,?\s*range"
+    r"|barrel\s+temp"
+    r"|nozzle\s+temp"
+    r"|processing\s+temp"
+    r"|mou?lding\s+temp"
+    r"|injection\s+temp"
+    r"|stock\s+temp"
+    r"|料筒温度|加工温度|成型温度|注塑温度|熔体温度范围"
+    r")"
+)
+_CRYSTALLINE_TM_INDICATOR_RE = re.compile(
+    r"(?i)(?:\bdsc\b|iso\s*11357|iso\s*3146|astm\s*d\s*-?\s*3418|melting\s+point|(?-i:(?<![A-Za-z])(?:T_?\{?m\}?|t_?\{?m\})(?![A-Za-z]))|熔点)"
+)
+_SATURATED_WATER_RE = re.compile(
+    r"(?i)(?:\bsaturation\b|\bsaturated\b|\bequilibrium\b|humidity\s+absorption|饱和|平衡|50\s*%\s*rh)"
+)
+_WATER_24H_RE = re.compile(
+    r"(?i)(?<![\d.])24\s*(?:h|hr|hrs|hour|hours|小时)(?![A-Za-z])"
+)
 _MANDATORY: dict[str, tuple[str, ...]] = {
     "hdt": ("condition_load_mpa",),
     "ul94_rating": ("condition_thickness_mm",),
@@ -496,13 +535,24 @@ def _verify_loaded(
         block,
     )
     mandatory_reasons = _mandatory(candidate, resolved_load_kg=resolved_load_kg)
+    science_reasons = _check_scientific_gates(
+        candidate,
+        norm,
+        col_headers=col_headers,
+        row_headers=row_headers,
+        cell_text=cell_text,
+        grid=grid,
+        block=block,
+        resolved_family=resolved_family,
+    )
     check_1a = _dedupe(
         [*coordinate_reasons, *value_reasons, *role_reasons, *state_reasons, *grade.reasons]
     )
     check_1b = _dedupe(condition_reasons)
     check_2 = _dedupe([*norm_reasons, *unit_mismatch_reasons])
     check_3 = _dedupe(mandatory_reasons)
-    reasons = _dedupe([*check_1a, *check_1b, *check_2, *check_3])
+    science_checked = _dedupe(science_reasons)
+    reasons = _dedupe([*check_1a, *check_1b, *check_2, *check_3, *science_checked])
     admits = _admits(reasons, grade.grade_id, role, norm)
     if not admits and not reasons:
         reasons = [_fallback_reason(grade.grade_id, role, norm)]
@@ -523,6 +573,7 @@ def _verify_loaded(
             },
             "2": {"ok": not check_2, "reasons": check_2},
             "3": {"ok": not check_3, "reasons": check_3},
+            "science": {"ok": not science_checked, "reasons": science_checked},
             "allow_auto_approve_min_max": allow_auto_approve_min_max,
             "allow_paper_plus_minus": effective_plus_minus,
         },
@@ -1674,6 +1725,99 @@ def _category(property_name_std: str) -> str | None:
     if spec is None:
         return None
     return spec.category
+
+
+def _check_scientific_gates(
+    candidate: ExtractedPropertyCandidate,
+    norm: _Norm,
+    *,
+    col_headers: list[str],
+    row_headers: list[str],
+    cell_text: str,
+    grid: dict[str, Any],
+    block: ParsedBlockDraft,
+    resolved_family: str | None,
+) -> list[str]:
+    """Deterministic hard scientific gates blocking ``auto_approved``."""
+
+    prop = candidate.property_name_std
+    cand_specimen = getattr(candidate, "specimen_code", None)
+    table = str(block.block_type).lower() == "table"
+    parts: list[str] = []
+    for item in (
+        candidate.property_name_raw,
+        candidate.test_standard_raw,
+        cand_specimen,
+        norm.specimen_code,
+        candidate.evidence_quote,
+    ):
+        if item:
+            parts.append(str(item))
+    if table:
+        parts.extend(col_headers)
+        parts.extend(row_headers)
+        if cell_text:
+            parts.append(cell_text)
+        for sibling in _row_metadata_cells(grid, candidate.source_row_idx, candidate.source_col_idx):
+            sibling_text = str(sibling.get("text") or "").strip()
+            if sibling_text:
+                parts.append(sibling_text)
+    elif not candidate.evidence_quote and cell_text:
+        parts.append(cell_text)
+    context = "\n".join(parts)
+    family = (resolved_family or "").strip().upper()
+    reasons: list[str] = []
+
+    if prop in {"notched_impact_kj_m2", "notched_impact_j_m"}:
+        spec_keys = {
+            str(s).strip().casefold()
+            for s in (cand_specimen, norm.specimen_code)
+            if s and str(s).strip()
+        }
+        has_unnotched = (
+            bool(spec_keys & _UNNOTCHED_SPECIMEN_CODES)
+            or _UNNOTCHED_CONTEXT_RE.search(context) is not None
+            or (
+                _ASTM_D256_RE.search(context) is not None
+                and _METHOD_E_RE.search(context) is not None
+            )
+        )
+        if has_unnotched:
+            reasons.append("unnotched_impact_mismatch")
+
+    if prop == "limiting_oxygen_index":
+        endpoints = [v for v in (norm.si_lower, norm.si_upper) if v is not None]
+        if endpoints:
+            if any(v >= 98.0 for v in endpoints):
+                reasons.append("loi_out_of_bounds")
+            elif any(v > 65.0 for v in endpoints):
+                std_text = " ".join(
+                    s
+                    for s in (candidate.test_standard_raw, norm.test_standard_family)
+                    if s
+                )
+                if not (
+                    family in _LOI_FLUOROPOLYMER_FAMILIES
+                    and _LOI_EXPLICIT_STD_RE.search(std_text) is not None
+                ):
+                    reasons.append("loi_out_of_bounds")
+
+    if prop == "melting_temp":
+        if (
+            _PROCESSING_MELT_TEMP_RE.search(context) is not None
+            and _CRYSTALLINE_TM_INDICATOR_RE.search(context) is None
+        ):
+            reasons.append("processing_temp_as_melting_temp")
+        if family in _AMORPHOUS_POLYMER_FAMILIES:
+            reasons.append("amorphous_polymer_melting_temp")
+
+    if prop == "water_absorption_24h" and (
+        _SATURATED_WATER_RE.search(context) is not None
+        and _WATER_24H_RE.search(context) is None
+    ):
+        reasons.append("saturated_water_absorption_as_24h")
+
+    return reasons
 
 
 def _mandatory(

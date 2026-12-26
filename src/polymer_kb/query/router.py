@@ -188,6 +188,32 @@ _PARETO_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _SORT_BY_EN_RE = re.compile(r"\b(?:sorted\s+by|ordered\s+by|order\s+by|by)\b", re.IGNORECASE)
+_SCREEN_VERB_RE = re.compile(
+    r"筛选|推荐|列出|\b(?:filter|recommend|screen)\b",
+    re.IGNORECASE,
+)
+_EXP_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9])EXP:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+",
+    re.IGNORECASE,
+)
+_UNIT_INQUIRY_RE = re.compile(
+    r"单位是什么|什么单位|以什么单位(?:表征|报告|表示|计量)?|计量单位|"
+    r"单位(?:为|是)(?:什么|哪个|哪些)|"
+    r"\bwhat\s+units?\b|\bwhich\s+units?\b|\bin\s+what\s+units?\b|"
+    r"\breport\s+(?:the\s+)?(?:[A-Za-z0-9\-]+\s+){0,6}units?\s+(?:for|of)\b|"
+    r"\bunits?\s+(?:for|of|used\s+for|reported\s+for)\b",
+    re.IGNORECASE,
+)
+_STANDARD_ALLOY_OR_GF_PART_RE = re.compile(
+    r"^(?:PA66|PA6|PA46|PA12|PA11|PA612|PA610|PA9T|PA10T|PBT|PET|PC|ABS|POM|PP|PE|"
+    r"HDPE|LDPE|PPO|PPE|PPA|PPS|LCP|PEI|PES|PSU|PPSU|PEEK|PTFE|PVDF|TPU|PMMA|PLA|"
+    r"PBAT|ASA|SAN|GF\d{1,2}|CF\d{1,2}|MD\d{1,2}|GB\d{1,2}|MF\d{1,2}|TD\d{1,2})$",
+    re.IGNORECASE,
+)
+_LAB_SAMPLE_CONTEXT_RE = re.compile(
+    r"样品|试样|改性的|改性后|自制|制备|\bcomposites?\b|\bsamples?\b|\bspecimens?\b",
+    re.IGNORECASE,
+)
 _LOOKUP_RE = re.compile(r"是多少|多少|数值|物性|参数|\bwhat\s+is\b|\bvalue\s+of\b", re.IGNORECASE)
 _CLAUSE_SPLIT = re.compile(
     r"，并解释|,并解释|并解释|"
@@ -1057,8 +1083,31 @@ def route_query(
         # Ignore bare prose nouns "范围/区间" on pure mechanism questions with no numeric range.
         stripped_range_words = re.sub(r"范围|区间", " ", query_text)
         has_comparator = _TRIGGER_COMPARATOR.search(stripped_range_words) is not None
-    has_grade = _has_grade_filter(query_text, alias_registry)
     has_rating = _FLAME_RE.search(query_text) is not None
+    pure_unit_inquiry = _is_pure_unit_inquiry(
+        query_text,
+        has_comparator=has_comparator,
+        has_rating=has_rating,
+        alias_registry=alias_registry,
+    )
+    has_grade = (
+        False
+        if pure_unit_inquiry
+        else _has_grade_filter(
+            query_text,
+            alias_registry,
+            has_comparator=has_comparator,
+            has_rating=has_rating,
+        )
+    )
+    if (
+        not has_grade
+        and not pure_unit_inquiry
+        and _has_unsupported_family(query_text)
+        and _LOOKUP_RE.search(query_text) is not None
+        and _find_properties(_prepare(query_text))
+    ):
+        has_grade = True
     has_ul_enum = has_rating or (
         _UL_RE.search(query_text) is not None
         and (not mechanism or has_comparator or has_grade)
@@ -1073,7 +1122,9 @@ def route_query(
     # Incidental process temperatures and percents on a pure mechanism
     # question stay on Mode B. Comparators, UL94 ratings, and grade lookups
     # still open Mode A / Mode C.
-    if has_ul_enum or (has_qty and (not mechanism or has_comparator or has_grade)):
+    if has_ul_enum or (
+        has_qty and (not (mechanism or pure_unit_inquiry) or has_comparator or has_grade)
+    ):
         reasons.append("value_with_unit_or_enum")
     if has_grade:
         reasons.append("grade_filter_or_lookup")
@@ -1274,16 +1325,118 @@ def _has_value_or_enum(text: str) -> bool:
     return _KELVIN_RE.search(text) is not None
 
 
-def _has_grade_filter(text: str, alias_registry: Mapping[str, Any] | None) -> bool:
+def _is_pure_unit_inquiry(
+    text: str,
+    *,
+    has_comparator: bool,
+    has_rating: bool,
+    alias_registry: Mapping[str, Any] | None = None,
+) -> bool:
+    if has_comparator or has_rating:
+        return False
+    if _EXP_PREFIX_RE.search(text) is not None:
+        return False
+    prepared = _prepare(text)
+    if (
+        _SCREEN_CN.search(prepared) is not None
+        or _SCREEN_EN.search(prepared) is not None
+        or _SCREEN_VERB_RE.search(prepared) is not None
+    ):
+        return False
+    if _LOOKUP_RE.search(prepared) is not None:
+        return False
+    if _UNIT_INQUIRY_RE.search(prepared) is None:
+        return False
+    if _has_unsupported_family(prepared):
+        return False
+    return not (
+        (_find_properties(prepared) or _UL_RE.search(prepared) is not None)
+        and (
+            _brand_middle_spans(prepared)
+            or _brand_spans(prepared)
+            or _brand_num3_spans(prepared)
+            or _alias_spans(prepared, alias_registry)
+        )
+    )
+
+
+def _is_known_alias_grade(
+    candidate: str,
+    alias_registry: Mapping[str, Any] | None,
+) -> bool:
+    if not alias_registry:
+        return False
+    target = candidate.strip().casefold()
+    if not target:
+        return False
+    try:
+        items = list(alias_registry.items())
+    except (TypeError, ValueError):
+        return False
+    for alias, canonicals in items:
+        if isinstance(alias, str) and alias.strip().casefold() == target:
+            return True
+        try:
+            surface = _alias_surface(canonicals)
+        except TypeError:
+            continue
+        if surface and surface.casefold() == target:
+            return True
+    return False
+
+
+def _is_standard_commercial_blend_token(token: str) -> bool:
+    parts = [part.strip() for part in token.split("/")]
+    return len(parts) >= 2 and all(
+        _STANDARD_ALLOY_OR_GF_PART_RE.fullmatch(part) is not None for part in parts
+    )
+
+
+def _is_academic_lab_sample_token(raw_text: str, candidate: str) -> bool:
+    token = candidate.strip()
+    if not token:
+        return False
+    # Lab specimen codes carrying a trailing "#" (e.g. SH-BIO2IT-150-white-0#).
+    if (
+        re.search(rf"(?<![A-Za-z0-9]){re.escape(token)}#", raw_text, re.IGNORECASE)
+        is not None
+    ):
+        return True
+    # Standard commercial blends / GF-reinforced abbreviations (e.g. PA66/GF30, PC/ABS)
+    # must never be treated as paper-local modified samples.
+    if "/" in token and _is_standard_commercial_blend_token(token):
+        return False
+    # Slash-delimited composite formulations explicitly labeled as paper/lab samples.
+    return "/" in token and _LAB_SAMPLE_CONTEXT_RE.search(raw_text) is not None
+
+
+def _has_grade_filter(
+    text: str,
+    alias_registry: Mapping[str, Any] | None,
+    *,
+    has_comparator: bool = False,
+    has_rating: bool = False,
+) -> bool:
     prepared = _prepare(text)
     screening = _SCREEN_CN.search(prepared) is not None or _SCREEN_EN.search(prepared) is not None
     if screening:
         return True
-    if _find_grade(
+    grades = _find_grades(
         prepared,
         alias_registry,
         exclude_spans=_consumed_value_spans(prepared),
-    ) is None:
+    )
+    if not grades:
+        return False
+    if (
+        len(grades) == 1
+        and not has_comparator
+        and not has_rating
+        and _SCREEN_VERB_RE.search(prepared) is None
+        and _EXP_PREFIX_RE.search(text) is None
+        and not _is_known_alias_grade(grades[0], alias_registry)
+        and _is_academic_lab_sample_token(text, grades[0])
+    ):
         return False
     if _LOOKUP_RE.search(prepared):
         return True
@@ -1804,7 +1957,7 @@ def _alias_spans(
         try:
             surface = _alias_surface(canonicals)
         except TypeError:
-            return []
+            continue
         if not surface or not _bounded_phrase(text, alias):
             continue
         pattern = re.compile(

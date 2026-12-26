@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from polymer_kb.domain.intervals import parse_value_expression
+from polymer_kb.domain.intervals import InvalidIntervalError, parse_value_expression
 
 Converter = Callable[[float], float]
 
@@ -646,7 +646,19 @@ def normalize_property_value(
     if spec.is_enum:
         return _normalize_enum(spec, raw_value_str, raw_unit)
 
-    parsed = parse_value_expression(raw_value_str, allow_plus_minus=allow_plus_minus)
+    parse_source = raw_value_str
+    try:
+        parsed = parse_value_expression(parse_source, allow_plus_minus=allow_plus_minus)
+    except InvalidIntervalError:
+        stripped = _strip_matching_trailing_unit(
+            raw_value_str,
+            raw_unit,
+            spec.property_name_std,
+        )
+        if stripped is None:
+            raise
+        parse_source = stripped
+        parsed = parse_value_expression(parse_source, allow_plus_minus=allow_plus_minus)
     if parsed.value_relation in {"plus_minus_unsupported", "bounded_open_unsupported"}:
         return _rejected_expression(spec, raw_value_str, raw_unit, parsed.value_relation)
 
@@ -979,9 +991,68 @@ def _unwrap_latex_unit(raw: str) -> str:
     return text.replace("$", "").replace("{", "").replace("}", "")
 
 
+def _units_equivalent(
+    property_name_std: str,
+    left_unit: str,
+    right_unit: str,
+) -> bool:
+    """True when ``left_unit`` and ``right_unit`` normalize to the same unit."""
+
+    if not left_unit.strip() or not right_unit.strip():
+        return False
+    if property_name_std == "volume_resistivity":
+        left_cs = _normalize_resistivity_unit_case_sensitive(left_unit)
+        right_cs = _normalize_resistivity_unit_case_sensitive(right_unit)
+        for token in ("-",):
+            left_cs = left_cs.replace(token, "*")
+            right_cs = right_cs.replace(token, "*")
+        left_cs = re.sub(r"ohm(cm|m)$", r"ohm*\1", left_cs)
+        right_cs = re.sub(r"ohm(cm|m)$", r"ohm*\1", right_cs)
+        return left_cs == right_cs
+    left_keys = set(_unit_lookup_keys(left_unit))
+    right_keys = set(_unit_lookup_keys(right_unit))
+    if left_keys & right_keys:
+        return True
+    if property_name_std in _TEMPERATURE_PROPERTIES:
+        temp_aliases = {"c": "degc", "degc": "degc", "f": "degf", "degf": "degf", "k": "k"}
+        left_t = {temp_aliases.get(k.replace("^", ""), k) for k in left_keys}
+        right_t = {temp_aliases.get(k.replace("^", ""), k) for k in right_keys}
+        return bool(left_t & right_t)
+    return False
+
+
+_DIMENSIONLESS_PLACEHOLDER_UNITS = frozenset({"", "1", "-", "dimensionless"})
+
+
+def _strip_matching_trailing_unit(
+    raw_value_str: str,
+    raw_unit: str | None,
+    property_name_std: str,
+) -> str | None:
+    """Strip a duplicate trailing unit from ``raw_value_str`` only if it matches ``raw_unit``."""
+
+    if raw_unit is None or not raw_unit.strip():
+        return None
+    if _normalize_unit(raw_unit) in _DIMENSIONLESS_PLACEHOLDER_UNITS:
+        return None
+    text = raw_value_str.strip()
+    if not text:
+        return None
+    for match in re.finditer(r"\d", text):
+        end = match.end()
+        prefix = text[:end].rstrip()
+        suffix = text[end:].strip()
+        if not prefix or not suffix:
+            continue
+        if _units_equivalent(property_name_std, suffix, raw_unit):
+            return prefix
+    return None
+
+
 def _normalize_unit(raw: str) -> str:
     text = _unwrap_latex_unit(raw)
     text = _apply_superscripts(text)
+    text = re.sub(r"\s*/\s*", "/", text)
     text = re.sub(r"\s+", "", text)
     text = (
         text.replace("℃", "degC")

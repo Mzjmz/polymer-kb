@@ -1515,11 +1515,26 @@ def _acted(summary: SyncBatchSummary) -> int:
     )
 
 
+class ExpertPropertyProtectedError(ValueError):
+    """Raised when retiring a document would supersede active expert-verified rows."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        doc_id: str | None = None,
+        prop_ids: Sequence[str] = (),
+    ) -> None:
+        super().__init__(message)
+        self.doc_id = doc_id
+        self.prop_ids = tuple(str(pid) for pid in prop_ids)
+
+
 def retire_document_for_deletion(
     conn: Connection[Any],
     doc_id: str,
     *,
-    force_supersede_expert: bool = True,
+    force_supersede_expert: bool = False,
     index_store: VectorIndexBackend | None = None,
 ) -> dict[str, Any]:
     """Soft-retire ``doc_id`` without triggering ``ON DELETE CASCADE`` on the outbox.
@@ -1628,10 +1643,12 @@ def retire_document_for_deletion(
     ]
     if not force_supersede_expert and active_experts:
         listed = ", ".join(active_experts)
-        raise ValueError(
+        raise ExpertPropertyProtectedError(
             f"cannot retire doc_id={doc_id!r} with active expert_verified/approved "
             f"properties [{listed}] when force_supersede_expert=False; "
-            "pass force_supersede_expert=True to retire them atomically."
+            "pass force_supersede_expert=True to retire them atomically.",
+            doc_id=doc_id,
+            prop_ids=active_experts,
         )
     conn.execute(
         """

@@ -1488,7 +1488,13 @@ def dashscope_query_planner(
             else:
                 call_timeout = max(0.01, remaining)
 
-            settlement = CancelableSettlement()
+            settlement = CancelableSettlement(
+                require_bound_token=bool(
+                    accepts_circuit_breaker
+                    and accepts_settlement
+                    and isinstance(client, DashScopeClient)
+                )
+            )
 
             def _on_timeout(
                 _settlement: CancelableSettlement = settlement,
@@ -1737,7 +1743,13 @@ def dashscope_bilingual_query_rewriter(
             content_hash = hashlib.sha256(
                 f"{prompt_version}|{candidate_model_id}|{normalized_query}|{must_use_digest}".encode()
             ).hexdigest()
-            settlement = CancelableSettlement()
+            settlement = CancelableSettlement(
+                require_bound_token=bool(
+                    accepts_circuit_breaker
+                    and accepts_settlement
+                    and isinstance(client, DashScopeClient)
+                )
+            )
 
             def _on_timeout(
                 _settlement: CancelableSettlement = settlement,

@@ -2123,12 +2123,24 @@ def _render_report_md(
                 f"| {r['elapsed_ms']:.1f} | {reason} |"
             )
 
+    target_db_name = str(payload["db_name"])
+    target_collection = str(payload["collection"])
+    if target_db_name.strip().lower() == "polymer_kb":
+        readonly_scope_line = (
+            f"- 评估全程以严格只读模式访问 `{target_db_name}` 与 `{target_collection}`，"
+            "未向任何数据库写入。"
+        )
+    else:
+        readonly_scope_line = (
+            f"- 评估全程只读访问 `{target_db_name}` 与 `{target_collection}`，"
+            "未触碰冻结 `polymer_kb` (`v1`)，未向任何数据库写入。"
+        )
     lines.extend(
         [
             "",
             "## 五、合规与盲评说明",
             "",
-            "- 评估全程只读访问 `polymer_kb_stress100` 与 `polymer_stress100_active`，未触碰冻结 `polymer_kb` (`v1`)，未向任何数据库写入。",
+            readonly_scope_line,
             "- 报告与 JSON 结果文件不包含受版权保护的 PDF 全文块，仅保留指标、引用锚点与简短系统回答摘要。",
             f"- 配套人类专家双盲评审模板见 `{DEFAULT_BLIND_TEMPLATE_MD.as_posix()}`（解盲密钥单独保存于 `{DEFAULT_BLIND_KEY_JSON.as_posix()}`）。",
         ]

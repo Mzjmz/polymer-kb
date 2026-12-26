@@ -66,6 +66,9 @@ _ENDPOINT_UNIT_RE = re.compile(
     re.IGNORECASE,
 )
 _PLAIN_NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_EU_DECIMAL_COMMA_RE = re.compile(
+    r"^([+-]?)(?:(0),(\d{1,4})|(\d{1,3}),(\d{1,2}))((?:[eE][+-]?\d+|x10\^[+-]?\d+)?)$"
+)
 _COMPARATOR_RELATION = {
     ">": "gt",
     ">=": "gte",
@@ -602,6 +605,13 @@ def _parse_number(raw: str) -> float:
     text = text.replace("−", "-").replace("–", "-").replace("—", "-")
     text = re.sub(r"\^\{([+-]?\d+)\}", r"^\1", text)
     text = _apply_superscripts(text)
+    eu_comma = _EU_DECIMAL_COMMA_RE.fullmatch(text)
+    if eu_comma is not None:
+        sign = eu_comma.group(1)
+        if eu_comma.group(2) is not None:
+            text = f"{sign}{eu_comma.group(2)}.{eu_comma.group(3)}{eu_comma.group(6)}"
+        else:
+            text = f"{sign}{eu_comma.group(4)}.{eu_comma.group(5)}{eu_comma.group(6)}"
     scientific = _SCI_MUL_RE.fullmatch(text)
     if scientific is not None:
         mantissa = float(scientific.group(1))
