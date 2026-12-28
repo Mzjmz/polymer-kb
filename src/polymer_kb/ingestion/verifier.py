@@ -165,18 +165,44 @@ _DIR_ISO_RE = re.compile(
 )
 _VALID_DIRECTIONS = frozenset({"MD", "TD", "ISO"})
 _AMORPHOUS_POLYMER_FAMILIES = frozenset(
-    {"PC", "ABS", "PS", "PMMA", "PEI", "PES", "PSU", "PPSU", "SAN", "PVC", "PPO"}
+    {
+        "PC",
+        "ABS",
+        "PS",
+        "PMMA",
+        "PEI",
+        "PES",
+        "PSU",
+        "PPSU",
+        "SAN",
+        "PVC",
+        "PPO",
+        "COC",
+        "COP",
+        "MABS",
+        "PAI",
+    }
 )
 _LOI_FLUOROPOLYMER_FAMILIES = frozenset({"PTFE", "PVDF", "FEP", "PFA", "ETFE"})
-_UNNOTCHED_SPECIMEN_CODES = frozenset({"1eu", "1fu", "1u", "2u", "u"})
+_UNNOTCHED_SPECIMEN_CODES = frozenset({"1eu", "1fu", "2eu", "2fu", "1u", "2u", "u"})
 _UNNOTCHED_CONTEXT_RE = re.compile(
     r"(?i)(?:"
-    r"ISO\s*1(?:79|80)(?:\s*-\s*\d+)?\s*[-/]\s*(?:1\s*[ef]?U|2\s*U|U)\b"
-    r"|\b(?:1\s*[ef]U|1U|2U)\b"
+    r"ISO\s*1(?:79|80)(?:\s*-\s*\d+)?\s*[-/]\s*(?:1\s*[ef]?U|2\s*[ef]?U|U)\b"
+    r"|\b(?:1\s*[ef]U|2\s*[ef]U|1U|2U)\b"
     r"|\b(?:ASTM\s*)?D\s*-?\s*4812\b"
     r"|\b(?:ASTM\s*)?D\s*-?\s*256\s*-\s*E\b"
     r"|\bun-?notch\w*\b"
-    r"|无缺口|非缺口"
+    r"|\breverse(?:d)?[\s-]*notch\w*\b"
+    r"|无缺口|非缺口|反向缺口|反缺口"
+    r")"
+)
+_NOTCHED_POSITIVE_RE = re.compile(
+    r"(?i)(?:"
+    r"\bISO\s*1(?:79|80)(?:\s*-\s*\d+)?\s*[-/]\s*(?:1\s*[ef]?A|2\s*[ef]?A|A)\b"
+    r"|\b(?:1\s*[ef]A|2\s*[ef]A|1A|2A)\b"
+    r"|\b(?:ASTM\s*)?D\s*-?\s*256(?:\s*-\s*[ABCD])?\b(?!\s*-\s*E\b)"
+    r"|(?<!un)(?<!un-)(?<!reverse\s)(?<!reverse-)(?<!reversed\s)(?<!reversed-)\bnotch(?:ed)?\b"
+    r"|(?<!无)(?<!非)(?<!反)(?<!反向)缺口"
     r")"
 )
 _ASTM_D256_RE = re.compile(r"(?i)\bD\s*-?\s*256\b")
@@ -211,7 +237,9 @@ _MANDATORY: dict[str, tuple[str, ...]] = {
     "melt_flow_rate": ("condition_temp_c", "condition_load_kg"),
 }
 _DIMENSIONLESS_PROPERTIES = frozenset({"dielectric_constant", "ul94_rating"})
-_DIMENSIONLESS_UNITS = frozenset({"", "-", "1", "dimensionless", "enum", "none", "n/a"})
+_DIMENSIONLESS_UNITS = frozenset(
+    {"", "-", "1", "dimensionless", "unitless", "enum", "none", "n/a"}
+)
 _VISCOSITY_UNIT_RE = re.compile(r"(?i)(?<![A-Za-z])(?:m?Pa\s*[.*·]\s*s|cP)(?![A-Za-z])")
 _FILLER_PCT_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*(?:wt\.?|vol\.?)\s*%\s*"
@@ -1743,7 +1771,8 @@ def _check_scientific_gates(
     prop = candidate.property_name_std
     cand_specimen = getattr(candidate, "specimen_code", None)
     table = str(block.block_type).lower() == "table"
-    parts: list[str] = []
+    row_parts: list[str] = []
+    caption_parts: list[str] = []
     for item in (
         candidate.property_name_raw,
         candidate.test_standard_raw,
@@ -1752,19 +1781,37 @@ def _check_scientific_gates(
         candidate.evidence_quote,
     ):
         if item:
-            parts.append(str(item))
+            row_parts.append(str(item))
     if table:
-        parts.extend(col_headers)
-        parts.extend(row_headers)
+        row_parts.extend(col_headers)
+        row_parts.extend(row_headers)
         if cell_text:
-            parts.append(cell_text)
+            row_parts.append(cell_text)
         for sibling in _row_metadata_cells(grid, candidate.source_row_idx, candidate.source_col_idx):
             sibling_text = str(sibling.get("text") or "").strip()
             if sibling_text:
-                parts.append(sibling_text)
-    elif not candidate.evidence_quote and cell_text:
-        parts.append(cell_text)
-    context = "\n".join(parts)
+                row_parts.append(sibling_text)
+        exclusive = _exclusive_markers(
+            grid, candidate.source_row_idx, candidate.source_col_idx
+        )
+        for _label, fn_text in _footnote_sources(grid, exclusive):
+            fn_stripped = fn_text.strip()
+            if fn_stripped:
+                row_parts.append(fn_stripped)
+        block_caption = str(block.caption or "").strip()
+        if block_caption:
+            caption_parts.append(block_caption)
+        grid_caption = str(grid.get("caption") or "").strip() if isinstance(grid, dict) else ""
+        if grid_caption and grid_caption != block_caption:
+            caption_parts.append(grid_caption)
+    else:
+        if not candidate.evidence_quote and cell_text:
+            row_parts.append(cell_text)
+        block_caption = str(block.caption or "").strip()
+        if block_caption:
+            caption_parts.append(block_caption)
+    row_context = "\n".join(row_parts)
+    caption_context = "\n".join(caption_parts)
     family = (resolved_family or "").strip().upper()
     reasons: list[str] = []
 
@@ -1774,15 +1821,27 @@ def _check_scientific_gates(
             for s in (cand_specimen, norm.specimen_code)
             if s and str(s).strip()
         }
-        has_unnotched = (
+        has_row_unnotched = (
             bool(spec_keys & _UNNOTCHED_SPECIMEN_CODES)
-            or _UNNOTCHED_CONTEXT_RE.search(context) is not None
+            or _UNNOTCHED_CONTEXT_RE.search(row_context) is not None
             or (
-                _ASTM_D256_RE.search(context) is not None
-                and _METHOD_E_RE.search(context) is not None
+                _ASTM_D256_RE.search(row_context) is not None
+                and _METHOD_E_RE.search(row_context) is not None
             )
         )
-        if has_unnotched:
+        has_row_notched = _NOTCHED_POSITIVE_RE.search(row_context) is not None
+        has_caption_unnotched = (
+            bool(caption_context)
+            and not has_row_notched
+            and (
+                _UNNOTCHED_CONTEXT_RE.search(caption_context) is not None
+                or (
+                    _ASTM_D256_RE.search(caption_context) is not None
+                    and _METHOD_E_RE.search(caption_context) is not None
+                )
+            )
+        )
+        if has_row_unnotched or has_caption_unnotched:
             reasons.append("unnotched_impact_mismatch")
 
     if prop == "limiting_oxygen_index":
@@ -1803,19 +1862,30 @@ def _check_scientific_gates(
                     reasons.append("loi_out_of_bounds")
 
     if prop == "melting_temp":
-        if (
-            _PROCESSING_MELT_TEMP_RE.search(context) is not None
-            and _CRYSTALLINE_TM_INDICATOR_RE.search(context) is None
-        ):
+        has_row_tm = _CRYSTALLINE_TM_INDICATOR_RE.search(row_context) is not None
+        row_is_proc = _PROCESSING_MELT_TEMP_RE.search(row_context) is not None and not has_row_tm
+        caption_is_proc = (
+            bool(caption_context)
+            and not has_row_tm
+            and _PROCESSING_MELT_TEMP_RE.search(caption_context) is not None
+            and _CRYSTALLINE_TM_INDICATOR_RE.search(caption_context) is None
+        )
+        if row_is_proc or caption_is_proc:
             reasons.append("processing_temp_as_melting_temp")
         if family in _AMORPHOUS_POLYMER_FAMILIES:
             reasons.append("amorphous_polymer_melting_temp")
 
-    if prop == "water_absorption_24h" and (
-        _SATURATED_WATER_RE.search(context) is not None
-        and _WATER_24H_RE.search(context) is None
-    ):
-        reasons.append("saturated_water_absorption_as_24h")
+    if prop == "water_absorption_24h":
+        has_row_24h = _WATER_24H_RE.search(row_context) is not None
+        row_is_sat = _SATURATED_WATER_RE.search(row_context) is not None and not has_row_24h
+        caption_is_sat = (
+            bool(caption_context)
+            and not has_row_24h
+            and _SATURATED_WATER_RE.search(caption_context) is not None
+            and _WATER_24H_RE.search(caption_context) is None
+        )
+        if row_is_sat or caption_is_sat:
+            reasons.append("saturated_water_absorption_as_24h")
 
     return reasons
 

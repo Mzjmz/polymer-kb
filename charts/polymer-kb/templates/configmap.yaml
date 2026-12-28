@@ -1,0 +1,93 @@
+{{- $readinessPath := .Values.probes.readiness.httpGet.path | default "" -}}
+{{- $probeCidrs := .Values.gateway.probeAllowCidrs | default "" -}}
+{{- $probeHeaders := .Values.probes.readiness.httpGet.httpHeaders | default list -}}
+{{- if and (eq .Values.gateway.authMode "api_key") (eq $readinessPath "/readyz") (not $probeCidrs) (empty $probeHeaders) }}
+{{- fail "Readiness probe '/readyz' with gateway.authMode='api_key' requires gateway.probeAllowCidrs (e.g. kubelet node CIDRs) or probes.readiness.httpGet.httpHeaders (e.g. X-Probe-Token); otherwise pods fail readiness with 401." }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "polymer-kb.fullname" . }}-config
+  labels:
+    {{- include "polymer-kb.labels" . | nindent 4 }}
+data:
+  PG_HOST: {{ .Values.gateway.pgHost | quote }}
+  PG_PORT: {{ .Values.gateway.pgPort | quote }}
+  PG_DATABASE: {{ .Values.gateway.pgDatabase | quote }}
+  PG_USER: {{ .Values.gateway.pgUser | quote }}
+  PG_POOL_ENABLED: {{ .Values.gateway.pgPoolEnabled | quote }}
+  PG_POOL_MAX_SIZE: {{ .Values.gateway.pgPoolMaxSize | quote }}
+  PG_POOL_IDLE_TIMEOUT_S: {{ .Values.gateway.pgPoolIdleTimeoutS | quote }}
+  PG_POOL_ACQUIRE_TIMEOUT_S: {{ .Values.gateway.pgPoolAcquireTimeoutS | quote }}
+  MILVUS_URI: {{ .Values.gateway.milvusUri | quote }}
+  MILVUS_COLLECTION_NAME: {{ .Values.gateway.milvusCollectionName | quote }}
+  RETRIEVAL_BACKEND: {{ .Values.gateway.retrievalBackend | quote }}
+  DASHSCOPE_BASE_URL: {{ .Values.gateway.dashscopeBaseUrl | quote }}
+  DASHSCOPE_RERANK_URL: {{ .Values.gateway.dashscopeRerankUrl | quote }}
+  RERANK_API_FORMAT: {{ .Values.gateway.rerankApiFormat | quote }}
+  EMBEDDING_MODEL: {{ .Values.gateway.embeddingModel | quote }}
+  RERANK_MODEL: {{ .Values.gateway.rerankModel | quote }}
+  REWRITE_MODEL: {{ .Values.gateway.rewriteModel | quote }}
+  ANSWER_MODEL: {{ .Values.gateway.answerModel | quote }}
+  MINERU_API_BASE_URL: {{ .Values.gateway.mineruApiBaseUrl | quote }}
+  MINERU_ALLOW_FAKE_IP_PROXY: {{ .Values.gateway.mineruAllowFakeIpProxy | quote }}
+  GATEWAY_DEPLOYMENT_PROFILE: {{ .Values.gateway.deploymentProfile | quote }}
+  GATEWAY_AUTH_MODE: {{ .Values.gateway.authMode | quote }}
+  GATEWAY_ALLOW_INSECURE_PUBLIC_BIND: {{ .Values.gateway.allowInsecurePublicBind | quote }}
+  GATEWAY_CORS_ORIGINS: {{ .Values.gateway.corsOrigins | quote }}
+  GATEWAY_TRUSTED_PROXIES: {{ .Values.gateway.trustedProxies | quote }}
+  {{- if .Values.gateway.probeAllowCidrs }}
+  GATEWAY_PROBE_ALLOW_CIDRS: {{ .Values.gateway.probeAllowCidrs | quote }}
+  {{- end }}
+  GATEWAY_REDIS_REQUIRE_TLS: {{ .Values.gateway.redisRequireTls | quote }}
+  GATEWAY_WORKERS: {{ .Values.gateway.workers | quote }}
+  GATEWAY_LIMIT_CONCURRENCY: {{ .Values.gateway.limitConcurrency | quote }}
+  GATEWAY_TIMEOUT_GRACEFUL_SHUTDOWN: {{ .Values.gateway.timeoutGracefulShutdown | quote }}
+  GATEWAY_ENABLE_MCP_HTTP: {{ .Values.gateway.enableMcpHttp | quote }}
+  GATEWAY_MCP_STATELESS_HTTP: {{ .Values.gateway.mcpStatelessHttp | quote }}
+  GATEWAY_ENABLE_OPENAI_COMPAT: {{ .Values.gateway.enableOpenaiCompat | quote }}
+  GATEWAY_REJECT_PYPDF_FALLBACK: {{ .Values.gateway.rejectPypdfFallback | quote }}
+  GATEWAY_OUTBOX_BG_SYNC_ENABLED: {{ .Values.gateway.outboxBgSyncEnabled | quote }}
+  GATEWAY_OUTBOX_BG_SYNC_INTERVAL_S: {{ .Values.gateway.outboxBgSyncIntervalS | quote }}
+  GATEWAY_UPLOAD_REAP_INTERVAL_S: {{ .Values.gateway.uploadReapIntervalS | quote }}
+  GATEWAY_UPLOAD_SHUTDOWN_TIMEOUT_S: {{ .Values.gateway.uploadShutdownTimeoutS | quote }}
+  GATEWAY_FEEDBACK_MIN_ROLE: {{ .Values.gateway.feedbackMinRole | quote }}
+  GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN: {{ .Values.gateway.feedbackRateLimitPerMin | quote }}
+  GATEWAY_AUTH_FAIL_RATE_LIMIT_RPM: {{ .Values.gateway.authFailRateLimitRpm | quote }}
+  GATEWAY_AUTH_CONCURRENCY_LIMIT: {{ .Values.gateway.authConcurrencyLimit | quote }}
+  GATEWAY_AUTH_NEG_CACHE_TTL_S: {{ .Values.gateway.authNegCacheTtlS | quote }}
+  GATEWAY_AUTH_NEG_CACHE_MAX_SIZE: {{ .Values.gateway.authNegCacheMaxSize | quote }}
+  GATEWAY_MAX_CONCURRENT_LLM: {{ .Values.gateway.maxConcurrentLlm | quote }}
+  GATEWAY_LLM_QUEUE_TIMEOUT_S: {{ .Values.gateway.llmQueueTimeoutS | quote }}
+  GATEWAY_MAX_QUEUE_DEPTH: {{ .Values.gateway.maxQueueDepth | quote }}
+  GATEWAY_LLM_RATE_LIMIT_PER_MIN: {{ .Values.gateway.llmRateLimitPerMin | quote }}
+  GATEWAY_LLM_RATE_LIMIT_BURST: {{ .Values.gateway.llmRateLimitBurst | quote }}
+  GATEWAY_CIRCUIT_BREAKER_THRESHOLD: {{ .Values.gateway.circuitBreakerThreshold | quote }}
+  GATEWAY_CIRCUIT_BREAKER_RESET_S: {{ .Values.gateway.circuitBreakerResetS | quote }}
+  GATEWAY_AUDIT_LOG_ENABLED: {{ .Values.gateway.auditLogEnabled | quote }}
+  GATEWAY_AUDIT_LOG_FILE: {{ .Values.gateway.auditLogFile | quote }}
+  GATEWAY_AUDIT_LOG_PER_WORKER: {{ .Values.gateway.auditLogPerWorker | quote }}
+  GATEWAY_AUDIT_LOG_MAX_BYTES: {{ .Values.gateway.auditLogMaxBytes | quote }}
+  GATEWAY_AUDIT_LOG_BACKUP_COUNT: {{ .Values.gateway.auditLogBackupCount | quote }}
+  LLM_CACHE_DIR: {{ .Values.gateway.llmCacheDir | quote }}
+  PARSED_CACHE_DIR: {{ .Values.gateway.parsedCacheDir | quote }}
+  LLM_CACHE_MAX_MB: {{ .Values.gateway.llmCacheMaxMb | quote }}
+  LLM_CACHE_TTL_DAYS: {{ .Values.gateway.llmCacheTtlDays | quote }}
+  LLM_CACHE_TENANT_PREFIX: {{ .Values.gateway.llmCacheTenantPrefix | quote }}
+  GATEWAY_WEB_DIST_DIR: "/app/web/dist"
+  {{- if .Values.gateway.oidcIssuer }}
+  GATEWAY_OIDC_ISSUER: {{ .Values.gateway.oidcIssuer | quote }}
+  GATEWAY_OIDC_AUDIENCE: {{ .Values.gateway.oidcAudience | quote }}
+  GATEWAY_OIDC_JWKS_URL: {{ .Values.gateway.oidcJwksUrl | quote }}
+  GATEWAY_OIDC_ROLE_CLAIM: {{ .Values.gateway.oidcRoleClaim | quote }}
+  GATEWAY_OIDC_SCOPES_CLAIM: {{ .Values.gateway.oidcScopesClaim | quote }}
+  GATEWAY_OIDC_DEFAULT_ROLE: {{ .Values.gateway.oidcDefaultRole | quote }}
+  GATEWAY_OIDC_LEEWAY_S: {{ .Values.gateway.oidcLeewayS | quote }}
+  {{- end }}
+  {{- if .Values.gateway.oidcBrowser.enabled }}
+  GATEWAY_OIDC_BROWSER_AUTHORIZE_URL: {{ .Values.gateway.oidcBrowser.authorizeUrl | quote }}
+  GATEWAY_OIDC_BROWSER_TOKEN_URL: {{ .Values.gateway.oidcBrowser.tokenUrl | quote }}
+  GATEWAY_OIDC_BROWSER_CLIENT_ID: {{ .Values.gateway.oidcBrowser.clientId | quote }}
+  GATEWAY_OIDC_BROWSER_SCOPES: {{ .Values.gateway.oidcBrowser.scopes | quote }}
+  GATEWAY_OIDC_BROWSER_REDIRECT_PATH: {{ .Values.gateway.oidcBrowser.redirectPath | quote }}
+  {{- end }}

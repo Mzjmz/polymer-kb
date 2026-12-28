@@ -11,10 +11,12 @@ import copy
 import inspect
 import logging
 import math
+import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -33,6 +35,7 @@ from polymer_kb.api.auth import (
     enforce_project_code_scope,
     get_current_principal,
     get_current_request_id,
+    is_loopback_host,
 )
 from polymer_kb.api.document_upload import (
     _is_frozen_v1_target_db,
@@ -65,6 +68,7 @@ from polymer_kb.api.schemas import (
     HealthResponse,
     LiteratureSearchRequest,
     LiteratureSearchResponse,
+    OidcBrowserConfigResponse,
     ProjectAnalysisSnapshot,
     ProjectListResponse,
     ReadinessResponse,
@@ -102,6 +106,9 @@ GROUP BY status
 """
 
 
+_OIDC_SCOPE_SPLIT_RE = re.compile(r"[\s,]+")
+
+
 def _safe_get_setting(attr: str, default: Any) -> Any:
     try:
         from polymer_kb.config import get_settings
@@ -109,6 +116,94 @@ def _safe_get_setting(attr: str, default: Any) -> Any:
         return getattr(get_settings(), attr, default)
     except Exception:  # noqa: BLE001 - keep startup/tests resilient
         return default
+
+
+def _validate_oidc_browser_url(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        _ = parsed.port
+    except ValueError:
+        return None
+    hostname = (parsed.hostname or "").strip()
+    if not hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.fragment:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme == "https":
+        return cleaned
+    if scheme == "http" and is_loopback_host(hostname):
+        return cleaned
+    return None
+
+
+def _validate_oidc_browser_redirect_path(raw: Any) -> str | None:
+    if raw is None:
+        return "/"
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return "/"
+    if (
+        not cleaned.startswith("/")
+        or cleaned.startswith("//")
+        or "\\" in cleaned
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+    ):
+        return None
+    parsed = urlsplit(cleaned)
+    if parsed.scheme or parsed.netloc:
+        return None
+    return cleaned
+
+
+def _build_oidc_browser_config() -> OidcBrowserConfigResponse:
+    raw_auth = _safe_get_setting("gateway_oidc_browser_authorize_url", "")
+    raw_token = _safe_get_setting("gateway_oidc_browser_token_url", "")
+    raw_client = _safe_get_setting("gateway_oidc_browser_client_id", "")
+    raw_scopes = _safe_get_setting("gateway_oidc_browser_scopes", "openid profile email")
+    raw_redirect = _safe_get_setting("gateway_oidc_browser_redirect_path", "/")
+
+    auth_url = _validate_oidc_browser_url(raw_auth)
+    token_url = _validate_oidc_browser_url(raw_token)
+    client_id = raw_client.strip() if isinstance(raw_client, str) else ""
+    redirect_path = _validate_oidc_browser_redirect_path(raw_redirect)
+
+    if (
+        not auth_url
+        or not token_url
+        or not client_id
+        or redirect_path is None
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in client_id)
+    ):
+        return OidcBrowserConfigResponse(enabled=False)
+
+    scopes: list[str] = []
+    seen: set[str] = set()
+    if isinstance(raw_scopes, str):
+        for part in _OIDC_SCOPE_SPLIT_RE.split(raw_scopes.strip()):
+            token = part.strip()
+            if token and token not in seen:
+                seen.add(token)
+                scopes.append(token)
+    if not scopes:
+        scopes = ["openid", "profile", "email"]
+
+    return OidcBrowserConfigResponse(
+        enabled=True,
+        authorization_endpoint=auth_url,
+        token_endpoint=token_url,
+        client_id=client_id,
+        scopes=scopes,
+        redirect_path=redirect_path,
+        pkce_method="S256",
+    )
 
 
 def _is_service_frozen_db(service: Any, ui_db_name: str | None = None) -> bool:
@@ -611,6 +706,16 @@ def create_app(
             openapi_url="/openapi-full.json",
             title="Polymer-KB Full Commercial API Docs",
         )
+
+    @app.get(
+        "/api/v1/auth/oidc-config",
+        response_model=OidcBrowserConfigResponse,
+        include_in_schema=False,
+    )
+    def auth_oidc_config() -> OidcBrowserConfigResponse:
+        """Non-sensitive browser OIDC Authorization Code + PKCE discovery endpoint."""
+
+        return _build_oidc_browser_config()
 
     @app.get("/api/v1/auth/me", response_model=AuthMeResponse, include_in_schema=False)
     def auth_me() -> AuthMeResponse:

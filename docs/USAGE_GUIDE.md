@@ -11,7 +11,7 @@
 ## 目录
 
 - [第 1 章：文档定位、FastAPI vs FastMCP 一眼看懂](#第-1-章文档定位fastapi-vs-fastmcp-一眼看懂)
-  - [1.1 公开 15 核心路径、完整 36 路由 ↔ 四个 MCP 工具](#11-公开-15-核心路径完整-36-路由--四个-mcp-工具)
+  - [1.1 公开 15 核心路径、完整 37 路由 ↔ 四个 MCP 工具](#11-公开-15-核心路径完整-37-路由--四个-mcp-工具)
   - [1.2 为什么 /api/v1/query 只放在 HTTP 里](#12-为什么-apiv1query-只放在-http-里)
 - [第 2 章：服务怎么启动、地址在哪儿、怎么接入](#第-2-章服务怎么启动地址在哪儿怎么接入)
   - [2.1 启动前 3 步检查](#21-启动前-3-步检查)
@@ -70,11 +70,11 @@
 > - **改写 / 异构核验**：`deepseek-v4.1-flash`（`REWRITE_MODEL` 默认；核验可通过 `VERIFIER_MODEL` / `VERIFIER_BASE_URL` / `VERIFIER_API_KEY` 配置异构端点）
 > - **答案合成**：`qwen-plus`（`ANSWER_MODEL` 默认）
 
-### 1.1 公开 15 核心路径、完整 36 路由 ↔ 四个 MCP 工具
+### 1.1 公开 15 核心路径、完整 37 路由 ↔ 四个 MCP 工具
 
 `polymer-kb` 的 OpenAPI 契约采用**双层披露设计**：
 - **公开核心 `/openapi.json`**：**严格锁定 15 条核心路径**（下方 #1–#9 含原有 9 条 + 3 条课题 Mode D + 3 条只读目录发现 `/api/v1/catalog/*`）。
-- **完整业务 `/openapi-full.json`（Wave 15-B 完整契约）**：默认 **36 路径（38 操作）**，启用可选 OpenAI 兼容层 `/v1/*` 后再增 2 路径，包含工作台导入/克隆/PATCH/审核（含批量审核 `POST /api/v1/review-queue/batch-decide`）、在线 PDF 上传、PDF 单页渲染、反馈、SSE 流式、指标 `/metrics`、登录态自检 `GET /api/v1/auth/me` 与课题/文档生命周期（`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。
+- **完整业务 `/openapi-full.json`（Wave 15-B / Wave 19 完整契约）**：默认 **37 路径（39 操作）**，启用可选 OpenAI 兼容层 `/v1/*` 后再增 2 路径，包含工作台导入/克隆/PATCH/审核（含批量审核 `POST /api/v1/review-queue/batch-decide`）、在线 PDF 上传、PDF 单页渲染、反馈、SSE 流式、指标 `/metrics`、登录态自检 `GET /api/v1/auth/me`、浏览器 OIDC PKCE 非敏感配置发现 `GET /api/v1/auth/oidc-config` 与课题/文档生命周期（`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。
 
 | # | FastAPI | 走哪里 | 会不会调百炼 | 对应 MCP 工具 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -90,12 +90,12 @@
 | 10–12 | `GET /api/v1/projects`、`GET /api/v1/projects/{project_code}/snapshot`、`POST /api/v1/projects/{project_code}/advise` | 课题 Mode D 列表、快照与双源建议（严格 `project:<code>` 作用域隔离） | `advise` 按需调检索与合成 | 无 |
 | 13–15 | `GET /api/v1/catalog/overview`、`GET /api/v1/catalog/documents`、`GET /api/v1/catalog/grades` | 只读目录发现（支持按 34 族、厂商、关键字与作用域分页） | 否 | 无 |
 
-#### 完整业务路由补充清单（`/openapi-full.json` 汇总的 36 路由）
+#### 完整业务路由补充清单（`/openapi-full.json` 汇总的 37 路由）
 
 | 分组 | 方法与路径 | 说明 |
 | :--- | :--- | :--- |
 | **运维与契约** | `GET /metrics`、`GET /openapi-full.json`（Wave 15-B） | Prometheus 0.0.4 指标（admin / `X-Metrics-Token`）与全量路由契约 |
-| **身份自检（Wave 15-B）** | `GET /api/v1/auth/me` | 返回当前调用方 `caller_id`、`role`、`allowed_scopes` 与鉴权方式（API Key / OIDC） |
+| **身份自检与 SSO 发现（Wave 15-B / Wave 19）** | `GET /api/v1/auth/me`、`GET /api/v1/auth/oidc-config` | 返回当前调用方 `caller_id`、`role`、`allowed_scopes` 与鉴权方式（API Key / OIDC）；`GET /api/v1/auth/oidc-config`（免鉴权只读 GET）仅返回浏览器 OIDC Authorization Code + PKCE（`S256`）公开端点与 `client_id`，不含任何密钥且校验 https/本地回环地址（不合法时 fail-closed 返回 `enabled: false`） |
 | **SSE 流式** | `POST /api/v1/answer/stream`、`POST /api/v1/projects/{project_code}/advise/stream` | 实时阶段进度与逐 token 流式推送（反代须禁缓冲） |
 | **门户扩展（`portal_extras.py`）** | `GET /api/v1/evidence/{block_id}/page-image`、`POST /api/v1/feedback`、`GET /api/v1/feedback` | PDF 单页渲染溯源图像与用户反馈提交/查询 |
 | **在线 PDF 上传（`document_upload.py`）** | `POST /api/v1/documents/upload`（上限 `30 MiB`）、`GET /api/v1/documents/jobs`、`GET /api/v1/documents/jobs/{job_id}` | 异步上传、队列状态与任务追踪 |

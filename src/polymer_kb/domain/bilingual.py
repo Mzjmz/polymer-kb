@@ -1489,17 +1489,16 @@ def dashscope_query_planner(
                 call_timeout = max(0.01, remaining)
 
             settlement = CancelableSettlement(
-                require_bound_token=bool(
-                    accepts_circuit_breaker
-                    and accepts_settlement
-                    and isinstance(client, DashScopeClient)
-                )
+                require_bound_token=bool(accepts_circuit_breaker and accepts_settlement)
             )
+            timed_out_box = [False]
 
             def _on_timeout(
                 _settlement: CancelableSettlement = settlement,
                 _breaker: UpstreamCircuitBreaker = planner_breaker,
+                _box: list[bool] = timed_out_box,
             ) -> None:
+                _box[0] = True
                 _settlement.settle_timeout(_breaker)
 
             def _invoke(
@@ -1589,7 +1588,16 @@ def dashscope_query_planner(
                 planned = None
                 break
             except TimeoutError:
-                settlement.settle_timeout(planner_breaker)
+                if not timed_out_box[0]:
+                    settlement.settle_timeout(planner_breaker)
+                if (
+                    accepts_circuit_breaker
+                    and accepts_settlement
+                    and not isinstance(client, DashScopeClient)
+                    and not settlement.probe_token_bound
+                    and planner_breaker.state == "closed"
+                ):
+                    planner_breaker.record_failure()
                 _logger.warning(
                     "Query planner model %s timed out; trying next candidate.",
                     candidate_model_id,
@@ -1744,17 +1752,16 @@ def dashscope_bilingual_query_rewriter(
                 f"{prompt_version}|{candidate_model_id}|{normalized_query}|{must_use_digest}".encode()
             ).hexdigest()
             settlement = CancelableSettlement(
-                require_bound_token=bool(
-                    accepts_circuit_breaker
-                    and accepts_settlement
-                    and isinstance(client, DashScopeClient)
-                )
+                require_bound_token=bool(accepts_circuit_breaker and accepts_settlement)
             )
+            timed_out_box = [False]
 
             def _on_timeout(
                 _settlement: CancelableSettlement = settlement,
                 _breaker: UpstreamCircuitBreaker = rewriter_breaker,
+                _box: list[bool] = timed_out_box,
             ) -> None:
+                _box[0] = True
                 _settlement.settle_timeout(_breaker)
 
             def _invoke(
@@ -1838,7 +1845,16 @@ def dashscope_bilingual_query_rewriter(
                 en_query = None
                 break
             except TimeoutError:
-                settlement.settle_timeout(rewriter_breaker)
+                if not timed_out_box[0]:
+                    settlement.settle_timeout(rewriter_breaker)
+                if (
+                    accepts_circuit_breaker
+                    and accepts_settlement
+                    and not isinstance(client, DashScopeClient)
+                    and not settlement.probe_token_bound
+                    and rewriter_breaker.state == "closed"
+                ):
+                    rewriter_breaker.record_failure()
                 _logger.warning(
                     "Bilingual rewrite model %s timed out; trying next candidate.",
                     candidate_model_id,

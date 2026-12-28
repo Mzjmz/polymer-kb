@@ -536,11 +536,18 @@ _ROLE_SEARCH_HINTS: dict[str, str] = {
     "flame_retardant": "阻燃改性 flame retardant",
     "toughener": "增韧改性 toughening",
     "compatibilizer": "相容剂 interfacial compatibilization",
-    "filler": "纤维增强 reinforcement",
+    "filler": "无机填料 复合材料 composite filler",
     "curing_agent": "固化交联 curing",
 }
 
 _REDLINE_SEARCH_HINTS: tuple[tuple[str, str], ...] = (
+    ("hygrothermal", "hygrothermal aging 湿热老化"),
+    ("湿热", "hygrothermal aging 湿热老化"),
+    ("热老化", "thermal aging 热老化"),
+    ("aging", "aging thermal degradation 老化"),
+    ("tg_drop", "Tg retention 玻璃化转变温度"),
+    ("tg下降", "Tg retention 玻璃化转变温度"),
+    ("tg 下降", "Tg retention 玻璃化转变温度"),
     ("blooming", "blooming 起霜"),
     ("起霜", "blooming 起霜"),
     ("migration", "migration 迁移"),
@@ -647,6 +654,14 @@ _INTERNAL_QUERY_NOISE_RE = re.compile(
     r"\bRun[-\s]?\d+\b"
     r"|第\s*\d+\s*轮|前\s*\d+\s*轮|\d+\s*组对照实验方案"
     r"|请?结合本课题[^，。,.;；]*"
+    r"|结合(?:已有)?"
+    r"|的实验数据"
+    r"|如何优化(?:配方或固化工艺|配方|固化工艺|工艺)?"
+    r"|以将"
+    r"|稳定维持在"
+    r"|维持在"
+    r"|以上"
+    r"|下降至"
     r"|给出[^，。,.;；]*方案[^，。,.;；]*"
     r"|与风险提示|红线|梯度数据"
     r"|(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?)+"
@@ -819,7 +834,13 @@ def _build_mechanism_topic_query(
         _append_unique_tokens(zh_tokens, seen_zh, zh_term)
 
     for en_term, zh_term in topic_hits:
-        _append_unique_tokens(en_tokens, seen_en, en_term)
+        words = en_term.split()
+        if len(words) == 2 and en_term.lower() not in " ".join(en_tokens).lower():
+            for tok in words:
+                en_tokens.append(tok)
+                seen_en.add(tok.lower())
+        else:
+            _append_unique_tokens(en_tokens, seen_en, en_term)
         _append_unique_tokens(zh_tokens, seen_zh, zh_term)
 
     for prop in unmet_props[:2]:
@@ -831,7 +852,59 @@ def _build_mechanism_topic_query(
                 _append_unique_tokens(zh_tokens, seen_zh, tok)
 
     combined = " ".join(en_tokens + zh_tokens).strip()
-    return combined[:160].strip()
+    return _truncate_word_boundary(combined, 160)
+
+
+def _build_broadened_fallback_query(
+    snapshot: ProjectAnalysisSnapshot,
+    user_query: str,
+) -> str:
+    """Build a minimal high-recall Q3 query when primary queries return zero refs."""
+
+    en_tokens: list[str] = []
+    zh_tokens: list[str] = []
+    seen_en: set[str] = set()
+    seen_zh: set[str] = set()
+
+    cleaned_query, _ = _clean_literature_query_text(user_query)
+    domain_blob = _snapshot_domain_blob(snapshot, cleaned_query)
+    family = snapshot.polymer_family.strip()
+    if family and not _is_generic_polymer_family(family):
+        matched_family = _match_hint_pairs(family, _DOMAIN_MATERIAL_HINTS, limit=1)
+        if matched_family:
+            en_fam, zh_fam = matched_family[0]
+            _append_unique_tokens(en_tokens, seen_en, en_fam.split()[0])
+            _append_unique_tokens(zh_tokens, seen_zh, zh_fam)
+        else:
+            _append_unique_tokens(en_tokens, seen_en, family)
+    else:
+        matched_mat = _match_hint_pairs(domain_blob, _DOMAIN_MATERIAL_HINTS, limit=1)
+        if matched_mat:
+            en_mat, zh_mat = matched_mat[0]
+            _append_unique_tokens(en_tokens, seen_en, en_mat.split()[0])
+            _append_unique_tokens(zh_tokens, seen_zh, zh_mat)
+
+    unmet_props = _select_prioritized_props(snapshot)
+    if unmet_props:
+        hint = _PROP_SEARCH_HINTS.get(unmet_props[0], unmet_props[0].replace("_", " "))
+        for tok in hint.split():
+            if tok.isascii():
+                _append_unique_tokens(en_tokens, seen_en, tok)
+            else:
+                _append_unique_tokens(zh_tokens, seen_zh, tok)
+
+    topic_hits = _match_hint_pairs(domain_blob, _TOPIC_MECHANISM_HINTS, limit=1)
+    if topic_hits:
+        en_topic, zh_topic = topic_hits[0]
+        if "aging" in en_topic.lower():
+            _append_unique_tokens(en_tokens, seen_en, "aging")
+            _append_unique_tokens(zh_tokens, seen_zh, "老化")
+        else:
+            _append_unique_tokens(en_tokens, seen_en, en_topic)
+            _append_unique_tokens(zh_tokens, seen_zh, zh_topic)
+
+    combined = " ".join(en_tokens + zh_tokens).strip()
+    return _truncate_word_boundary(combined, 120)
 
 
 def build_external_literature_query(
@@ -963,7 +1036,7 @@ def build_external_literature_queries(
                 if low not in seen_tok:
                     seen_tok.add(low)
                     deduped_tokens.append(tok)
-        term_str = " ".join(deduped_tokens)[:100].strip()
+        term_str = _truncate_word_boundary(" ".join(deduped_tokens), 100)
         q2 = f"{family} {term_str}".strip() if (family and not is_multi) else term_str
         primary_lower = primary.lower()
         family_lower = family.lower()
@@ -3863,9 +3936,11 @@ def advise_next_experiment(
     refs: list[ExternalLiteratureRef] = []
     if literature_search_fn is not None:
         seen_ref_keys: set[tuple[str, str]] = set()
+        seen_queries_lower: set[str] = set()
         for search_query in build_external_literature_queries(snapshot, query):
             if cancel_event is not None and cancel_event.is_set():
                 break
+            seen_queries_lower.add(search_query.strip().lower())
             try:
                 batch = list(literature_search_fn(search_query))
             except Exception as exc:  # noqa: BLE001 - degrade gracefully if external literature search fails
@@ -3877,6 +3952,25 @@ def advise_next_experiment(
                     continue
                 seen_ref_keys.add(ref_key)
                 refs.append(ref)
+
+        if not refs and not (cancel_event is not None and cancel_event.is_set()):
+            broad_q3 = _build_broadened_fallback_query(snapshot, query)
+            if broad_q3 and broad_q3.strip().lower() not in seen_queries_lower:
+                try:
+                    batch = list(literature_search_fn(broad_q3))
+                except Exception as exc:  # noqa: BLE001 - degrade gracefully if fallback literature search fails
+                    logger.warning(
+                        "Mode D broadened fallback literature search failed for query=%r: %s",
+                        broad_q3,
+                        exc,
+                    )
+                    batch = []
+                for ref in batch:
+                    ref_key = (ref.doc_id, ref.block_id)
+                    if ref_key in seen_ref_keys:
+                        continue
+                    seen_ref_keys.add(ref_key)
+                    refs.append(ref)
 
     if on_literature is not None:
         with suppress(Exception):

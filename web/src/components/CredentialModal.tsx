@@ -24,6 +24,9 @@ export const CredentialModal: React.FC = () => {
     authMe,
     authMeLoading,
     authError,
+    oidcConfig,
+    oidcBusy,
+    startOidcLogin,
     saveCredentials,
     resetCredentials,
   } = usePortal();
@@ -218,6 +221,33 @@ export const CredentialModal: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {tokenType === "bearer" ? (
+          <div className="cred-identity-box" style={{ marginBottom: 12 }} aria-label="企业 SSO 登录入口">
+            <div className="cred-identity-head" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>企业 SSO（OIDC PKCE S256）</div>
+                <div className="section-note" style={{ margin: "2px 0 0" }}>
+                  {oidcConfig?.enabled
+                    ? "通过浏览器标准 Authorization Code + PKCE (S256) 安全登录，无需粘贴密钥。"
+                    : "管理员配置 GATEWAY_OIDC_BROWSER_* 环境变量后即可开启一键登录；当前可继续在下方粘贴 Token。"}
+                </div>
+              </div>
+              {oidcConfig?.enabled ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={oidcBusy}
+                  onClick={() => void startOidcLogin()}
+                >
+                  {oidcBusy ? "正在跳转 SSO…" : "通过企业 SSO（OIDC PKCE）登录"}
+                </button>
+              ) : (
+                <span className="pill pill-subtle">未启用 SSO</span>
+              )}
+            </div>
+          </div>
+        ) : null}
 
         <div className="field">
           <label htmlFor="cred-key-input">

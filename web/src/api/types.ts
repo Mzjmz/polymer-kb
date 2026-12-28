@@ -542,6 +542,16 @@ export interface AuthMeResponse {
   can_admin: boolean;
 }
 
+export interface OidcBrowserConfigResponse {
+  enabled: boolean;
+  authorization_endpoint: string | null;
+  token_endpoint: string | null;
+  client_id: string | null;
+  scopes: string[];
+  redirect_path: string;
+  pkce_method: "S256";
+}
+
 export interface ProjectCreateRequest {
   project_code: string;
   title: string;

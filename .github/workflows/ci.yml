@@ -1,0 +1,172 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-quality-and-tests:
+    name: Python Quality, Tests & Architecture Guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install project with dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check src tests eval scripts
+
+      - name: Architecture red-line checks
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          from fastapi.testclient import TestClient
+          from polymer_kb.api.app import create_app
+          from polymer_kb.domain.properties import PROPERTY_VOCABULARY
+
+          assert len(PROPERTY_VOCABULARY) == 26, f"Expected 26 properties, got {len(PROPERTY_VOCABULARY)}"
+
+          forbidden = re.compile(r"^\s*(?:from|import)\s+(?:awr|scipy|sklearn|cryptography)\b", re.M)
+          hits = []
+          for path in Path("src").rglob("*.py"):
+              text = path.read_text(encoding="utf-8")
+              for match in forbidden.finditer(text):
+                  hits.append((str(path), match.group(0).strip()))
+          assert not hits, f"Forbidden imports in src/: {hits}"
+
+          with TestClient(create_app()) as client:
+              resp = client.get("/healthz")
+              assert resp.status_code == 200, f"GET /healthz failed: {resp.status_code} {resp.text}"
+          print("Architecture red-lines passed.")
+          PY
+
+      - name: Run pytest suite (offline unit & contract tests)
+        run: |
+          pytest -q \
+            --ignore=tests/test_e2e_sync_and_reparse.py \
+            --ignore=tests/test_intervals_nulls_and_cross_property_gate.py \
+            --ignore=tests/test_opt1_accuracy_and_retrieval.py \
+            --ignore=tests/test_outbox_mode_b_and_tokens.py \
+            --ignore=tests/test_s1_03_pg_schema_and_constraints.py \
+            --ignore=tests/test_s2_04_e2e_ingestion_and_gate.py \
+            --ignore=tests/test_s3_01_milvus_index_and_cards.py \
+            --ignore=tests/test_s3_03_router_reranker_and_retrieval.py \
+            --ignore=tests/test_s4_01_api_and_mcp.py \
+            --ignore=tests/test_s5_01_corpus_and_datasets.py \
+            --ignore=tests/test_s5_02_eval_harness.py \
+            --ignore=tests/test_standards_conflicts_and_revisions.py \
+            --ignore=tests/test_w9_04_exact_and_channels.py \
+            --ignore=tests/test_w9_07_v2_index_chunking.py
+
+  web-typecheck-test-build:
+    name: Web Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Check zero dangerouslySetInnerHTML in web/src
+        run: |
+          if grep -rn "dangerouslySetInnerHTML" src/; then
+            echo "ERROR: dangerouslySetInnerHTML is forbidden in web/src" >&2
+            exit 1
+          fi
+
+      - name: Run Vitest unit tests
+        run: npx vitest run
+
+      - name: Build production bundle
+        run: npm run build
+
+  ops-scripts-and-compose:
+    name: Ops Scripts & Docker Compose Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate backup_pg_milvus.sh syntax and dry-run
+        run: |
+          bash -n scripts/backup_pg_milvus.sh
+          bash scripts/backup_pg_milvus.sh --dry-run --target-dir /tmp/pkb-ci-dryrun
+
+      - name: Validate ingest_commercial_tds_batch.py dry-run
+        run: |
+          mkdir -p /tmp/pkb-ci-tds
+          printf '%%PDF-1.4\n%%EOF\n' > /tmp/pkb-ci-tds/sample.pdf
+          python scripts/ingest_commercial_tds_batch.py \
+            --input-dir /tmp/pkb-ci-tds \
+            --pg-db polymer_kb_ci \
+            --dry-run
+
+      - name: Validate docker-compose configurations
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.gateway.yml config --quiet
+
+  helm-chart-lint:
+    name: Helm Chart Lint & Template Render
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm v3
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Lint Helm chart
+        run: helm lint charts/polymer-kb
+
+      - name: Render Helm chart templates
+        run: |
+          helm template polymer-kb charts/polymer-kb > /tmp/pkb-rendered.yaml
+          grep -q "kind: Deployment" /tmp/pkb-rendered.yaml
+          grep -q "kind: NetworkPolicy" /tmp/pkb-rendered.yaml
+          grep -q "kind: PodDisruptionBudget" /tmp/pkb-rendered.yaml
+          grep -q "kind: HorizontalPodAutoscaler" /tmp/pkb-rendered.yaml

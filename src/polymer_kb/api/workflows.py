@@ -8,6 +8,7 @@ performs no disk, database, or network IO.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import tempfile
@@ -84,9 +85,12 @@ _WRITER_ROLES: frozenset[str] = frozenset({"reviewer", "admin"})
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _EMPTY_SETTINGS = object()
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_audit_logger = logging.getLogger("polymer_kb.gateway.audit")
 _BATCH_APPROVE_BLOCKED_REASONS: frozenset[str] = frozenset(
     {
         "grade_header_mismatch",
+        "grade_header_contradiction",
+        "unresolved_grade",
         "unnotched_impact_mismatch",
         "loi_out_of_bounds",
         "processing_temp_as_melting_temp",
@@ -96,8 +100,18 @@ _BATCH_APPROVE_BLOCKED_REASONS: frozenset[str] = frozenset(
         "out_of_physical_bounds",
         "unsupported_unit",
         "unknown_property",
-        "unit_inconsistent",
+        "unit_mismatch_with_source",
         "cell_value_mismatch",
+        "value_role_header_contradiction",
+        "property_value_conflict",
+        "condition_state_header_mismatch",
+        "condition_direction_mismatch",
+        "unrelated_footnote_leak",
+        "cte_scale_missing",
+        "missing_mandatory_condition",
+        "unsupported_enum",
+        "invalid_condition_state",
+        "plus_minus_unsupported",
     }
 )
 _REASON_CODE_SPLIT_RE = re.compile(r"[,;|\s]+")
@@ -1322,13 +1336,16 @@ def create_workflows_router(
             effective_note = f"[{clean_reviewer}] {clean_note}"
         elif clean_reviewer:
             effective_note = f"reviewed_by={clean_reviewer}"
-        else:
+        elif clean_note:
             effective_note = clean_note
+        else:
+            effective_note = "[batch-decide]"
 
         succeeded_ids: list[int] = []
         skipped_ids: list[int] = []
         failed: list[ReviewBatchItemFailure] = []
         touched_doc_ids: set[str] = set()
+        blocked_high_risk_count = 0
 
         with _service_connection(service) as conn:
             blocked = _check_conn_frozen_v1_write(
@@ -1454,6 +1471,7 @@ def create_workflows_router(
                             row.get("verifier_report_json"),
                         )
                         if blocked_reason is not None:
+                            blocked_high_risk_count += 1
                             failed.append(
                                 ReviewBatchItemFailure(
                                     review_id=rid,
@@ -1514,6 +1532,37 @@ def create_workflows_router(
                             and card_item[1].strip()
                         ):
                             touched_doc_ids.add(card_item[1].strip())
+
+        caller_id = (
+            principal.caller_id
+            if principal is not None and principal.authenticated
+            else (clean_reviewer or "anonymous")
+        )
+        role = (
+            principal.role
+            if principal is not None and principal.authenticated
+            else "none"
+        )
+        _audit_logger.info(
+            "%s",
+            json.dumps(
+                {
+                    "event": "review_batch_decide",
+                    "caller_id": _safe_redact(str(caller_id)),
+                    "role": str(role),
+                    "action": str(body.action),
+                    "requested": len(body.review_ids),
+                    "succeeded": len(succeeded_ids),
+                    "skipped": len(skipped_ids),
+                    "failed": len(failed),
+                    "blocked_high_risk_count": blocked_high_risk_count,
+                    "decision_source": "batch_api",
+                    "request_id": get_current_request_id(),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+        )
 
         synced_docs = 0
         warnings: list[str] = []

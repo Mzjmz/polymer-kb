@@ -563,6 +563,18 @@ class AuthMeResponse(BaseModel):
     can_admin: bool
 
 
+class OidcBrowserConfigResponse(BaseModel):
+    """Non-sensitive browser OIDC Authorization Code + PKCE (S256) configuration."""
+
+    enabled: bool
+    authorization_endpoint: str | None = None
+    token_endpoint: str | None = None
+    client_id: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+    redirect_path: str = "/"
+    pkce_method: Literal["S256"] = "S256"
+
+
 class ReviewDecisionRequest(BaseModel):
     """Reviewer action body for ``POST /api/v1/review/{review_id}/decision``."""
 
@@ -688,6 +700,7 @@ __all__ = [
     "LiteratureSearchRequest",
     "LiteratureSearchResponse",
     "MaterialEntityMatch",
+    "OidcBrowserConfigResponse",
     "ProjectAnalysisSnapshot",
     "ProjectImportResponse",
     "ProjectListEntry",

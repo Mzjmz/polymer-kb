@@ -102,6 +102,7 @@ _AUTH_EXEMPT_GET_PATHS: frozenset[str] = frozenset(
         "/catalog",
         "/integrations",
         "/workbench",
+        "/api/v1/auth/oidc-config",
     }
 )
 

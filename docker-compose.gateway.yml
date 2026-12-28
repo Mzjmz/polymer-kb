@@ -73,6 +73,11 @@ services:
       GATEWAY_OIDC_SCOPES_CLAIM: ${GATEWAY_OIDC_SCOPES_CLAIM:-}
       GATEWAY_OIDC_DEFAULT_ROLE: ${GATEWAY_OIDC_DEFAULT_ROLE:-}
       GATEWAY_OIDC_LEEWAY_S: ${GATEWAY_OIDC_LEEWAY_S:-}
+      GATEWAY_OIDC_BROWSER_AUTHORIZE_URL: ${GATEWAY_OIDC_BROWSER_AUTHORIZE_URL:-}
+      GATEWAY_OIDC_BROWSER_TOKEN_URL: ${GATEWAY_OIDC_BROWSER_TOKEN_URL:-}
+      GATEWAY_OIDC_BROWSER_CLIENT_ID: ${GATEWAY_OIDC_BROWSER_CLIENT_ID:-}
+      GATEWAY_OIDC_BROWSER_SCOPES: ${GATEWAY_OIDC_BROWSER_SCOPES:-openid profile email}
+      GATEWAY_OIDC_BROWSER_REDIRECT_PATH: ${GATEWAY_OIDC_BROWSER_REDIRECT_PATH:-/}
       GATEWAY_ALLOW_INSECURE_PUBLIC_BIND: ${GATEWAY_ALLOW_INSECURE_PUBLIC_BIND:-false}
       GATEWAY_CORS_ORIGINS: ${GATEWAY_CORS_ORIGINS:-}
       GATEWAY_TRUSTED_PROXIES: ${GATEWAY_TRUSTED_PROXIES:-}
@@ -168,6 +173,13 @@ services:
           echo "ERROR: REDIS_PASSWORD (min 8 chars) must be set when redis profile is enabled" >&2
           exit 1
         fi
+        lower="$$(printf '%s' "$$trimmed" | tr '[:upper:]' '[:lower:]')"
+        case "$$lower" in
+          polymer_local_dev|postgres|password|admin|minioadmin|123456|changeme|redis|default|12345678|123456789|qwerty|root|secret|test|letmein)
+            echo "ERROR: REDIS_PASSWORD must not be a common/default weak password" >&2
+            exit 1
+            ;;
+        esac
         exec redis-server --save "" --appendonly no --maxmemory 192mb --maxmemory-policy allkeys-lru --requirepass "$$pw"
     healthcheck:
       test:

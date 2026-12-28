@@ -666,6 +666,12 @@ def create_lifecycle_router(
                     properties_superseded = int(
                         retire_summary.get("superseded_properties", 0) or 0
                     )
+                    raw_superseded_ids = retire_summary.get("superseded_property_ids")
+                    superseded_property_ids: list[str] | None = None
+                    if isinstance(raw_superseded_ids, (list, tuple, set)):
+                        superseded_property_ids = [
+                            _safe_redact(str(pid)) for pid in list(raw_superseded_ids)[:20]
+                        ]
                     peer_cards = retire_summary.get("touched_peer_cards") or ()
                     for peer_item in peer_cards:
                         if (
@@ -702,20 +708,28 @@ def create_lifecycle_router(
                 if principal is not None and principal.authenticated
                 else "none"
             )
-            _audit_logger.warning(
+            audit_payload: dict[str, Any] = {
+                "event": "document_force_retire",
+                "doc_id": _safe_redact(doc_id),
+                "scope_tag": _safe_redact(effective_scope),
+                "caller_id": _safe_redact(str(caller_id)),
+                "role": str(role),
+                "allow_v1_write": bool(allow_v1_write),
+                "properties_superseded": properties_superseded,
+                "already_retired": already_retired,
+                "request_id": get_current_request_id(),
+            }
+            if superseded_property_ids is not None:
+                audit_payload["superseded_property_ids"] = superseded_property_ids
+            log_fn = (
+                _audit_logger.info
+                if (already_retired or properties_superseded == 0)
+                else _audit_logger.warning
+            )
+            log_fn(
                 "%s",
                 json.dumps(
-                    {
-                        "event": "document_force_retire",
-                        "doc_id": _safe_redact(doc_id),
-                        "scope_tag": _safe_redact(effective_scope),
-                        "caller_id": _safe_redact(str(caller_id)),
-                        "role": str(role),
-                        "allow_v1_write": bool(allow_v1_write),
-                        "properties_superseded": properties_superseded,
-                        "already_retired": already_retired,
-                        "request_id": get_current_request_id(),
-                    },
+                    audit_payload,
                     ensure_ascii=False,
                     sort_keys=True,
                 ),

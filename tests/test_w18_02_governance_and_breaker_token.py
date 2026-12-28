@@ -612,11 +612,12 @@ def test_eval_v2_report_section_5_uses_actual_db_and_collection() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_usage_guide_route_count_synced_to_36() -> None:
+def test_usage_guide_route_count_synced_to_37() -> None:
     text = (_REPO_ROOT / "docs" / "USAGE_GUIDE.md").read_text(encoding="utf-8")
     assert "30+" not in text
-    assert "#11-公开-15-核心路径完整-36-路由--四个-mcp-工具" in text
-    assert "### 1.1 公开 15 核心路径、完整 36 路由 ↔ 四个 MCP 工具" in text
-    assert "默认 **36 路径（38 操作）**" in text
+    assert "#11-公开-15-核心路径完整-37-路由--四个-mcp-工具" in text
+    assert "### 1.1 公开 15 核心路径、完整 37 路由 ↔ 四个 MCP 工具" in text
+    assert "默认 **37 路径（39 操作）**" in text
     assert "POST /api/v1/review-queue/batch-decide" in text
-    assert "汇总的 36 路由" in text
+    assert "GET /api/v1/auth/oidc-config" in text
+    assert "汇总的 37 路由" in text

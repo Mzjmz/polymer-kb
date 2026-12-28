@@ -240,7 +240,9 @@ def test_collect_and_redact_secrets_full_matrix(
         gateway_api_keys_file=yaml_file,
     )
     collected = collect_configured_secrets(settings)
-    assert collected == tuple(sorted(set(collected), key=len, reverse=True))
+    lengths = [len(item) for item in collected]
+    assert lengths == sorted(lengths, reverse=True)
+    assert len(collected) == len(set(collected))
     assert pg_pw in collected
     assert ds_key_long in collected
     assert ds_key in collected

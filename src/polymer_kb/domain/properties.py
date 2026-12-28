@@ -1021,7 +1021,7 @@ def _units_equivalent(
     return False
 
 
-_DIMENSIONLESS_PLACEHOLDER_UNITS = frozenset({"", "1", "-", "dimensionless"})
+_DIMENSIONLESS_PLACEHOLDER_UNITS = frozenset({"", "1", "-", "dimensionless", "unitless"})
 
 
 def _strip_matching_trailing_unit(

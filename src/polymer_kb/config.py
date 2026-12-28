@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
 from pydantic import AliasChoices, Field, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     gateway_oidc_scopes_claim: str = "scopes"
     gateway_oidc_default_role: Literal["reader", "reviewer", "admin"] = "reader"
     gateway_oidc_leeway_s: int = Field(default=60, ge=0, le=600)
+    gateway_oidc_browser_authorize_url: str = ""
+    gateway_oidc_browser_token_url: str = ""
+    gateway_oidc_browser_client_id: str = ""
+    gateway_oidc_browser_scopes: str = "openid profile email"
+    gateway_oidc_browser_redirect_path: str = "/"
     gateway_allow_insecure_public_bind: bool = False
     gateway_cors_origins: str = ""
     gateway_trusted_proxies: str = ""
@@ -255,6 +260,30 @@ class Settings(BaseSettings):
         if value is None or (isinstance(value, str) and not value.strip()):
             return 60
         return value
+
+    @field_validator("gateway_oidc_browser_redirect_path", mode="before")
+    @classmethod
+    def _validate_oidc_browser_redirect_path(cls, value: Any) -> str:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "/"
+        if not isinstance(value, str):
+            raise TypeError("gateway_oidc_browser_redirect_path must be a string")
+        cleaned = value.strip()
+        if (
+            not cleaned.startswith("/")
+            or cleaned.startswith("//")
+            or "\\" in cleaned
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+        ):
+            raise ValueError(
+                "gateway_oidc_browser_redirect_path must start with '/' and must not start with '//'"
+            )
+        parsed = urlsplit(cleaned)
+        if parsed.scheme or parsed.netloc:
+            raise ValueError(
+                "gateway_oidc_browser_redirect_path must be a relative same-origin path"
+            )
+        return cleaned
 
     @field_validator("gateway_feedback_min_role", mode="before")
     @classmethod

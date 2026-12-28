@@ -1,0 +1,14 @@
+apiVersion: v2
+name: polymer-kb
+description: Enterprise Helm chart for the polymer-kb unified knowledge gateway (fail-closed, HA, zero hardcoded secrets).
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - polymer
+  - knowledge-base
+  - fastapi
+  - mcp
+  - rag
+maintainers:
+  - name: polymer-kb-platform

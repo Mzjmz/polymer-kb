@@ -164,7 +164,31 @@ _NON_GRADE_DIRECTION_OR_PLACEHOLDER = frozenset(
 _PURE_NUMBER_RE = re.compile(r"^\d+(?:[.,]\d+)?$")
 _BARE_ANGLE_RE = re.compile(r"^[±+\-]?\d+(?:\.\d+)?\s*°$")
 _ONE_LETTER_RE = re.compile(r"^[A-Za-z]$")
-_NON_GRADE_LEADING_CHARS = frozenset({")", "(", ".", ",", "/", "$", "*", "=", "+"})
+_NON_GRADE_LEADING_CHARS = frozenset(
+    {
+        ")",
+        "(",
+        ".",
+        ",",
+        "/",
+        "$",
+        "*",
+        "=",
+        "+",
+        "-",
+        "–",
+        "—",
+        ">",
+        "<",
+        "≥",
+        "≤",
+        "~",
+        ":",
+        ";",
+        "#",
+        "%",
+    }
+)
 _NON_GRADE_VALUES_TOKEN_RE = re.compile(r"(?i)(?<![A-Za-z])values\d*(?![A-Za-z])")
 _SPACED_SCI_NOTATION_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
 _PURE_RATIO_PCT_RE = re.compile(
@@ -173,6 +197,14 @@ _PURE_RATIO_PCT_RE = re.compile(
 _NON_GRADE_SUBSTRINGS: tuple[str, ...] = (
     "hdt/af",
     "hdt/bf",
+    "hdt/cf",
+    "hdt/a",
+    "hdt/b",
+    "hdt-a",
+    "hdt-b",
+    "hdt a",
+    "hdt b",
+    "hdt ",
     "hdt,",
     "heat deflection",
     "charpy",
@@ -206,9 +238,12 @@ _FREQ_UNIT_START_RE = re.compile(r"(?i)^(?:hz|khz|mhz|ghz)(?:\b|[\s(\d])")
 _FREQ_OR_TIME_SUFFIX_RE = re.compile(
     r"(?:"
     r"(?i:(?:^|\s|\d)(?:hz|khz|mhz|ghz)\s*$)"
-    r"|(?i:^\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*$)"
-    r"|(?i:(?:/\s*\d+(?:\.\d+)?\s*(?:hrs?|hours?)|\b(?:after|for|soaked|at)\s+\d+(?:\.\d+)?\s*(?:hrs?|hours?))\s*$)"
-    r"|\d+(?:\.\d+)?\s*(?:hrs?|hours?)\s*$"
+    r"|(?i:^\d+(?:\.\d+)?(?:\s+(?:h|hrs?|hours?)|hours?|h)\s*$)"
+    r"|(?i:(?:/\s*\d+(?:\.\d+)?\s*(?:hrs?|hours?|h)|\b(?:after|for|soaked|immersed|water|conditioned|at)\s+\d+(?:\.\d+)?\s*(?:hrs?|hours?|h))\s*$)"
+    r"|(?i:(?:^|[\s/\-])\d+(?:\.\d+)?\s*hours?\s*$)"
+    r"|(?i:(?:^|[\s/\-])\d+(?:\.\d+)?\s+hrs\s*$)"
+    r"|(?:^|[\s/\-])\d+(?:\.\d+)?(?:\s+(?:hr|h)|h)\s*$"
+    r"|(?i:(?:^|[\s/\-])(?:24|48|72|96|120|168|240|336|500|1000|2000|5000)\s*(?:hrs?|h)\s*$)"
     r"|(?i:(?:%\s*rh\b|\d+\s+rh\s*$))"
     r")"
 )
@@ -867,6 +902,8 @@ def _complete_primary(
     if doc_context.primary_grade_id is not None:
         bound = store.get(doc_context.primary_grade_id)
         if bound is not None:
+            if _is_non_grade_header(clean_grade_surface(bound.canonical_grade)):
+                return _unresolved(raw_grade, "missing_primary_grade")
             return _from_record(raw_grade, bound, match_kind, created=False)
     base_code, color = _identity_codes(canonical)
     record = store.register_grade(

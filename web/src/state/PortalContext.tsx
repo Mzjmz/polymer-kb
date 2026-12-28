@@ -26,6 +26,7 @@ import type {
   EvidenceHighlightItem,
   EvidenceTarget,
   ExperimentId,
+  OidcBrowserConfigResponse,
   PaletteId,
   QaHistoryEntry,
   ReadinessResponse,
@@ -33,6 +34,14 @@ import type {
 } from "../api/types";
 import { STORAGE_KEYS } from "../utils/constants";
 import { EXTENDED_POLYMER_FAMILIES, EXTENDED_PROPERTY_VOCABULARY } from "../utils/format";
+import {
+  clearOidcTransaction,
+  consumeOidcCallbackParams,
+  createOidcAuthorizationRequest,
+  exchangeOidcAuthorizationCode,
+  loadAndConsumeOidcTransaction,
+  resolveOidcRedirectUri,
+} from "../utils/oidcPkce";
 
 const MAX_HISTORY_ITEMS = 20;
 const VALID_PALETTES = new Set<PaletteId>(["titanium-kapton", "carbon-copper", "dichroic-quartz"]);
@@ -95,6 +104,9 @@ export interface PortalContextValue {
   authMe: AuthMeResponse | null;
   authMeLoading: boolean;
   authError: string | null;
+  oidcConfig: OidcBrowserConfigResponse | null;
+  oidcBusy: boolean;
+  startOidcLogin: () => Promise<void>;
   canWrite: boolean;
   canAdmin: boolean;
   refreshAuthMe: () => Promise<void>;
@@ -168,6 +180,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [authMe, setAuthMe] = useState<AuthMeResponse | null>(null);
   const [authMeLoading, setAuthMeLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [oidcConfig, setOidcConfig] = useState<OidcBrowserConfigResponse | null>(null);
+  const [oidcBusy, setOidcBusy] = useState<boolean>(false);
 
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
   const [readinessInitialized, setReadinessInitialized] = useState<boolean>(false);
@@ -218,6 +232,11 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const overviewSeqRef = useRef(0);
   const authMeAbortRef = useRef<AbortController | null>(null);
   const authMeSeqRef = useRef(0);
+  const oidcCallbackHandledRef = useRef(false);
+  const oidcErrorActiveRef = useRef(false);
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(scope);
+  const saveCredentialsRef = useRef<(apiKey: string, nextScope: string, tokenType?: AuthTokenType) => void>(() => {});
   const lastFocusRef = useRef<HTMLElement | null>(null);
   const revFocusRef = useRef<HTMLElement | null>(null);
   const credFocusRef = useRef<HTMLElement | null>(null);
@@ -333,25 +352,30 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         typeof data.role === "string"
       ) {
         setAuthMe(data);
+        oidcErrorActiveRef.current = false;
         setAuthError(null);
       } else {
         setAuthMe(null);
-        setAuthError(null);
+        if (!oidcErrorActiveRef.current) setAuthError(null);
       }
     } catch (err) {
       if (seq !== authMeSeqRef.current || ctrl.signal.aborted) return;
       if (err instanceof ApiClientError && err.structured.status === 401) {
         setAuthMe(null);
-        setAuthError("当前凭证无效或已过期，请重新配置 API Key 或 OIDC Token");
+        if (!oidcErrorActiveRef.current) {
+          setAuthError("当前凭证无效或已过期，请重新配置 API Key 或 OIDC Token");
+        }
       } else if (err instanceof ApiClientError && err.structured.status === 404) {
         // Silently degrade when /api/v1/auth/me is absent (404) on legacy backends
         // so existing offline/mock tests remain unaffected.
         setAuthMe(null);
-        setAuthError(null);
+        if (!oidcErrorActiveRef.current) setAuthError(null);
       } else {
         // Fail-closed on 5xx or network errors so write controls stay locked until verified.
         setAuthMe(null);
-        setAuthError("无法验证当前身份权限（服务端异常或网络中断），已按安全策略锁定写入操作，请重试验证");
+        if (!oidcErrorActiveRef.current) {
+          setAuthError("无法验证当前身份权限（服务端异常或网络中断），已按安全策略锁定写入操作，请重试验证");
+        }
       }
     } finally {
       if (seq === authMeSeqRef.current && !ctrl.signal.aborted) {
@@ -366,7 +390,9 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
       setAuthMe(null);
-      setAuthError("当前凭证无效或已过期，请重新配置 API Key 或 OIDC Token");
+      if (!oidcErrorActiveRef.current) {
+        setAuthError("当前凭证无效或已过期，请重新配置 API Key 或 OIDC Token");
+      }
     });
   }, []);
 
@@ -443,6 +469,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // Security: always purge cached qaHistory & sessionStorage on any key/type/scope change
       clearScopeBoundState(true);
       setAuthMe(null);
+      oidcErrorActiveRef.current = false;
       setAuthError(null);
       setScopeState(cleanScope);
       setCredVersion((v) => v + 1);
@@ -458,10 +485,12 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setStoredApiKey("");
     setStoredAuthTokenType("api_key");
     setStoredScope("public");
+    clearOidcTransaction();
     setHasApiKey(false);
     setAuthTokenType("api_key");
     bumpAuthGeneration();
     setAuthMe(null);
+    oidcErrorActiveRef.current = false;
     setAuthError(null);
     if (!keyChanged && !scopeChanged) {
       void refreshReadiness();
@@ -522,6 +551,94 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       window.setTimeout(() => el.focus(), 0);
     }
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  scopeRef.current = scope;
+  saveCredentialsRef.current = saveCredentials;
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void apiClient.getOidcBrowserConfig(ctrl.signal).then((cfg) => {
+      if (!ctrl.signal.aborted) {
+        setOidcConfig(cfg);
+      }
+    });
+    return () => {
+      ctrl.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (oidcCallbackHandledRef.current) return;
+    oidcCallbackHandledRef.current = true;
+    const callback = consumeOidcCallbackParams();
+    if (!callback) return;
+
+    if (callback.error) {
+      clearOidcTransaction();
+      const desc = callback.errorDescription || callback.error;
+      oidcErrorActiveRef.current = true;
+      setAuthError(`企业 SSO 登录未完成：${desc}`);
+      return;
+    }
+
+    if (!callback.code) return;
+    const tx = callback.state ? loadAndConsumeOidcTransaction(callback.state) : null;
+    if (!tx) {
+      clearOidcTransaction();
+      oidcErrorActiveRef.current = true;
+      setAuthError("企业 SSO 登录校验失败：state 不匹配或登录事务已过期，请重新发起登录。");
+      return;
+    }
+
+    // Do NOT abort/discard a single-use authorization code exchange on React 18 StrictMode's
+    // simulated unmount #1. Check mountedRef.current when settling so mount #2 receives the
+    // token and clears oidcBusy cleanly.
+    setOidcBusy(true);
+    oidcErrorActiveRef.current = false;
+    setAuthError(null);
+    void exchangeOidcAuthorizationCode({ code: callback.code, transaction: tx })
+      .then((result) => {
+        if (!mountedRef.current) return;
+        saveCredentialsRef.current(result.token, scopeRef.current, "bearer");
+      })
+      .catch((err) => {
+        if (!mountedRef.current) return;
+        oidcErrorActiveRef.current = true;
+        setAuthError(err instanceof Error ? err.message : "企业 SSO 登录令牌交换失败，请重试。");
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setOidcBusy(false);
+        }
+      });
+  }, []);
+
+  const startOidcLogin = useCallback(async () => {
+    if (!oidcConfig?.enabled) {
+      oidcErrorActiveRef.current = true;
+      setAuthError("当前环境未启用浏览器 OIDC SSO 登录，请联系管理员配置 GATEWAY_OIDC_BROWSER_*。");
+      return;
+    }
+    setOidcBusy(true);
+    oidcErrorActiveRef.current = false;
+    setAuthError(null);
+    try {
+      const redirectUri = resolveOidcRedirectUri(oidcConfig.redirect_path);
+      const { authorizeUrl } = await createOidcAuthorizationRequest(oidcConfig, { redirectUri });
+      window.location.assign(authorizeUrl);
+    } catch (err) {
+      setOidcBusy(false);
+      oidcErrorActiveRef.current = true;
+      setAuthError(err instanceof Error ? err.message : "无法发起企业 SSO 登录，请检查 OIDC 配置。");
+    }
+  }, [oidcConfig]);
 
   useEffect(() => {
     return () => {
@@ -845,6 +962,9 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       authMe,
       authMeLoading,
       authError,
+      oidcConfig,
+      oidcBusy,
+      startOidcLogin,
       canWrite,
       canAdmin,
       refreshAuthMe,
@@ -909,6 +1029,9 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       authMe,
       authMeLoading,
       authError,
+      oidcConfig,
+      oidcBusy,
+      startOidcLogin,
       canWrite,
       canAdmin,
       refreshAuthMe,

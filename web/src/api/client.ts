@@ -34,6 +34,7 @@ import type {
   FeedbackRating,
   GatedQueryResult,
   MultiPropertyFilterQuery,
+  OidcBrowserConfigResponse,
   PatchRunResultsRequest,
   PatchRunResultsResponse,
   PdfPageImageResult,
@@ -55,6 +56,7 @@ import type {
   StructuredError,
 } from "./types";
 import { STORAGE_KEYS } from "../utils/constants";
+import { isSafeRedirectPath } from "../utils/oidcPkce";
 
 export type UnauthorizedListener = (error: StructuredError, authGen: number) => void;
 
@@ -2243,6 +2245,51 @@ export const apiClient = {
       signal,
       scope: getStoredScope(),
     });
+  },
+
+  async getOidcBrowserConfig(signal?: AbortSignal): Promise<OidcBrowserConfigResponse> {
+    const disabled: OidcBrowserConfigResponse = {
+      enabled: false,
+      authorization_endpoint: null,
+      token_endpoint: null,
+      client_id: null,
+      scopes: [],
+      redirect_path: "/",
+      pkce_method: "S256",
+    };
+    try {
+      const res = await fetch("/api/v1/auth/oidc-config", {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal,
+      });
+      if (!res.ok) return disabled;
+      const payload = (await res.json()) as Partial<OidcBrowserConfigResponse> | null;
+      if (
+        !payload ||
+        payload.enabled !== true ||
+        typeof payload.authorization_endpoint !== "string" ||
+        typeof payload.token_endpoint !== "string" ||
+        typeof payload.client_id !== "string"
+      ) {
+        return disabled;
+      }
+      return {
+        enabled: true,
+        authorization_endpoint: payload.authorization_endpoint,
+        token_endpoint: payload.token_endpoint,
+        client_id: payload.client_id,
+        scopes: Array.isArray(payload.scopes)
+          ? payload.scopes.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+          : ["openid", "profile", "email"],
+        redirect_path: isSafeRedirectPath(payload.redirect_path)
+          ? payload.redirect_path!.trim()
+          : "/",
+        pkce_method: "S256",
+      };
+    } catch {
+      return disabled;
+    }
   },
 
   createProject(

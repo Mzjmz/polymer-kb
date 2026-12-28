@@ -19,18 +19,139 @@ const PAGE_SIZE_OPTIONS = [20, 50, 100, 200] as const;
 const BATCH_DECIDE_CHUNK_SIZE = 200;
 const ABS_ZERO_C = -273.15;
 
-const COMMON_REASON_CODES = [
-  "conflict_detected",
-  "unit_mismatch",
-  "low_confidence",
-  "out_of_range",
-  "ambiguous_condition",
-  "missing_standard",
-  "missing_unit",
+export const COMMON_REASON_CODES = [
+  "grade_header_mismatch",
+  "grade_header_contradiction",
   "unresolved_grade",
-  "unsupported_relation",
+  "unnotched_impact_mismatch",
+  "loi_out_of_bounds",
+  "processing_temp_as_melting_temp",
+  "amorphous_polymer_melting_temp",
+  "saturated_water_absorption_as_24h",
+  "invalid_interval",
+  "out_of_physical_bounds",
+  "unsupported_unit",
+  "unknown_property",
+  "unit_mismatch_with_source",
+  "cell_value_mismatch",
+  "value_role_header_contradiction",
+  "property_value_conflict",
+  "condition_state_header_mismatch",
+  "condition_direction_mismatch",
+  "unrelated_footnote_leak",
+  "cte_scale_missing",
+  "missing_mandatory_condition",
+  "unsupported_enum",
+  "invalid_condition_state",
+  "plus_minus_unsupported",
+  "headerless_table_unmerged",
+  "ungrounded_condition",
+  "condition_direction_unverified",
+  "conflict_detected",
   "report_draft_pending",
-];
+] as const;
+
+export const HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS: ReadonlySet<string> = new Set([
+  "grade_header_mismatch",
+  "grade_header_contradiction",
+  "unresolved_grade",
+  "unnotched_impact_mismatch",
+  "loi_out_of_bounds",
+  "processing_temp_as_melting_temp",
+  "amorphous_polymer_melting_temp",
+  "saturated_water_absorption_as_24h",
+  "invalid_interval",
+  "out_of_physical_bounds",
+  "unsupported_unit",
+  "unknown_property",
+  "unit_mismatch_with_source",
+  "cell_value_mismatch",
+  "value_role_header_contradiction",
+  "property_value_conflict",
+  "condition_state_header_mismatch",
+  "condition_direction_mismatch",
+  "unrelated_footnote_leak",
+  "cte_scale_missing",
+  "missing_mandatory_condition",
+  "unsupported_enum",
+  "invalid_condition_state",
+  "plus_minus_unsupported",
+]);
+
+export const REASON_CODE_LABELS: Record<string, string> = {
+  grade_header_mismatch: "牌号与表头不匹配",
+  grade_header_contradiction: "牌号与表头矛盾",
+  unresolved_grade: "牌号未消歧",
+  unnotched_impact_mismatch: "无缺口冲击误映射为缺口冲击",
+  loi_out_of_bounds: "极限氧指数 (LOI) 越界",
+  processing_temp_as_melting_temp: "加工温度误标为熔点",
+  amorphous_polymer_melting_temp: "非晶聚合物异常出现熔点",
+  saturated_water_absorption_as_24h: "饱和吸水率误标为 24h 吸水率",
+  invalid_interval: "数值区间上下限非法",
+  out_of_physical_bounds: "超出物理合理边界",
+  unsupported_unit: "不支持的单位",
+  unknown_property: "未知物性字段",
+  unit_mismatch_with_source: "提取单位与原文不一致",
+  cell_value_mismatch: "提取数值与原表单元格不一致",
+  value_role_header_contradiction: "数值角色与表头矛盾",
+  property_value_conflict: "同条件物性数值冲突",
+  condition_state_header_mismatch: "干湿态与表头不匹配",
+  condition_direction_mismatch: "测试方向与表头不匹配",
+  unrelated_footnote_leak: "无关脚注串入当前单元格",
+  cte_scale_missing: "CTE 数量级/系数缺失",
+  missing_mandatory_condition: "缺少必填测试条件",
+  unsupported_enum: "不支持的枚举取值",
+  invalid_condition_state: "非法干湿条件状态",
+  plus_minus_unsupported: "暂不支持 ± 公差格式自动放行",
+  headerless_table_unmerged: "无表头续表未合并，已安全暂缓",
+  ungrounded_condition: "测试条件缺少原文依据",
+  condition_direction_unverified: "测试方向未核验",
+  conflict_detected: "检测到数据冲突",
+  report_draft_pending: "周报草稿待确认",
+};
+
+const REASON_CODE_SPLIT_RE = /[,;|\s]+/;
+
+function collectReasonTokens(raw: string | null | undefined, out: string[]): void {
+  if (typeof raw !== "string") return;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string") collectReasonTokens(item, out);
+        }
+        return;
+      }
+    } catch {
+      // Fall through to plain token split
+    }
+  }
+  for (const part of trimmed.split(REASON_CODE_SPLIT_RE)) {
+    const token = part.trim().toLowerCase();
+    if (token) out.push(token);
+  }
+}
+
+export function getBlockedHighRiskReason(reasonCode: string | null | undefined): string | null {
+  const tokens: string[] = [];
+  collectReasonTokens(reasonCode, tokens);
+  for (const token of tokens) {
+    if (HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.has(token)) {
+      return token;
+    }
+  }
+  return null;
+}
+
+export function formatBatchFailureMessage(code?: string, detail?: string): string {
+  if (code === "high_risk_requires_manual_edit") {
+    return "高风险数据禁止批量直批，请点开手工修订审批";
+  }
+  return detail || code || "请求失败";
+}
 
 type ReviewStatusFilter = "open" | "resolved" | "dismissed";
 type DecisionAction = ReviewDecisionRequest["action"];
@@ -342,15 +463,27 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
 
   const selectionStats = useMemo(() => {
     let withProp = 0;
+    let approvableWithProp = 0;
+    let blockedHighRiskCount = 0;
     let withoutProp = 0;
     for (const item of openItems) {
       if (!selectedIds.has(item.review_id)) continue;
-      if (item.prop_id) withProp += 1;
-      else withoutProp += 1;
+      if (item.prop_id) {
+        withProp += 1;
+        if (getBlockedHighRiskReason(item.reason_code)) {
+          blockedHighRiskCount += 1;
+        } else {
+          approvableWithProp += 1;
+        }
+      } else {
+        withoutProp += 1;
+      }
     }
     return {
       total: withProp + withoutProp,
       withProp,
+      approvableWithProp,
+      blockedHighRiskCount,
       withoutProp,
     };
   }, [openItems, selectedIds]);
@@ -541,7 +674,11 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
     if (batchRunning || submittingId !== null || !canWrite) return;
     const targets = openItems.filter((item) => {
       if (!selectedIds.has(item.review_id)) return false;
-      return action === "dismiss" ? item.prop_id == null : item.prop_id != null;
+      if (action === "dismiss") return item.prop_id == null;
+      if (action === "approve") {
+        return item.prop_id != null && !getBlockedHighRiskReason(item.reason_code);
+      }
+      return item.prop_id != null;
     });
     if (targets.length === 0) return;
 
@@ -601,7 +738,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
             failed.push({
               reviewId: f.review_id,
               code: f.code,
-              message: f.detail || f.code,
+              message: formatBatchFailureMessage(f.code, f.detail),
             });
           }
           if (res.data.warnings && res.data.warnings.length > 0) {
@@ -829,9 +966,21 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
               </label>
               <span className="section-note mono">
                 已选 {selectionStats.total} 条（含关联物性 {selectionStats.withProp} · 无关联物性{" "}
-                {selectionStats.withoutProp}）
+                {selectionStats.withoutProp}
+                {selectionStats.blockedHighRiskCount > 0
+                  ? ` · 高风险 ${selectionStats.blockedHighRiskCount}`
+                  : ""}
+                ）
               </span>
             </div>
+
+            {selectionStats.blockedHighRiskCount > 0 ? (
+              <div className="section-note" role="alert" style={{ color: "var(--err-text, #9f2d20)", fontWeight: 500 }}>
+                {selectionStats.approvableWithProp === 0
+                  ? "高风险项禁止一键批审，请逐条手工修订（edit_approve）"
+                  : `已选 ${selectionStats.blockedHighRiskCount} 条高风险项将自动跳过，仅批量批准 ${selectionStats.approvableWithProp} 条安全项（高风险项请逐条手工修订 edit_approve）`}
+              </div>
+            ) : null}
 
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
               <input
@@ -855,10 +1004,21 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={!canWrite || batchRunning || submittingId !== null || selectionStats.withProp === 0}
+                disabled={
+                  !canWrite ||
+                  batchRunning ||
+                  submittingId !== null ||
+                  selectionStats.approvableWithProp === 0
+                }
+                title={
+                  selectionStats.blockedHighRiskCount > 0 &&
+                  selectionStats.approvableWithProp === 0
+                    ? "高风险项禁止一键批审，请逐条手工修订（edit_approve）"
+                    : undefined
+                }
                 onClick={() => void handleBatchDecision("approve")}
               >
-                批量批准 ({selectionStats.withProp})
+                批量批准 ({selectionStats.approvableWithProp})
               </button>
               <button
                 type="button"
@@ -992,6 +1152,10 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
               const isOpen = item.status === "open";
               const isBusy = submittingId === item.review_id || batchRunning;
               const hasProp = item.prop_id != null;
+              const blockedReason = getBlockedHighRiskReason(item.reason_code);
+              const reasonLabel =
+                ownLookup(REASON_CODE_LABELS, (blockedReason ?? item.reason_code).toLowerCase()) ??
+                null;
               const roleLabel =
                 (item.value_role && ownLookup(VALUE_ROLE_LABELS, item.value_role)) ||
                 item.value_role ||
@@ -1039,7 +1203,21 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
                           {isOpen ? "待复核" : item.status === "dismissed" ? "已忽略" : "已处理"}
                         </span>
                       </span>
-                      <span className="cond-tag mono">{item.reason_code}</span>
+                      <span className="cond-tag mono" title={reasonLabel ?? undefined}>
+                        {item.reason_code}
+                      </span>
+                      {blockedReason ? (
+                        <span
+                          className="pill pill-err"
+                          title={
+                            reasonLabel
+                              ? `${reasonLabel}（${blockedReason}）：高风险项禁止一键批审，请逐条手工修订（edit_approve）`
+                              : `高风险阻断码 ${blockedReason}：禁止一键批审，请逐条手工修订（edit_approve）`
+                          }
+                        >
+                          高风险 · 需手工修订审批
+                        </span>
+                      ) : null}
                       {item.is_safe_deferral ? (
                         <span className="pill pill-ref">安全暂缓 (safe_deferral)</span>
                       ) : null}

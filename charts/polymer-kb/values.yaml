@@ -1,0 +1,252 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/polymer-kb/polymer-kb-gateway
+  pullPolicy: IfNotPresent
+  tag: "1.0.0"
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 8000
+  targetPort: http
+  annotations: {}
+
+# Non-sensitive runtime configuration rendered into ConfigMap.
+gateway:
+  deploymentProfile: production
+  authMode: api_key
+  workers: 1
+  limitConcurrency: 0
+  timeoutGracefulShutdown: 30
+  redisRequireTls: strict
+  trustedProxies: ""
+  corsOrigins: ""
+  # K8s kubelet probe source CIDRs allowed to call /readyz without an API key.
+  # Production: narrow to your cluster's actual node/pod CIDRs, or clear this
+  # and pass X-Probe-Token via probes.readiness.httpGet.httpHeaders + Secret.
+  probeAllowCidrs: "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+  allowInsecurePublicBind: false
+  enableMcpHttp: true
+  mcpStatelessHttp: true
+  enableOpenaiCompat: false
+  rejectPypdfFallback: true
+  outboxBgSyncEnabled: false
+  outboxBgSyncIntervalS: "5.0"
+  uploadReapIntervalS: "60.0"
+  uploadShutdownTimeoutS: "15.0"
+  feedbackMinRole: ""
+  feedbackRateLimitPerMin: 30
+  authFailRateLimitRpm: 30
+  authConcurrencyLimit: 8
+  authNegCacheTtlS: "15.0"
+  authNegCacheMaxSize: 2048
+  maxConcurrentLlm: 12
+  llmQueueTimeoutS: "15"
+  maxQueueDepth: 64
+  llmRateLimitPerMin: 0
+  llmRateLimitBurst: 0
+  circuitBreakerThreshold: 5
+  circuitBreakerResetS: "30.0"
+  auditLogEnabled: true
+  auditLogFile: /app/data/logs/audit.jsonl
+  auditLogPerWorker: false
+  auditLogMaxBytes: 10485760
+  auditLogBackupCount: 5
+  pgHost: postgres.polymer-kb.svc.cluster.local
+  pgPort: "5432"
+  pgDatabase: polymer_kb_prod
+  pgUser: polymer
+  pgPoolEnabled: true
+  pgPoolMaxSize: 16
+  pgPoolIdleTimeoutS: "300.0"
+  pgPoolAcquireTimeoutS: "10.0"
+  milvusUri: http://milvus.polymer-kb.svc.cluster.local:19530
+  milvusCollectionName: polymer_knowledge_chunks_stress100_v2
+  retrievalBackend: milvus
+  dashscopeBaseUrl: https://dashscope.aliyuncs.com/compatible-mode/v1
+  dashscopeRerankUrl: https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank
+  rerankApiFormat: dashscope
+  embeddingModel: qwen3.7-text-embedding
+  rerankModel: qwen3.7-text-rerank
+  rewriteModel: deepseek-v4.1-flash
+  answerModel: qwen-plus
+  mineruApiBaseUrl: https://mineru.net/api/v4
+  mineruAllowFakeIpProxy: false
+  llmCacheDir: /app/data/llm_cache
+  parsedCacheDir: /app/data/parsed_cache
+  llmCacheMaxMb: 500
+  llmCacheTtlDays: 30
+  llmCacheTenantPrefix: ""
+  oidcIssuer: ""
+  oidcAudience: ""
+  oidcJwksUrl: ""
+  oidcRoleClaim: role
+  oidcScopesClaim: scopes
+  oidcDefaultRole: reader
+  oidcLeewayS: 60
+  oidcBrowser:
+    enabled: false
+    authorizeUrl: ""
+    tokenUrl: ""
+    clientId: ""
+    scopes: "openid profile email"
+    redirectPath: "/"
+  extraEnv: []
+
+# Secret binding (NEVER store plaintext secrets in values.yaml).
+# Set existingSecret to a pre-created Kubernetes Secret (or enable externalSecret below).
+existingSecret: "polymer-kb-secrets"
+secretKeys:
+  pgPassword: PG_PASSWORD
+  minioSecretKey: MINIO_SECRET_KEY
+  gatewayApiKeysJson: GATEWAY_API_KEYS_JSON
+  gatewayRedisUrl: GATEWAY_REDIS_URL
+  dashscopeApiKey: DASHSCOPE_API_KEY
+  mineruApiKey: MINERU_API_KEY
+  gatewayProbeToken: GATEWAY_PROBE_TOKEN
+  gatewayMetricsToken: GATEWAY_METRICS_TOKEN
+
+# Optional ExternalSecrets Operator resource (rendered by secret-external-example.yaml).
+externalSecret:
+  enabled: false
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: vault-backend
+  targetSecretName: ""
+  remoteKeys:
+    PG_PASSWORD:
+      key: secret/data/polymer-kb/prod
+      property: pg_password
+    MINIO_SECRET_KEY:
+      key: secret/data/polymer-kb/prod
+      property: minio_secret_key
+    GATEWAY_API_KEYS_JSON:
+      key: secret/data/polymer-kb/prod
+      property: gateway_api_keys_json
+    GATEWAY_REDIS_URL:
+      key: secret/data/polymer-kb/prod
+      property: gateway_redis_url
+    DASHSCOPE_API_KEY:
+      key: secret/data/polymer-kb/prod
+      property: dashscope_api_key
+    MINERU_API_KEY:
+      key: secret/data/polymer-kb/prod
+      property: mineru_api_key
+    GATEWAY_PROBE_TOKEN:
+      key: secret/data/polymer-kb/prod
+      property: gateway_probe_token
+    GATEWAY_METRICS_TOKEN:
+      key: secret/data/polymer-kb/prod
+      property: gateway_metrics_token
+
+probes:
+  startup:
+    httpGet:
+      path: /healthz
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 12
+  liveness:
+    httpGet:
+      path: /healthz
+      port: http
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    httpGet:
+      path: /readyz
+      port: http
+      httpHeaders: []
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  ingressNamespaces:
+    - ingress-nginx
+    - monitoring
+  egress:
+    postgresPort: 5432
+    milvusPort: 19530
+    redisPort: 6380
+    allowHttpsEgress: true
+    allowDnsEgress: true
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "64m"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+  hosts:
+    - host: polymer-kb.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: polymer-kb-tls
+      hosts:
+        - polymer-kb.example.com
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []

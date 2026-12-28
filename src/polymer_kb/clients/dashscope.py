@@ -416,8 +416,8 @@ class UpstreamCircuitBreaker:
     def allow_request_with_token(self) -> tuple[bool, int | None]:
         """Authorize a request and return ``(allowed, state_epoch_token)``."""
 
-        now = self._clock()
         with self._lock:
+            now = self._clock()
             if self._state == "closed":
                 return (True, self._state_epoch)
             if self._state == "open":
@@ -451,8 +451,8 @@ class UpstreamCircuitBreaker:
                 self._state_epoch += 1
 
     def record_failure(self, probe_token: int | None = None) -> None:
-        now = self._clock()
         with self._lock:
+            now = self._clock()
             if probe_token is not None and probe_token != self._state_epoch:
                 return
             self._consecutive_failures += 1
@@ -955,6 +955,11 @@ class CancelableSettlement:
     def settled(self) -> bool:
         with self._lock:
             return self._settled
+
+    @property
+    def probe_token_bound(self) -> bool:
+        with self._lock:
+            return self._probe_token_bound
 
     def bind_probe_token(self, probe_token: int | None) -> None:
         """Bind the circuit-breaker epoch token owned by this settlement."""
@@ -1765,6 +1770,7 @@ class DashScopeClient:
         *,
         on_token: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        settlement: CancelableSettlement | None = None,
     ) -> ExtractionResponse:
         """Stream chat completion tokens at temperature 0 with extraction-cache parity.
 
@@ -1777,6 +1783,9 @@ class DashScopeClient:
         """
 
         _require_zero_temperature(temperature)
+        effective_cancel, effective_settlement = _resolve_settlement_and_cancel(
+            cancel_event, settlement
+        )
         extra = dict(extra_body) if extra_body is not None else {}
         if "temperature" in extra:
             _require_zero_temperature(extra["temperature"])
@@ -1799,14 +1808,14 @@ class DashScopeClient:
             result = _extraction_from_record(cached, from_cache=True)
             if on_token is not None and result.content:
                 for idx in range(0, len(result.content), 48):
-                    if cancel_event is not None and cancel_event.is_set():
+                    if effective_cancel is not None and effective_cancel.is_set():
                         break
                     with suppress(Exception):
                         on_token(result.content[idx : idx + 48])
             return result
 
         self._ensure_live("extraction")
-        if cancel_event is not None and cancel_event.is_set():
+        if effective_cancel is not None and effective_cancel.is_set():
             return ExtractionResponse(
                 cache_key=cache_key,
                 model_id=model_id,
@@ -1856,7 +1865,7 @@ class DashScopeClient:
 
         attempt = 0
         while True:
-            if cancel_event is not None and cancel_event.is_set():
+            if effective_cancel is not None and effective_cancel.is_set():
                 cancelled = True
                 break
             allowed, probe_token = self._circuit_breaker.allow_request_with_token()
@@ -1864,26 +1873,60 @@ class DashScopeClient:
                 raise DashScopeCircuitOpenError(
                     "DashScope upstream circuit breaker is open"
                 )
+            if effective_settlement is not None:
+                effective_settlement.bind_probe_token(probe_token)
+            if effective_cancel is not None and effective_cancel.is_set():
+                if effective_settlement is not None:
+                    effective_settlement.release_probe(self._circuit_breaker)
+                elif probe_token is not None:
+                    self._circuit_breaker.release_probe(probe_token)
+                cancelled = True
+                break
             probe_resolved = False
 
-            def _record_success(_tok: int | None = probe_token) -> None:
-                nonlocal probe_resolved
+            def _record_success(_tok: int | None = probe_token) -> bool:
+                nonlocal probe_resolved, cancelled
+                if effective_settlement is not None:
+                    settled = effective_settlement.settle_success(self._circuit_breaker)
+                    probe_resolved = True
+                    if not settled:
+                        cancelled = True
+                    return settled
+                if effective_cancel is not None and effective_cancel.is_set():
+                    if _tok is not None:
+                        self._circuit_breaker.release_probe(_tok)
+                    probe_resolved = True
+                    cancelled = True
+                    return False
                 self._circuit_breaker.record_success(_tok)
                 probe_resolved = True
+                return True
 
-            def _record_failure(_tok: int | None = probe_token) -> None:
+            def _record_failure(_tok: int | None = probe_token) -> bool:
                 nonlocal probe_resolved
+                if effective_settlement is not None:
+                    settled = effective_settlement.settle_failure(self._circuit_breaker)
+                    probe_resolved = True
+                    return settled
+                if effective_cancel is not None and effective_cancel.is_set():
+                    if _tok is not None:
+                        self._circuit_breaker.release_probe(_tok)
+                    probe_resolved = True
+                    return False
                 self._circuit_breaker.record_failure(_tok)
                 probe_resolved = True
+                return True
 
             def _release_probe(_tok: int | None = probe_token) -> None:
                 nonlocal probe_resolved
-                if _tok is not None:
+                if effective_settlement is not None:
+                    effective_settlement.release_probe(self._circuit_breaker)
+                elif _tok is not None:
                     self._circuit_breaker.release_probe(_tok)
                 probe_resolved = True
 
             try:
-                if cancel_event is not None:
+                if effective_cancel is not None:
                     (
                         attempt_retry,
                         retry_resp,
@@ -1902,7 +1945,7 @@ class DashScopeClient:
                         finish_reason=finish_reason,
                         usage=usage,
                         on_token=on_token,
-                        cancel_event=cancel_event,
+                        cancel_event=effective_cancel,
                         on_record_failure=_record_failure,
                         on_release_probe=_release_probe,
                         allow_stream_options_fallback=(
@@ -1925,7 +1968,9 @@ class DashScopeClient:
                             body.pop("stream_options", None)
                             payload_bytes = _encode_body(body)
                             continue
-                        if self._sleep_before_retry(attempt, retry_resp, cancel_event=cancel_event):
+                        if self._sleep_before_retry(
+                            attempt, retry_resp, cancel_event=effective_cancel
+                        ):
                             cancelled = True
                             break
                         attempt += 1
@@ -2077,8 +2122,8 @@ class DashScopeClient:
                         f"DashScope stream request failed ({type(exc).__name__})"
                     ) from None
             finally:
-                if not probe_resolved and probe_token is not None:
-                    self._circuit_breaker.release_probe(probe_token)
+                if not probe_resolved:
+                    _release_probe()
 
         content = "".join(chunks)
         parsed = _parse_json_text(content)
@@ -2797,6 +2842,12 @@ class DashScopeClient:
             raise DashScopeCircuitOpenError("DashScope upstream circuit breaker is open")
         if effective_settlement is not None:
             effective_settlement.bind_probe_token(probe_token)
+        if effective_cancel is not None and effective_cancel.is_set():
+            if effective_settlement is not None:
+                effective_settlement.release_probe(breaker)
+            elif probe_token is not None:
+                breaker.release_probe(probe_token)
+            raise DashScopeCancelledError("DashScope request cancelled by caller")
 
         def _record_success() -> bool:
             if effective_settlement is not None:
