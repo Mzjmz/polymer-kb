@@ -2006,6 +2006,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w18-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-8fdd9eb9a36e1782957aee3519707097"
+  "title": "Wave 19: Close W18 science/governance/Mode-D P0 gaps + Browser OIDC PKCE SSO + Enterprise Ops/CI/Helm/Batch CLI"
+  "status": "completed"
+  "acceptance": ["Hardens scientific/grade gates (reverse_notch/2eU/2fU, footnote+caption context in _check_scientific_gates, unitless consistency, COC/COP/MABS/PAI amorphous families, bound.canonical_grade & grade_resolver case/leading-char fixes, extractor unnotched guardrail) keeping 26-property vocabulary intact.","Fixes workflows.py dead unit_inconsistent typo to unit_mismatch_with_source, expands _BATCH_APPROVE_BLOCKED_REASONS with all real contradiction/missing codes + post-commit review_batch_decide audit log, refines lifecycle force_retire audit, hardens DashScope circuit breaker lock/clock/cancel/duck-typing, fixes Mode D epoxy_aging 5 root causes + Q3 fallback, and fixes test_runtime_container hash-order determinism.","Syncs ReviewQueueTab with backend blocked reason codes + upfront high-risk edit_approve guard, delivers Browser OIDC Authorization Code + PKCE S256 SSO (non-secret /api/v1/auth/oidc-config preserving 15 public OpenAPI paths, USAGE_GUIDE parity, tsc/vitest/vite build), and delivers Linux backup_pg_milvus.sh, productized ingest_commercial_tds_batch.py CLI, GitHub Actions CI, Helm v3 chart, and Compose MinIO/Redis password hardening.","Passes ruff, full pytest, web tsc/vitest/vite build, redline invariants, updated OPTIMIZATION_CHANGELOG.md, and independent read-only Toxic-Reviewer-W19 (Gemini Helium XHigh) VERDICT: PASS (0B/0M)."]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Update OPTIMIZATION_CHANGELOG.md, verify full ruff/pytest/redlines, and dispatch independent read-only Toxic-Reviewer-W19 (Gemini Helium XHigh) to VERDICT: PASS."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w19-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
