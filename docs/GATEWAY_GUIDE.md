@@ -87,7 +87,7 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 
 启动后控制台会打印实际启用的入口：
 
-- `Swagger: http://127.0.0.1:8000/docs`
+- `API Docs: http://127.0.0.1:8000/docs`
 - `MCP HTTP: http://127.0.0.1:8000/mcp`（未传 `--no-mcp` 时）
 - `OpenAI Compat: http://127.0.0.1:8000/v1`（仅在 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` 时）
 
