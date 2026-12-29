@@ -2028,12 +2028,14 @@ work_items:
   "verification": {"evidence_level":"locally_verified"}
 - "id": "WORK-7c251043b6702d0d167ae98acc91153d"
   "title": "Wave 20.1 hotfix: fix live connect(db_url) call in cleanup and batch-ingest CLIs"
-  "status": "planned"
+  "status": "completed"
   "acceptance": ["Remove unsupported row_factory kwarg from polymer_kb.db.connection.connect() calls in scripts/cleanup_commercial_legacy_rows.py and scripts/ingest_commercial_tds_batch.py and default dirty-grade regex to match '% H@L*' prefixes","Offline unit tests verify real connect() signature compatibility and pass ruff + pytest + independent Helium-XHigh Toxic Reviewer VERDICT: PASS"]
   "goal": ["evolution-goal"]
   "kind": "implementation"
-  "next_action": "Claim W20-02, fix both CLI scripts via dev-w20-cleanups, toxic-review via toxic-reviewer-w20, verify live --dry-run/--apply on commercial_v2, and close AWR"
+  "next_action": "Attach verified acceptance evidence and close WORK-7c251043b6702d0d167ae98acc91153d"
   "priority": "P0"
+  "evidence": [".awr/artifacts/w20-02-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
