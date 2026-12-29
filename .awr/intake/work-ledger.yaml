@@ -2076,6 +2076,16 @@ work_items:
   "priority": "P1"
   "evidence": [".awr/artifacts/v1-docs-sync-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-de459cc98d4235e9a3e67bc105d24623"
+  "title": "Polymer-KB M1: Remove all web frontend code, ui.py, SPA/OIDC-browser routes, infra/CI, tests & frontend docs (Headless Pure-RAG)"
+  "status": "completed"
+  "acceptance": ["Dual-repo live integration verified (polymer-studio portal:5173 -> studio-core:8010 -> polymer-kb:8000 on commercial_v2: 0 console errors, 0 HTTP>=400 across all 5 areas, real PDF page-image PNG, SSE stream, MCP proxy, T0 thread store)","All frontend assets removed from polymer-kb: web/ directory, untracked root node_modules/, src/polymer_kb/api/ui.py, 7 SPA & browser OIDC routes in app.py, gateway_web_dist_dir & 5 gateway_oidc_browser_* in config/Dockerfile/docker-compose.gateway.yml/.env.example/charts/deploy, npm/vitest job removed from ci.yml with new 0-web/0-ui.py CI guard, and all 22 SPA-coupled tests cleaned/trimmed while preserving GET /api/v1/auth/me, HS256/JWKS JWT verification, GET /api/v1/evidence/{block_id}/page-image, 15 public OpenAPI paths, and 4 MCP tools","All frontend documentation references removed/updated across README.md, docs/README_PLAIN.md, docs/GATEWAY_GUIDE.md, docs/USAGE_GUIDE.md and related active docs so polymer-kb is cleanly documented as a Headless RAG service whose UI lives in polymer-studio","Independent read-only Gemini Helium (XHigh) toxic-reviewer-m1 returns VERDICT: PASS (0 Blocker, 0 Major); ruff=0, full pytest 0 failed, contract invariants (PROPS=33, PUB_OPENAPI=15, MCP_TOOLS=4, 0 web/, 0 api/ui.py, BAD_SRC=0, BAD_CONTRACTS=0) verified"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Complete WORK-de459cc98d4235e9a3e67bc105d24623 and verify commit"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/m1-headless-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
