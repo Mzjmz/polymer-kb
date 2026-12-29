@@ -2046,6 +2046,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/v1-stage-a-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-db807a13e34e50d341057ed3c0166026"
+  "title": "Polymer-KB v1.0 Stage B: KB-03 live purity & TDS/router fixes, KB-01 authority_tier & opt-in conflicts, KB-02 additive taxonomy"
+  "status": "completed"
+  "acceptance": ["KB-03: cleanup CLI covers approved+auto_approved and wt% dirty grades (clearing all 19 live dirty rows); 4 new-property parsing fixes (g cm-3, w/(mk), surface_resistivity suffix order, LaTeX NB); 3 isolated TDS pipelines wired safely (dual_state_slash_values cond/is_ocr_suspect, row_condition_contexts, plaintext KV anchored to real block_id + active_cure section reset); router 3-token brand/color grades and strict 6-guard property-disjunction lookup","KB-01: derive authority_tier metadata post-query via doc_id batch enrichment without modifying DBSF/Max-Dominant/reranker scores or v_searchable_properties; Mode A bucket tie-break sorting + opt-in include_conflicts=False returning conflict_alternatives via idx_mp_grade_doc_property","KB-02: focused additive/flame-retardant small DAG in src/polymer_kb/contracts/taxonomy.py (zero overlap with families.py); Mode A zero silent downgrade (non-fact analogy_suggestions after abstained=True only); Mode B/MCP search_literature_evidence opt-in allow_taxonomy_analogy=False wired into _answer_cache_key with bumped retrieval version","Full ruff + live/offline pytest + live DB cleanup/re-ingest/reconcile (total_diff=0, 0 dirty searchable rows) + independent read-only Helium-XHigh Toxic Reviewer VERDICT: PASS preserving 15 public OpenAPI paths, 4 MCP tools, 33 props, and frozen v1"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Run independent read-only Helium-XHigh Toxic Reviewer to VERDICT: PASS, execute live DB cleanup & flagship TDS re-ingest, verify full pytest + reconcile, commit and close Stage B"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/v1-stage-b-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
