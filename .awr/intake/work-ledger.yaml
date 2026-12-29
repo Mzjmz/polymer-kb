@@ -2016,6 +2016,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w19-01-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-97937d5b58a4b1f3812304a76fc3e44a"
+  "title": "Wave 20: Multi-layout OEM TDS adapters, 26->33 commercial vocabulary & science gates, surgical cleanups"
+  "status": "completed"
+  "acceptance": ["Pluggable tds_layout_adapters.py strictly gated on doc_type=='TDS' preserves block_id content_html and unlocks flagship OEM TDS layouts without academic paper regressions","Commercial property vocabulary expands additively 26->33 (split shore_hardness_d/a, unnotched_impact_*, surface_resistivity, dielectric_strength, thermal_conductivity) with sql/010 widening chk_mp_condition_direction and science gates (reverse_notched_impact_mismatch, no_break_qualitative, thickness, resistivity, Shore A/D isolation)","Surgical cleanups delivered: advisor.py group-boundary blank-line flush, router.py v2_a_052 project-code exclusion, single/batch review 26-code parity & audit, idempotent dry-run legacy cleanup CLI using review_cli.reject_property, DashScope read-only account error classification & batch fast-fail","Frontend ontology (33 props), ReviewQueueTab (26 blocked codes + single-approve disabled for high-risk items), docs, CI, and full offline Python/Frontend test suites pass with independent Toxic Reviewer VERDICT: PASS while preserving 15 public OpenAPI paths, 4 FastMCP tools, zero-IO /healthz, and frozen v1"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Finish 3 cross-slice sync patches, then dispatch independent read-only Helium-XHigh Toxic Reviewer"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/w20-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
