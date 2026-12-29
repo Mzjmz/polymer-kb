@@ -441,9 +441,18 @@ def test_batch_cli_uses_real_connect_signature_without_row_factory() -> None:
     import inspect
 
     from polymer_kb.db.connection import connect
+    from polymer_kb.ingestion.pipeline import ingest_pdf_file
+    from polymer_kb.sync.worker import dashscope_embedder
 
     params = list(inspect.signature(connect).parameters)
     assert params == ["database_url"]
+    assert "model_id" in inspect.signature(dashscope_embedder).parameters
+    assert "model" not in inspect.signature(dashscope_embedder).parameters
+    assert "enable_headerless_table_merge" in inspect.signature(ingest_pdf_file).parameters
     src = BATCH_CLI.read_text(encoding="utf-8")
     assert "row_factory=dict_row" not in src
     assert "connect(db_url)" in src
+    assert "dashscope_embedder(dashscope_client, model_id=embed_model)" in src
+    assert "dashscope_embedder(dashscope_client, model=" not in src
+    assert "--enable-headerless-table-merge" in src
+    assert "enable_headerless_table_merge=args.enable_headerless_table_merge" in src

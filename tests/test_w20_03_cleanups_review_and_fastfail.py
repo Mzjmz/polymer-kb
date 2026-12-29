@@ -822,3 +822,101 @@ def test_cleanup_cli_uses_reject_property_idempotent_and_safe_orphan_prune(
     assert rerun_report["summary"]["rejected_rows"] == 0
     assert reject_calls == []
     assert rerun_report["prune_orphan_grades"]["pruned_grade_ids"] == []
+
+
+def test_cleanup_resume_drain_and_reconcile_run_when_targets_empty_with_real_signatures(
+    tmp_path: Path,
+) -> None:
+    import inspect
+    from dataclasses import dataclass
+
+    from polymer_kb.sync.worker import dashscope_embedder as real_dashscope_embedder
+
+    assert "model_id" in inspect.signature(real_dashscope_embedder).parameters
+    assert "model" not in inspect.signature(real_dashscope_embedder).parameters
+
+    cleanup_mod = _load_script("cleanup_commercial_legacy_rows")
+    conn = _FakeConn(
+        lambda sql, _p: [{"db_name": "polymer_kb_commercial"}]
+        if "current_database()" in sql
+        else []
+    )
+
+    def _connect_exact_sig(database_url: str | None = None) -> _FakeConn:
+        assert database_url is not None
+        return conn
+
+    class _DummyCtx:
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    @dataclass
+    class _FakeDrainSummary:
+        processed_chunks: int = 3
+        failed_chunks: int = 0
+
+    embed_calls: list[dict[str, Any]] = []
+    worker_doc_ids: list[Any] = []
+    drain_doc_ids: list[Any] = []
+    reconcile_doc_ids: list[Any] = []
+
+    def _fake_embedder(client: Any, *, model_id: str = "text-embedding-v3") -> Any:
+        embed_calls.append({"client": client, "model_id": model_id})
+        return lambda texts: [[0.0] * 1024 for _ in texts]
+
+    class _FakeWorker:
+        def __init__(
+            self,
+            database_url: str,
+            index_store: Any,
+            embed_fn: Any,
+            *,
+            doc_ids: Any = None,
+        ) -> None:
+            worker_doc_ids.append(doc_ids)
+
+        def drain(self, *, doc_ids: Any = None) -> _FakeDrainSummary:
+            drain_doc_ids.append(doc_ids)
+            return _FakeDrainSummary()
+
+    def _fake_reconcile(_conn: Any, _store: Any, *, doc_ids: Any = None) -> Any:
+        reconcile_doc_ids.append(doc_ids)
+        return SimpleNamespace(as_dict=lambda: {"total_diff": 0})
+
+    report_path = tmp_path / "resume_drain.json"
+    with (
+        patch("polymer_kb.db.connection.connect", side_effect=_connect_exact_sig),
+        patch("polymer_kb.clients.dashscope.DashScopeClient", return_value=_DummyCtx()),
+        patch("polymer_kb.sync.milvus_store.MilvusIndexStore", return_value=object()),
+        patch(
+            "polymer_kb.sync.worker.resolve_embedding_model_for_store",
+            return_value="qwen3.7-text-embedding",
+        ),
+        patch("polymer_kb.sync.worker.dashscope_embedder", side_effect=_fake_embedder),
+        patch("polymer_kb.sync.worker.MilvusSyncWorker", _FakeWorker),
+        patch("polymer_kb.sync.reconcile.check_reconcile", side_effect=_fake_reconcile),
+    ):
+        rc = cleanup_mod.main(
+            [
+                "--database-url",
+                "postgresql://u:p@127.0.0.1:5432/polymer_kb_commercial",
+                "--apply",
+                "--drain-outbox",
+                "--reconcile",
+                "--report-out",
+                str(report_path),
+            ]
+        )
+
+    assert rc == 0
+    assert embed_calls and embed_calls[0]["model_id"] == "qwen3.7-text-embedding"
+    assert worker_doc_ids == [None]
+    assert drain_doc_ids == [None]
+    assert reconcile_doc_ids == [None]
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert payload["status"] == "applied"
+    assert payload["drain_outbox"]["processed_chunks"] == 3
+    assert payload["reconcile"]["total_diff"] == 0

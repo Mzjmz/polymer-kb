@@ -551,7 +551,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else:
                     conn.rollback()
 
-            if apply_mode and (args.drain_outbox or args.reconcile) and touched_doc_ids:
+            if apply_mode and (args.drain_outbox or args.reconcile):
                 from polymer_kb.clients.dashscope import DashScopeClient
                 from polymer_kb.sync.milvus_store import MilvusIndexStore
                 from polymer_kb.sync.reconcile import check_reconcile
@@ -572,6 +572,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     context="cleanup_commercial_legacy_rows",
                 )
                 doc_id_list = sorted(touched_doc_ids)
+                scope_doc_ids = doc_id_list or None
                 with DashScopeClient(
                     settings.llm_cache_dir,
                     api_key=settings.dashscope_api_key,
@@ -584,18 +585,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                         settings, "gateway_circuit_breaker_reset_s", 30.0
                     ),
                 ) as dashscope_client:
-                    embed_fn = dashscope_embedder(dashscope_client, model=embed_model)
+                    embed_fn = dashscope_embedder(dashscope_client, model_id=embed_model)
                     if args.drain_outbox:
                         worker = MilvusSyncWorker(
                             database_url=db_url,
                             index_store=store,
                             embed_fn=embed_fn,
-                            doc_ids=doc_id_list,
+                            doc_ids=scope_doc_ids,
                         )
-                        drain_summary = worker.drain(doc_ids=doc_id_list)
+                        drain_summary = worker.drain(doc_ids=scope_doc_ids)
                         drain_report = asdict(drain_summary)
                     if args.reconcile:
-                        rec = check_reconcile(conn, store, doc_ids=doc_id_list)
+                        rec = check_reconcile(conn, store, doc_ids=scope_doc_ids)
                         reconcile_report = rec.as_dict()
     except Exception as exc:  # noqa: BLE001
         payload = {

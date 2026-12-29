@@ -533,6 +533,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--drain-outbox", action="store_true", help="Drain milvus_sync_outbox for ingested doc_ids.")
     parser.add_argument("--reconcile", action="store_true", help="Run PG vs Milvus reconcile check after ingestion.")
     parser.add_argument(
+        "--enable-headerless-table-merge",
+        action="store_true",
+        default=None,
+        help="Force-enable headerless continuation table merge (default: follow settings).",
+    )
+    parser.add_argument(
         "--audit-zero-garbage",
         action="store_true",
         help="Check newly ingested rows for junk grades, inverted ranges, and PA11 LOI=100%% anomalies.",
@@ -744,6 +750,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         meta,
                         mineru_client=mineru_client,
                         dashscope_client=dashscope_client,
+                        enable_headerless_table_merge=args.enable_headerless_table_merge,
                     )
                     conn.commit()
                     ingested_doc_ids.append(res.doc_id)
@@ -809,7 +816,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         collection_name_hint=collection,
                         context="ingest_commercial_tds_batch",
                     )
-                    embed_fn = dashscope_embedder(dashscope_client, model=embed_model)
+                    embed_fn = dashscope_embedder(dashscope_client, model_id=embed_model)
                     if args.drain_outbox and ingested_doc_ids:
                         worker = MilvusSyncWorker(
                             database_url=db_url,
