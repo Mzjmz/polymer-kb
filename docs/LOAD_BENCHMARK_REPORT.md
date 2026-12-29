@@ -1,65 +1,97 @@
-# Gateway Concurrency & Saturation Load Benchmark Report
+# Dual-Track Real PG + Milvus Load Benchmark Report
 
-> **Overall Verdict**: `PASS` | **Mode**: `full` | **Run At (UTC)**: `2026-12-25T04:26:12.452827+00:00` | **Total Duration**: `544.89 ms`
+> **Run At (UTC)**: `2026-12-29T07:36:09.634845+00:00` | **Track**: `both` | **Target DB**: `polymer_kb_commercial_v2` | **Collection**: `polymer_knowledge_chunks_commercial_v2`
 
-> **Scope Disclosure**: This report records **in-process single-node ASGI benchmark** results executed via `httpx.ASGITransport(app=app)` with mocked upstream LLM transports and in-memory DB stubs (zero external network, zero paid API calls). It validates gateway governance, concurrency caps, backpressure, circuit-breaker behavior, and PDFium lock safety — **not** multi-node distributed production throughput.
+> **Honesty & Methodology Disclosure**:
+> - **Track 1** exercises **real local PostgreSQL + real local Milvus + real multi-process Uvicorn**, while replacing only the external DashScope HTTP layer with precomputed 2048-dim vectors and deterministic jitter.
+> - **Track 2** exercises the **real DashScope API + real PostgreSQL + real Milvus** at low concurrency with **per-tier isolated empty cache directories** (true cold start per concurrency tier).
+> - The historical `544.89 ms` in-process mock ASGI report (`git show 9266519:docs/LOAD_BENCHMARK_REPORT.md`) is **not** comparable to live PG/Milvus/API latency and is listed solely as historical context.
 
-## Environment
+## Safety Guardrails & Environment
 
 | Field | Value |
 | --- | --- |
-| Platform | `Windows-10-10.0.19045-SP0` |
-| Python | `3.12.1` |
-| Logical CPUs | `24` |
-| Leaked LLM Slots | `0` |
-| Circuit Breaker Open in `/metrics` | `True` |
-| PDFium All 200 | `True` |
+| Read-Only Mode | `True` (PG server-side `default_transaction_read_only=on`: `True`) |
+| Target PostgreSQL DB | `polymer_kb_commercial_v2` |
+| Target Milvus Collection | `polymer_knowledge_chunks_commercial_v2` |
+| Frozen DBs Protected | `['polymer_kb']` |
+| `--allow-frozen-readonly` | `False` |
 
-## Scenario Summary
+## Track 1: Local Real PG + Milvus + Multi-Worker Saturation
 
-| # | Scenario | Status | Core Result | P50 / P95 / Max (ms) | Throughput |
-| --- | --- | --- | --- | --- | --- |
-| 1 | Bounded LLM Queue & 429 Saturation | `PASS` | `200=12`, `429=12`, `slots_after=0` | `32.852 / 143.265 / 144.24` | `141.29 req/s` |
-| 2 | Feedback Queue Isolation & Rate Limit | `PASS` | `fb_201=8` (during LLM hold), `rl=2x201/3x429` | `8.606 / 19.941 / 24.483` | `N/A` |
-| 3 | Circuit Breaker Trip & `/metrics` | `PASS` | `upstream_calls=3`, `fast_fail=10`, `open_metric=True` | `0.116 / 0.21 / 0.228` | `N/A` |
-| 4 | Concurrent PDFium Render (`_PDFIUM_LOCK`) | `PASS` | `all_200=True`, `png_bytes=788`, `no_store=True` | `49.456 / 60.268 / 64.75` | `122.6 req/s` |
+- **Workers Requested / Distinct OS PIDs Observed**: `2` / `2` (verified: `True`, counts: `{'36496': 63, '37516': 97}`)
+- **Redis Mode**: `disabled_local` (no --redis-url supplied)
+- **Readiness Probe Route**: `/readyz` (actual FastAPI route in `src/polymer_kb/api/app.py`)
+- **DashScope Stub**: precomputed vectors `D:\polymer-kb-backups\v1c_bench_vectors.json` (dim=`2048`, fetched=`0`, warmup_cache=`D:\polymer-kb-backups\v1c_embed_warmup_cache`), deterministic jitter=`20.0 ms`
+- **`corpus_generations` `EXPLAIN (ANALYZE, FORMAT JSON)`**: execution=`0.118 ms`, planning=`1.887 ms`, total=`2.005 ms`, under_1ms=`True`, nodes=`['Sort', 'Seq Scan']` — Small-table planner choice (Seq Scan + Sort on tiny corpus_generations table).
+- **`pg_stat_activity` Peaks (`polymer_kb_commercial_v2`)**: peak_total=`14`, peak_active=`4`, samples=`1183`
+- **Post-Run `/metrics` Slot Check**: `polymer_kb_llm_active_slots=0` (covered PIDs=`['36496', '37516']` / expected=`['36496', '37516']`, missing=`[]`, zero verified: `True`)
+- **Uvicorn Log**: `D:\polymer-kb-backups\v1c_uvicorn_20261229T073609Z.log`
 
-## Detailed Results
+### Track 1 Concurrency Tiers
 
-### 1. Bounded LLM Queue & 429 Backpressure Saturation
+| Concurrency | Requests | Worker PIDs | Status Counts | P50 / P95 / P99 / Max (ms) | Throughput (req/s) | Error Rate |
+| --- | --- | --- | --- | --- | --- | --- |
+| `4` | `40` | `{'36496': 16, '37516': 24}` | `{'200': 40}` | `113.513 / 503.775 / 557.356 / 574.322` | `25.9` | `0.0` |
+| `8` | `40` | `{'36496': 13, '37516': 27}` | `{'200': 40}` | `92.524 / 443.653 / 628.03 / 685.989` | `39.72` | `0.0` |
+| `16` | `40` | `{'36496': 18, '37516': 22}` | `{'200': 40}` | `170.687 / 545.716 / 661.818 / 698.217` | `46.53` | `0.0` |
+| `32` | `40` | `{'36496': 16, '37516': 24}` | `{'200': 40}` | `354.14 / 658.468 / 811.225 / 859.287` | `45.24` | `0.0` |
 
-- **Config**: `total=24`, `max_concurrent_llm=4`, `max_queue_depth=8`, `llm_queue_timeout_s=0.15`, simulated upstream latency `40.0 ms`.
-- **Status Distribution**: `{"200": 12, "429": 12}`
-- **200 Latency (ms)**: P50 `104.303`, P95 `143.812`, Max `144.24`
-- **429 Latency (ms)**: P50 `1.016`, P95 `1.18`, Max `1.323`
-- **Wall Time / Throughput**: `169.86 ms` / `141.29 req/s`
-- **Post-Run Leak Check**: `polymer_kb_llm_active_slots=0`, `internal_queue_waiters=0`, `polymer_kb_llm_queue_rejected_total=12`
-- **Observability Note**: metrics.py exports polymer_kb_llm_active_slots (not polymer_kb_llm_in_flight) and does not export polymer_kb_llm_queue_depth; waiter count verified via GatewayGovernanceMiddleware._queue_states.
+#### Tier `c=4` Per-Route Breakdown (PIDs: `{'36496': 16, '37516': 24}`)
 
-### 2. Write-Endpoint Queue Isolation & Independent Rate Limiting
+| Route | Count | Status Counts | P50 / P95 / P99 / Max (ms) |
+| --- | --- | --- | --- |
+| `Mode_A` | `10` | `{'200': 10}` | `34.692 / 104.935 / 121.514 / 125.659` |
+| `Mode_B` | `12` | `{'200': 12}` | `141.468 / 193.274 / 212.905 / 217.813` |
+| `Mode_C` | `10` | `{'200': 10}` | `226.358 / 554.746 / 570.407 / 574.322` |
+| `T0_healthz` | `4` | `{'200': 4}` | `5.529 / 29.824 / 33.154 / 33.987` |
+| `T0_readyz` | `4` | `{'200': 4}` | `23.48 / 34.561 / 35.988 / 36.345` |
 
-- **Config**: `4` slow (`120.0 ms`) `POST /api/v1/answer` calls holding all LLM slots while `8` concurrent `POST /api/v1/feedback` requests execute.
-- **Feedback Latency (ms)**: P50 `8.606`, P95 `19.941`, Max `24.483` (wall `24.93 ms`; slow LLM requests still running after feedback finished: `4/4`).
-- **Slow LLM Latency (ms)**: P50 `124.168`, P95 `126.294`, Max `126.586`
-- **Independent Rate Limit**: `rate_per_min=60`, `burst=2`, statuses `[201, 201, 429, 429, 429]`, `polymer_kb_rate_limited_total{path_group="/api/v1/feedback"}=3`.
-- **Post-Run Leak Check**: `polymer_kb_llm_active_slots=0`
+#### Tier `c=8` Per-Route Breakdown (PIDs: `{'36496': 13, '37516': 27}`)
 
-### 3. Upstream Circuit Breaker Trip & `/metrics` Observability
+| Route | Count | Status Counts | P50 / P95 / P99 / Max (ms) |
+| --- | --- | --- | --- |
+| `Mode_A` | `10` | `{'200': 10}` | `47.577 / 81.661 / 83.744 / 84.265` |
+| `Mode_B` | `12` | `{'200': 12}` | `188.888 / 272.125 / 284.891 / 288.082` |
+| `Mode_C` | `10` | `{'200': 10}` | `226.217 / 619.113 / 672.614 / 685.989` |
+| `T0_healthz` | `4` | `{'200': 4}` | `26.829 / 31.572 / 31.956 / 32.052` |
+| `T0_readyz` | `4` | `{'200': 4}` | `32.585 / 44.559 / 44.585 / 44.591` |
 
-- **Config**: `threshold=3`, `reset_timeout_s=30.0`, failure sequence `[503, 429, 503]`, `post_trip_calls=10`.
-- **Upstream HTTP Calls Executed**: `3` (zero extra calls after trip)
-- **Pre-Trip Failure Latency (ms)**: P50 `4.939`, P95 `5.185`, Max `5.213`
-- **Post-Trip Fast-Fail Latency (ms)**: P50 `0.116`, P95 `0.21`, Max `0.228`
-- **`/metrics` Sample**: `polymer_kb_circuit_breaker_state{endpoint="bench-dashscope-upstream",state="open"} 1`
+#### Tier `c=16` Per-Route Breakdown (PIDs: `{'36496': 18, '37516': 22}`)
 
-### 4. Concurrent PDFium Single-Page Render (`_PDFIUM_LOCK`)
+| Route | Count | Status Counts | P50 / P95 / P99 / Max (ms) |
+| --- | --- | --- | --- |
+| `Mode_A` | `10` | `{'200': 10}` | `88.797 / 139.53 / 145.632 / 147.157` |
+| `Mode_B` | `12` | `{'200': 12}` | `252.256 / 397.128 / 441.0 / 451.968` |
+| `Mode_C` | `10` | `{'200': 10}` | `297.661 / 656.218 / 689.818 / 698.217` |
+| `T0_healthz` | `4` | `{'200': 4}` | `66.559 / 92.264 / 92.714 / 92.826` |
+| `T0_readyz` | `4` | `{'200': 4}` | `76.466 / 113.638 / 117.569 / 118.552` |
 
-- **Config**: `concurrency=8`, `scale=1.0`, `page_size_pt=200x280`.
-- **Integrity**: `all_200=True`, `all_valid_png=True`, `all_private_no_store=True`, `png_bytes=788`.
-- **Latency (ms)**: P50 `49.456`, P95 `60.268`, Max `64.75` (wall `65.25 ms`, throughput `122.6 req/s`).
+#### Tier `c=32` Per-Route Breakdown (PIDs: `{'36496': 16, '37516': 24}`)
 
-## Reproduction Command
+| Route | Count | Status Counts | P50 / P95 / P99 / Max (ms) |
+| --- | --- | --- | --- |
+| `Mode_A` | `10` | `{'200': 10}` | `308.332 / 532.746 / 536.725 / 537.719` |
+| `Mode_B` | `12` | `{'200': 12}` | `485.68 / 680.514 / 724.944 / 736.051` |
+| `Mode_C` | `10` | `{'200': 10}` | `462.493 / 767.081 / 840.846 / 859.287` |
+| `T0_healthz` | `4` | `{'200': 4}` | `129.322 / 389.554 / 422.52 / 430.761` |
+| `T0_readyz` | `4` | `{'200': 4}` | `294.966 / 428.942 / 434.314 / 435.657` |
 
-```powershell
-$env:OPENBLAS_NUM_THREADS=1; $env:OMP_NUM_THREADS=1; $env:MKL_NUM_THREADS=1; .\.venv\Scripts\python.exe scripts/bench_gateway_load.py --write-markdown docs/LOAD_BENCHMARK_REPORT.md
-```
+## Track 2: Real DashScope API Cold-Start Smoke Test
+
+- **Per-Tier Isolated Empty Cache Dirs**: `['D:\\polymer-kb-backups\\v1c_smoke_cache_20261229T073609Z_c1', 'D:\\polymer-kb-backups\\v1c_smoke_cache_20261229T073609Z_c2']`
+- **Live API Calls**: `44` (usage observer: `32`) | **Cache Hits**: `0` | **Cache Hit Rate**: `0.0`
+- **Abstained Count**: `4` | **Failure Count / Rate**: `0` / `0.0`
+- **Overall E2E Latency (ms)**: P50=`4280.244`, P95=`9807.072`, Max=`10045.052`
+- **Circuit Breaker Snapshots**: `[{'name': 'bilingual-rewriter', 'state': 'closed', 'consecutive_failures': 0}, {'name': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'state': 'closed', 'consecutive_failures': 0}, {'name': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'state': 'closed', 'consecutive_failures': 0}, {'name': 'query-planner', 'state': 'closed', 'consecutive_failures': 0}]` (no consecutive failures)
+
+| Concurrency | Requests | Status Counts | Abstained | Live / Hits (Rate) | Files Written | P50 / P95 / Max (ms) | Error Rate |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `1` | `6` | `{'200': 6}` | `2` | `19 / 0 (0.0)` | `19` | `2649.304 / 8682.044 / 9612.362` | `0.0` |
+| `2` | `6` | `{'200': 6}` | `2` | `25 / 0 (0.0)` | `25` | `5664.519 / 9221.733 / 10045.052` | `0.0` |
+
+## Historical Mock Baseline (Comparison Only)
+
+- **Source**: `git show 9266519:docs/LOAD_BENCHMARK_REPORT.md` (`scripts/bench_gateway_load.py`, run at `2026-12-25T04:26:12.452827+00:00`)
+- **Total Duration**: `544.89 ms` (in-process mocked ASGI + in-memory DB stub)
+- **Note**: Historical in-process ASGI benchmark using httpx.ASGITransport with mocked upstream LLM transports and in-memory DB stubs; retained solely for comparison.

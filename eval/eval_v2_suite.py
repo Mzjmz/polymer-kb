@@ -1828,10 +1828,11 @@ def _render_baseline_diff_section(
     )
     out = [
         "",
-        "## 前后对比：Wave 10 基线 vs Wave 10.5 实测对比",
+        "## 前后对比：基线实测 vs 当前实测对比",
         "",
         f"- **基线生成时间**：`{baseline.get('generated_at', 'N/A')}`（`collection={baseline.get('collection', 'N/A')}`）",
         f"- **当前生成时间**：`{payload.get('generated_at', 'N/A')}`（`collection={payload.get('collection', 'N/A')}`）",
+        "- *注*：`Δ 变化` 按未四舍五入原始浮点值计算后再保留 1 位小数（例如 `92.95% - 84.62% = +8.33 pp` 显示为 `+8.3 pp`）。",
     ]
     for prof_name in target_profiles:
         bp = base_profiles.get(prof_name, {})
@@ -1841,7 +1842,7 @@ def _render_baseline_diff_section(
                 "",
                 f"### Profile: `{prof_name}`",
                 "",
-                "| 指标 | Wave 10 基线 | Wave 10.5 实测 | Δ 变化 |",
+                "| 指标 | 基线实测 | 当前实测 | Δ 变化 |",
                 "| --- | ---: | ---: | ---: |",
             ]
         )
@@ -1862,6 +1863,7 @@ def _render_report_md(
     payload: Mapping[str, Any],
     *,
     baseline: Mapping[str, Any] | None = None,
+    blind_key_path: Path | str | None = None,
 ) -> str:
     profiles = payload["profiles"]
     primary_name = payload["primary_profile"]
@@ -1918,11 +1920,20 @@ def _render_report_md(
         lines.append(
             f"> - `{p['profile']}`: `live_calls={p['live_api_calls']} / total_calls={p.get('total_api_or_cache_calls', p['live_api_calls'] + p['cache_hits'])}` (`cache_hit_rate={hit_pct}`)"
         )
-    lines.extend(
-        [
-            "> - **严禁** 将预热后的 `full_verified` P95 延迟直接解读为“比冷启动 `fast_no_verify` 更快”——真实冷启动 `full_verified` 延迟 ≈ 冷启动 Stage-1 + 实时 Stage-2 核验额外耗时（使用 `--isolate-profile-cache` 可测量严格冷启动值）。",
-            "> - *`Ref*` 说明*：`retrieval_only` 仅执行 `routed_query(..., fetch_mode_a_supplementary_context=False)` 与确定性 DoE，跳过 Mode B/C/D LLM 生成、Mode D 护栏及 `expected_keywords`，不与端到端生成档位混比 Pareto；跨三档同口径请参考 **A+B+C 可比检索路由率** 列。",
-        ]
+    if cache_mode == "isolated_cold":
+        lines.append(
+            "> - 少量缓存命中来自**同档内重复文本的 embedding 复用**（各 Profile 使用独立临时目录，无跨档预热）；"
+            "`full_verified` 与 `fast_no_verify` 的 P95 差异受上游 LLM API 实时延迟波动影响。"
+        )
+    else:
+        lines.append(
+            "> - **严禁** 将预热后的 `full_verified` P95 延迟直接解读为“比冷启动 `fast_no_verify` 更快”——"
+            "真实冷启动 `full_verified` 延迟 ≈ 冷启动 Stage-1 + 实时 Stage-2 核验额外耗时（使用 `--isolate-profile-cache` 可测量严格冷启动值）。"
+        )
+    lines.append(
+        "> - *`Ref*` 说明*：`retrieval_only` 仅执行 `routed_query(..., fetch_mode_a_supplementary_context=False)` "
+        "与确定性 DoE，跳过 Mode B/C/D LLM 生成、Mode D 护栏及 `expected_keywords`，不与端到端生成档位混比 Pareto；"
+        "跨三档同口径请参考 **A+B+C 可比检索路由率** 列。"
     )
     if baseline is not None:
         lines.extend(_render_baseline_diff_section(payload, baseline))
@@ -2078,6 +2089,14 @@ def _render_report_md(
         if mode_c_preserve_rows
         else "3. **Mode C 空门控保底文献**：本次样本未包含 `mode_c_empty_gate_preserve` 题目。"
     )
+    ver_counts = primary["verification_status_counts"]
+    ver_total = sum(int(v) for v in ver_counts.values())
+    ver_excluded = max(0, int(primary["n_questions"]) - ver_total)
+    ver_note = (
+        f"（共 {ver_total} 题，已剔除 {ver_excluded} 题 Mode D）"
+        if ver_excluded > 0
+        else ""
+    )
     lines.extend(
         [
             "",
@@ -2087,7 +2106,7 @@ def _render_report_md(
             f"- **对比题双目标命中率**：`{fmt_pct(primary['comparison_dual_target_rate'])}`",
             f"- **严格路由准确率（剔除 B→A/C 降级兜底通过 `route_fallback_pass={primary.get('route_fallback_pass_count', 0)}`）**：`{fmt_pct(primary.get('strict_route_accuracy', primary['route_accuracy']))}`",
             f"- **严格引用核验（严禁 `page_no==0`/`bool`/`float`）**：`{primary['citation_verified']}/{primary['citation_total']}` (`{fmt_pct(primary['citation_verification_rate'])}`)",
-            f"- **Stage-2 核验状态分布**：`{json.dumps(primary['verification_status_counts'], ensure_ascii=False)}`",
+            f"- **Stage-2 核验状态分布**：`{json.dumps(ver_counts, ensure_ascii=False)}`{ver_note}",
             f"- **Mode D 质量守恒 `wt_sum_ok`**：`{fmt_pct(primary['mode_d_wt_sum_ok_rate'])}`",
             "",
             "### 根因归类摘要（只读直连生产 `PolymerKBService`，按实测日志动态统计）",
@@ -2135,6 +2154,11 @@ def _render_report_md(
             f"- 评估全程只读访问 `{target_db_name}` 与 `{target_collection}`，"
             "未触碰冻结 `polymer_kb` (`v1`)，未向任何数据库写入。"
         )
+    resolved_blind_key = (
+        Path(blind_key_path).as_posix()
+        if blind_key_path is not None
+        else str(payload.get("blind_key_path") or DEFAULT_BLIND_KEY_JSON.as_posix())
+    )
     lines.extend(
         [
             "",
@@ -2142,7 +2166,7 @@ def _render_report_md(
             "",
             readonly_scope_line,
             "- 报告与 JSON 结果文件不包含受版权保护的 PDF 全文块，仅保留指标、引用锚点与简短系统回答摘要。",
-            f"- 配套人类专家双盲评审模板见 `{DEFAULT_BLIND_TEMPLATE_MD.as_posix()}`（解盲密钥单独保存于 `{DEFAULT_BLIND_KEY_JSON.as_posix()}`）。",
+            f"- 配套人类专家双盲评审模板见 `{DEFAULT_BLIND_TEMPLATE_MD.as_posix()}`（解盲密钥单独保存于 `{resolved_blind_key}`）。",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -2363,7 +2387,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         baseline_payload = json.loads(args.baseline_json.read_text(encoding="utf-8"))
     args.report_md.parent.mkdir(parents=True, exist_ok=True)
     args.report_md.write_text(
-        _render_report_md(payload, baseline=baseline_payload),
+        _render_report_md(
+            payload,
+            baseline=baseline_payload,
+            blind_key_path=args.blind_key,
+        ),
         encoding="utf-8",
     )
     print(
