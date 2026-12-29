@@ -16,6 +16,7 @@ from typing import Any, Literal
 logger = logging.getLogger(__name__)
 
 from polymer_kb.clients.dashscope import DashScopeClient
+from polymer_kb.contracts.egress import PrivateEgressBlockedError
 from polymer_kb.domain.bilingual import (
     build_glossary_fallback_en_query,
     match_glossary_terms,
@@ -4024,6 +4025,8 @@ def advise_next_experiment(
             seen_queries_lower.add(search_query.strip().lower())
             try:
                 batch = list(literature_search_fn(search_query))
+            except PrivateEgressBlockedError:
+                raise
             except Exception as exc:  # noqa: BLE001 - degrade gracefully if external literature search fails
                 logger.warning("Mode D external literature search failed for query=%r: %s", search_query, exc)
                 continue
@@ -4039,6 +4042,8 @@ def advise_next_experiment(
             if broad_q3 and broad_q3.strip().lower() not in seen_queries_lower:
                 try:
                     batch = list(literature_search_fn(broad_q3))
+                except PrivateEgressBlockedError:
+                    raise
                 except Exception as exc:  # noqa: BLE001 - degrade gracefully if fallback literature search fails
                     logger.warning(
                         "Mode D broadened fallback literature search failed for query=%r: %s",

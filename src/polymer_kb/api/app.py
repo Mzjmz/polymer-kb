@@ -393,12 +393,18 @@ def create_app(
             resolved,
             auth_policy=policy_provider,
             stateless_http=mcp_stateless_http,
+            include_governance_middleware=False,
         )
 
     upload_manager = create_upload_job_manager_for_service(resolved)
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        if _safe_get_setting("gateway_deployment_profile", "local_dev") == "production":
+            from polymer_kb.config import get_settings
+
+            get_settings().validate_pg_connection_budget()
+
         stop_event = asyncio.Event()
         reaper_task: asyncio.Task[None] | None = None
         outbox_task: asyncio.Task[None] | None = None

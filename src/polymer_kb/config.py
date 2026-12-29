@@ -16,6 +16,12 @@ from urllib.parse import quote_plus, urlsplit
 from pydantic import AliasChoices, Field, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from polymer_kb.contracts.egress import (
+    PrivateEgressPolicy,
+    parse_allowlist_hosts,
+    resolve_private_egress_policy,
+)
+
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _TENANT_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 
@@ -44,6 +50,7 @@ class Settings(BaseSettings):
     pg_pool_max_size: int = Field(default=16, ge=1, le=200)
     pg_pool_idle_timeout_s: float = Field(default=300.0, ge=0.0)
     pg_pool_acquire_timeout_s: float = Field(default=10.0, ge=0.1)
+    pg_max_connections_budget: int = Field(default=100, ge=1, le=10000)
 
     milvus_uri: str = "http://127.0.0.1:19530"
     milvus_collection_name: str = "polymer_knowledge_chunks"
@@ -132,7 +139,9 @@ class Settings(BaseSettings):
     gateway_feedback_min_role: Literal["", "reader", "reviewer", "admin"] = ""
     gateway_upload_reap_interval_s: float = Field(default=60.0, ge=0.0, le=3600.0)
     gateway_upload_shutdown_timeout_s: float = Field(default=15.0, ge=0.0, le=300.0)
-    gateway_reject_pypdf_fallback: bool = False
+    gateway_reject_pypdf_fallback: bool | None = None
+    gateway_private_egress_policy: PrivateEgressPolicy | None = None
+    gateway_private_egress_allowlist_hosts: str = ""
     gateway_outbox_bg_sync_enabled: bool = False
     gateway_outbox_bg_sync_interval_s: float = Field(default=5.0, ge=0.5, le=300.0)
     gateway_workers: int = Field(default=1, ge=1, le=32)
@@ -345,8 +354,33 @@ class Settings(BaseSettings):
             return defaults[info.field_name]
         return value
 
+    @field_validator("gateway_reject_pypdf_fallback", mode="before")
+    @classmethod
+    def _blank_reject_pypdf_fallback_to_none(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("gateway_private_egress_policy", mode="before")
+    @classmethod
+    def _normalize_private_egress_policy(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned if cleaned else None
+        return value
+
     @model_validator(mode="after")
     def _resolve_paths(self) -> Settings:
+        if self.gateway_reject_pypdf_fallback is None:
+            object.__setattr__(
+                self,
+                "gateway_reject_pypdf_fallback",
+                self.gateway_deployment_profile == "production",
+            )
         root = self.project_root
         object.__setattr__(self, "data_dir", _under_root(root, self.data_dir))
         object.__setattr__(
@@ -375,6 +409,26 @@ class Settings(BaseSettings):
         return tuple(
             item.strip() for item in self.gateway_cors_origins.split(",") if item.strip()
         )
+
+    @property
+    def effective_private_egress_policy(self) -> PrivateEgressPolicy:
+        return resolve_private_egress_policy(
+            self.gateway_private_egress_policy,
+            self.gateway_deployment_profile,
+        )
+
+    @property
+    def private_egress_allowlist_hosts_tuple(self) -> tuple[str, ...]:
+        return parse_allowlist_hosts(self.gateway_private_egress_allowlist_hosts)
+
+    def validate_pg_connection_budget(self) -> None:
+        required = self.pg_pool_max_size * self.gateway_workers
+        if required > self.pg_max_connections_budget:
+            raise ValueError(
+                f"PG connection budget exceeded: pg_pool_max_size ({self.pg_pool_max_size}) "
+                f"* gateway_workers ({self.gateway_workers}) = {required} "
+                f"> pg_max_connections_budget ({self.pg_max_connections_budget})"
+            )
 
     @computed_field(repr=False)
     @property

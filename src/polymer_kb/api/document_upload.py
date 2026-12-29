@@ -58,6 +58,7 @@ from polymer_kb.api.workflows import (
 )
 from polymer_kb.clients.mineru import MinerUClient, fingerprint_cache_dirname
 from polymer_kb.config import get_settings
+from polymer_kb.contracts.egress import PrivateEgressBlockedError, egress_scope_context
 from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.ingestion.pipeline import DocumentMetadata, ingest_mineru_payload
 
@@ -2066,26 +2067,45 @@ def _run_upload_pipeline(
         mineru_failure_note: str | None = None
         if mineru_fn is not None:
             try:
-                raw_mineru = mineru_fn(raw_bytes, file_name)
+                with egress_scope_context(scope_tag):
+                    raw_mineru = mineru_fn(raw_bytes, file_name)
                 payload, parser_fingerprint = _coerce_mineru_result(raw_mineru)
                 parser_backend = "mineru"
+            except PrivateEgressBlockedError:
+                raise
             except Exception as exc:  # noqa: BLE001 - approved D4 degradation
                 mineru_failure_note = f"MinerU 解析失败回退原因: {_safe_redact(type(exc).__name__)}"
                 payload = None
         elif mineru_token:
             try:
-                with MinerUClient(
+                with egress_scope_context(scope_tag), MinerUClient(
                     resolved_cache_root,
                     api_key=mineru_token,
                     base_url=settings.mineru_api_base_url,
                     allow_fake_ip_proxy=(
                         getattr(settings, "mineru_allow_fake_ip_proxy", False) is True
                     ),
+                    scope_tag=scope_tag,
+                    private_egress_policy=getattr(
+                        settings, "gateway_private_egress_policy", None
+                    ),
+                    private_egress_allowlist_hosts=getattr(
+                        settings, "private_egress_allowlist_hosts_tuple", ()
+                    ),
+                    deployment_profile=getattr(
+                        settings, "gateway_deployment_profile", "local_dev"
+                    ),
                 ) as mineru_client:
-                    parsed = mineru_client.parse_pdf(raw_bytes, file_name=file_name)
+                    parsed = mineru_client.parse_pdf(
+                        raw_bytes,
+                        file_name=file_name,
+                        scope_tag=scope_tag,
+                    )
                 payload = parsed.payload
                 parser_fingerprint = parsed.parser_fingerprint
                 parser_backend = "mineru"
+            except PrivateEgressBlockedError:
+                raise
             except Exception as exc:  # noqa: BLE001 - approved D4 degradation
                 mineru_failure_note = f"MinerU 解析失败回退原因: {_safe_redact(type(exc).__name__)}"
                 payload = None
@@ -2147,6 +2167,16 @@ def _run_upload_pipeline(
                     settings, "gateway_circuit_breaker_reset_s", 30.0
                 ),
                 share_circuit_breaker=True,
+                scope_tag=scope_tag,
+                private_egress_policy=getattr(
+                    settings, "gateway_private_egress_policy", None
+                ),
+                private_egress_allowlist_hosts=getattr(
+                    settings, "private_egress_allowlist_hosts_tuple", ()
+                ),
+                deployment_profile=getattr(
+                    settings, "gateway_deployment_profile", "local_dev"
+                ),
             )
             dashscope_client = owned_client
             extract_mode = "auto"
@@ -2182,7 +2212,7 @@ def _run_upload_pipeline(
                     )
                     if callable(scoped_cache_fn):
                         cache_ctx = scoped_cache_fn(scope_tag)
-                    with cache_ctx:
+                    with cache_ctx, egress_scope_context(scope_tag):
                         result = ingest_mineru_payload(
                             conn,
                             payload,
@@ -2315,6 +2345,16 @@ def _run_upload_pipeline(
             parser_backend=parser_backend,
             warnings=warnings,
             error=_CROSS_TENANT_CONFLICT_MSG,
+        )
+    except PrivateEgressBlockedError as exc:
+        shutil.rmtree(resolved_upload_dir, ignore_errors=True)
+        safe_error = _safe_redact(f"{type(exc).__name__}: {exc}")
+        manager.update_job(
+            job_id,
+            status="failed",
+            parser_backend=None,
+            warnings=warnings,
+            error=safe_error,
         )
     except _PypdfFallbackRejectedError:
         shutil.rmtree(resolved_upload_dir, ignore_errors=True)

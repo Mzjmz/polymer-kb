@@ -15,12 +15,13 @@ import os
 import threading
 import time
 import unicodedata
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import psycopg
 from psycopg.rows import dict_row
@@ -65,6 +66,7 @@ from polymer_kb.clients.dashscope import (
     scoped_llm_cache,
 )
 from polymer_kb.config import get_settings
+from polymer_kb.contracts.egress import ACTIVE_EGRESS_SCOPE, egress_scope_context
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.bilingual import (
     dashscope_bilingual_query_rewriter,
@@ -188,6 +190,294 @@ SELECT
     (SELECT COUNT(*)::int FROM entity_aliases WHERE approved IS TRUE) AS ea_cnt,
     (SELECT COUNT(*)::int FROM material_grades) AS mg_cnt
 """
+_CORPUS_GEN_PROBE_SQL = "SELECT to_regclass('corpus_generations') AS reg"
+_CORPUS_GEN_FAST_SQL = """
+SELECT scope_tag, gen_seq
+FROM corpus_generations
+WHERE scope_tag IN (%(scope)s, '*global*')
+ORDER BY scope_tag
+"""
+_CORPUS_GEN_PROBE_SP = "_polymer_kb_cg_probe_sp"
+_CORPUS_GEN_FAST_SP = "_polymer_kb_cg_fast_sp"
+_CORPUS_GEN_CAP_LOCK = threading.Lock()
+_CORPUS_GEN_CAP_CACHE: dict[tuple[str, str], bool] = {}
+_CORPUS_GEN_ANON_CONN_CACHE: weakref.WeakKeyDictionary[Any, dict[str, bool]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def reset_corpus_generation_cache() -> None:
+    """Clear cached ``corpus_generations`` table capability entries (for tests)."""
+
+    with _CORPUS_GEN_CAP_LOCK:
+        _CORPUS_GEN_CAP_CACHE.clear()
+        _CORPUS_GEN_ANON_CONN_CACHE.clear()
+
+
+def _extract_search_path_from_options(raw_options: str | None) -> str | None:
+    if not raw_options or not isinstance(raw_options, str):
+        return None
+    normalized = raw_options.replace("=", " ")
+    tokens = normalized.split()
+    for idx, tok in enumerate(tokens):
+        if tok == "search_path" and idx + 1 < len(tokens):
+            val = tokens[idx + 1].strip()
+            if val:
+                return val
+    return None
+
+
+@contextmanager
+def _monotonic_egress_scope(scope_tag: str | None) -> Iterator[str | None]:
+    """Bind ``scope_tag`` without downgrading an active non-public egress scope."""
+
+    current = ACTIVE_EGRESS_SCOPE.get()
+    if current is not None and current != "public" and scope_tag == "public":
+        yield current
+        return
+    with egress_scope_context(scope_tag) as active:
+        yield active
+
+
+def _corpus_gen_cache_key_and_schema(
+    conn: Any,
+    db_url: str | None,
+) -> tuple[tuple[str, str] | None, str]:
+    """Build a secret-free ``(dsn_key, schema)`` capability cache key and schema."""
+
+    schema = "public"
+    dsn_key: str | None = None
+
+    info = getattr(conn, "info", None)
+    if info is not None:
+        host = getattr(info, "host", None)
+        port = getattr(info, "port", None)
+        dbname = getattr(info, "dbname", None)
+        if (
+            isinstance(dbname, str)
+            and dbname.strip()
+            and isinstance(host, str)
+            and (isinstance(port, int) and not isinstance(port, bool) or port is None)
+        ):
+            dsn_key = f"pg:{host}:{port or 5432}:{dbname.strip()}"
+        get_params = getattr(info, "get_parameters", None)
+        if callable(get_params):
+            with suppress(Exception):
+                params = get_params()
+                if isinstance(params, Mapping):
+                    opt_schema = _extract_search_path_from_options(params.get("options"))
+                    if opt_schema:
+                        schema = opt_schema
+
+    if isinstance(db_url, str) and db_url.strip():
+        parsed = urlparse(db_url.strip())
+        qs = parse_qs(parsed.query)
+        opt_list = qs.get("options")
+        if opt_list:
+            opt_schema = _extract_search_path_from_options(opt_list[0])
+            if opt_schema:
+                schema = opt_schema
+        if dsn_key is None:
+            dbname = parsed.path.lstrip("/")
+            if parsed.hostname or dbname:
+                dsn_key = (
+                    f"url:{parsed.hostname or ''}:{parsed.port or 5432}:{dbname}"
+                )
+            else:
+                dsn_key = f"url:{hashlib.sha256(db_url.strip().encode('utf-8')).hexdigest()[:16]}"
+
+    if dsn_key is None:
+        return None, schema
+    return (dsn_key, schema), schema
+
+
+def _corpus_gen_cache_key(
+    conn: Any,
+    db_url: str | None,
+) -> tuple[str, str] | None:
+    cache_key, _schema = _corpus_gen_cache_key_and_schema(conn, db_url)
+    return cache_key
+
+
+def _conn_tx_flags(conn: Any) -> tuple[bool, bool, bool, bool]:
+    """Return ``(was_idle, use_sp, in_error, autocommit)`` matching ``pg_gate.py``."""
+
+    info = getattr(conn, "info", None)
+    tx_status = getattr(info, "transaction_status", None)
+    autocommit = bool(getattr(conn, "autocommit", False))
+    if isinstance(tx_status, int) and not isinstance(tx_status, bool):
+        return (tx_status == 0, tx_status == 2, tx_status == 3, autocommit)
+    status_name = (
+        str(getattr(tx_status, "name", tx_status)).upper()
+        if tx_status is not None
+        else ""
+    )
+    return (
+        status_name == "IDLE",
+        status_name == "INTRANS",
+        status_name == "INERROR",
+        autocommit,
+    )
+
+
+def _probe_corpus_generations_table(conn: Any) -> bool | None:
+    """Probe ``corpus_generations`` on ``search_path`` via ``SAVEPOINT`` + ``to_regclass``.
+
+    Returns ``True``/``False`` when definitively determined, or ``None`` when the
+    probe fails transiently or the cursor does not expose the ``reg`` column.
+    """
+
+    was_idle, use_sp, in_error, autocommit = _conn_tx_flags(conn)
+    if in_error:
+        return None
+    try:
+        with conn.cursor(row_factory=dict_row) as cursor:
+            if use_sp:
+                cursor.execute(f"SAVEPOINT {_CORPUS_GEN_PROBE_SP}")
+            cursor.execute(_CORPUS_GEN_PROBE_SQL)
+            row = cursor.fetchone()
+            if use_sp:
+                with suppress(Exception):
+                    cursor.execute(f"RELEASE SAVEPOINT {_CORPUS_GEN_PROBE_SP}")
+            elif was_idle and not autocommit:
+                with suppress(Exception):
+                    conn.rollback()
+    except Exception:  # noqa: BLE001 - safe fallback to legacy _CORPUS_GEN_SQL
+        if use_sp:
+            with suppress(Exception), conn.cursor(row_factory=dict_row) as rb_cur:
+                rb_cur.execute(f"ROLLBACK TO SAVEPOINT {_CORPUS_GEN_PROBE_SP}")
+                rb_cur.execute(f"RELEASE SAVEPOINT {_CORPUS_GEN_PROBE_SP}")
+        elif was_idle and not autocommit:
+            with suppress(Exception):
+                conn.rollback()
+        return None
+
+    if isinstance(row, Mapping):
+        if "reg" not in row:
+            return None
+        val = row["reg"]
+        return val is not None and bool(str(val).strip())
+    if isinstance(row, (tuple, list)) and len(row) == 1:
+        val = row[0]
+        if val is None:
+            return False
+        if isinstance(val, str):
+            return bool(val.strip())
+    return None
+
+
+def _has_corpus_generations_table(conn: Any, db_url: str | None) -> bool:
+    cache_key, schema = _corpus_gen_cache_key_and_schema(conn, db_url)
+    with _CORPUS_GEN_CAP_LOCK:
+        if cache_key is not None:
+            cached = _CORPUS_GEN_CAP_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+        else:
+            with suppress(TypeError):
+                anon_entry = _CORPUS_GEN_ANON_CONN_CACHE.get(conn)
+                if anon_entry is not None and schema in anon_entry:
+                    return anon_entry[schema]
+
+    probed = _probe_corpus_generations_table(conn)
+    if probed is None:
+        return False
+
+    with _CORPUS_GEN_CAP_LOCK:
+        if cache_key is not None:
+            _CORPUS_GEN_CAP_CACHE[cache_key] = probed
+        else:
+            with suppress(TypeError):
+                entry = _CORPUS_GEN_ANON_CONN_CACHE.setdefault(conn, {})
+                entry[schema] = probed
+    return probed
+
+
+def _invalidate_corpus_generations_cache(conn: Any, db_url: str | None) -> None:
+    cache_key, schema = _corpus_gen_cache_key_and_schema(conn, db_url)
+    with _CORPUS_GEN_CAP_LOCK:
+        if cache_key is not None:
+            _CORPUS_GEN_CAP_CACHE.pop(cache_key, None)
+        else:
+            with suppress(TypeError):
+                anon_entry = _CORPUS_GEN_ANON_CONN_CACHE.get(conn)
+                if anon_entry is not None:
+                    anon_entry.pop(schema, None)
+
+
+def _is_missing_relation_error(exc: Exception) -> bool:
+    if isinstance(exc, psycopg.errors.UndefinedTable):
+        return True
+    sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    return sqlstate == "42P01"
+
+
+def _fetch_corpus_generation_fast_token(
+    conn: Any,
+    scope_tag: str,
+    *,
+    use_sp: bool = False,
+) -> str | None:
+    if use_sp:
+        with conn.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(f"SAVEPOINT {_CORPUS_GEN_FAST_SP}")
+            try:
+                cursor.execute(_CORPUS_GEN_FAST_SQL, {"scope": scope_tag})
+                rows = list(cursor.fetchall())
+            except Exception:
+                with suppress(Exception):
+                    cursor.execute(f"ROLLBACK TO SAVEPOINT {_CORPUS_GEN_FAST_SP}")
+                    cursor.execute(f"RELEASE SAVEPOINT {_CORPUS_GEN_FAST_SP}")
+                raise
+            with suppress(Exception):
+                cursor.execute(f"RELEASE SAVEPOINT {_CORPUS_GEN_FAST_SP}")
+    else:
+        rows = _fetchall(conn, _CORPUS_GEN_FAST_SQL, {"scope": scope_tag})
+    scope_seq = 0
+    global_seq = 0
+    for row in rows:
+        if isinstance(row, Mapping):
+            row_scope = row.get("scope_tag")
+            row_seq = row.get("gen_seq")
+        elif isinstance(row, (tuple, list)) and len(row) >= 2:
+            row_scope, row_seq = row[0], row[1]
+        else:
+            return None
+        if row_seq is None:
+            continue
+        seq_int = int(row_seq)
+        if row_scope == scope_tag:
+            scope_seq = seq_int
+        if row_scope == "*global*":
+            global_seq = seq_int
+    return f"cg:v1:{scope_seq}:{global_seq}"
+
+
+def _format_legacy_corpus_gen_token(row: Any) -> str | None:
+    if not isinstance(row, Mapping):
+        return None
+    required = ("rd_cnt", "rd_ts", "mp_cnt", "mp_ts", "ea_cnt", "mg_cnt")
+    if not all(key in row and row[key] is not None for key in required):
+        return None
+    token = (
+        f"{int(row['rd_cnt'])}:{row['rd_ts']}:"
+        f"{int(row['mp_cnt'])}:{row['mp_ts']}:"
+        f"{int(row['ea_cnt'])}:{int(row['mg_cnt'])}"
+    )
+    if (
+        "pb_cnt" in row
+        and row["pb_cnt"] is not None
+        and "pb_ts" in row
+        and row["pb_ts"] is not None
+    ):
+        token = f"{token}:{int(row['pb_cnt'])}:{row['pb_ts']}"
+    if "pb_fp" in row and row["pb_fp"] is not None:
+        token = f"{token}:{row['pb_fp']}"
+    if "er_cnt" in row and row["er_cnt"] is not None:
+        token = f"{token}:{int(row['er_cnt'])}"
+    return token
+
+
 logger = logging.getLogger(__name__)
 
 _READINESS_SQL = """
@@ -294,6 +584,11 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
             settings, "gateway_circuit_breaker_reset_s", 30.0
         ),
         "share_circuit_breaker": True,
+        "private_egress_policy": getattr(settings, "gateway_private_egress_policy", None),
+        "private_egress_allowlist_hosts": getattr(
+            settings, "private_egress_allowlist_hosts_tuple", ()
+        ),
+        "deployment_profile": getattr(settings, "gateway_deployment_profile", "local_dev"),
     }
     for key, value in optional_client_kwargs.items():
         if _accepts_kwarg(DashScopeClient, key):
@@ -645,7 +940,10 @@ class PolymerKBService:
             fetch_mode_a_supplementary_context=request.fetch_mode_a_supplementary_context,
             base_config=getattr(retriever, "config", None),
         )
-        with scoped_llm_cache(request.caller_scope_filter):
+        with (
+            scoped_llm_cache(request.caller_scope_filter),
+            egress_scope_context(request.caller_scope_filter),
+        ):
             response = retriever.query(
                 request.query,
                 structured_query=request.structured_query,
@@ -866,7 +1164,10 @@ class PolymerKBService:
             query_kwargs["on_stage"] = on_stage
         if on_structured is not None and _accepts_kwarg(retriever.query, "on_structured"):
             query_kwargs["on_structured"] = on_structured
-        with scoped_llm_cache(request.caller_scope_filter):
+        with (
+            scoped_llm_cache(request.caller_scope_filter),
+            egress_scope_context(request.caller_scope_filter),
+        ):
             response = retriever.query(effective_query, **query_kwargs)
 
             mech_doc_names: dict[str, str] = {}
@@ -953,7 +1254,10 @@ class PolymerKBService:
             fetch_mode_a_supplementary_context=None,
             base_config=getattr(retriever, "config", None),
         )
-        with scoped_llm_cache(request.caller_scope_filter):
+        with (
+            scoped_llm_cache(request.caller_scope_filter),
+            _monotonic_egress_scope(request.caller_scope_filter),
+        ):
             result = retriever.search_literature(
                 request.query,
                 caller_scope_filter=request.caller_scope_filter,
@@ -1870,7 +2174,12 @@ class PolymerKBService:
 
             def _search_public_literature(lit_q: str) -> list[ExternalLiteratureRef]:
                 items: Sequence[Any]
-                with scoped_llm_cache("public"):
+                # Keep data-access/cache scope 'public', but NEVER downgrade an
+                # active private egress scope (lit_q may contain project:* text).
+                with (
+                    scoped_llm_cache("public"),
+                    _monotonic_egress_scope(request.caller_scope_filter),
+                ):
                     if type(self).search_literature_evidence is PolymerKBService.search_literature_evidence:
                         retriever = self._require_retriever()
                         base_cfg = getattr(retriever, "config", None)
@@ -1942,7 +2251,10 @@ class PolymerKBService:
 
         from polymer_kb.experiments.advisor import advise_next_experiment as run_advisor
 
-        with scoped_llm_cache(request.caller_scope_filter):
+        with (
+            scoped_llm_cache(request.caller_scope_filter),
+            egress_scope_context(request.caller_scope_filter),
+        ):
             return run_advisor(
                 snapshot,
                 request.query,
@@ -2211,29 +2523,29 @@ class PolymerKBService:
             return None
         try:
             with self._connection(db_url) as conn:
+                if _has_corpus_generations_table(conn, db_url):
+                    was_idle, use_sp, in_error, autocommit = _conn_tx_flags(conn)
+                    if in_error:
+                        return None
+                    try:
+                        return _fetch_corpus_generation_fast_token(
+                            conn,
+                            scope_tag,
+                            use_sp=use_sp,
+                        )
+                    except Exception as exc:
+                        if _is_missing_relation_error(exc):
+                            _invalidate_corpus_generations_cache(conn, db_url)
+                            if was_idle and not autocommit:
+                                with suppress(Exception):
+                                    conn.rollback()
+                            # When use_sp is True, the SAVEPOINT rollback already
+                            # restored the caller's outer transaction.
+                            row = _fetchone(conn, _CORPUS_GEN_SQL, {"scope": scope_tag})
+                            return _format_legacy_corpus_gen_token(row)
+                        raise
                 row = _fetchone(conn, _CORPUS_GEN_SQL, {"scope": scope_tag})
-            if not isinstance(row, Mapping):
-                return None
-            required = ("rd_cnt", "rd_ts", "mp_cnt", "mp_ts", "ea_cnt", "mg_cnt")
-            if not all(key in row and row[key] is not None for key in required):
-                return None
-            token = (
-                f"{int(row['rd_cnt'])}:{row['rd_ts']}:"
-                f"{int(row['mp_cnt'])}:{row['mp_ts']}:"
-                f"{int(row['ea_cnt'])}:{int(row['mg_cnt'])}"
-            )
-            if (
-                "pb_cnt" in row
-                and row["pb_cnt"] is not None
-                and "pb_ts" in row
-                and row["pb_ts"] is not None
-            ):
-                token = f"{token}:{int(row['pb_cnt'])}:{row['pb_ts']}"
-            if "pb_fp" in row and row["pb_fp"] is not None:
-                token = f"{token}:{row['pb_fp']}"
-            if "er_cnt" in row and row["er_cnt"] is not None:
-                token = f"{token}:{int(row['er_cnt'])}"
-            return token
+            return _format_legacy_corpus_gen_token(row)
         except Exception:  # noqa: BLE001 - cache token lookup must never break answering
             return None
 
@@ -2343,6 +2655,18 @@ class PolymerKBService:
                     getattr(settings, "gateway_circuit_breaker_reset_s", 30.0),
                 ),
                 ("share_circuit_breaker", True),
+                (
+                    "private_egress_policy",
+                    getattr(settings, "gateway_private_egress_policy", None),
+                ),
+                (
+                    "private_egress_allowlist_hosts",
+                    getattr(settings, "private_egress_allowlist_hosts_tuple", ()),
+                ),
+                (
+                    "deployment_profile",
+                    getattr(settings, "gateway_deployment_profile", "local_dev"),
+                ),
             ):
                 if _accepts_kwarg(DashScopeClient, key):
                     client_kwargs[key] = value
@@ -2403,6 +2727,18 @@ class PolymerKBService:
                     getattr(settings, "gateway_circuit_breaker_reset_s", 30.0),
                 ),
                 ("share_circuit_breaker", True),
+                (
+                    "private_egress_policy",
+                    getattr(settings, "gateway_private_egress_policy", None),
+                ),
+                (
+                    "private_egress_allowlist_hosts",
+                    getattr(settings, "private_egress_allowlist_hosts_tuple", ()),
+                ),
+                (
+                    "deployment_profile",
+                    getattr(settings, "gateway_deployment_profile", "local_dev"),
+                ),
             ):
                 if _accepts_kwarg(DashScopeClient, key):
                     client_kwargs[key] = value

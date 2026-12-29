@@ -13,6 +13,7 @@ without blocking when the gate abstains.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import contextvars
 import inspect
@@ -24,6 +25,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
@@ -119,16 +121,54 @@ def _submit_with_context(
     return pool.submit(ctx.run, fn, *args, **kwargs)
 
 
+def _callable_accepts_kwarg(fn: Any, kwarg: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if kwarg in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _cancel_event_and_future(
+    cancel_event: threading.Event | None,
+    future: Future[Any] | None,
+) -> None:
+    if cancel_event is not None:
+        cancel_event.set()
+    if future is not None:
+        future.cancel()
+
+
+def _remaining_timeout(deadline: float) -> float:
+    return max(0.0, deadline - time.monotonic())
+
+
 logger = logging.getLogger(__name__)
 
+MODE_C_SPECULATIVE_TIMEOUT_S: float = 30.0
+BILINGUAL_RECALL_TIMEOUT_S: float = 15.0
+BILINGUAL_RERANK_TIMEOUT_S: float = 20.0
+
 _MODE_C_SPECULATIVE_POOL = ThreadPoolExecutor(
-    max_workers=4,
+    max_workers=8,
     thread_name_prefix="polymer-kb-modec",
 )
-_BILINGUAL_POOL = ThreadPoolExecutor(
-    max_workers=4,
-    thread_name_prefix="polymer-kb-bilingual",
+_BILINGUAL_RECALL_POOL = ThreadPoolExecutor(
+    max_workers=8,
+    thread_name_prefix="polymer-kb-bilingual-recall",
 )
+_BILINGUAL_RERANK_POOL = ThreadPoolExecutor(
+    max_workers=8,
+    thread_name_prefix="polymer-kb-bilingual-rerank",
+)
+# Backward-compatibility alias for callers/tests importing ``_BILINGUAL_POOL``.
+_BILINGUAL_POOL = _BILINGUAL_RECALL_POOL
+
+atexit.register(_MODE_C_SPECULATIVE_POOL.shutdown, wait=False)
+atexit.register(_BILINGUAL_RECALL_POOL.shutdown, wait=False)
+atexit.register(_BILINGUAL_RERANK_POOL.shutdown, wait=False)
 
 _EXPERIMENT_FLAGS: dict[str, dict[str, bool]] = {
     "E0": {
@@ -2526,7 +2566,17 @@ class HybridRetriever:
 
         def _run_mode_c_literature(
             stage_cb: StageCallback | None,
+            cancel_event: threading.Event | None = None,
         ) -> tuple[LiteratureSearchResult, str]:
+            if cancel_event is not None and cancel_event.is_set():
+                return (
+                    LiteratureSearchResult(
+                        items=[],
+                        abstained=True,
+                        abstention_reason="cancelled",
+                    ),
+                    mech_with_family,
+                )
             use_planner = (
                 self.query_planner is not None and mech_cfg.enable_bilingual_retrieval
             )
@@ -2539,6 +2589,15 @@ class HybridRetriever:
                 and is_chinese_dominant(candidates[0])
             ):
                 primary_en_query = self._rewrite_bilingual_en(candidates[0])
+            if cancel_event is not None and cancel_event.is_set():
+                return (
+                    LiteratureSearchResult(
+                        items=[],
+                        abstained=True,
+                        abstention_reason="cancelled",
+                    ),
+                    mech_with_family,
+                )
             batch_targets: list[str] = []
             if mech_cfg.use_dense:
                 if len(candidates) >= 2:
@@ -2547,7 +2606,11 @@ class HybridRetriever:
                     batch_targets.append(candidates[0])
                 if primary_en_query:
                     batch_targets.append(primary_en_query)
-            pre_vecs = self._embed_batch(batch_targets) if batch_targets else {}
+            pre_vecs = (
+                self._embed_batch(batch_targets, cancel_event=cancel_event)
+                if batch_targets
+                else {}
+            )
             result = LiteratureSearchResult(
                 items=[],
                 abstained=True,
@@ -2555,29 +2618,42 @@ class HybridRetriever:
             )
             matched_candidate = mech_with_family
             for idx, candidate in enumerate(candidates):
+                if cancel_event is not None and cancel_event.is_set():
+                    return (
+                        LiteratureSearchResult(
+                            items=[],
+                            abstained=True,
+                            abstention_reason="cancelled",
+                        ),
+                        matched_candidate,
+                    )
                 cand_en_query = primary_en_query if idx == 0 else None
                 cand_en_vec = (
                     pre_vecs.get(cand_en_query) if cand_en_query is not None else None
                 )
-                result = self._search_literature_impl(
-                    candidate,
-                    caller_scope_filter=caller_scope_filter,
-                    config=mech_cfg,
-                    alias_registry=aliases,
-                    polymer_family=polymer_family,
-                    doc_type=doc_type,
-                    canonical_grade=canonical_grade,
-                    on_stage=stage_cb,
-                    emit_retrieving=False,
-                    precomputed_vector=pre_vecs.get(candidate),
-                    precomputed_en_query=cand_en_query,
-                    precomputed_en_vector=cand_en_vec,
-                    bilingual_already_attempted=(idx == 0 and primary_en_query is None and (
+                impl_kwargs: dict[str, Any] = {
+                    "caller_scope_filter": caller_scope_filter,
+                    "config": mech_cfg,
+                    "alias_registry": aliases,
+                    "polymer_family": polymer_family,
+                    "doc_type": doc_type,
+                    "canonical_grade": canonical_grade,
+                    "on_stage": stage_cb,
+                    "emit_retrieving": False,
+                    "precomputed_vector": pre_vecs.get(candidate),
+                    "precomputed_en_query": cand_en_query,
+                    "precomputed_en_vector": cand_en_vec,
+                    "bilingual_already_attempted": (idx == 0 and primary_en_query is None and (
                         mech_cfg.enable_bilingual_retrieval
                         and self.bilingual_rewriter is not None
                         and is_chinese_dominant(candidate)
                     )),
-                )
+                }
+                if cancel_event is not None and _callable_accepts_kwarg(
+                    self._search_literature_impl, "cancel_event"
+                ):
+                    impl_kwargs["cancel_event"] = cancel_event
+                result = self._search_literature_impl(candidate, **impl_kwargs)
                 if not result.abstained and result.items:
                     matched_candidate = candidate
                     break
@@ -2614,12 +2690,13 @@ class HybridRetriever:
             stage_lock = threading.Lock()
             gate_passed = threading.Event()
             gate_aborted = threading.Event()
+            lit_cancel_event = threading.Event()
             buffered_stages: list[tuple[str, dict[str, Any]]] = []
 
             def _speculative_stage(stage: str, detail: dict[str, Any]) -> None:
                 live = False
                 with stage_lock:
-                    if gate_aborted.is_set():
+                    if gate_aborted.is_set() or lit_cancel_event.is_set():
                         return
                     if gate_passed.is_set():
                         live = True
@@ -2632,6 +2709,7 @@ class HybridRetriever:
                 _MODE_C_SPECULATIVE_POOL,
                 _run_mode_c_literature,
                 _speculative_stage,
+                lit_cancel_event,
             )
             lit_future.add_done_callback(_swallow_detached)
             try:
@@ -2651,7 +2729,7 @@ class HybridRetriever:
                 with stage_lock:
                     gate_aborted.set()
                     buffered_stages.clear()
-                lit_future.cancel()
+                _cancel_event_and_future(lit_cancel_event, lit_future)
                 raise
 
             if gated.abstained:
@@ -2666,7 +2744,25 @@ class HybridRetriever:
                         buffered_stages.clear()
                     for st, det in to_flush:
                         _stage_once(st, det)
-                    literature, matched_candidate = lit_future.result()
+                    try:
+                        literature, matched_candidate = lit_future.result(
+                            timeout=MODE_C_SPECULATIVE_TIMEOUT_S
+                        )
+                    except FuturesTimeoutError:
+                        with stage_lock:
+                            gate_aborted.set()
+                            buffered_stages.clear()
+                        _cancel_event_and_future(lit_cancel_event, lit_future)
+                        logger.warning(
+                            "Mode C speculative literature timed out after %.2fs (empty_intersection branch)",
+                            MODE_C_SPECULATIVE_TIMEOUT_S,
+                        )
+                        literature = LiteratureSearchResult(
+                            items=[],
+                            abstained=True,
+                            abstention_reason="timeout",
+                        )
+                        matched_candidate = mech_with_family
                     mechanism = [] if literature.abstained else literature.items
                     if mechanism and gated.gated_structured_facts is not None:
                         _emit_structured(on_structured, decision, gated.gated_structured_facts)
@@ -2685,7 +2781,7 @@ class HybridRetriever:
                 with stage_lock:
                     gate_aborted.set()
                     buffered_stages.clear()
-                lit_future.cancel()
+                _cancel_event_and_future(lit_cancel_event, lit_future)
                 return gated
 
             if gated.gated_structured_facts is not None:
@@ -2698,7 +2794,25 @@ class HybridRetriever:
             for st, det in to_flush:
                 _stage_once(st, det)
 
-            literature, matched_candidate = lit_future.result()
+            try:
+                literature, matched_candidate = lit_future.result(
+                    timeout=MODE_C_SPECULATIVE_TIMEOUT_S
+                )
+            except FuturesTimeoutError:
+                with stage_lock:
+                    gate_aborted.set()
+                    buffered_stages.clear()
+                _cancel_event_and_future(lit_cancel_event, lit_future)
+                logger.warning(
+                    "Mode C speculative literature timed out after %.2fs",
+                    MODE_C_SPECULATIVE_TIMEOUT_S,
+                )
+                literature = LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="timeout",
+                )
+                matched_candidate = mech_with_family
         else:
             gated = self._run_gate(
                 query_text,
@@ -3126,9 +3240,16 @@ class HybridRetriever:
         canonical_grade: str | None,
         on_stage: StageCallback | None,
         precomputed_vector: Sequence[float] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> LiteratureSearchResult:
         """Bidirectional ZH<->EN and comparison sub-query retrieval via QueryPlan."""
 
+        if cancel_event is not None and cancel_event.is_set():
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="cancelled",
+            )
         branch_queries = [
             q
             for q in dict.fromkeys(
@@ -3152,14 +3273,22 @@ class HybridRetriever:
                 else:
                     to_embed.append(bq)
             if to_embed:
-                vecs.update(self._embed_batch(to_embed))
+                vecs.update(self._embed_batch(to_embed, cancel_event=cancel_event))
 
         soft_fams = plan.soft_families
         per_branch_limit = max(cfg.recall_k, cfg.pre_rerank_limit)
 
         accepts_conf = _search_accepts_out_confidence(self._search)
+        accepts_cancel = _callable_accepts_kwarg(self._search, "cancel_event")
 
-        def _recall_branch(bq: str) -> tuple[list[SearchHit], list[SearchHit], float | None]:
+        def _recall_branch(
+            bq: str,
+            branch_cancel: threading.Event | None = None,
+        ) -> tuple[list[SearchHit], list[SearchHit], float | None]:
+            if (branch_cancel is not None and branch_cancel.is_set()) or (
+                cancel_event is not None and cancel_event.is_set()
+            ):
+                return [], [], None
             conf_box: list[float | None] = []
             search_kwargs: dict[str, Any] = {
                 "top_k": per_branch_limit,
@@ -3168,6 +3297,8 @@ class HybridRetriever:
             }
             if accepts_conf:
                 search_kwargs["out_confidence"] = conf_box
+            if accepts_cancel and branch_cancel is not None:
+                search_kwargs["cancel_event"] = branch_cancel
             raw_hits = self._search(
                 bq,
                 retrieval_filter,
@@ -3186,31 +3317,50 @@ class HybridRetriever:
         branch_raw: list[list[SearchHit]] = []
         branch_confs: list[float | None] = []
         errors: list[Exception] = []
+        timeout_count = 0
         use_threads = (
             len(branch_queries) > 1 and getattr(self.index_store, "_conn", None) is None
         )
         if use_threads:
+            branch_events = [threading.Event() for _ in branch_queries]
             futures = [
-                _submit_with_context(_BILINGUAL_POOL, _recall_branch, bq)
-                for bq in branch_queries
+                _submit_with_context(_BILINGUAL_RECALL_POOL, _recall_branch, bq, ev)
+                for bq, ev in zip(branch_queries, branch_events, strict=True)
             ]
             for fut in futures:
                 fut.add_done_callback(_swallow_detached)
-            for bq, fut in zip(branch_queries, futures, strict=True):
+            recall_deadline = time.monotonic() + BILINGUAL_RECALL_TIMEOUT_S
+            for idx, (bq, fut, ev) in enumerate(
+                zip(branch_queries, futures, branch_events, strict=True)
+            ):
                 try:
-                    c_hits, r_hits, r_conf = fut.result()
+                    c_hits, r_hits, r_conf = fut.result(
+                        timeout=_remaining_timeout(recall_deadline)
+                    )
                     branch_clean.append(c_hits)
                     branch_raw.append(r_hits)
                     branch_confs.append(r_conf)
                 except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                    for rem_ev, rem_fut in zip(
+                        branch_events[idx:], futures[idx:], strict=True
+                    ):
+                        _cancel_event_and_future(rem_ev, rem_fut)
                     raise
+                except FuturesTimeoutError:
+                    timeout_count += 1
+                    _cancel_event_and_future(ev, fut)
+                    logger.warning(
+                        "planned recall branch %r timed out after %.2fs",
+                        bq[:40],
+                        BILINGUAL_RECALL_TIMEOUT_S,
+                    )
                 except Exception as exc:  # noqa: BLE001 - degrade to surviving branches
                     errors.append(exc)
                     logger.warning("planned recall branch %r failed: %s", bq[:40], exc)
         else:
             for bq in branch_queries:
                 try:
-                    c_hits, r_hits, r_conf = _recall_branch(bq)
+                    c_hits, r_hits, r_conf = _recall_branch(bq, cancel_event)
                     branch_clean.append(c_hits)
                     branch_raw.append(r_hits)
                     branch_confs.append(r_conf)
@@ -3222,6 +3372,13 @@ class HybridRetriever:
 
         if errors and not any(branch_clean) and not any(branch_raw):
             raise errors[0]
+        if timeout_count and not any(branch_clean) and not any(branch_raw):
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="timeout",
+                bilingual_en_query=en_query_out,
+            )
 
         has_any_clean = any(branch_clean)
         effective_branches = branch_clean if has_any_clean else branch_raw
@@ -3367,7 +3524,15 @@ class HybridRetriever:
         on_stage: StageCallback | None,
         precomputed_vector: Sequence[float] | None,
         precomputed_en_vector: Sequence[float] | None,
+        cancel_event: threading.Event | None = None,
     ) -> LiteratureSearchResult:
+        if cancel_event is not None and cancel_event.is_set():
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="cancelled",
+                bilingual_en_query=en_query,
+            )
         zh_vec = precomputed_vector
         en_vec = precomputed_en_vector
         if cfg.use_dense:
@@ -3377,18 +3542,24 @@ class HybridRetriever:
             if en_vec is None:
                 to_embed.append(en_query)
             if to_embed:
-                embedded = self._embed_batch(to_embed)
+                embedded = self._embed_batch(to_embed, cancel_event=cancel_event)
                 if zh_vec is None:
                     zh_vec = embedded.get(query_text)
                 if en_vec is None:
                     en_vec = embedded.get(en_query)
 
         accepts_conf = _search_accepts_out_confidence(self._search)
+        accepts_cancel = _callable_accepts_kwarg(self._search, "cancel_event")
 
         def _recall_one(
             q_text: str,
             q_vec: Sequence[float] | None,
+            branch_cancel: threading.Event | None = None,
         ) -> tuple[list[SearchHit], list[SearchHit], float | None]:
+            if (branch_cancel is not None and branch_cancel.is_set()) or (
+                cancel_event is not None and cancel_event.is_set()
+            ):
+                return [], [], None
             is_unified = self._supports_unified_rerank()
             conf_box: list[float | None] = []
             search_kwargs: dict[str, Any] = {
@@ -3397,6 +3568,8 @@ class HybridRetriever:
             }
             if accepts_conf:
                 search_kwargs["out_confidence"] = conf_box
+            if accepts_cancel and branch_cancel is not None:
+                search_kwargs["cancel_event"] = branch_cancel
             raw_hits = self._search(
                 q_text,
                 retrieval_filter,
@@ -3416,6 +3589,7 @@ class HybridRetriever:
                         raw_hits,
                         query_vector=q_vec,
                         allow_unfiltered_fallback=False,
+                        cancel_event=branch_cancel,
                     )
             else:
                 clean_hits = raw_hits
@@ -3430,37 +3604,67 @@ class HybridRetriever:
         en_conf: float | None = None
         zh_err: Exception | None = None
         en_err: Exception | None = None
+        zh_timed_out = False
+        en_timed_out = False
 
         use_threads = getattr(self.index_store, "_conn", None) is None
         if use_threads:
-            zh_future = _submit_with_context(_BILINGUAL_POOL, _recall_one, query_text, zh_vec)
-            en_future = _submit_with_context(_BILINGUAL_POOL, _recall_one, en_query, en_vec)
+            zh_cancel = threading.Event()
+            en_cancel = threading.Event()
+            zh_future = _submit_with_context(
+                _BILINGUAL_RECALL_POOL, _recall_one, query_text, zh_vec, zh_cancel
+            )
+            en_future = _submit_with_context(
+                _BILINGUAL_RECALL_POOL, _recall_one, en_query, en_vec, en_cancel
+            )
             zh_future.add_done_callback(_swallow_detached)
             en_future.add_done_callback(_swallow_detached)
+            recall_deadline = time.monotonic() + BILINGUAL_RECALL_TIMEOUT_S
             try:
-                zh_clean, zh_raw, zh_conf = zh_future.result()
+                zh_clean, zh_raw, zh_conf = zh_future.result(
+                    timeout=_remaining_timeout(recall_deadline)
+                )
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                _cancel_event_and_future(zh_cancel, zh_future)
+                _cancel_event_and_future(en_cancel, en_future)
                 raise
+            except FuturesTimeoutError:
+                zh_timed_out = True
+                _cancel_event_and_future(zh_cancel, zh_future)
+                logger.warning(
+                    "bilingual ZH recall branch timed out after %.2fs",
+                    BILINGUAL_RECALL_TIMEOUT_S,
+                )
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 zh_err = exc
                 logger.warning("bilingual ZH recall branch failed: %s", exc)
             try:
-                en_clean, en_raw, en_conf = en_future.result()
+                en_clean, en_raw, en_conf = en_future.result(
+                    timeout=_remaining_timeout(recall_deadline)
+                )
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                _cancel_event_and_future(en_cancel, en_future)
                 raise
+            except FuturesTimeoutError:
+                en_timed_out = True
+                _cancel_event_and_future(en_cancel, en_future)
+                logger.warning(
+                    "bilingual EN recall branch timed out after %.2fs",
+                    BILINGUAL_RECALL_TIMEOUT_S,
+                )
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 en_err = exc
                 logger.warning("bilingual EN recall branch failed: %s", exc)
         else:
             try:
-                zh_clean, zh_raw, zh_conf = _recall_one(query_text, zh_vec)
+                zh_clean, zh_raw, zh_conf = _recall_one(query_text, zh_vec, cancel_event)
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
                 raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
                 zh_err = exc
                 logger.warning("bilingual ZH recall branch failed: %s", exc)
             try:
-                en_clean, en_raw, en_conf = _recall_one(en_query, en_vec)
+                en_clean, en_raw, en_conf = _recall_one(en_query, en_vec, cancel_event)
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
                 raise
             except Exception as exc:  # noqa: BLE001 - degrade to surviving branch
@@ -3475,6 +3679,19 @@ class HybridRetriever:
             and not en_raw
         ):
             raise zh_err or en_err  # type: ignore[misc]
+        if (
+            (zh_timed_out or en_timed_out)
+            and not zh_clean
+            and not en_clean
+            and not zh_raw
+            and not en_raw
+        ):
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="timeout",
+                bilingual_en_query=en_query,
+            )
 
         if not zh_clean and not en_clean:
             zh_hits = zh_raw[: cfg.recall_k]
@@ -3587,15 +3804,35 @@ class HybridRetriever:
         def _rerank_bucket(
             q_text: str,
             indexed: list[tuple[int, SearchHit]],
+            bucket_cancel: threading.Event | None = None,
         ) -> list[tuple[int, SearchHit, float]]:
             if not indexed:
                 return []
+            if (bucket_cancel is not None and bucket_cancel.is_set()) or (
+                cancel_event is not None and cancel_event.is_set()
+            ):
+                return []
             bucket_hits = [hit for _idx, hit in indexed]
             idx_by_chunk = {hit.chunk_id: idx for idx, hit in indexed}
+            base_rerank_fn = self.rerank_fn
+            rerank_callable: Any = base_rerank_fn
+            if bucket_cancel is not None and _callable_accepts_kwarg(
+                base_rerank_fn, "cancel_event"
+            ):
+                def _cancellable_rerank(
+                    q: str,
+                    docs: Sequence[str],
+                    top_k: int,
+                ) -> Any:
+                    return base_rerank_fn(  # type: ignore[misc]
+                        q, docs, top_k, cancel_event=bucket_cancel
+                    )
+
+                rerank_callable = _cancellable_rerank
             scored = rerank_hits(
                 q_text,
                 bucket_hits,
-                rerank_fn=self.rerank_fn,  # type: ignore[arg-type]
+                rerank_fn=rerank_callable,  # type: ignore[arg-type]
                 top_k=len(bucket_hits),
             )
             return [
@@ -3605,11 +3842,21 @@ class HybridRetriever:
             ]
 
         if zh_indexed and en_indexed:
+            zh_rerank_cancel = threading.Event()
+            en_rerank_cancel = threading.Event()
             zh_rerank_future = _submit_with_context(
-                _BILINGUAL_POOL, _rerank_bucket, query_text, zh_indexed
+                _BILINGUAL_RERANK_POOL,
+                _rerank_bucket,
+                query_text,
+                zh_indexed,
+                zh_rerank_cancel,
             )
             en_rerank_future = _submit_with_context(
-                _BILINGUAL_POOL, _rerank_bucket, en_query, en_indexed
+                _BILINGUAL_RERANK_POOL,
+                _rerank_bucket,
+                en_query,
+                en_indexed,
+                en_rerank_cancel,
             )
             zh_rerank_future.add_done_callback(_swallow_detached)
             en_rerank_future.add_done_callback(_swallow_detached)
@@ -3617,27 +3864,62 @@ class HybridRetriever:
             en_scored: list[tuple[int, SearchHit, float]] = []
             zh_rerank_err: Exception | None = None
             en_rerank_err: Exception | None = None
+            zh_rerank_timed_out = False
+            en_rerank_timed_out = False
+            rerank_deadline = time.monotonic() + BILINGUAL_RERANK_TIMEOUT_S
             try:
-                zh_scored = zh_rerank_future.result()
+                zh_scored = zh_rerank_future.result(
+                    timeout=_remaining_timeout(rerank_deadline)
+                )
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                _cancel_event_and_future(zh_rerank_cancel, zh_rerank_future)
+                _cancel_event_and_future(en_rerank_cancel, en_rerank_future)
                 raise
+            except FuturesTimeoutError:
+                zh_rerank_timed_out = True
+                _cancel_event_and_future(zh_rerank_cancel, zh_rerank_future)
+                logger.warning(
+                    "bilingual ZH rerank bucket timed out after %.2fs",
+                    BILINGUAL_RERANK_TIMEOUT_S,
+                )
             except Exception as exc:  # noqa: BLE001 - degrade to surviving rerank bucket
                 zh_rerank_err = exc
                 logger.warning("bilingual ZH rerank bucket failed: %s", exc)
             try:
-                en_scored = en_rerank_future.result()
+                en_scored = en_rerank_future.result(
+                    timeout=_remaining_timeout(rerank_deadline)
+                )
             except (CacheMissInOfflineModeError, NonZeroTemperatureError):
+                _cancel_event_and_future(en_rerank_cancel, en_rerank_future)
                 raise
+            except FuturesTimeoutError:
+                en_rerank_timed_out = True
+                _cancel_event_and_future(en_rerank_cancel, en_rerank_future)
+                logger.warning(
+                    "bilingual EN rerank bucket timed out after %.2fs",
+                    BILINGUAL_RERANK_TIMEOUT_S,
+                )
             except Exception as exc:  # noqa: BLE001 - degrade to surviving rerank bucket
                 en_rerank_err = exc
                 logger.warning("bilingual EN rerank bucket failed: %s", exc)
             if zh_rerank_err is not None and en_rerank_err is not None:
                 raise zh_rerank_err
+            if (
+                (zh_rerank_timed_out or en_rerank_timed_out)
+                and not zh_scored
+                and not en_scored
+            ):
+                return LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="timeout",
+                    bilingual_en_query=en_query,
+                )
             combined_scored = zh_scored + en_scored
         elif zh_indexed:
-            combined_scored = _rerank_bucket(query_text, zh_indexed)
+            combined_scored = _rerank_bucket(query_text, zh_indexed, cancel_event)
         else:
-            combined_scored = _rerank_bucket(en_query, en_indexed)
+            combined_scored = _rerank_bucket(en_query, en_indexed, cancel_event)
 
         if not combined_scored:
             return LiteratureSearchResult(
@@ -3697,7 +3979,14 @@ class HybridRetriever:
         precomputed_en_query: str | None = None,
         precomputed_en_vector: Sequence[float] | None = None,
         bilingual_already_attempted: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> LiteratureSearchResult:
+        if cancel_event is not None and cancel_event.is_set():
+            return LiteratureSearchResult(
+                items=[],
+                abstained=True,
+                abstention_reason="cancelled",
+            )
         cfg = config if config is not None else (self.config or RetrievalConfig())
         if emit_retrieving:
             _emit_stage(on_stage, "retrieving", {"mode": "B", "trigger_reasons": []})
@@ -3723,6 +4012,7 @@ class HybridRetriever:
                     canonical_grade=canonical_grade,
                     on_stage=on_stage,
                     precomputed_vector=precomputed_vector,
+                    cancel_event=cancel_event,
                 )
         if (
             cfg.enable_bilingual_retrieval
@@ -3743,12 +4033,13 @@ class HybridRetriever:
                     on_stage=on_stage,
                     precomputed_vector=precomputed_vector,
                     precomputed_en_vector=precomputed_en_vector,
+                    cancel_event=cancel_event,
                 )
         if cfg.use_dense:
             query_vector = (
                 precomputed_vector
                 if precomputed_vector is not None
-                else self._embed_query(query_text)
+                else self._embed_query(query_text, cancel_event=cancel_event)
             )
         else:
             query_vector = None
@@ -3758,6 +4049,7 @@ class HybridRetriever:
             cfg,
             aliases,
             query_vector=query_vector,
+            cancel_event=cancel_event,
         )
         trgm_hint_hits = self._recall_trgm_grade_hints(
             query_text,
@@ -4068,6 +4360,7 @@ class HybridRetriever:
         query_vector: Sequence[float] | None = None,
         *,
         allow_unfiltered_fallback: bool = True,
+        cancel_event: threading.Event | None = None,
     ) -> list[SearchHit]:
         """Drop literature noise, over-fetching only when the first page is full.
 
@@ -4082,6 +4375,8 @@ class HybridRetriever:
         clean = [hit for hit in page if not is_literature_noise_hit(hit)]
         fetch_k = max(cfg.recall_k, 40)
         if len(page) >= cfg.recall_k and len(clean) < cfg.recall_k and fetch_k > cfg.recall_k:
+            if cancel_event is not None and cancel_event.is_set():
+                return clean[: cfg.recall_k] if clean else (page[: cfg.recall_k] if allow_unfiltered_fallback else [])
             wider = self._search(
                 query_text,
                 retrieval_filter,
@@ -4089,6 +4384,7 @@ class HybridRetriever:
                 alias_registry,
                 top_k=fetch_k,
                 query_vector=query_vector,
+                cancel_event=cancel_event,
             )
             if wider:
                 page = wider
@@ -4099,23 +4395,45 @@ class HybridRetriever:
             return page[: cfg.recall_k]
         return []
 
-    def _embed_query(self, query_text: str) -> Sequence[float]:
-        vectors = self.embed_fn([query_text])
+    def _embed_query(
+        self,
+        query_text: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> Sequence[float]:
+        if cancel_event is not None and _callable_accepts_kwarg(self.embed_fn, "cancel_event"):
+            vectors = self.embed_fn([query_text], cancel_event=cancel_event)  # type: ignore[call-arg]
+        else:
+            vectors = self.embed_fn([query_text])
         if isinstance(vectors, str) or not vectors:
             raise RuntimeError("embed_fn returned no vector")
         return vectors[0]
 
-    def _embed_batch(self, texts: Sequence[str]) -> dict[str, Sequence[float]]:
+    def _embed_batch(
+        self,
+        texts: Sequence[str],
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Sequence[float]]:
         unique_texts = [text for text in dict.fromkeys(texts) if text]
         if not unique_texts:
             return {}
-        raw_vectors = self.embed_fn(unique_texts)
+        if cancel_event is not None and _callable_accepts_kwarg(self.embed_fn, "cancel_event"):
+            raw_vectors = self.embed_fn(unique_texts, cancel_event=cancel_event)  # type: ignore[call-arg]
+        else:
+            raw_vectors = self.embed_fn(unique_texts)
         if isinstance(raw_vectors, str):
-            return {text: self._embed_query(text) for text in unique_texts}
+            return {
+                text: self._embed_query(text, cancel_event=cancel_event)
+                for text in unique_texts
+            }
         vectors = list(raw_vectors)
         if len(vectors) == len(unique_texts):
             return dict(zip(unique_texts, vectors, strict=True))
-        return {text: self._embed_query(text) for text in unique_texts}
+        return {
+            text: self._embed_query(text, cancel_event=cancel_event)
+            for text in unique_texts
+        }
 
     def _search(
         self,
@@ -4127,10 +4445,17 @@ class HybridRetriever:
         query_vector: Sequence[float] | None = None,
         soft_families: Sequence[str] = (),
         out_confidence: list[float | None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> list[SearchHit]:
+        if cancel_event is not None and cancel_event.is_set():
+            return []
         vector = None
         if cfg.use_dense:
-            vector = query_vector if query_vector is not None else self._embed_query(query_text)
+            vector = (
+                query_vector
+                if query_vector is not None
+                else self._embed_query(query_text, cancel_event=cancel_event)
+            )
         eff_top_k = cfg.recall_k if top_k is None else top_k
         channel_fn = getattr(self.index_store, "channel_search", None)
         if (
@@ -4148,6 +4473,8 @@ class HybridRetriever:
                     ensure_ready()
             if bool(getattr(self.index_store, "is_v2_schema", False)):
                 extra_kwargs["exclude_noise"] = cfg.filter_literature_noise
+            if cancel_event is not None and _callable_accepts_kwarg(channel_fn, "cancel_event"):
+                extra_kwargs["cancel_event"] = cancel_event
             ch_results = channel_fn(
                 query_text,
                 query_vector=vector,
@@ -4172,17 +4499,24 @@ class HybridRetriever:
                 soft_family_boost=cfg.soft_family_boost,
                 limit=eff_top_k,
             )
+        hybrid_kwargs: dict[str, Any] = {
+            "query_vector": vector,
+            "retrieval_filter": retrieval_filter,
+            "top_k": eff_top_k,
+            "use_dense": cfg.use_dense,
+            "use_bm25": cfg.use_bm25,
+            "use_exact": cfg.use_exact,
+            "rrf_k": cfg.rrf_k,
+            "alias_registry": alias_registry,
+        }
+        if cancel_event is not None and _callable_accepts_kwarg(
+            self.index_store.hybrid_search, "cancel_event"
+        ):
+            hybrid_kwargs["cancel_event"] = cancel_event
         return list(
             self.index_store.hybrid_search(
                 query_text,
-                query_vector=vector,
-                retrieval_filter=retrieval_filter,
-                top_k=eff_top_k,
-                use_dense=cfg.use_dense,
-                use_bm25=cfg.use_bm25,
-                use_exact=cfg.use_exact,
-                rrf_k=cfg.rrf_k,
-                alias_registry=alias_registry,
+                **hybrid_kwargs,
             )
         )
 

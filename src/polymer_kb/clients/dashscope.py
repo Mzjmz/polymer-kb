@@ -9,6 +9,7 @@ a miss instead of opening a socket.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import math
@@ -32,6 +33,12 @@ from typing import Any, Literal, Self
 from urllib.parse import quote
 
 import httpx
+
+from polymer_kb.contracts.egress import (
+    ACTIVE_EGRESS_SCOPE,
+    enforce_private_egress_policy,
+    parse_allowlist_hosts,
+)
 
 DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_RERANK_URL = (
@@ -134,7 +141,12 @@ _CACHE_IO_MAX_DELAY_S = 0.16
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _RETRY_AFTER_STATUS = frozenset({429, 503})
 _RETRY_AFTER_CAP_S = 10.0
+DEFAULT_CONNECT_TIMEOUT_S = 5.0
 _CANCEL_READ_TIMEOUT_CAP_S = 60.0
+STREAM_CONCURRENCY_LIMIT = 32
+UNARY_CONCURRENCY_LIMIT = 64
+_STREAM_CONCURRENCY_SEMAPHORE = threading.BoundedSemaphore(STREAM_CONCURRENCY_LIMIT)
+_UNARY_CONCURRENCY_SEMAPHORE = threading.BoundedSemaphore(UNARY_CONCURRENCY_LIMIT)
 _TRANSIENT_HTTPX = (
     httpx.TimeoutException,
     httpx.ConnectError,
@@ -246,6 +258,10 @@ class DashScopeCircuitOpenError(DashScopeError):
 
 class DashScopeCancelledError(DashScopeError):
     """Caller cancelled an in-flight or queued DashScope request."""
+
+
+class DashScopeOverloadError(DashScopeError):
+    """Local non-blocking concurrency lane is full; fail fast without queuing."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1098,6 +1114,8 @@ class CancelableSettlement:
         """Release a half-open probe slot under the settlement lock."""
 
         with self._lock:
+            if self._settled:
+                return
             if not self._probe_token_bound and self._require_bound_token:
                 return
             if self._probe_token_bound and self._probe_token is None:
@@ -1145,7 +1163,7 @@ def _validate_enable_thinking(
 
 
 def _bounded_cancel_timeout(timeout: Any) -> httpx.Timeout:
-    """Keep connect/write/pool timeouts while bounding read timeout for cancellable calls."""
+    """Keep explicit timeout overrides while tightening default connect timeout."""
 
     if isinstance(timeout, httpx.Timeout):
         read = timeout.read
@@ -1159,9 +1177,15 @@ def _bounded_cancel_timeout(timeout: Any) -> httpx.Timeout:
         )
     if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
         val = float(timeout)
+        connect = min(val, DEFAULT_CONNECT_TIMEOUT_S)
         read = min(val, _CANCEL_READ_TIMEOUT_CAP_S)
-        return httpx.Timeout(connect=val, read=read, write=val, pool=val)
-    return httpx.Timeout(connect=15.0, read=_CANCEL_READ_TIMEOUT_CAP_S, write=30.0, pool=15.0)
+        return httpx.Timeout(connect=connect, read=read, write=val, pool=val)
+    return httpx.Timeout(
+        connect=DEFAULT_CONNECT_TIMEOUT_S,
+        read=_CANCEL_READ_TIMEOUT_CAP_S,
+        write=30.0,
+        pool=15.0,
+    )
 
 
 def _shutdown_response_socket(response: Any) -> None:
@@ -1634,7 +1658,13 @@ class DashScopeClient:
         circuit_breaker_reset_s: float = 30.0,
         share_circuit_breaker: bool = False,
         circuit_breaker_name: str | None = None,
+        scope_tag: str | None = None,
+        private_egress_policy: str | None = None,
+        private_egress_allowlist_hosts: Sequence[str] | str = (),
+        deployment_profile: str | None = None,
     ) -> None:
+        if scope_tag is not None and not isinstance(scope_tag, str):
+            raise TypeError("scope_tag must be a string or None")
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be an integer >= 0")
         if (
@@ -1663,6 +1693,14 @@ class DashScopeClient:
                 f"got {rerank_api_format!r}"
             )
         self._tenant_prefix = _normalize_tenant_prefix(tenant_prefix)
+        self._scope_tag = (
+            scope_tag.strip() if isinstance(scope_tag, str) and scope_tag.strip() else None
+        )
+        self._private_egress_policy = private_egress_policy
+        self._private_egress_allowlist_hosts = parse_allowlist_hosts(
+            private_egress_allowlist_hosts
+        )
+        self._deployment_profile = deployment_profile
         self._sharded_cache = bool(sharded_cache)
         self._cache_dir = Path(cache_dir)
         self._api_key = (api_key or "").strip()
@@ -1699,9 +1737,24 @@ class DashScopeClient:
             )
         self._owns_client = http_client is None
         if http_client is None:
+            if isinstance(timeout, httpx.Timeout):
+                client_timeout: httpx.Timeout | float = timeout
+            elif isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+                tval = float(timeout)
+                client_timeout = httpx.Timeout(
+                    tval,
+                    connect=min(tval, DEFAULT_CONNECT_TIMEOUT_S),
+                )
+            else:
+                client_timeout = httpx.Timeout(
+                    connect=DEFAULT_CONNECT_TIMEOUT_S,
+                    read=_CANCEL_READ_TIMEOUT_CAP_S,
+                    write=30.0,
+                    pool=15.0,
+                )
             self._client = httpx.Client(
                 transport=transport,
-                timeout=timeout,
+                timeout=client_timeout,
                 trust_env=trust_env,
                 limits=httpx.Limits(
                     max_connections=64,
@@ -1712,6 +1765,82 @@ class DashScopeClient:
         else:
             self._client = http_client
         self._closed = False
+
+    @property
+    def scope_tag(self) -> str | None:
+        """Read-only optional egress scope tag."""
+
+        return self._scope_tag
+
+    def _resolve_scope_tag(self, scope_tag: str | None) -> str | None:
+        if scope_tag is not None and not isinstance(scope_tag, str):
+            raise TypeError("scope_tag must be a string or None")
+        explicit = scope_tag.strip() if isinstance(scope_tag, str) and scope_tag.strip() else None
+        if explicit is not None:
+            return explicit
+        active_raw = ACTIVE_EGRESS_SCOPE.get()
+        active = (
+            active_raw.strip()
+            if isinstance(active_raw, str) and active_raw.strip()
+            else active_raw
+        )
+        if self._scope_tag is not None:
+            # Never allow a static "public" client to downgrade a non-public active context.
+            if self._scope_tag == "public" and active is not None and active != "public":
+                return active
+            return self._scope_tag
+        return active
+
+    def _url_for_operation(self, operation: str) -> str:
+        if operation == "rerank":
+            return self._rerank_url
+        if operation == "embed_texts":
+            return self._url("embeddings")
+        return self._url("chat/completions")
+
+    def _enforce_egress_url(self, url: str, *, scope_tag: str | None) -> None:
+        effective_scope = self._resolve_scope_tag(scope_tag)
+        policy = self._private_egress_policy
+        allowlist = self._private_egress_allowlist_hosts
+        profile = self._deployment_profile
+        if policy is None or profile is None:
+            try:
+                from polymer_kb.config import get_settings
+
+                settings = get_settings()
+                if profile is None:
+                    profile = str(
+                        getattr(settings, "gateway_deployment_profile", "local_dev")
+                        or "local_dev"
+                    )
+                if policy is None:
+                    policy = getattr(settings, "gateway_private_egress_policy", None)
+                    if not allowlist:
+                        allowlist = parse_allowlist_hosts(
+                            getattr(settings, "private_egress_allowlist_hosts_tuple", ())
+                        )
+            except Exception:  # noqa: BLE001 - fail closed when settings unavailable
+                if policy is None:
+                    policy = "block"
+                    allowlist = ()
+                if profile is None:
+                    profile = "production"
+        enforce_private_egress_policy(
+            url,
+            scope_tag=effective_scope,
+            policy=policy,
+            allowlist_hosts=allowlist,
+            provider_name="dashscope",
+            deployment_profile=profile or "production",
+        )
+
+    def _check_egress_scope(self, scope_tag: str | None, *, operation: str) -> None:
+        """Enforce private-scope outbound egress policy for ``operation``."""
+
+        self._enforce_egress_url(
+            self._url_for_operation(operation),
+            scope_tag=scope_tag,
+        )
 
     @property
     def circuit_breaker(self) -> UpstreamCircuitBreaker:
@@ -1755,6 +1884,7 @@ class DashScopeClient:
         cancel_event: threading.Event | None = None,
         circuit_breaker: UpstreamCircuitBreaker | None = None,
         settlement: CancelableSettlement | None = None,
+        scope_tag: str | None = None,
     ) -> ExtractionResponse:
         """Extract JSON at temperature 0, replaying ``cache_dir`` on a hit.
 
@@ -1765,6 +1895,7 @@ class DashScopeClient:
 
         _require_zero_temperature(temperature)
         _validate_circuit_breaker(circuit_breaker)
+        effective_scope = self._resolve_scope_tag(scope_tag)
         effective_cancel, effective_settlement = _resolve_settlement_and_cancel(
             cancel_event,
             settlement,
@@ -1790,6 +1921,7 @@ class DashScopeClient:
             )
             return _extraction_from_record(cached, from_cache=True)
         self._ensure_live("extraction")
+        self._check_egress_scope(effective_scope, operation="extract_structured")
         body = _chat_body(
             model_id,
             messages,
@@ -1807,6 +1939,7 @@ class DashScopeClient:
             cancel_event=effective_cancel,
             circuit_breaker=circuit_breaker,
             settlement=effective_settlement,
+            scope_tag=effective_scope,
         )
         usage = _usage(payload)
         _emit_usage_record(model_id, "extract_structured", usage, cached=False)
@@ -1839,6 +1972,7 @@ class DashScopeClient:
         on_token: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
         settlement: CancelableSettlement | None = None,
+        scope_tag: str | None = None,
     ) -> ExtractionResponse:
         """Stream chat completion tokens at temperature 0 with extraction-cache parity.
 
@@ -1851,6 +1985,7 @@ class DashScopeClient:
         """
 
         _require_zero_temperature(temperature)
+        effective_scope = self._resolve_scope_tag(scope_tag)
         effective_cancel, effective_settlement = _resolve_settlement_and_cancel(
             cancel_event, settlement
         )
@@ -1923,6 +2058,7 @@ class DashScopeClient:
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         url = self._url("chat/completions")
+        self._check_egress_scope(effective_scope, operation="stream_chat")
 
         chunks: list[str] = []
         emitted_any_token = False
@@ -2245,16 +2381,53 @@ class DashScopeClient:
     ) -> tuple[bool, httpx.Response | None, bool, bool, bool, str | None, dict[str, Any] | None]:
         """Run one streaming attempt on a daemon thread so ``cancel_event`` aborts promptly."""
 
-        record_failure = (
+        raw_record_failure = (
             on_record_failure
             if on_record_failure is not None
             else self._circuit_breaker.record_failure
         )
-        release_probe = (
+        raw_release_probe = (
             on_release_probe
             if on_release_probe is not None
             else self._circuit_breaker.release_probe
         )
+
+        def record_failure() -> None:
+            if cancel_event.is_set():
+                return
+            raw_record_failure()
+
+        def release_probe() -> None:
+            if cancel_event.is_set():
+                return
+            raw_release_probe()
+
+        if cancel_event.is_set():
+            return (
+                False,
+                None,
+                False,
+                True,
+                emitted_any_token,
+                finish_reason,
+                usage,
+            )
+
+        if not _STREAM_CONCURRENCY_SEMAPHORE.acquire(blocking=False):
+            raise DashScopeOverloadError(
+                "DashScope stream concurrency limit reached"
+            )
+        release_lock = threading.Lock()
+        released = False
+
+        def _release_slot_once() -> None:
+            nonlocal released
+            with release_lock:
+                if released:
+                    return
+                released = True
+            _STREAM_CONCURRENCY_SEMAPHORE.release()
+
         events: queue.Queue[tuple[str, Any]] = queue.Queue()
         aborted = threading.Event()
         holder: dict[str, Any] = {"response": None}
@@ -2303,10 +2476,25 @@ class DashScopeClient:
                     events.put(("exc", exc))
             finally:
                 holder["response"] = None
+                _release_slot_once()
                 events.put(("done", None))
 
-        worker = threading.Thread(target=_worker, daemon=True)
-        worker.start()
+        ctx = contextvars.copy_context()
+
+        def _thread_entry() -> None:
+            try:
+                ctx.run(_worker)
+            finally:
+                _release_slot_once()
+
+        worker_started = False
+        try:
+            worker = threading.Thread(target=_thread_entry, daemon=True)
+            worker.start()
+            worker_started = True
+        finally:
+            if not worker_started:
+                _release_slot_once()
 
         stream_done = False
         cancelled = False
@@ -2332,6 +2520,16 @@ class DashScopeClient:
                 if kind == "http_error":
                     response = payload
                     _abort_transport()
+                    if cancel_event.is_set():
+                        return (
+                            False,
+                            None,
+                            stream_done,
+                            True,
+                            emitted_any_token,
+                            finish_reason,
+                            usage,
+                        )
                     if (
                         allow_stream_options_fallback
                         and not emitted_any_token
@@ -2368,6 +2566,17 @@ class DashScopeClient:
 
                 if kind == "json_body":
                     response = payload
+                    if cancel_event.is_set():
+                        _abort_transport()
+                        return (
+                            False,
+                            None,
+                            stream_done,
+                            True,
+                            emitted_any_token,
+                            finish_reason,
+                            usage,
+                        )
                     try:
                         data = response.json()
                     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -2437,6 +2646,16 @@ class DashScopeClient:
                         continue
                     if chunk_obj.get("error"):
                         _abort_transport()
+                        if cancel_event.is_set():
+                            return (
+                                False,
+                                None,
+                                stream_done,
+                                True,
+                                emitted_any_token,
+                                finish_reason,
+                                usage,
+                            )
                         release_probe()
                         self._raise_payload_error(chunk_obj["error"])
                     chunk_usage = chunk_obj.get("usage")
@@ -2584,6 +2803,7 @@ class DashScopeClient:
         dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
         *,
         cancel_event: threading.Event | None = None,
+        scope_tag: str | None = None,
     ) -> EmbeddingResponse:
         """Embed ``texts``, checking RAM LRU then disk before calling HTTP.
 
@@ -2591,6 +2811,7 @@ class DashScopeClient:
         and occupies the same position as its input text.
         """
 
+        effective_scope = self._resolve_scope_tag(scope_tag)
         if isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions < 1:
             raise ValueError("dimensions must be a positive integer")
         text_list = _as_text_list(texts, "texts")
@@ -2628,11 +2849,13 @@ class DashScopeClient:
                 cache_misses=0,
             )
         self._ensure_live("embedding")
+        self._check_egress_scope(effective_scope, operation="embed_texts")
         fetched, usage = self._fetch_embeddings(
             miss_texts,
             model_id,
             dimensions,
             cancel_event=cancel_event,
+            scope_tag=effective_scope,
         )
         _emit_usage_record(model_id, "embed_texts", usage, cached=False)
         for vector in fetched:
@@ -2673,6 +2896,7 @@ class DashScopeClient:
         instruct: str | None = None,
         *,
         cancel_event: threading.Event | None = None,
+        scope_tag: str | None = None,
     ) -> RerankResponse:
         """Rerank ``documents`` and sort by descending relevance score.
 
@@ -2682,6 +2906,7 @@ class DashScopeClient:
         ``top_n``, and ``instruct`` is served from disk.
         """
 
+        effective_scope = self._resolve_scope_tag(scope_tag)
         if top_n is not None and (
             isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1
         ):
@@ -2703,6 +2928,7 @@ class DashScopeClient:
                 raise DashScopeError(f"corrupt cache file {cache_key}.json")
             return _rerank_from_record(cached, from_cache=True)
         self._ensure_live("rerank")
+        self._check_egress_scope(effective_scope, operation="rerank")
         if self._rerank_api_format == "openai_compat":
             body: dict[str, Any] = {
                 "model": model_id,
@@ -2728,6 +2954,7 @@ class DashScopeClient:
             self._rerank_url,
             body,
             cancel_event=cancel_event,
+            scope_tag=effective_scope,
         )
         usage = _usage(payload)
         _emit_usage_record(model_id, "rerank", usage, cached=False)
@@ -2868,8 +3095,10 @@ class DashScopeClient:
         cancel_event: threading.Event | None = None,
         circuit_breaker: UpstreamCircuitBreaker | None = None,
         settlement: CancelableSettlement | None = None,
+        scope_tag: str | None = None,
     ) -> dict[str, Any]:
         _validate_circuit_breaker(circuit_breaker)
+        effective_scope = self._resolve_scope_tag(scope_tag)
         effective_cancel, effective_settlement = _resolve_settlement_and_cancel(
             cancel_event,
             settlement,
@@ -2885,6 +3114,7 @@ class DashScopeClient:
             )
         if effective_cancel is not None and effective_cancel.is_set():
             raise DashScopeCancelledError("DashScope request cancelled by caller")
+        self._enforce_egress_url(url, scope_tag=effective_scope)
         try:
             encoded = json.dumps(dict(body), ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
@@ -3065,6 +3295,21 @@ class DashScopeClient:
 
         if cancel_event.is_set():
             raise DashScopeCancelledError("DashScope request cancelled by caller")
+        if not _UNARY_CONCURRENCY_SEMAPHORE.acquire(blocking=False):
+            raise DashScopeOverloadError(
+                "DashScope unary concurrency limit reached"
+            )
+        release_lock = threading.Lock()
+        released = False
+
+        def _release_slot_once() -> None:
+            nonlocal released
+            with release_lock:
+                if released:
+                    return
+                released = True
+            _UNARY_CONCURRENCY_SEMAPHORE.release()
+
         done = threading.Event()
         aborted = threading.Event()
         holder: dict[str, Any] = {
@@ -3117,10 +3362,25 @@ class DashScopeClient:
                     holder["exc"] = exc
             finally:
                 holder["response"] = None
+                _release_slot_once()
                 done.set()
 
-        worker = threading.Thread(target=_worker, daemon=True)
-        worker.start()
+        ctx = contextvars.copy_context()
+
+        def _thread_entry() -> None:
+            try:
+                ctx.run(_worker)
+            finally:
+                _release_slot_once()
+
+        worker_started = False
+        try:
+            worker = threading.Thread(target=_thread_entry, daemon=True)
+            worker.start()
+            worker_started = True
+        finally:
+            if not worker_started:
+                _release_slot_once()
 
         while not done.wait(0.02):
             if cancel_event.is_set():
@@ -3264,11 +3524,13 @@ class DashScopeClient:
         dimensions: int,
         *,
         cancel_event: threading.Event | None = None,
+        scope_tag: str | None = None,
     ) -> tuple[list[list[float]], dict[str, Any] | None]:
         payload = self._post_json(
             self._url("embeddings"),
             {"model": model_id, "input": list(texts), "dimensions": dimensions},
             cancel_event=cancel_event,
+            scope_tag=scope_tag,
         )
         vectors = _align_embeddings(_embedding_rows(payload), len(texts))
         return vectors, _usage(payload)
@@ -3277,10 +3539,13 @@ class DashScopeClient:
 __all__ = [
     "ACTIVE_LLM_CACHE_SCOPE",
     "DEFAULT_BASE_URL",
+    "DEFAULT_CONNECT_TIMEOUT_S",
     "DEFAULT_EMBEDDING_DIMENSIONS",
     "DEFAULT_EMBEDDING_MODEL",
     "DEFAULT_RERANK_MODEL",
     "DEFAULT_RERANK_URL",
+    "STREAM_CONCURRENCY_LIMIT",
+    "UNARY_CONCURRENCY_LIMIT",
     "CacheMigrateReport",
     "CacheMissInOfflineModeError",
     "CancelableSettlement",
@@ -3290,6 +3555,7 @@ __all__ = [
     "DashScopeConfigError",
     "DashScopeError",
     "DashScopeHTTPError",
+    "DashScopeOverloadError",
     "EmbeddingDimensionError",
     "EmbeddingResponse",
     "ExtractionResponse",

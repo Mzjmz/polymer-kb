@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 
 import uvicorn
@@ -211,15 +211,61 @@ def create_mcp_http_app(
     auth_policy: AuthPolicy | LazyAuthPolicy | Callable[[], AuthPolicy | None] | None = None,
     stateless_http: bool = True,
     path: str = "/",
+    include_governance_middleware: bool = True,
+    governance_middleware_kwargs: Mapping[str, Any] | None = None,
+    _server: Any | None = None,
 ) -> Any:
-    """Build a mountable Streamable HTTP Starlette app for the four MCP tools."""
+    """Build a mountable Streamable HTTP Starlette app for the four MCP tools.
 
-    server = create_mcp_server(service, auth_policy=auth_policy)
-    return server.http_app(
-        path=path,
-        transport="streamable-http",
-        stateless_http=stateless_http,
-    )
+    When ``include_governance_middleware=True`` (standalone HTTP default),
+    mounts ``GatewayGovernanceMiddleware`` using explicit
+    ``governance_middleware_kwargs`` without calling ``get_settings()``.
+    Callers that already wrap the app with ``install_gateway_middleware``
+    (such as ``polymer_kb.api.app.create_app``) must pass
+    ``include_governance_middleware=False`` to avoid double middleware.
+    """
+
+    if _server is not None:
+        server = _server
+    else:
+        server_params = inspect.signature(create_mcp_server).parameters
+        accepts_auth = "auth_policy" in server_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in server_params.values()
+        )
+        if accepts_auth and auth_policy is not None:
+            server = create_mcp_server(service, auth_policy=auth_policy)
+        else:
+            server = create_mcp_server(service)
+
+    http_app_kwargs: dict[str, Any] = {
+        "path": path,
+        "transport": "streamable-http",
+    }
+    http_app_params = inspect.signature(server.http_app).parameters
+    if "stateless_http" in http_app_params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in http_app_params.values()
+    ):
+        http_app_kwargs["stateless_http"] = stateless_http
+    http_app = server.http_app(**http_app_kwargs)
+
+    if include_governance_middleware:
+        from polymer_kb.api.middleware import GatewayGovernanceMiddleware
+
+        mw_candidates: dict[str, Any] = dict(governance_middleware_kwargs or {})
+        if auth_policy is not None and "auth_policy" not in mw_candidates:
+            mw_candidates["auth_policy"] = auth_policy
+        mw_params = inspect.signature(GatewayGovernanceMiddleware.__init__).parameters
+        mw_has_var_kw = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in mw_params.values()
+        )
+        mw_kwargs = {
+            key: value
+            for key, value in mw_candidates.items()
+            if mw_has_var_kw or key in mw_params
+        }
+        http_app.add_middleware(GatewayGovernanceMiddleware, **mw_kwargs)
+
+    return http_app
 
 
 mcp = create_mcp_server()
@@ -331,6 +377,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 redis_require_tls=getattr(settings, "gateway_redis_require_tls", True),
                 workers=getattr(settings, "gateway_workers", None),
             )
+            if (
+                getattr(settings, "gateway_deployment_profile", "local_dev") == "production"
+                and callable(getattr(settings, "validate_pg_connection_budget", None))
+            ):
+                settings.validate_pg_connection_budget()
         except ValueError as exc:
             print(redact_secrets(str(exc)), file=sys.stderr)
             return 2
@@ -353,20 +404,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.transport == "http":
             stateless_http = bool(getattr(settings, "gateway_mcp_stateless_http", True))
             if hasattr(server, "http_app") and callable(server.http_app):
-                from polymer_kb.api.middleware import GatewayGovernanceMiddleware
-
-                http_app_kwargs: dict[str, Any] = {
-                    "path": args.path,
-                    "transport": "streamable-http",
-                }
-                http_app_params = inspect.signature(server.http_app).parameters
-                if "stateless_http" in http_app_params or any(
-                    p.kind is inspect.Parameter.VAR_KEYWORD for p in http_app_params.values()
-                ):
-                    http_app_kwargs["stateless_http"] = stateless_http
-                http_app = server.http_app(**http_app_kwargs)
-
-                mw_candidates: dict[str, Any] = {
+                mw_kwargs: dict[str, Any] = {
                     "auth_policy": auth_policy,
                     "cors_origins": getattr(settings, "cors_origins_list", ()),
                     "max_concurrent_llm": getattr(settings, "gateway_max_concurrent_llm", 12),
@@ -379,16 +417,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "redis_url": getattr(settings, "gateway_redis_url", ""),
                     "audit_log_enabled": getattr(settings, "gateway_audit_log_enabled", True),
                 }
-                mw_params = inspect.signature(GatewayGovernanceMiddleware.__init__).parameters
-                mw_has_var_kw = any(
-                    p.kind is inspect.Parameter.VAR_KEYWORD for p in mw_params.values()
+                http_app = create_mcp_http_app(
+                    handle.service,
+                    auth_policy=auth_policy,
+                    stateless_http=stateless_http,
+                    path=args.path,
+                    include_governance_middleware=True,
+                    governance_middleware_kwargs=mw_kwargs,
+                    _server=server,
                 )
-                mw_kwargs = {
-                    key: value
-                    for key, value in mw_candidates.items()
-                    if mw_has_var_kw or key in mw_params
-                }
-                http_app.add_middleware(GatewayGovernanceMiddleware, **mw_kwargs)
                 uvicorn.run(http_app, host=args.host, port=args.port)
             else:
                 run_kwargs: dict[str, Any] = {

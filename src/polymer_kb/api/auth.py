@@ -1814,7 +1814,7 @@ def enforce_project_code_scope(
     return HTTP 404 cleanly.
     """
 
-    from polymer_kb.experiments.models import project_scope_tag
+    from polymer_kb.contracts.scope import project_scope_tag
 
     if policy.mode == "none":
         return project_scope_tag(project_code)

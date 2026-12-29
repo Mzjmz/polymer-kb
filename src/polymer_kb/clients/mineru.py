@@ -36,6 +36,11 @@ from uuid import uuid4
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from polymer_kb.contracts.egress import (
+    ACTIVE_EGRESS_SCOPE,
+    enforce_private_egress_policy,
+    parse_allowlist_hosts,
+)
 from polymer_kb.domain.identity import (
     ParserSchemaContractError,
     assert_parser_schema_contract,
@@ -641,6 +646,10 @@ class MinerUClient:
         dns_resolver: Callable[[str, int], Sequence[tuple[Any, ...]]] | None = None,
         allow_insecure_download_urls: bool = False,
         allow_fake_ip_proxy: bool = False,
+        private_egress_policy: str | None = None,
+        private_egress_allowlist_hosts: Sequence[str] | str = (),
+        deployment_profile: str | None = None,
+        scope_tag: str | None = None,
     ) -> None:
         if http_client is not None and transport is not None:
             raise MinerUConfigError("pass only one of http_client or transport")
@@ -660,7 +669,17 @@ class MinerUClient:
             raise MinerUConfigError("retry_backoff_s must be a number >= 0")
         if not isinstance(allow_fake_ip_proxy, bool):
             raise MinerUConfigError("allow_fake_ip_proxy must be a boolean")
+        if scope_tag is not None and not isinstance(scope_tag, str):
+            raise TypeError("scope_tag must be a string or None")
         self._cache_dir = Path(parsed_cache_dir)
+        self._scope_tag = (
+            scope_tag.strip() if isinstance(scope_tag, str) and scope_tag.strip() else None
+        )
+        self._private_egress_policy = private_egress_policy
+        self._private_egress_allowlist_hosts = parse_allowlist_hosts(
+            private_egress_allowlist_hosts
+        )
+        self._deployment_profile = deployment_profile
         self._api_key = (api_key or "").strip()
         self._base_url = str(base_url).rstrip("/")
         self._freeze_lock_path = (
@@ -720,6 +739,67 @@ class MinerUClient:
             f"offline_only={self._offline_only!r})"
         )
 
+    @property
+    def scope_tag(self) -> str | None:
+        """Read-only optional egress scope tag."""
+
+        return self._scope_tag
+
+    def _resolve_scope_tag(self, scope_tag: str | None) -> str | None:
+        if scope_tag is not None and not isinstance(scope_tag, str):
+            raise TypeError("scope_tag must be a string or None")
+        explicit = scope_tag.strip() if isinstance(scope_tag, str) and scope_tag.strip() else None
+        if explicit is not None:
+            return explicit
+        active_raw = ACTIVE_EGRESS_SCOPE.get()
+        active = (
+            active_raw.strip()
+            if isinstance(active_raw, str) and active_raw.strip()
+            else active_raw
+        )
+        if self._scope_tag is not None:
+            # Never allow a static "public" client to downgrade a non-public active context.
+            if self._scope_tag == "public" and active is not None and active != "public":
+                return active
+            return self._scope_tag
+        return active
+
+    def _enforce_egress(self, url: str, *, scope_tag: str | None = None) -> None:
+        effective_scope = self._resolve_scope_tag(scope_tag)
+        policy = self._private_egress_policy
+        allowlist = self._private_egress_allowlist_hosts
+        profile = self._deployment_profile
+        if policy is None or profile is None:
+            try:
+                from polymer_kb.config import get_settings
+
+                settings = get_settings()
+                if profile is None:
+                    profile = str(
+                        getattr(settings, "gateway_deployment_profile", "local_dev")
+                        or "local_dev"
+                    )
+                if policy is None:
+                    policy = getattr(settings, "gateway_private_egress_policy", None)
+                    if not allowlist:
+                        allowlist = parse_allowlist_hosts(
+                            getattr(settings, "private_egress_allowlist_hosts_tuple", ())
+                        )
+            except Exception:  # noqa: BLE001 - fail closed when settings unavailable
+                if policy is None:
+                    policy = "block"
+                    allowlist = ()
+                if profile is None:
+                    profile = "production"
+        enforce_private_egress_policy(
+            url,
+            scope_tag=effective_scope,
+            policy=policy,
+            allowlist_hosts=allowlist,
+            provider_name="mineru",
+            deployment_profile=profile or "production",
+        )
+
     def parse_pdf(
         self,
         pdf_bytes: bytes,
@@ -728,6 +808,7 @@ class MinerUClient:
         data_id: str | None = None,
         model_version: str = "vlm",
         extra_body: Mapping[str, Any] | None = None,
+        scope_tag: str | None = None,
     ) -> MinerUParseResult:
         """Parse PDF bytes via the frozen cache or the MinerU v4 cloud API.
 
@@ -743,6 +824,8 @@ class MinerUClient:
         if cached is not None:
             return cached
         self._ensure_cloud_allowed(sha)
+        effective_scope = self._resolve_scope_tag(scope_tag)
+        self._enforce_egress(self._url("file-urls/batch"), scope_tag=effective_scope)
         return self._parse_cloud(
             payload,
             sha=sha,
@@ -750,6 +833,7 @@ class MinerUClient:
             data_id=sha if data_id is None else str(data_id),
             model_version=version,
             extra_body=extra_body,
+            scope_tag=effective_scope,
         )
 
     def load_offline_package(
@@ -806,17 +890,24 @@ class MinerUClient:
         data_id: str,
         model_version: str,
         extra_body: Mapping[str, Any] | None,
+        scope_tag: str | None = None,
     ) -> MinerUParseResult:
         batch_id, upload_url = self._request_upload_url(
             file_name=file_name,
             data_id=data_id,
             model_version=model_version,
             extra_body=extra_body,
+            scope_tag=scope_tag,
         )
-        self._upload_pdf(upload_url, pdf_bytes)
-        zip_url = self._poll_zip_url(batch_id, data_id=data_id, file_name=file_name)
+        self._upload_pdf(upload_url, pdf_bytes, scope_tag=scope_tag)
+        zip_url = self._poll_zip_url(
+            batch_id,
+            data_id=data_id,
+            file_name=file_name,
+            scope_tag=scope_tag,
+        )
         return self._ingest_entries(
-            _zip_entries(self._download_zip(zip_url)),
+            _zip_entries(self._download_zip(zip_url, scope_tag=scope_tag)),
             sha,
             model_version,
             "cloud",
@@ -829,6 +920,7 @@ class MinerUClient:
         data_id: str,
         model_version: str,
         extra_body: Mapping[str, Any] | None,
+        scope_tag: str | None = None,
     ) -> tuple[str, str]:
         body: dict[str, Any] = {}
         if extra_body:
@@ -840,7 +932,12 @@ class MinerUClient:
         body.setdefault("enable_formula", True)
         body["files"] = [{"name": file_name, "data_id": data_id}]
         body["model_version"] = model_version
-        response = self._api("POST", self._url("file-urls/batch"), json=body)
+        response = self._api(
+            "POST",
+            self._url("file-urls/batch"),
+            scope_tag=scope_tag,
+            json=body,
+        )
         payload = self._json_object(response)
         data = payload.get("data")
         if not isinstance(data, dict):
@@ -858,10 +955,18 @@ class MinerUClient:
             raise MinerUExtractionError("MinerU file_urls must be a non-empty array of URLs")
         return batch_id, file_urls[0]
 
-    def _upload_pdf(self, upload_url: str, pdf_bytes: bytes) -> None:
+    def _upload_pdf(
+        self,
+        upload_url: str,
+        pdf_bytes: bytes,
+        *,
+        scope_tag: str | None = None,
+    ) -> None:
         """PUT the PDF bytes with SSRF validation, no Content-Type, and no Authorization."""
 
+        self._enforce_egress(upload_url, scope_tag=scope_tag)
         safe_url = self._validate_download_url(upload_url)
+        self._enforce_egress(safe_url, scope_tag=scope_tag)
 
         def build() -> httpx.Request:
             request = self._client.build_request("PUT", safe_url, content=pdf_bytes)
@@ -877,12 +982,19 @@ class MinerUClient:
                 f"MinerU upload failed with HTTP {response.status_code}",
             )
 
-    def _poll_zip_url(self, batch_id: str, *, data_id: str, file_name: str) -> str:
+    def _poll_zip_url(
+        self,
+        batch_id: str,
+        *,
+        data_id: str,
+        file_name: str,
+        scope_tag: str | None = None,
+    ) -> str:
         url = self._url(f"extract-results/batch/{quote(batch_id, safe='')}")
         for attempt in range(self._max_polls):
             if attempt:
                 self._sleep(self._poll_interval_s)
-            payload = self._json_object(self._api("GET", url))
+            payload = self._json_object(self._api("GET", url, scope_tag=scope_tag))
             data = payload.get("data")
             if not isinstance(data, dict):
                 raise MinerUExtractionError("MinerU batch result is missing data")
@@ -981,15 +1093,17 @@ class MinerUClient:
                         )
         return url
 
-    def _download_zip(self, zip_url: str) -> bytes:
+    def _download_zip(self, zip_url: str, *, scope_tag: str | None = None) -> bytes:
         """Stream-download the result zip with SSRF validation on every redirect hop."""
 
         if self._offline_only:
             raise MinerUConfigError(
                 "offline_only is set and this PDF has no frozen MinerU cache"
             )
+        self._enforce_egress(zip_url, scope_tag=scope_tag)
         current_url = self._validate_download_url(zip_url)
         for hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+            self._enforce_egress(current_url, scope_tag=scope_tag)
             attempt = 0
             while True:
                 request = self._client.build_request("GET", current_url)
@@ -1059,7 +1173,15 @@ class MinerUClient:
                     continue
         raise MinerUExtractionError("MinerU download exceeded maximum redirects")
 
-    def _api(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+    def _api(
+        self,
+        method: str,
+        url: str,
+        *,
+        scope_tag: str | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        self._enforce_egress(url, scope_tag=scope_tag)
         headers = dict(kwargs.pop("headers", {}) or {})
         headers["Authorization"] = f"Bearer {self._api_key}"
         payload = kwargs

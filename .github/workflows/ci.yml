@@ -54,6 +54,36 @@ jobs:
                   hits.append((str(path), match.group(0).strip()))
           assert not hits, f"Forbidden imports in src/: {hits}"
 
+          import ast
+          contracts_dir = Path("src/polymer_kb/contracts")
+          contract_violations = []
+          for path in sorted(contracts_dir.rglob("*.py")):
+              tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.Import):
+                      for alias in node.names:
+                          name = alias.name
+                          if name == "polymer_kb" or (
+                              name.startswith("polymer_kb.")
+                              and name != "polymer_kb.contracts"
+                              and not name.startswith("polymer_kb.contracts.")
+                          ):
+                              contract_violations.append((str(path), node.lineno, name))
+                  elif isinstance(node, ast.ImportFrom):
+                      mod = node.module or ""
+                      if node.level > 1:
+                          contract_violations.append((str(path), node.lineno, f"relative:{node.level}:{mod}"))
+                      elif node.level == 0 and (
+                          mod == "polymer_kb"
+                          or (
+                              mod.startswith("polymer_kb.")
+                              and mod != "polymer_kb.contracts"
+                              and not mod.startswith("polymer_kb.contracts.")
+                          )
+                      ):
+                          contract_violations.append((str(path), node.lineno, mod))
+          assert not contract_violations, f"Reverse deps in contracts/: {contract_violations}"
+
           with TestClient(create_app()) as client:
               resp = client.get("/healthz")
               assert resp.status_code == 200, f"GET /healthz failed: {resp.status_code} {resp.text}"

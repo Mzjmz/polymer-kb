@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import re
 import sys
@@ -32,6 +33,7 @@ from polymer_kb.clients.dashscope import (
 )
 from polymer_kb.clients.mineru import MinerUClient
 from polymer_kb.config import get_settings
+from polymer_kb.contracts.egress import egress_scope_context
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.families import POLYMER_FAMILIES, PolymerFamily
 from polymer_kb.domain.identity import extract_exact_tokens
@@ -435,18 +437,19 @@ def ingest_mineru_payload(
     clean_scope_tag = _optional_text(metadata.scope_tag, limit=64)
     store = load_grade_store_from_db(conn, scope_tag=clean_scope_tag)
     primary_id = _register_primary(store, metadata)
-    drafts, extracted, candidates, parse_failures = _extract_documents_blocks(
-        blocks,
-        store,
-        metadata,
-        primary_id,
-        dashscope_client,
-        extract_text_blocks=extract_text_blocks,
-        model_id=model_id,
-        prompt_version=prompt_version,
-        schema_version=schema_version,
-        allow_paper_plus_minus=allow_paper_plus_minus,
-    )
+    with egress_scope_context(clean_scope_tag):
+        drafts, extracted, candidates, parse_failures = _extract_documents_blocks(
+            blocks,
+            store,
+            metadata,
+            primary_id,
+            dashscope_client,
+            extract_text_blocks=extract_text_blocks,
+            model_id=model_id,
+            prompt_version=prompt_version,
+            schema_version=schema_version,
+            allow_paper_plus_minus=allow_paper_plus_minus,
+        )
     with _atomic(conn):
         return _ingest_mineru_payload(
             conn,
@@ -500,6 +503,12 @@ def ingest_pdf_file(
             allow_fake_ip_proxy=(
                 getattr(settings, "mineru_allow_fake_ip_proxy", False) is True
             ),
+            scope_tag=meta.scope_tag,
+            private_egress_policy=getattr(settings, "gateway_private_egress_policy", None),
+            private_egress_allowlist_hosts=getattr(
+                settings, "private_egress_allowlist_hosts_tuple", ()
+            ),
+            deployment_profile=getattr(settings, "gateway_deployment_profile", "local_dev"),
         )
     if dashscope_client is None:
         dashscope_client = DashScopeClient(
@@ -513,34 +522,50 @@ def ingest_pdf_file(
             circuit_breaker_reset_s=getattr(
                 settings, "gateway_circuit_breaker_reset_s", 30.0
             ),
+            scope_tag=meta.scope_tag,
+            private_egress_policy=getattr(settings, "gateway_private_egress_policy", None),
+            private_egress_allowlist_hosts=getattr(
+                settings, "private_egress_allowlist_hosts_tuple", ()
+            ),
+            deployment_profile=getattr(settings, "gateway_deployment_profile", "local_dev"),
         )
     try:
-        if offline_zip_path is not None:
-            parsed = mineru_client.load_offline_package(
-                offline_zip_path,
-                pdf_sha256=sha,
+        with egress_scope_context(meta.scope_tag):
+            if offline_zip_path is not None:
+                parsed = mineru_client.load_offline_package(
+                    offline_zip_path,
+                    pdf_sha256=sha,
+                )
+            else:
+                parse_kwargs: dict[str, Any] = {"file_name": file_name}
+                try:
+                    sig = inspect.signature(mineru_client.parse_pdf).parameters
+                    if "scope_tag" in sig or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.values()
+                    ):
+                        parse_kwargs["scope_tag"] = meta.scope_tag
+                except (TypeError, ValueError):
+                    pass
+                parsed = mineru_client.parse_pdf(pdf_bytes, **parse_kwargs)
+            meta = replace(
+                meta,
+                sha256=parsed.pdf_sha256,
+                parser_fingerprint=parsed.parser_fingerprint,
+                file_name=file_name,
             )
-        else:
-            parsed = mineru_client.parse_pdf(pdf_bytes, file_name=file_name)
-        meta = replace(
-            meta,
-            sha256=parsed.pdf_sha256,
-            parser_fingerprint=parsed.parser_fingerprint,
-            file_name=file_name,
-        )
-        return ingest_mineru_payload(
-            conn,
-            parsed.payload,
-            meta,
-            dashscope_client=dashscope_client,
-            parser_run_id=parser_run_id,
-            enable_headerless_table_merge=enable_headerless_table_merge,
-            extract_text_blocks=extract_text_blocks,
-            model_id=model_id,
-            prompt_version=prompt_version,
-            schema_version=schema_version,
-            allow_paper_plus_minus=allow_paper_plus_minus,
-        )
+            return ingest_mineru_payload(
+                conn,
+                parsed.payload,
+                meta,
+                dashscope_client=dashscope_client,
+                parser_run_id=parser_run_id,
+                enable_headerless_table_merge=enable_headerless_table_merge,
+                extract_text_blocks=extract_text_blocks,
+                model_id=model_id,
+                prompt_version=prompt_version,
+                schema_version=schema_version,
+                allow_paper_plus_minus=allow_paper_plus_minus,
+            )
     finally:
         if owned_mineru:
             mineru_client.close()
