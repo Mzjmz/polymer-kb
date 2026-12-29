@@ -1462,6 +1462,62 @@ def _is_conservation_total_singleton(val: float, text: str) -> bool:
     return not residue
 
 
+_NOTE_HEADER_RE = re.compile(
+    r"^(?:[-*•]\s*|\d+[.)、]\s*)?\*{0,2}[^*:\n：]{0,20}"
+    r"(?:说明|备注|理由|依据|原理|思路|注意|预期效果|验证重点|Rationale|Reasoning|Note)"
+    r"\*{0,2}(?:\s*[:：]|\s*$)",
+    re.IGNORECASE,
+)
+_NEW_GROUP_HEADER_RE = re.compile(
+    r"^(?:[-*•]\s*)?(?:\*\*)?(?:"
+    r"(?:第\s*[一二三四五六七八九十\d]+\s*[组套方案])"
+    r"|(?:组\s*\d+)"
+    r"|(?:方案\s*[A-Za-z\d]+)"
+    r"|(?:实验\s*\d+)"
+    r"|(?:对照(?:组)?\s*\d*)"
+    r"|(?:Run[-\s]?\d+)"
+    r"|(?:Group\s*\d+)"
+    r"|(?:Proposal\s*\d+)"
+    r"|(?:\d+[.)、]\s*(?:组|方案|实验|对照|\*\*))"
+    r"|(?:\*\*[^*]+(?:组(?!分|份)|方案|体系|配方|Run|Group)[^*]*\*\*\s*[:：]?\s*$)"
+    r")",
+    re.IGNORECASE,
+)
+_LIST_PREFIX_STRIP_RE = re.compile(r"^(?:[-*+•]\s*|\d+[.)、]\s*)+")
+_HEAD_LABEL_SPLIT_RE = re.compile(r"[:：]")
+_MARKDOWN_EMPH_RE = re.compile(r"[*`]+")
+
+
+def _extract_component_head_label(text: str) -> str | None:
+    """Return normalized primary label for duplicate-component boundary detection."""
+
+    cleaned = _LIST_PREFIX_STRIP_RE.sub("", text.strip())
+    if not cleaned or cleaned.startswith(("#", "|", ">")):
+        return None
+    colon_match = _HEAD_LABEL_SPLIT_RE.search(cleaned)
+    if colon_match is not None:
+        head_before = _MARKDOWN_EMPH_RE.sub("", cleaned[: colon_match.start()]).strip(" -—–:：")
+        head_before = re.sub(r"\s+", " ", head_before).lower()
+        after = cleaned[colon_match.end() :]
+        wt_match = _WT_PCT_RE.search(after)
+        material_part = ""
+        if wt_match is not None:
+            raw_mat = _MARKDOWN_EMPH_RE.sub("", after[: wt_match.start()]).strip(" -—–:：")
+            raw_mat = re.sub(r"\s+", " ", raw_mat).lower()
+            # Keep non-numeric material names (e.g. "Filler: SiO2" vs "Filler: Al2O3").
+            if raw_mat and re.search(r"[a-z\u4e00-\u9fff]", raw_mat):
+                material_part = raw_mat
+        if head_before and material_part:
+            return f"{head_before}:{material_part}"
+        return head_before or material_part or None
+    wt_match = _WT_PCT_RE.search(cleaned)
+    if wt_match is None:
+        return None
+    head = _MARKDOWN_EMPH_RE.sub("", cleaned[: wt_match.start()]).strip(" -—–:：")
+    head = re.sub(r"\s+", " ", head).lower()
+    return head or None
+
+
 def _audit_wt_sum(
     proposal_text: str,
     matrix_tokens: set[str],
@@ -1648,6 +1704,31 @@ def _audit_wt_sum(
                 rationale_indent = None
                 if label == "proposal" or _SEPARATOR_LINE_RE.match(line):
                     _flush_accumulators()
+                elif single_component_amounts or single_phr_matrix_amounts:
+                    next_nonblank = ""
+                    for future_raw in lines[line_idx + 1 :]:
+                        future_stripped = future_raw.strip()
+                        if future_stripped:
+                            next_nonblank = future_stripped
+                            break
+                    if next_nonblank:
+                        should_flush = bool(
+                            _NEW_GROUP_HEADER_RE.match(next_nonblank)
+                            and not _NOTE_HEADER_RE.match(next_nonblank)
+                        )
+                        if not should_flush and single_component_text:
+                            next_label = _extract_component_head_label(next_nonblank)
+                            if next_label is not None:
+                                existing_labels = {
+                                    lbl
+                                    for item_text in single_component_text
+                                    if (lbl := _extract_component_head_label(item_text))
+                                    is not None
+                                }
+                                if next_label in existing_labels:
+                                    should_flush = True
+                        if should_flush:
+                            _flush_accumulators()
                 continue
 
             if rationale_indent is not None:

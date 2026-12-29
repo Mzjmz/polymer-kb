@@ -303,10 +303,12 @@ _LINT_SCI_EXP_PART = r"(?:[eE][+-]?\d+|[ \t]*[×xX*][ \t]*10(?:\^?[+-]?\d+|[⁰�
 _LINT_SCALAR_STR = rf"(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?(?:{_LINT_SCI_EXP_PART})?"
 _LINT_UNIT_STR = (
     r"GPa|MPa|kPa|Pa|psi|吉帕|兆帕|千帕|帕"
-    r"|kJ/m(?:²|2)|J/m(?:²|2)|kJ/m|J/m"
+    r"|kJ/m(?:²|2)|mJ/mm(?:²|2)|J/m(?:²|2)|kJ/m|J/m|J/cm|kgf[·*]cm/cm"
     r"|g/cm(?:³|3)|kg/m(?:³|3)|g/10[ \t]*min"
     r"|ppm/K|(?:[TGMkm]?(?:Ω|Ω|Ohm))(?:\s*/\s*(?:sq|□)|[\*·⋅\-](?:cm|m))"
-    r"|kV/mm|MV/m|kV|(?-i:V)(?!-\d)"
+    r"|kV/mm|MV/m|V/mil|kV/cm|V/mm|kV|(?-i:V)(?!-\d)"
+    r"|W/\(m[·*]K\)|W/m[·*]?K|BTU[·*]in/\(h[·*]ft[2²][·*]°?F\)"
+    r"|Shore[ \t]*[DA]"
     r"|wt\.?[ \t]*%|vol\.?[ \t]*%|phr|质量分数|体积分数"
     r"|rad/min|rpm|kg/h|°C|℃|°F|℉|(?-i:K)(?!-[A-Za-z])"
     r"|mm|μm|µm|um|nm|毫米|微米|纳米"
@@ -348,8 +350,13 @@ _SI_UNIT_TABLE: dict[str, tuple[str, str, float]] = {
     "j/m²": ("J/m2", "impact_area", 1.0),
     "kj/m2": ("J/m2", "impact_area", 1e3),
     "kj/m²": ("J/m2", "impact_area", 1e3),
+    "mj/mm2": ("J/m2", "impact_area", 1e3),
+    "mj/mm²": ("J/m2", "impact_area", 1e3),
     "j/m": ("J/m", "impact_length", 1.0),
     "kj/m": ("J/m", "impact_length", 1e3),
+    "j/cm": ("J/m", "impact_length", 100.0),
+    "kgf*cm/cm": ("J/m", "impact_length", 98.0665),
+    "kgf·cm/cm": ("J/m", "impact_length", 98.0665),
     "hz": ("Hz", "frequency", 1.0),
     "khz": ("Hz", "frequency", 1e3),
     "mhz": ("Hz", "frequency", 1e6),
@@ -388,6 +395,19 @@ _SI_UNIT_TABLE: dict[str, tuple[str, str, float]] = {
     "ω/□": ("Ohm/sq", "surface_resistivity", 1.0),
     "kv/mm": ("V/m", "dielectric_strength", 1e6),
     "mv/m": ("V/m", "dielectric_strength", 1e6),
+    "v/mil": ("V/m", "dielectric_strength", 39370.0787),
+    "kv/cm": ("V/m", "dielectric_strength", 1e5),
+    "v/mm": ("V/m", "dielectric_strength", 1e3),
+    "w/(m*k)": ("W/(m*K)", "thermal_conductivity", 1.0),
+    "w/(m·k)": ("W/(m*K)", "thermal_conductivity", 1.0),
+    "w/m*k": ("W/(m*K)", "thermal_conductivity", 1.0),
+    "w/m·k": ("W/(m*K)", "thermal_conductivity", 1.0),
+    "w/mk": ("W/(m*K)", "thermal_conductivity", 1.0),
+    "btu*in/(h*ft2*f)": ("W/(m*K)", "thermal_conductivity", 0.1442279),
+    "btu*in/(h*ft2*°f)": ("W/(m*K)", "thermal_conductivity", 0.1442279),
+    "btu*in/(h*ft²*°f)": ("W/(m*K)", "thermal_conductivity", 0.1442279),
+    "shored": ("Shore D", "shore_hardness_d", 1.0),
+    "shorea": ("Shore A", "shore_hardness_a", 1.0),
     "kv": ("V", "voltage", 1e3),
     "v": ("V", "voltage", 1.0),
     "rpm": ("rpm", "rotational_speed", 1.0),
@@ -1023,6 +1043,12 @@ def _normalize_unit_key(raw_unit: str) -> str:
         .replace("ω/sq", "ohm/sq")
         .replace("ω/□", "ohm/sq")
         .replace("ohm/□", "ohm/sq")
+        .replace("w/(m·k)", "w/(m*k)")
+        .replace("w/m·k", "w/(m*k)")
+        .replace("kgf·cm/cm", "kgf*cm/cm")
+        .replace("btu·in/(h·ft²·°f)", "btu*in/(h*ft2*°f)")
+        .replace("btu·in/(h·ft2·°f)", "btu*in/(h*ft2*°f)")
+        .replace("btu·in/(h·ft²·f)", "btu*in/(h*ft2*f)")
         .replace("℃", "°c")
         .replace("℉", "°f")
     )

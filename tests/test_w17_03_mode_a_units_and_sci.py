@@ -122,7 +122,7 @@ def test_scientific_notation_range_queries(query: str) -> None:
     assert pred.value_si_max is not None and math.isclose(pred.value_si_max, 1e15, rel_tol=1e-6)
 
 
-def test_surface_resistivity_recognized_as_unit_and_fails_closed() -> None:
+def test_surface_resistivity_recognized_as_unit_and_parses() -> None:
     query = "表面电阻率 >= 1e13 Ohm/sq 的 PEI 牌号"
     decision = route_query(query)
     assert decision.mode == "A"
@@ -130,10 +130,18 @@ def test_surface_resistivity_recognized_as_unit_and_fails_closed() -> None:
     assert "grade_filter_or_lookup" not in decision.trigger_reasons
     assert _find_grades(query, None) == []
 
-    # surface_resistivity is outside the 26-item PROPERTY_VOCABULARY in properties.py,
-    # so it must fail closed rather than binding to volume_resistivity or emitting a grade.
+    parsed = parse_structured_query(query)
+    assert parsed.polymer_family == "PEI"
+    assert len(parsed.predicates) == 1
+    pred = parsed.predicates[0]
+    assert pred.property_name_std == "surface_resistivity"
+    assert pred.comparator == "gte"
+    assert pred.value_si is not None and math.isclose(pred.value_si, 1e13, rel_tol=1e-6)
+
+
+def test_unknown_property_still_fails_closed() -> None:
     with pytest.raises(StructuredParseError, match="structured_parse_failed"):
-        parse_structured_query(query)
+        parse_structured_query("透光率 >= 90% 的 PC 牌号")
 
 
 def test_bare_scientific_number_fails_closed() -> None:

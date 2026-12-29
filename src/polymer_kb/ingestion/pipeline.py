@@ -430,6 +430,7 @@ def ingest_mineru_payload(
         run_id,
         mineru_payload,
         enable_headerless_table_merge=merge_headerless,
+        doc_type=metadata.doc_type,
     )
     clean_scope_tag = _optional_text(metadata.scope_tag, limit=64)
     store = load_grade_store_from_db(conn, scope_tag=clean_scope_tag)

@@ -163,7 +163,14 @@ _DIR_TD_RE = re.compile(
 _DIR_ISO_RE = re.compile(
     r"(?i)(?<![A-Za-z])isotropic(?![A-Za-z])|\(\s*ISO\s*\)|各向同性"
 )
-_VALID_DIRECTIONS = frozenset({"MD", "TD", "ISO"})
+_DIR_IN_PLANE_RE = re.compile(
+    r"(?i)(?<![A-Za-z])in[\s\-_]*plane(?![A-Za-z])|面内|平面内"
+)
+_DIR_THROUGH_PLANE_RE = re.compile(
+    r"(?i)(?<![A-Za-z])(?:through|out[\s\-_]*of)[\s\-_]*plane(?![A-Za-z])"
+    r"|贯穿(?:平面)?|面外|厚度方向|垂直(?:于)?(?:平面|面内)"
+)
+_VALID_DIRECTIONS = frozenset({"MD", "TD", "ISO", "IN_PLANE", "THROUGH_PLANE"})
 _AMORPHOUS_POLYMER_FAMILIES = frozenset(
     {
         "PC",
@@ -185,12 +192,37 @@ _AMORPHOUS_POLYMER_FAMILIES = frozenset(
 )
 _LOI_FLUOROPOLYMER_FAMILIES = frozenset({"PTFE", "PVDF", "FEP", "PFA", "ETFE"})
 _UNNOTCHED_SPECIMEN_CODES = frozenset({"1eu", "1fu", "2eu", "2fu", "1u", "2u", "u"})
+_NOTCHED_SPECIMEN_CODES = frozenset({"1ea", "1fa", "2ea", "2fa", "1a", "2a", "a"})
+_IMPACT_PROPERTIES = frozenset(
+    {
+        "notched_impact_kj_m2",
+        "notched_impact_j_m",
+        "unnotched_impact_kj_m2",
+        "unnotched_impact_j_m",
+    }
+)
+_REVERSE_NOTCHED_RE = re.compile(
+    r"(?i)(?:"
+    r"\breverse(?:d)?[\s-]*notch\w*\b"
+    r"|反向缺口|反缺口"
+    r"|\b(?:ASTM\s*)?D\s*-?\s*256\s*-?\s*E\b"
+    r")"
+)
+_UNNOTCHED_POSITIVE_RE = re.compile(
+    r"(?i)(?:"
+    r"ISO\s*1(?:79|80)(?:\s*-\s*\d+)?\s*[-/]\s*(?:1\s*[ef]?U|2\s*[ef]?U|U)\b"
+    r"|\b(?:1\s*[ef]U|2\s*[ef]U|1U|2U)\b"
+    r"|\b(?:ASTM\s*)?D\s*-?\s*4812\b"
+    r"|\bun-?notch\w*\b"
+    r"|无缺口|非缺口"
+    r")"
+)
 _UNNOTCHED_CONTEXT_RE = re.compile(
     r"(?i)(?:"
     r"ISO\s*1(?:79|80)(?:\s*-\s*\d+)?\s*[-/]\s*(?:1\s*[ef]?U|2\s*[ef]?U|U)\b"
     r"|\b(?:1\s*[ef]U|2\s*[ef]U|1U|2U)\b"
     r"|\b(?:ASTM\s*)?D\s*-?\s*4812\b"
-    r"|\b(?:ASTM\s*)?D\s*-?\s*256\s*-\s*E\b"
+    r"|\b(?:ASTM\s*)?D\s*-?\s*256\s*-?\s*E\b"
     r"|\bun-?notch\w*\b"
     r"|\breverse(?:d)?[\s-]*notch\w*\b"
     r"|无缺口|非缺口|反向缺口|反缺口"
@@ -200,11 +232,29 @@ _NOTCHED_POSITIVE_RE = re.compile(
     r"(?i)(?:"
     r"\bISO\s*1(?:79|80)(?:\s*-\s*\d+)?\s*[-/]\s*(?:1\s*[ef]?A|2\s*[ef]?A|A)\b"
     r"|\b(?:1\s*[ef]A|2\s*[ef]A|1A|2A)\b"
-    r"|\b(?:ASTM\s*)?D\s*-?\s*256(?:\s*-\s*[ABCD])?\b(?!\s*-\s*E\b)"
+    r"|\b(?:ASTM\s*)?D\s*-?\s*256(?:\s*-\s*[ABCD])?\b(?!\s*-?\s*E\b)(?!\s*method\s*e\b)"
     r"|(?<!un)(?<!un-)(?<!reverse\s)(?<!reverse-)(?<!reversed\s)(?<!reversed-)\bnotch(?:ed)?\b"
     r"|(?<!无)(?<!非)(?<!反)(?<!反向)缺口"
     r")"
 )
+_NO_BREAK_TEXT_RE = re.compile(
+    r"^\s*(?:no[\s\-]*break|n\s*/\s*b|nb|不断裂|不断|未断|不折断)"
+    r"(?:\s+(?:kj\s*/\s*m[2²\^]*|j\s*/\s*m[2²\^]*|mj\s*/\s*mm[2²\^]*|j\s*/\s*cm|ft[\s·*\-]*lbf?\s*/\s*in|kgf[\s·*\-]*cm\s*/\s*cm))?\s*$",
+    re.IGNORECASE,
+)
+_NO_BREAK_N_UNIT_RE = re.compile(
+    r"^\s*n\s+(?:kj\s*/\s*m[2²\^]*|j\s*/\s*m[2²\^]*|mj\s*/\s*mm[2²\^]*|j\s*/\s*cm|ft[\s·*\-]*lbf?\s*/\s*in|kgf[\s·*\-]*cm\s*/\s*cm)\s*$",
+    re.IGNORECASE,
+)
+_NO_BREAK_BARE_N_RE = re.compile(r"^\s*n\s*$", re.IGNORECASE)
+_IMPACT_UNIT_HINT_RE = re.compile(
+    r"(?i)(?:kj\s*/\s*m[2²\^]*|j\s*/\s*m[2²\^]*|mj\s*/\s*mm[2²\^]*|j\s*/\s*cm|ft[\s·*\-]*lbf?\s*/\s*in|kgf[\s·*\-]*cm\s*/\s*cm|kj\s*m-2)"
+)
+_BARE_OHM_RE = re.compile(r"^\s*(?:ohm|Ω|Ω|ω)\s*$", re.IGNORECASE)
+_SURFACE_RES_CONTEXT_POS_RE = re.compile(
+    r"(?i)(?:IEC\s*62631-3-2|surface\s+resistivity|表面电阻率)"
+)
+_SURFACE_RES_CONTEXT_NEG_RE = re.compile(r"(?i)(?:volume|体积|IEC\s*62631-3-1)")
 _ASTM_D256_RE = re.compile(r"(?i)\bD\s*-?\s*256\b")
 _METHOD_E_RE = re.compile(r"(?i)\bmethod\s*e\b")
 _LOI_EXPLICIT_STD_RE = re.compile(r"(?i)(?:D\s*-?\s*2863|\b4589\b|\b2406\b)")
@@ -234,6 +284,7 @@ _MANDATORY: dict[str, tuple[str, ...]] = {
     "ul94_rating": ("condition_thickness_mm",),
     "dielectric_constant": ("condition_frequency_hz",),
     "dissipation_factor": ("condition_frequency_hz",),
+    "dielectric_strength": ("condition_thickness_mm",),
     "melt_flow_rate": ("condition_temp_c", "condition_load_kg"),
 }
 _DIMENSIONLESS_PROPERTIES = frozenset({"dielectric_constant", "ul94_rating"})
@@ -264,13 +315,53 @@ _SOURCE_UNIT_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ),
     (
         "area_impact",
+        "mj/mm2",
+        re.compile(r"(?i)(?<![A-Za-z])mJ\s*/\s*mm\^?2(?![A-Za-z0-9])"),
+    ),
+    (
+        "area_impact",
         "j/m2",
         re.compile(r"(?i)(?<![A-Za-z])J(?:\s*[/*]\s*|\s+)m\^?-?2(?![A-Za-z0-9])"),
     ),
     # Linear impact
     ("linear_impact", "kj/m", re.compile(r"(?i)(?<![A-Za-z])kJ\s*/\s*m(?![A-Za-z0-9\^])")),
     ("linear_impact", "j/m", re.compile(r"(?i)(?<![A-Za-z])J\s*/\s*m(?![A-Za-z0-9\^])")),
+    ("linear_impact", "j/cm", re.compile(r"(?i)(?<![A-Za-z])J\s*/\s*cm(?![A-Za-z0-9\^])")),
     ("linear_impact", "ft*lb/in", re.compile(r"(?i)(?<![A-Za-z])ft[\s*\-]*lbf?\s*/\s*in(?![A-Za-z])")),
+    ("linear_impact", "kgf*cm/cm", re.compile(r"(?i)(?<![A-Za-z])kgf[\s*\-·]*cm\s*/\s*cm(?![A-Za-z])")),
+    # Dielectric strength (match before voltage/stress)
+    (
+        "dielectric_strength",
+        "kv/mm",
+        re.compile(r"(?i)(?<![A-Za-z])kV(?:\s*/\s*mm|\s+mm-1)(?![A-Za-z0-9])"),
+    ),
+    ("dielectric_strength", "mv/m", re.compile(r"(?i)(?<![A-Za-z])MV\s*/\s*m(?![A-Za-z0-9])")),
+    ("dielectric_strength", "v/mil", re.compile(r"(?i)(?<![A-Za-z])V\s*/\s*mil(?![A-Za-z])")),
+    ("dielectric_strength", "kv/cm", re.compile(r"(?i)(?<![A-Za-z])kV\s*/\s*cm(?![A-Za-z0-9])")),
+    ("dielectric_strength", "v/mm", re.compile(r"(?i)(?<![A-Za-z])V\s*/\s*mm(?![A-Za-z0-9])")),
+    # Thermal conductivity
+    (
+        "thermal_conductivity",
+        "w/(m*k)",
+        re.compile(
+            r"(?i)(?<![A-Za-z])W(?:\s*/\s*\(\s*m[\s*·]*(?:K|°\s*C)\s*\)|\s*/\s*m[\s*·]*(?:K|°\s*C)|\s*m\^?-1\s*K\^?-1|[\s*·]*m\^?-1[\s*·]*K\^?-1)(?![A-Za-z0-9])"
+        ),
+    ),
+    (
+        "thermal_conductivity",
+        "btu*in/(h*ft2*f)",
+        re.compile(r"(?i)(?<![A-Za-z])BTU[\s*·]*in\s*/\s*\(\s*hr?[\s*·]*ft[2²][\s*·]*°?\s*F\s*\)"),
+    ),
+    # Shore hardness
+    ("hardness", "shore_d", re.compile(r"(?i)(?<![A-Za-z])(?:Shore|Scale)[\s\-]*D(?![A-Za-z0-9])|(?-i:(?<![A-Za-z])HD(?![A-Za-z0-9]))")),
+    ("hardness", "shore_a", re.compile(r"(?i)(?<![A-Za-z])(?:Shore|Scale)[\s\-]*A(?![A-Za-z0-9])|(?-i:(?<![A-Za-z])HA(?![A-Za-z0-9]))")),
+    # Surface resistivity (match before volume resistivity, case-sensitive m vs M!)
+    ("surface_resistivity", "tohm/sq", re.compile(r"(?<![A-Za-z])T(?:Ω|[Oo]hm)\s*/\s*(?:sq|□)(?![A-Za-z])", re.IGNORECASE)),
+    ("surface_resistivity", "gohm/sq", re.compile(r"(?<![A-Za-z])G(?:Ω|[Oo]hm)\s*/\s*(?:sq|□)(?![A-Za-z])", re.IGNORECASE)),
+    ("surface_resistivity", "mohm/sq", re.compile(r"(?<![A-Za-z])M(?:Ω|[Oo]hm)\s*/\s*(?:sq|□)(?![A-Za-z])")),
+    ("surface_resistivity", "kohm/sq", re.compile(r"(?<![A-Za-z])[kK](?:Ω|[Oo]hm)\s*/\s*(?:sq|□)(?![A-Za-z])")),
+    ("surface_resistivity", "milliohm/sq", re.compile(r"(?<![A-Za-z])m(?:Ω|[Oo]hm)\s*/\s*(?:sq|□)(?![A-Za-z])")),
+    ("surface_resistivity", "ohm/sq", re.compile(r"(?i)(?<![A-Za-z])(?:Ω|ohm)\s*/\s*(?:sq|□)(?![A-Za-z])")),
     # Frequency
     ("frequency", "ghz", re.compile(r"(?i)(?<![A-Za-z])GHz(?![A-Za-z])")),
     ("frequency", "mhz", re.compile(r"(?i)(?<![A-Za-z])MHz(?![A-Za-z])")),
@@ -551,10 +642,21 @@ def _verify_loaded(
         doc_fam = getattr(doc_context, "polymer_family", None)
         if doc_fam and str(doc_fam).strip():
             resolved_family = str(doc_fam).strip()
+    row_context, caption_context = _scientific_contexts(
+        candidate,
+        None,
+        col_headers=col_headers,
+        row_headers=row_headers,
+        cell_text=cell_text,
+        grid=grid,
+        block=block,
+    )
     norm, norm_reasons = _normalize(
         candidate,
         allow_plus_minus=effective_plus_minus,
         polymer_family=resolved_family,
+        row_context=row_context,
+        caption_context=caption_context,
     )
     unit_mismatch_reasons = _check_source_unit_consistency(
         candidate,
@@ -1021,6 +1123,10 @@ def _match_directions_in_text(text: str) -> set[str]:
         found.add("TD")
     if _DIR_ISO_RE.search(cleaned):
         found.add("ISO")
+    if _DIR_IN_PLANE_RE.search(cleaned):
+        found.add("IN_PLANE")
+    if _DIR_THROUGH_PLANE_RE.search(cleaned):
+        found.add("THROUGH_PLANE")
     return found
 
 
@@ -1057,7 +1163,10 @@ def _resolve_extra_conditions(
                     found_loads.append(val)
         if len(found_loads) == 1:
             load_kg = found_loads[0]
-    if direction is None and candidate.property_name_std == "mold_shrinkage":
+    if direction is None and candidate.property_name_std in {
+        "mold_shrinkage",
+        "thermal_conductivity",
+    }:
         found_dirs: set[str] = set()
         for _label, text in sources:
             found_dirs.update(_match_directions_in_text(text))
@@ -1454,6 +1563,37 @@ _CANONICAL_UNIT_ALIASES: dict[str, tuple[str, str]] = {
     "vol.%": ("percent_basis", "vol%"),
     "%vol": ("percent_basis", "vol%"),
     "mm/mm": ("shrinkage", "mm/mm"),
+    "mj/mm2": ("area_impact", "mj/mm2"),
+    "mj/mm^2": ("area_impact", "mj/mm2"),
+    "j/cm": ("linear_impact", "j/cm"),
+    "kgf*cm/cm": ("linear_impact", "kgf*cm/cm"),
+    "kgf-cm/cm": ("linear_impact", "kgf*cm/cm"),
+    "kgfcm/cm": ("linear_impact", "kgf*cm/cm"),
+    "kv/mm": ("dielectric_strength", "kv/mm"),
+    "kvmm-1": ("dielectric_strength", "kv/mm"),
+    "mv/m": ("dielectric_strength", "mv/m"),
+    "v/mil": ("dielectric_strength", "v/mil"),
+    "kv/cm": ("dielectric_strength", "kv/cm"),
+    "v/mm": ("dielectric_strength", "v/mm"),
+    "w/(m*k)": ("thermal_conductivity", "w/(m*k)"),
+    "w/m*k": ("thermal_conductivity", "w/(m*k)"),
+    "w/mk": ("thermal_conductivity", "w/(m*k)"),
+    "wm-1k-1": ("thermal_conductivity", "w/(m*k)"),
+    "w*m^-1*k^-1": ("thermal_conductivity", "w/(m*k)"),
+    "w*m-1*k-1": ("thermal_conductivity", "w/(m*k)"),
+    "btu*in/(h*ft2*f)": ("thermal_conductivity", "btu*in/(h*ft2*f)"),
+    "btu*in/(h*ft^2*°f)": ("thermal_conductivity", "btu*in/(h*ft2*f)"),
+    "btu*in/(h*ft2*°f)": ("thermal_conductivity", "btu*in/(h*ft2*f)"),
+    "shored": ("hardness", "shore_d"),
+    "scaled": ("hardness", "shore_d"),
+    "hd": ("hardness", "shore_d"),
+    "shorea": ("hardness", "shore_a"),
+    "scalea": ("hardness", "shore_a"),
+    "ha": ("hardness", "shore_a"),
+    "ω/sq": ("surface_resistivity", "ohm/sq"),
+    "ω/□": ("surface_resistivity", "ohm/sq"),
+    "ohm/sq": ("surface_resistivity", "ohm/sq"),
+    "ohm/□": ("surface_resistivity", "ohm/sq"),
 }
 
 
@@ -1508,6 +1648,31 @@ _CASE_SENSITIVE_RESISTIVITY_ALIASES: dict[str, tuple[str, str]] = {
     "mΩm": ("volume_resistivity", "milliohm*m"),
     "mohm*m": ("volume_resistivity", "milliohm*m"),
     "mohm-m": ("volume_resistivity", "milliohm*m"),
+    "TΩ/sq": ("surface_resistivity", "tohm/sq"),
+    "TΩ/□": ("surface_resistivity", "tohm/sq"),
+    "Tohm/sq": ("surface_resistivity", "tohm/sq"),
+    "TOhm/sq": ("surface_resistivity", "tohm/sq"),
+    "TOhm/□": ("surface_resistivity", "tohm/sq"),
+    "GΩ/sq": ("surface_resistivity", "gohm/sq"),
+    "GΩ/□": ("surface_resistivity", "gohm/sq"),
+    "Gohm/sq": ("surface_resistivity", "gohm/sq"),
+    "GOhm/sq": ("surface_resistivity", "gohm/sq"),
+    "GOhm/□": ("surface_resistivity", "gohm/sq"),
+    "MΩ/sq": ("surface_resistivity", "mohm/sq"),
+    "MΩ/□": ("surface_resistivity", "mohm/sq"),
+    "Mohm/sq": ("surface_resistivity", "mohm/sq"),
+    "MOhm/sq": ("surface_resistivity", "mohm/sq"),
+    "MOhm/□": ("surface_resistivity", "mohm/sq"),
+    "kΩ/sq": ("surface_resistivity", "kohm/sq"),
+    "kΩ/□": ("surface_resistivity", "kohm/sq"),
+    "kohm/sq": ("surface_resistivity", "kohm/sq"),
+    "kOhm/sq": ("surface_resistivity", "kohm/sq"),
+    "kOhm/□": ("surface_resistivity", "kohm/sq"),
+    "mΩ/sq": ("surface_resistivity", "milliohm/sq"),
+    "mΩ/□": ("surface_resistivity", "milliohm/sq"),
+    "mohm/sq": ("surface_resistivity", "milliohm/sq"),
+    "mOhm/sq": ("surface_resistivity", "milliohm/sq"),
+    "mOhm/□": ("surface_resistivity", "milliohm/sq"),
 }
 
 
@@ -1548,7 +1713,14 @@ def _extract_source_units(texts: list[str]) -> dict[str, set[str]]:
         for dimension, canonical, pattern in _SOURCE_UNIT_PATTERNS:
             if pattern.search(masked):
                 found.setdefault(dimension, set()).add(canonical)
-                if dimension in {"cte", "area_impact", "volume_resistivity"}:
+                if dimension in {
+                    "cte",
+                    "area_impact",
+                    "surface_resistivity",
+                    "volume_resistivity",
+                    "dielectric_strength",
+                    "thermal_conductivity",
+                }:
                     masked = pattern.sub(" ", masked)
     return found
 
@@ -1660,11 +1832,52 @@ def _check_source_unit_consistency(
     return ["unit_mismatch_with_source"]
 
 
+def _is_no_break_qualitative(
+    property_name_std: str,
+    raw_value_str: str | None,
+    raw_unit: str | None,
+) -> bool:
+    """True for qualitative NB/No Break/n/b/不断/N (+impact unit) impact values."""
+
+    if property_name_std not in _IMPACT_PROPERTIES or not raw_value_str:
+        return False
+    text = raw_value_str.strip()
+    if not text:
+        return False
+    if _NO_BREAK_TEXT_RE.fullmatch(text):
+        return True
+    if _NO_BREAK_N_UNIT_RE.fullmatch(text):
+        return True
+    return bool(
+        _NO_BREAK_BARE_N_RE.fullmatch(text)
+        and raw_unit
+        and _IMPACT_UNIT_HINT_RE.search(raw_unit)
+    )
+
+
+def _is_bare_ohm_unit(raw_unit: str | None) -> bool:
+    return raw_unit is not None and _BARE_OHM_RE.fullmatch(raw_unit) is not None
+
+
+def _allows_bare_ohm_surface_resistivity(row_context: str, caption_context: str) -> bool:
+    """Permit bare Ohm/Ω ONLY when context explicitly states surface resistivity/std and never volume."""
+
+    if _SURFACE_RES_CONTEXT_NEG_RE.search(row_context):
+        return False
+    if _SURFACE_RES_CONTEXT_POS_RE.search(row_context):
+        return True
+    if caption_context and not _SURFACE_RES_CONTEXT_NEG_RE.search(caption_context):
+        return _SURFACE_RES_CONTEXT_POS_RE.search(caption_context) is not None
+    return False
+
+
 def _normalize(
     candidate: ExtractedPropertyCandidate,
     *,
     allow_plus_minus: bool = False,
     polymer_family: str | None = None,
+    row_context: str = "",
+    caption_context: str = "",
 ) -> tuple[_Norm, list[str]]:
     standard = normalize_test_standard(candidate.test_standard_raw)
     family = standard.family
@@ -1674,11 +1887,24 @@ def _normalize(
     category = _category(candidate.property_name_std)
     if not candidate.raw_value_str:
         return _empty_norm(family, specimen, category), ["empty_value"]
+    if _is_no_break_qualitative(
+        candidate.property_name_std,
+        candidate.raw_value_str,
+        candidate.raw_unit,
+    ):
+        return _null_norm("exact", family, specimen, category), ["no_break_qualitative"]
+    effective_raw_unit = candidate.raw_unit
+    if (
+        candidate.property_name_std == "surface_resistivity"
+        and _is_bare_ohm_unit(candidate.raw_unit)
+        and _allows_bare_ohm_surface_resistivity(row_context, caption_context)
+    ):
+        effective_raw_unit = "Ohm/sq"
     try:
         result = normalize_property_value(
             candidate.property_name_std,
             candidate.raw_value_str,
-            candidate.raw_unit,
+            effective_raw_unit,
             allow_plus_minus=allow_plus_minus,
             polymer_family=polymer_family,
         )
@@ -1755,21 +1981,18 @@ def _category(property_name_std: str) -> str | None:
     return spec.category
 
 
-def _check_scientific_gates(
+def _scientific_contexts(
     candidate: ExtractedPropertyCandidate,
-    norm: _Norm,
+    norm: _Norm | None,
     *,
     col_headers: list[str],
     row_headers: list[str],
     cell_text: str,
     grid: dict[str, Any],
     block: ParsedBlockDraft,
-    resolved_family: str | None,
-) -> list[str]:
-    """Deterministic hard scientific gates blocking ``auto_approved``."""
-
-    prop = candidate.property_name_std
+) -> tuple[str, str]:
     cand_specimen = getattr(candidate, "specimen_code", None)
+    norm_specimen = norm.specimen_code if norm is not None else None
     table = str(block.block_type).lower() == "table"
     row_parts: list[str] = []
     caption_parts: list[str] = []
@@ -1777,7 +2000,7 @@ def _check_scientific_gates(
         candidate.property_name_raw,
         candidate.test_standard_raw,
         cand_specimen,
-        norm.specimen_code,
+        norm_specimen,
         candidate.evidence_quote,
     ):
         if item:
@@ -1810,8 +2033,33 @@ def _check_scientific_gates(
         block_caption = str(block.caption or "").strip()
         if block_caption:
             caption_parts.append(block_caption)
-    row_context = "\n".join(row_parts)
-    caption_context = "\n".join(caption_parts)
+    return "\n".join(row_parts), "\n".join(caption_parts)
+
+
+def _check_scientific_gates(
+    candidate: ExtractedPropertyCandidate,
+    norm: _Norm,
+    *,
+    col_headers: list[str],
+    row_headers: list[str],
+    cell_text: str,
+    grid: dict[str, Any],
+    block: ParsedBlockDraft,
+    resolved_family: str | None,
+) -> list[str]:
+    """Deterministic hard scientific gates blocking ``auto_approved``."""
+
+    prop = candidate.property_name_std
+    cand_specimen = getattr(candidate, "specimen_code", None)
+    row_context, caption_context = _scientific_contexts(
+        candidate,
+        norm,
+        col_headers=col_headers,
+        row_headers=row_headers,
+        cell_text=cell_text,
+        grid=grid,
+        block=block,
+    )
     family = (resolved_family or "").strip().upper()
     reasons: list[str] = []
 
@@ -1843,6 +2091,49 @@ def _check_scientific_gates(
         )
         if has_row_unnotched or has_caption_unnotched:
             reasons.append("unnotched_impact_mismatch")
+
+    if prop in {"unnotched_impact_kj_m2", "unnotched_impact_j_m"}:
+        spec_keys = {
+            str(s).strip().casefold()
+            for s in (cand_specimen, norm.specimen_code)
+            if s and str(s).strip()
+        }
+        has_row_reverse = (
+            _REVERSE_NOTCHED_RE.search(row_context) is not None
+            or (
+                _ASTM_D256_RE.search(row_context) is not None
+                and _METHOD_E_RE.search(row_context) is not None
+            )
+        )
+        has_row_unnotched = (
+            bool(spec_keys & _UNNOTCHED_SPECIMEN_CODES)
+            or _UNNOTCHED_POSITIVE_RE.search(row_context) is not None
+        )
+        has_caption_reverse = (
+            bool(caption_context)
+            and not has_row_unnotched
+            and (
+                _REVERSE_NOTCHED_RE.search(caption_context) is not None
+                or (
+                    _ASTM_D256_RE.search(caption_context) is not None
+                    and _METHOD_E_RE.search(caption_context) is not None
+                )
+            )
+        )
+        if has_row_reverse or has_caption_reverse:
+            reasons.append("reverse_notched_impact_mismatch")
+        else:
+            has_row_notched = (
+                bool(spec_keys & _NOTCHED_SPECIMEN_CODES)
+                or _NOTCHED_POSITIVE_RE.search(row_context) is not None
+            )
+            has_caption_notched = (
+                bool(caption_context)
+                and not has_row_unnotched
+                and _NOTCHED_POSITIVE_RE.search(caption_context) is not None
+            )
+            if has_row_notched or has_caption_notched:
+                reasons.append("notched_impact_mismatch")
 
     if prop == "limiting_oxygen_index":
         endpoints = [v for v in (norm.si_lower, norm.si_upper) if v is not None]

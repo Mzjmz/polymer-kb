@@ -134,6 +134,14 @@ def test_gateway_guide_synced_and_no_stale_conflicts() -> None:
     assert "/api/v1/auth/me" in text
     assert "W14C_MULTIWORKER_REDIS_BENCHMARK.md" in text
     assert "ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md" in text
+    assert "33" in text
+    assert "26" in text
+    assert "IN_PLANE" in text
+    assert "THROUGH_PLANE" in text
+    assert "notched_impact_mismatch" in text
+    assert "reverse_notched_impact_mismatch" in text
+    assert "no_break_qualitative" in text
+    assert "27 码" in text
 
 
 def test_usage_guide_synced_with_ontology_and_gateway_routes() -> None:
@@ -146,6 +154,20 @@ def test_usage_guide_synced_with_ontology_and_gateway_routes() -> None:
     assert "17 个代码" not in text
     assert "34" in text
     assert "26" in text
+    assert "33" in text
+    assert "unnotched_impact_kj_m2" in text
+    assert "unnotched_impact_j_m" in text
+    assert "shore_hardness_d" in text
+    assert "shore_hardness_a" in text
+    assert "surface_resistivity" in text
+    assert "dielectric_strength" in text
+    assert "thermal_conductivity" in text
+    assert "IN_PLANE" in text
+    assert "THROUGH_PLANE" in text
+    assert "notched_impact_mismatch" in text
+    assert "reverse_notched_impact_mismatch" in text
+    assert "no_break_qualitative" in text
+    assert "27 码" in text
     assert "melt_flow_rate" in text
     assert "limiting_oxygen_index" in text
     assert "comparative_tracking_index" in text

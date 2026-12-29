@@ -49,7 +49,7 @@ def test_benchmark_schema_and_coverage() -> None:
     assert set(mod.WAVE12_FAMILIES) <= families
     assert set(mod.WAVE12_PROPERTIES) <= props
     assert len(POLYMER_FAMILIES) == 34
-    assert len(PROPERTY_VOCABULARY) == 26
+    assert len(PROPERTY_VOCABULARY) == 33
 
     std_prefixes = {
         normalize_test_standard(r["test_standard_raw"]).family.split()[0]

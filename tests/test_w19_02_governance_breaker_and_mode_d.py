@@ -159,8 +159,12 @@ def test_batch_approve_blocklist_replaces_dead_code_and_covers_all_codes() -> No
         "unsupported_enum",
         "invalid_condition_state",
         "plus_minus_unsupported",
+        "reverse_notched_impact_mismatch",
+        "no_break_qualitative",
+        "notched_impact_mismatch",
     }
     assert "unit_inconsistent" not in workflows_mod._BATCH_APPROVE_BLOCKED_REASONS
+    assert len(expected) == 27
     assert expected.issubset(workflows_mod._BATCH_APPROVE_BLOCKED_REASONS)
 
 

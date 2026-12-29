@@ -32,7 +32,7 @@ THICKNESS_ABS_TOL_MM = 0.05
 LOAD_ABS_TOL_MPA = 0.05
 LOAD_ABS_TOL_KG = 0.05
 FREQUENCY_REL_TOL = 0.05
-VALID_DIRECTIONS: frozenset[str] = frozenset({"MD", "TD", "ISO"})
+VALID_DIRECTIONS: frozenset[str] = frozenset({"MD", "TD", "ISO", "IN_PLANE", "THROUGH_PLANE"})
 
 _ABS_TOLERANCES = {
     "condition_temp_c": TEMP_ABS_TOL_C,

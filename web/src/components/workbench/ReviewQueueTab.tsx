@@ -11,6 +11,7 @@ import { usePortal } from "../../state/PortalContext";
 import { ownLookup } from "../../utils/conditions";
 import { CONDITION_STATES, VALUE_ROLE_LABELS } from "../../utils/constants";
 import { formatConditionState, formatDateTime, formatPropertyLabel, formatReviewStatus } from "../../utils/format";
+import { CONDITION_DIRECTION_LABELS } from "../../utils/ontology";
 import { FourElementCallout } from "../FourElementCallout";
 import { IconAlert, IconCheck, IconRefresh } from "../Icons";
 
@@ -24,6 +25,9 @@ export const COMMON_REASON_CODES = [
   "grade_header_contradiction",
   "unresolved_grade",
   "unnotched_impact_mismatch",
+  "notched_impact_mismatch",
+  "reverse_notched_impact_mismatch",
+  "no_break_qualitative",
   "loi_out_of_bounds",
   "processing_temp_as_melting_temp",
   "amorphous_polymer_melting_temp",
@@ -56,6 +60,9 @@ export const HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS: ReadonlySet<string> = new 
   "grade_header_contradiction",
   "unresolved_grade",
   "unnotched_impact_mismatch",
+  "notched_impact_mismatch",
+  "reverse_notched_impact_mismatch",
+  "no_break_qualitative",
   "loi_out_of_bounds",
   "processing_temp_as_melting_temp",
   "amorphous_polymer_melting_temp",
@@ -83,6 +90,9 @@ export const REASON_CODE_LABELS: Record<string, string> = {
   grade_header_contradiction: "牌号与表头矛盾",
   unresolved_grade: "牌号未消歧",
   unnotched_impact_mismatch: "无缺口冲击误映射为缺口冲击",
+  notched_impact_mismatch: "缺口冲击不可混入无缺口冲击体系",
+  reverse_notched_impact_mismatch: "反向缺口冲击不可混入缺口/无缺口体系",
+  no_break_qualitative: "无断裂 (NB/No Break) 属定性结果，须人工确认或标定",
   loi_out_of_bounds: "极限氧指数 (LOI) 越界",
   processing_temp_as_melting_temp: "加工温度误标为熔点",
   amorphous_polymer_melting_temp: "非晶聚合物异常出现熔点",
@@ -146,6 +156,19 @@ export function getBlockedHighRiskReason(reasonCode: string | null | undefined):
   return null;
 }
 
+export function getItemBlockedHighRiskReason(
+  item: Pick<ReviewQueueItemPayload, "reason_code" | "blocked_high_risk_reason">,
+): string | null {
+  const fromServer =
+    typeof item.blocked_high_risk_reason === "string"
+      ? item.blocked_high_risk_reason.trim().toLowerCase()
+      : "";
+  if (fromServer) {
+    return getBlockedHighRiskReason(fromServer) ?? fromServer;
+  }
+  return getBlockedHighRiskReason(item.reason_code);
+}
+
 export function formatBatchFailureMessage(code?: string, detail?: string): string {
   if (code === "high_risk_requires_manual_edit") {
     return "高风险数据禁止批量直批，请点开手工修订审批";
@@ -155,7 +178,7 @@ export function formatBatchFailureMessage(code?: string, detail?: string): strin
 
 type ReviewStatusFilter = "open" | "resolved" | "dismissed";
 type DecisionAction = ReviewDecisionRequest["action"];
-type DirectionOption = "" | "MD" | "TD" | "ISO";
+type DirectionOption = "" | "MD" | "TD" | "ISO" | "IN_PLANE" | "THROUGH_PLANE";
 
 interface ItemDecisionDraft {
   action: DecisionAction;
@@ -189,7 +212,15 @@ function numToInput(value: number | null | undefined): string {
 }
 
 function normalizeDirection(value: string | null | undefined): DirectionOption {
-  if (value === "MD" || value === "TD" || value === "ISO") return value;
+  if (
+    value === "MD" ||
+    value === "TD" ||
+    value === "ISO" ||
+    value === "IN_PLANE" ||
+    value === "THROUGH_PLANE"
+  ) {
+    return value;
+  }
   return "";
 }
 
@@ -204,8 +235,9 @@ function makeDefaultDraft(item: ReviewQueueItemPayload): ItemDecisionDraft {
   ];
   const cond = (item.condition_state ?? "dry") as ConditionState;
   const validConds: ConditionState[] = ["dry", "conditioned", "unspecified"];
+  const blockedReason = getItemBlockedHighRiskReason(item);
   return {
-    action: item.prop_id ? "approve" : "dismiss",
+    action: item.prop_id ? (blockedReason ? "edit_approve" : "approve") : "dismiss",
     raw_value_str: item.raw_value_str ?? "",
     raw_unit: item.raw_unit ?? "",
     value_role: validRoles.includes(role) ? role : "typical",
@@ -470,7 +502,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
       if (!selectedIds.has(item.review_id)) continue;
       if (item.prop_id) {
         withProp += 1;
-        if (getBlockedHighRiskReason(item.reason_code)) {
+        if (getItemBlockedHighRiskReason(item)) {
           blockedHighRiskCount += 1;
         } else {
           approvableWithProp += 1;
@@ -511,13 +543,32 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
   const handleSubmitDecision = async (item: ReviewQueueItemPayload) => {
     if (!canWrite || submittingId !== null || batchRunning) return;
     const draft = drafts[item.review_id] ?? makeDefaultDraft(item);
+    const blockedReason = getItemBlockedHighRiskReason(item);
 
     // Client-side prop_id gating safeguard
     const effectiveAction: DecisionAction = item.prop_id
       ? draft.action === "dismiss"
-        ? "approve"
+        ? blockedReason
+          ? "edit_approve"
+          : "approve"
         : draft.action
       : "dismiss";
+
+    // Defensive guard against accidental bare approve submission on high-risk rows
+    if (item.prop_id && blockedReason && effectiveAction === "approve") {
+      setItemErrors((prev) => ({
+        ...prev,
+        [item.review_id]: {
+          kind: "validation",
+          step: "高风险单条直接通过已拦截",
+          reason: `该条目命中高风险阻断码 ${blockedReason}，禁止直接批准放行 (approve)`,
+          impact: "该审核条目保持原状态未修改",
+          nextStep: "请改用“修改并批准 (edit_approve)”人工修订确认，或选择“驳回 (reject)”。",
+          retryable: false,
+        },
+      }));
+      return;
+    }
 
     const supersedeIds = draft.supersede_existing
       .split(/[,，\s]+/)
@@ -676,7 +727,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
       if (!selectedIds.has(item.review_id)) return false;
       if (action === "dismiss") return item.prop_id == null;
       if (action === "approve") {
-        return item.prop_id != null && !getBlockedHighRiskReason(item.reason_code);
+        return item.prop_id != null && !getItemBlockedHighRiskReason(item);
       }
       return item.prop_id != null;
     });
@@ -1152,7 +1203,7 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
               const isOpen = item.status === "open";
               const isBusy = submittingId === item.review_id || batchRunning;
               const hasProp = item.prop_id != null;
-              const blockedReason = getBlockedHighRiskReason(item.reason_code);
+              const blockedReason = getItemBlockedHighRiskReason(item);
               const reasonLabel =
                 ownLookup(REASON_CODE_LABELS, (blockedReason ?? item.reason_code).toLowerCase()) ??
                 null;
@@ -1294,7 +1345,11 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
                         <span className="cond-tag mono">MFR：{item.condition_load_kg} kg</span>
                       ) : null}
                       {item.condition_direction ? (
-                        <span className="cond-tag mono">方向：{item.condition_direction}</span>
+                        <span className="cond-tag mono">
+                          方向：
+                          {ownLookup(CONDITION_DIRECTION_LABELS, item.condition_direction) ??
+                            item.condition_direction}
+                        </span>
                       ) : null}
                       <span className="cond-tag" title={item.doc_id}>
                         来源文档：{item.file_name ?? item.doc_id}
@@ -1319,9 +1374,11 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
                   {isOpen ? (
                     <div className="wb-review-decision">
                       <div className="wb-review-gate-hint" role="note">
-                        {hasProp
-                          ? "已关联物性请使用批准/修改批准/驳回"
-                          : "该条目未关联结构化物性，仅支持忽略关闭 (dismiss)"}
+                        {!hasProp
+                          ? "该条目未关联结构化物性，仅支持忽略关闭 (dismiss)"
+                          : blockedReason
+                            ? `高风险条目（${blockedReason}）已禁用单条直接通过 (approve)，请改用修改并批准 (edit_approve) 或驳回 (reject)`
+                            : "已关联物性请使用批准/修改批准/驳回"}
                       </div>
 
                       <div className="wb-review-controls">
@@ -1337,8 +1394,13 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
                               })
                             }
                           >
-                            <option value="approve" disabled={!hasProp}>
-                              批准放行 (approve)
+                            <option
+                              value="approve"
+                              disabled={!hasProp || Boolean(blockedReason)}
+                            >
+                              {blockedReason
+                                ? "直接通过（高风险已禁用，请改用修正通过或驳回）"
+                                : "批准放行 (approve)"}
                             </option>
                             <option value="edit_approve" disabled={!hasProp}>
                               修改并批准 (edit_approve)
@@ -1582,6 +1644,8 @@ export const ReviewQueueTab: React.FC<{ batchChunkSize?: number }> = ({
                               <option value="MD">MD（纵向）</option>
                               <option value="TD">TD（横向）</option>
                               <option value="ISO">ISO（各向同性）</option>
+                              <option value="IN_PLANE">面内 (In-Plane)</option>
+                              <option value="THROUGH_PLANE">穿透/法向 (Through-Plane)</option>
                             </select>
                           </div>
                         </div>

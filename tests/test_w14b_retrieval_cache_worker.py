@@ -597,11 +597,18 @@ def test_router_unit_src_and_si_conversions_match_properties() -> None:
         assert q.predicates[0].property_name_std == "volume_resistivity"
         assert q.predicates[0].value_si == pytest.approx(expected)
 
-    # [m1] Unmapped units (cm³/10min, kV/mm) never trigger value_with_unit_or_enum or Mode A.
+    # [m1] dielectric_strength (kV/mm) joined the 33-item vocabulary in W20 and now
+    # triggers Mode A + value_with_unit_or_enum.
+    ds_route = route_query("介电强度 > 25 kV/mm")
+    assert ds_route.mode == "A"
+    assert "value_with_unit_or_enum" in ds_route.trigger_reasons
+    assert route_query("介电强度 25 kV/mm 的环氧体系").mode == "A"
+
+    # Truly unmapped units (cm³/10min, HRR) never trigger value_with_unit_or_enum or Mode A.
     assert "value_with_unit_or_enum" not in route_query("MVR > 10 cm³/10min").trigger_reasons
-    assert "value_with_unit_or_enum" not in route_query("介电强度 > 25 kV/mm").trigger_reasons
+    assert "value_with_unit_or_enum" not in route_query("洛氏硬度 > 110 HRR").trigger_reasons
     assert route_query("MVR 为 10 cm³/10min 时的流变行为").mode == "B"
-    assert route_query("介电强度 25 kV/mm 的环氧体系").mode == "B"
+    assert route_query("洛氏硬度为 110 HRR 的环氧体系").mode == "B"
 
 
 # ---------------------------------------------------------------------------

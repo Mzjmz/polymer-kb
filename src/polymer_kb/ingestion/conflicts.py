@@ -41,7 +41,7 @@ _UNSUPPORTED_RELATIONS = frozenset(
 _MODEL_CONFLICT_STATUSES = frozenset({"auto_approved", "conflict"})
 _INACTIVE_STATUSES = frozenset({"rejected", "superseded"})
 _SAVEPOINTS = itertools.count(1)
-_VALID_DIRECTIONS = frozenset({"MD", "TD", "ISO"})
+_VALID_DIRECTIONS = frozenset({"MD", "TD", "ISO", "IN_PLANE", "THROUGH_PLANE"})
 _OPTIONAL_009_COLUMNS = ("condition_load_kg", "condition_direction")
 _CONN_009_COLUMNS_CACHE: weakref.WeakKeyDictionary[Any, dict[str, tuple[str, ...]]] = (
     weakref.WeakKeyDictionary()

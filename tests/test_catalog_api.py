@@ -189,8 +189,8 @@ def test_get_catalog_overview_full_distribution_vocabulary_and_scope() -> None:
         CatalogDocTypeSummary(doc_type="PAPER", document_count=2),
     ]
 
-    # All 26 property vocabulary items with SI units and sorted UL94 enum values.
-    assert len(result.property_vocabulary) == len(PROPERTY_VOCABULARY) == 26
+    # All 33 property vocabulary items with SI units and sorted UL94 enum values.
+    assert len(result.property_vocabulary) == len(PROPERTY_VOCABULARY) == 33
     expected_order = sorted(
         result.property_vocabulary,
         key=lambda item: (item.category, item.property_name_std),

@@ -158,8 +158,8 @@ def _verify_table_row(
 # ---------------------------------------------------------------------------
 
 
-def test_property_vocabulary_count_locked_at_26() -> None:
-    assert len(PROPERTY_VOCABULARY) == 26
+def test_property_vocabulary_count_locked_at_33() -> None:
+    assert len(PROPERTY_VOCABULARY) == 33
 
 
 # ---------------------------------------------------------------------------

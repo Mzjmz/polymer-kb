@@ -117,7 +117,7 @@ def _tds_payload() -> list[dict[str, Any]]:
                 "<table>"
                 "<tr><th>Property</th><th>ULTEM 2300</th><th>Unit</th><th>Standard</th></tr>"
                 "<tr><td>Tensile strength</td><td>170</td><td>MPa</td><td>ASTM D638</td></tr>"
-                "<tr><td>Dielectric strength</td><td>28</td><td>kV/mm</td><td>ASTM D149</td></tr>"
+                "<tr><td>Shore OO hardness</td><td>45</td><td>Shore OO</td><td>ASTM D2240</td></tr>"
                 "<tr><td>Refractive index</td><td>1.66</td><td>-</td><td>ASTM D542</td></tr>"
                 "<tr><td>Compressive modulus</td><td>4200</td><td>MPa</td><td>ASTM D695</td></tr>"
                 "<tr><td>Shear strength</td><td>96</td><td>MPa</td><td>ASTM D732</td></tr>"
@@ -144,13 +144,13 @@ def _mixed_candidates() -> list[dict[str, Any]]:
             "evidence_page": 1,
         },
         {
-            "property_name_std": "dielectric_strength",
-            "property_name_raw": "Dielectric strength",
+            "property_name_std": "shore_hardness_oo",
+            "property_name_raw": "Shore OO hardness",
             "grade_raw": "ULTEM 2300",
             "value_role": "typical",
-            "raw_value_str": "28",
-            "raw_unit": "kV/mm",
-            "test_standard_raw": "ASTM D149",
+            "raw_value_str": "45",
+            "raw_unit": "Shore OO",
+            "test_standard_raw": "ASTM D2240",
             "condition_state": "unspecified",
             "source_row_idx": 2,
             "source_col_idx": 1,
@@ -265,7 +265,7 @@ def test_mixed_valid_and_unknown_properties_safely_deferred(
         assert row["payload"]["deferred_as_safe"] is True
         assert row["payload"]["verifier_report_json"]["is_safe_deferral"] is False
     assert {row["payload"]["property_name_std"] for row in unknown_reviews} == {
-        "dielectric_strength",
+        "shore_hardness_oo",
         "refractive_index",
         "compressive_modulus",
         "shear_strength",
@@ -314,7 +314,7 @@ def test_unknown_property_with_concurrent_non_safe_reason_stays_non_safe(
 ) -> None:
     unknown_and_bad_state = _make_draft(
         block_id="blk-u1",
-        property_name_std="dielectric_strength",
+        property_name_std="shore_hardness_oo",
         condition_state="humid",
         is_safe_deferral=False,
         reason_codes=["unknown_property"],
@@ -385,7 +385,7 @@ def test_blank_and_edge_fields_are_never_persisted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     drafts = [
-        _make_draft(block_id="   ", property_name_std="dielectric_strength", is_safe_deferral=False, reason_codes=["unknown_property"]),
+        _make_draft(block_id="   ", property_name_std="shore_hardness_oo", is_safe_deferral=False, reason_codes=["unknown_property"]),
         _make_draft(block_id="blk-doc-blank", doc_id="   ", property_name_std="tensile_strength", reason_codes=[]),
         _make_draft(block_id="blk-grade-blank", grade_id="   ", property_name_std="tensile_strength", reason_codes=[]),
         _make_draft(block_id="blk-prop-blank", property_name_std="   ", reason_codes=[]),
@@ -395,7 +395,7 @@ def test_blank_and_edge_fields_are_never_persisted(
         _make_draft(block_id="blk-prop-list", property_name_std=["tensile_strength"], reason_codes=[]),
         _make_draft(block_id="blk-state-list", condition_state=["dry"], reason_codes=[]),
         _make_draft(block_id="blk-valid", raw_value_str="180", is_safe_deferral=True),
-        _make_draft(block_id="blk-dedup", property_name_std="dielectric_strength", raw_value_str="99", reason_codes=["unknown_property"]),
+        _make_draft(block_id="blk-dedup", property_name_std="shore_hardness_oo", raw_value_str="99", reason_codes=["unknown_property"]),
     ]
     monkeypatch.setattr(
         pipeline,
@@ -412,7 +412,7 @@ def test_blank_and_edge_fields_are_never_persisted(
 
     monkeypatch.setattr(pipeline, "persist_verified_properties", _fake_persist)
     conn = _RecordingConn(
-        dedupe_existing={("blk-dedup", "unknown_property", "dielectric_strength", "99")}
+        dedupe_existing={("blk-dedup", "unknown_property", "shore_hardness_oo", "99")}
     )
     result = ingest_mineru_payload(
         conn,  # type: ignore[arg-type]
@@ -532,8 +532,8 @@ def test_gradeless_draft_behavior_preserved(
         doc_id="doc-w1702-gradeless",
         block_id="blk-g3",
         grade_id=None,
-        property_name_std="dielectric_strength",
-        raw_value_str="28",
+        property_name_std="shore_hardness_oo",
+        raw_value_str="45",
         is_safe_deferral=False,
         reason_codes=["ambiguous_grade", "unknown_property"],
     )
@@ -590,7 +590,7 @@ def test_gradeless_draft_behavior_preserved(
 @pytest.mark.parametrize(
     "bad_property",
     [
-        "dielectric_strength",
+        "shore_hardness_oo",
         "refractive_index",
         "compressive_modulus",
         "shear_strength",

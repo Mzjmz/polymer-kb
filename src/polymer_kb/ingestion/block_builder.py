@@ -77,6 +77,7 @@ def build_parsed_blocks(
     *,
     enable_headerless_table_merge: bool = False,
     include_image_blocks: bool = False,
+    doc_type: str = "PAPER",
 ) -> list[ParsedBlockDraft]:
     """Turn a MinerU ``content_list`` or ``middle.json`` into L2 drafts.
 
@@ -88,6 +89,9 @@ def build_parsed_blocks(
     or ``img_path`` are retained inline in reading order as ``block_type="text"``
     figure-summary placeholders without entering table merging or footnote
     binding.
+
+    When ``doc_type == "TDS"``, pluggable OEM TDS layout adapters run in two
+    gated stages around footnote binding without modifying ``content_html``.
     """
 
     payload = _unwrap_payload(mineru_payload)
@@ -98,12 +102,27 @@ def build_parsed_blocks(
         include_image_blocks=include_image_blocks,
     )
     _assign_section_paths(drafts)
+    if doc_type == "TDS":
+        from polymer_kb.ingestion.tds_layout_adapters import apply_tds_stage_a
+
+        apply_tds_stage_a(drafts, doc_id=doc_id, doc_type=doc_type)
     tables = [draft for draft in drafts if draft.block_type == "table"]
     bind_page_footnotes(tables, _note_candidates(drafts))
-    if include_image_blocks:
-        merged = _merge_preserving_figure_blocks(
+    if doc_type == "TDS":
+        from polymer_kb.ingestion.tds_layout_adapters import apply_tds_stage_b
+
+        drafts = apply_tds_stage_b(
+            drafts,
+            doc_id=doc_id,
+            doc_type=doc_type,
+            enable_headerless_table_merge=enable_headerless_table_merge,
+        )
+    if include_image_blocks or doc_type == "TDS":
+        merged = _merge_preserving_isolated_blocks(
             drafts,
             enable_headerless_table_merge=enable_headerless_table_merge,
+            isolate_figures=include_image_blocks,
+            isolate_tds_excluded=(doc_type == "TDS"),
         )
     else:
         merged = merge_continuation_tables(
@@ -159,6 +178,69 @@ def extract_image_block_drafts(
         draft.reading_order_idx = base_reading_order + offset
         draft.content_hash = _content_hash(draft)
     return image_drafts
+
+
+def _is_tds_excluded_table(draft: ParsedBlockDraft) -> bool:
+    if draft.block_type != "table":
+        return False
+    grid = draft.table_grid_json or {}
+    return bool(grid.get("non_property_table") or grid.get("mineru_empty_table"))
+
+
+def _merge_preserving_isolated_blocks(
+    drafts: list[ParsedBlockDraft],
+    *,
+    enable_headerless_table_merge: bool,
+    isolate_figures: bool,
+    isolate_tds_excluded: bool,
+) -> list[ParsedBlockDraft]:
+    """Run continuation merging while isolating figures and/or excluded TDS tables."""
+
+    core: list[ParsedBlockDraft] = []
+    anchors: list[tuple[str | None, ParsedBlockDraft]] = []
+    last_key: str | None = None
+    for draft in drafts:
+        isolated = (isolate_figures and _is_figure_summary_draft(draft)) or (
+            isolate_tds_excluded and _is_tds_excluded_table(draft)
+        )
+        if isolated:
+            anchors.append((last_key, draft))
+        else:
+            core.append(draft)
+            last_key = draft.source_key or None
+    if not anchors:
+        return merge_continuation_tables(
+            drafts,
+            enable_headerless_table_merge=enable_headerless_table_merge,
+        )
+    merged_core = merge_continuation_tables(
+        core,
+        enable_headerless_table_merge=enable_headerless_table_merge,
+    )
+    by_anchor: dict[str, list[ParsedBlockDraft]] = {}
+    leading: list[ParsedBlockDraft] = []
+    unanchored: list[ParsedBlockDraft] = []
+    live_keys = {d.source_key for d in merged_core if d.source_key}
+    for anchor_key, blk in anchors:
+        if anchor_key is None:
+            leading.append(blk)
+        elif anchor_key in live_keys:
+            by_anchor.setdefault(anchor_key, []).append(blk)
+        else:
+            unanchored.append(blk)
+    combined: list[ParsedBlockDraft] = list(leading)
+    for draft in merged_core:
+        combined.append(draft)
+        if draft.source_key and draft.source_key in by_anchor:
+            combined.extend(by_anchor[draft.source_key])
+    for blk in unanchored:
+        insert_at = len(combined)
+        for idx, existing in enumerate(combined):
+            if existing.page_no > blk.page_no:
+                insert_at = idx
+                break
+        combined.insert(insert_at, blk)
+    return combined
 
 
 def _is_figure_summary_draft(draft: ParsedBlockDraft) -> bool:

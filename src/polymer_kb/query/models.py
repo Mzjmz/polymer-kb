@@ -57,7 +57,7 @@ class PropertyPredicate(BaseModel):
     condition_load_mpa: float | None = Field(default=None, allow_inf_nan=False)
     condition_load_tol_mpa: float = Field(default=0.05, allow_inf_nan=False)
     condition_load_kg: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    condition_direction: Literal["MD", "TD", "ISO"] | None = None
+    condition_direction: Literal["MD", "TD", "ISO", "IN_PLANE", "THROUGH_PLANE"] | None = None
     condition_thickness_mm: float | None = Field(default=None, allow_inf_nan=False)
     condition_thickness_tol_mm: float = Field(default=0.05, allow_inf_nan=False)
     condition_frequency_hz: float | None = Field(default=None, allow_inf_nan=False)

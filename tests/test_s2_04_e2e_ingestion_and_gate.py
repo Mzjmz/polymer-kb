@@ -175,10 +175,19 @@ def test_system_prompt_lists_vocabulary_units_and_candidate_fields() -> None:
         "compressive_strength",
         "dissipation_factor",
     }
-    assert set(PROPERTY_VOCABULARY) == core_17 | added_9
-    for name in core_17 | added_9:
+    added_7 = {
+        "unnotched_impact_kj_m2",
+        "unnotched_impact_j_m",
+        "shore_hardness_d",
+        "shore_hardness_a",
+        "surface_resistivity",
+        "dielectric_strength",
+        "thermal_conductivity",
+    }
+    assert set(PROPERTY_VOCABULARY) == core_17 | added_9 | added_7
+    for name in core_17 | added_9 | added_7:
         assert name in _SYSTEM_PROMPT
-    assert len(PROPERTY_VOCABULARY) == 26
+    assert len(PROPERTY_VOCABULARY) == 33
     assert len(_CANDIDATE_FIELDS) == 21
 
 

@@ -62,7 +62,7 @@ _SCI_MUL_RE = re.compile(
 )
 _SCI_POW10_RE = re.compile(r"^([+-]?)10\^([+-]?\d+)$")
 _ENDPOINT_UNIT_RE = re.compile(
-    r"^\s*(?P<num>.+?)\s*(?P<unit>(?:GPa|MPa|kPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|J/m|ppm/K|ppm/°C|g/cm³|g/cm3|g/cc|kg/m³|kg/m3|Ω·cm|Ω·m|Ohm·cm|Ohm·m|Ohm\*cm|Ohm\*m|°C|℃|°F|℉|K|%))\s*$",
+    r"^\s*(?P<num>.+?)\s*(?P<unit>(?:GPa|MPa|kPa|psi|kJ/m²|kJ/m2|kJ/m\^2|kJ\s*m-2|mJ/mm²|mJ/mm2|J/m²|J/m2|J/m|J/cm|ft[·*\-]?lbf?/in|kgf[·*\-]?cm/cm|ppm/K|ppm/°C|g/cm³|g/cm3|g/cc|kg/m³|kg/m3|[TGMkm]?(?:Ω|Ohm)/(?:sq|□)|[TGMkm]?(?:Ω|Ohm)[·*\-]?(?:cm|m)|kV/mm|kV\s*mm-1|MV/m|V/mil|kV/cm|V/mm|W/\(m[·*]K\)|W/m[·*]?K|W\s*m-1\s*K-1|BTU[·*]in/\(h[·*]ft[2²][·*]°?F\)|Shore\s*[DA]|Scale\s*[DA]|H[DA]|°C|℃|°F|℉|K|%))\s*$",
     re.IGNORECASE,
 )
 _PLAIN_NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
@@ -565,6 +565,7 @@ def _normalize_endpoint_unit(unit: str) -> str:
         .replace("²", "2")
         .replace("^", "")
         .replace("Ω", "ohm")
+        .replace("□", "sq")
         .replace("·", "*")
         .lower()
     )

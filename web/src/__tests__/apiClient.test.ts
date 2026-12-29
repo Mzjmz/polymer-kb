@@ -1348,9 +1348,9 @@ describe("exportCompare", () => {
     expect(decoded).toContain("&apos;+DuPont");
   });
 
-  it("exposes 34 polymer families and 26 standard properties with W12-01 Chinese labels", () => {
+  it("exposes 34 polymer families and 33 standard properties with W12-01/W20 Chinese labels", () => {
     expect(EXTENDED_POLYMER_FAMILIES).toHaveLength(34);
-    expect(EXTENDED_PROPERTY_VOCABULARY).toHaveLength(26);
+    expect(EXTENDED_PROPERTY_VOCABULARY).toHaveLength(33);
     expect(formatPropertyLabel("melt_flow_rate")).toContain("熔体流动速率");
     expect(formatPropertyLabel("limiting_oxygen_index")).toContain("极限氧指数");
     expect(formatPropertyLabel("comparative_tracking_index")).toContain("相比漏电起痕指数");
@@ -1360,6 +1360,13 @@ describe("exportCompare", () => {
     expect(formatPropertyLabel("flexural_strain")).toContain("弯曲应变");
     expect(formatPropertyLabel("compressive_strength")).toContain("压缩强度");
     expect(formatPropertyLabel("dissipation_factor")).toContain("介电损耗因数");
+    expect(formatPropertyLabel("unnotched_impact_kj_m2")).toContain("无缺口冲击强度");
+    expect(formatPropertyLabel("unnotched_impact_j_m")).toContain("无缺口冲击强度");
+    expect(formatPropertyLabel("shore_hardness_d")).toContain("邵氏 D 硬度");
+    expect(formatPropertyLabel("shore_hardness_a")).toContain("邵氏 A 硬度");
+    expect(formatPropertyLabel("surface_resistivity")).toContain("表面电阻率");
+    expect(formatPropertyLabel("dielectric_strength")).toContain("介电强度");
+    expect(formatPropertyLabel("thermal_conductivity")).toContain("导热系数");
     expect(formatDisplayUnit("1")).toBe("");
     expect(formatDisplayUnit("g/10min")).toBe("g/10min");
   });

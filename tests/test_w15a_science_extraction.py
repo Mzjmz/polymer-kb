@@ -140,9 +140,9 @@ def _make_base_row(**overrides: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def test_extractor_prompt_synced_to_26_properties_and_allows_loi_mfr() -> None:
+def test_extractor_prompt_synced_to_33_properties_and_allows_loi_mfr() -> None:
     vocab_count = len(PROPERTY_VOCABULARY)
-    assert vocab_count == 26
+    assert vocab_count == 33
     assert f"{vocab_count}-name vocabulary" in _SYSTEM_PROMPT
     assert f"{vocab_count} standard properties" in _SYSTEM_PROMPT
     assert "17-name vocabulary" not in _SYSTEM_PROMPT

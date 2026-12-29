@@ -369,7 +369,7 @@ def _extract_direction(echo: ConditionEcho) -> str | None:
     if raw is None:
         return None
     text = str(raw).strip().upper()
-    return text if text in {"MD", "TD", "ISO"} else (text or None)
+    return text if text in {"MD", "TD", "ISO", "IN_PLANE", "THROUGH_PLANE"} else (text or None)
 
 
 def _extract_load_kg(echo: ConditionEcho) -> float | None:
@@ -390,7 +390,9 @@ def _extract_load_kg(echo: ConditionEcho) -> float | None:
 def _test_condition_echo(echo: ConditionEcho) -> TestCondition:
     state = echo.condition_state if echo.condition_state is not None else "unspecified"
     direction = _extract_direction(echo)
-    safe_direction = direction if direction in {"MD", "TD", "ISO"} else None
+    safe_direction = (
+        direction if direction in {"MD", "TD", "ISO", "IN_PLANE", "THROUGH_PLANE"} else None
+    )
     return TestCondition(
         condition_state=state,
         condition_temp_c=echo.condition_temp_c,

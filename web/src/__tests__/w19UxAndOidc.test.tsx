@@ -489,14 +489,20 @@ describe("Wave 19 Slice 3: browser OIDC PKCE & ReviewQueue high-risk guardrails"
     expect(within(dialog2).getByLabelText(/OIDC \/ JWT Bearer Token/)).toBeInTheDocument();
   });
 
-  it("ReviewQueueTab syncs W18/W19 reason codes, badges high-risk rows, blocks batch approve, and translates failure code", async () => {
-    expect(HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.size).toBe(24);
+  it("ReviewQueueTab syncs W18/W19/W20 reason codes, badges high-risk rows, blocks batch and single approve, and translates failure code", async () => {
+    expect(HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.size).toBe(27);
     expect(HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.has("unit_inconsistent")).toBe(false);
     expect(HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.has("unit_mismatch_with_source")).toBe(true);
     expect(HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.has("condition_state_header_mismatch")).toBe(true);
+    expect(HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.has("notched_impact_mismatch")).toBe(true);
+    expect(HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.has("reverse_notched_impact_mismatch")).toBe(true);
+    expect(HIGH_RISK_BATCH_APPROVE_BLOCKED_REASONS.has("no_break_qualitative")).toBe(true);
     expect(COMMON_REASON_CODES).toContain("grade_header_mismatch");
     expect(COMMON_REASON_CODES).toContain("headerless_table_unmerged");
     expect(COMMON_REASON_CODES).toContain("unit_mismatch_with_source");
+    expect(COMMON_REASON_CODES).toContain("notched_impact_mismatch");
+    expect(COMMON_REASON_CODES).toContain("reverse_notched_impact_mismatch");
+    expect(COMMON_REASON_CODES).toContain("no_break_qualitative");
     expect(getBlockedHighRiskReason("low_confidence, unit_mismatch_with_source")).toBe(
       "unit_mismatch_with_source",
     );
@@ -648,6 +654,19 @@ describe("Wave 19 Slice 3: browser OIDC PKCE & ReviewQueue high-risk guardrails"
 
     const badges = await screen.findAllByText("高风险 · 需手工修订审批");
     expect(badges).toHaveLength(2);
+
+    // Single-item guard: high-risk items default to edit_approve with approve option disabled
+    const riskSelect102 = screen.getByLabelText("裁决动作", {
+      selector: "#rv-action-102",
+    }) as HTMLSelectElement;
+    expect(riskSelect102.value).toBe("edit_approve");
+    expect(riskSelect102.querySelector('option[value="approve"]')).toBeDisabled();
+
+    const safeSelect101 = screen.getByLabelText("裁决动作", {
+      selector: "#rv-action-101",
+    }) as HTMLSelectElement;
+    expect(safeSelect101.value).toBe("approve");
+    expect(safeSelect101.querySelector('option[value="approve"]')).not.toBeDisabled();
 
     // Selecting only high-risk items (#102 unit_mismatch_with_source & #103 condition_state_header_mismatch)
     // disables batch approve completely

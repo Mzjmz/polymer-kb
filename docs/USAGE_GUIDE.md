@@ -99,7 +99,7 @@
 | **SSE 流式** | `POST /api/v1/answer/stream`、`POST /api/v1/projects/{project_code}/advise/stream` | 实时阶段进度与逐 token 流式推送（反代须禁缓冲） |
 | **门户扩展（`portal_extras.py`）** | `GET /api/v1/evidence/{block_id}/page-image`、`POST /api/v1/feedback`、`GET /api/v1/feedback` | PDF 单页渲染溯源图像与用户反馈提交/查询 |
 | **在线 PDF 上传（`document_upload.py`）** | `POST /api/v1/documents/upload`（上限 `30 MiB`）、`GET /api/v1/documents/jobs`、`GET /api/v1/documents/jobs/{job_id}` | 异步上传、队列状态与任务追踪 |
-| **工作台与审核（`workflows.py` / `wave6d.py`）** | `GET /api/v1/projects/template.xlsx`、`POST /api/v1/projects/import`（上限 `10 MiB`）、`GET /api/v1/review/queue`、`POST /api/v1/review/{review_id}/decision`、`POST /api/v1/review-queue/batch-decide`、`GET /api/v1/projects/{project_code}/doe`、`POST /api/v1/projects/{project_code}/runs/clone`、`PATCH /api/v1/projects/{project_code}/runs/{run_code}`、`POST /api/v1/projects/{project_code}/report-drafts/extract`（上限 `10 MiB`）、`POST /api/v1/projects/{project_code}/report-drafts/{review_id}/confirm` | 课题模板下载、Excel 导入、人工审核队列与批量审批（高风险 `reason_code` 禁用批量 `approve`）、DoE、克隆配方、PATCH 实验结果、周报草稿提取与确认 |
+| **工作台与审核（`workflows.py` / `wave6d.py`）** | `GET /api/v1/projects/template.xlsx`、`POST /api/v1/projects/import`（上限 `10 MiB`）、`GET /api/v1/review/queue`、`POST /api/v1/review/{review_id}/decision`、`POST /api/v1/review-queue/batch-decide`、`GET /api/v1/projects/{project_code}/doe`、`POST /api/v1/projects/{project_code}/runs/clone`、`PATCH /api/v1/projects/{project_code}/runs/{run_code}`、`POST /api/v1/projects/{project_code}/report-drafts/extract`（上限 `10 MiB`）、`POST /api/v1/projects/{project_code}/report-drafts/{review_id}/confirm` | 课题模板下载、Excel 导入、人工审核队列与单条/批量审批（27 码高风险 `reason_code` 均禁用单条裸 `approve` 与批量 `approve`，含 `notched_impact_mismatch`、`reverse_notched_impact_mismatch` 与 `no_break_qualitative`）、DoE、克隆配方、PATCH 实验结果、周报草稿提取与确认 |
 | **生命周期管理（Wave 15-B）** | `POST /api/v1/projects`、`PATCH /api/v1/projects/{project_code}`、`DELETE /api/v1/documents/{doc_id}` | 课题创建/更新与文档软删除下架（受冻结 `v1` 写保护守卫约束） |
 | **可选 OpenAI 兼容** | `GET /v1/models`、`POST /v1/chat/completions` | 默认关闭，需 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` |
 | **Streamable HTTP MCP** | `POST/GET /mcp` | 严格 4 个原子工具（与 `stdio` 同源） |
@@ -555,7 +555,7 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 
 | 字段 | 类型 | 必填 | 默认 | 约束 | 含义 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `property_name_std` | string | 必填 | 无 | 必须是下面 **26 个**标准物性名之一，否则 **422** | 标准物性名 |
+| `property_name_std` | string | 必填 | 无 | 必须是下面 **33 个**标准物性名之一（由 26 项基础词表向前扩容至 33 项商业物性），否则 **422** | 标准物性名 |
 | `comparator` | string 或 null | 可选 | `null` | `eq` `gt` `gte` `lt` `lte` `between` | 数值比较。枚举物性可以不填比较符，只填 `enum_value_std` |
 | `value_si` | number 或 null | 视比较符 | `null` | `eq/gt/gte/lt/lte` 必填 | 单边界，单位已经是该物性的 SI |
 | `value_si_min` | number 或 null | 视比较符 | `null` | `between` 必填，且 `<= value_si_max` | 区间下界 |
@@ -579,7 +579,7 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 | `condition_frequency_hz` | number 或 null | 可选 | `null` |  | 频率 Hz |
 | `condition_frequency_rel_tol` | number | 可选 | **`0.05`** | `>= 0` | 频率相对容差 |
 | `condition_load_kg` | number 或 null | 可选 | `null` | `> 0` | 载荷 kg（例如 `melt_flow_rate` 常用 `2.16` / `5.0` kg） |
-| `condition_direction` | string 或 null | 可选 | `null` | `MD`、`TD`、`ISO` | 测试方向（纵向 MD / 横向 TD / 各向同性 ISO） |
+| `condition_direction` | string 或 null | 可选 | `null` | `MD`、`TD`、`ISO`、`IN_PLANE`、`THROUGH_PLANE` | 测试方向（纵向 MD / 横向 TD / 各向同性 ISO / 面内 IN_PLANE / 穿透法向 THROUGH_PLANE；后两项需 Wave 20 `sql/010` 隔离库迁移） |
 
 五项目默认容差就是上表加粗的 `2.0 / 5.0 / 0.05 / 0.05 / 0.05`。只有对应的测量值不是 `null` 时，容差才会进入 SQL。
 
@@ -596,7 +596,7 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 
 实测：干态拉伸 `gt 190` 且 `overlap_candidate` 时，只返回 `Zytel 70G33L = 195`，`match_certainty` 为 `possible_overlap`。`Ultramid A3EG6 = 190` 不满足「大于 190」。
 
-#### 26 个 `property_name_std`（对齐 `PROPERTY_VOCABULARY`）
+#### 33 个 `property_name_std`（由 26 项基础词表向前扩容至 33 项商业物性，对齐 `PROPERTY_VOCABULARY`）
 
 | 名字 | 类别 | SI 单位 |
 | :--- | :--- | :--- |
@@ -626,6 +626,15 @@ curl.exe -s -G "http://127.0.0.1:8000/api/v1/entities/resolve" --data-urlencode 
 | `glow_wire_ignition_temp` | Flame | `degC` |
 | `glow_wire_flammability_index` | Flame | `degC` |
 | `melt_flow_rate` | Processing | `g/10min` |
+| `unnotched_impact_kj_m2` | Mechanical | `kJ/m2` |
+| `unnotched_impact_j_m` | Mechanical | `J/m` |
+| `shore_hardness_d` | Mechanical | `Shore D` |
+| `shore_hardness_a` | Mechanical | `Shore A` |
+| `surface_resistivity` | Electrical | `Ohm/sq` |
+| `dielectric_strength` | Electrical | `kV/mm` |
+| `thermal_conductivity` | Thermal | `W/(m*K)` |
+
+> Wave 20 增量说明：前 26 项基础词表顺序与语义保持 100% 不变，尾部新增 7 项商业物性（无缺口冲击双单位、邵氏 D/A 硬度分离防混池、表面电阻率、介电强度/击穿强度、导热系数）。反向缺口冲击（`reverse_notched_impact_mismatch`）、无缺口体系混入缺口冲击（`notched_impact_mismatch`）与定性无断裂结果（`no_break_qualitative`）均进入人工复核队列，且与单条/批量 27 码高风险审核守卫对齐。
 
 UL94 六个合法等级：`V-0`、`V-1`、`V-2`、`HB`、`5VA`、`5VB`。
 
@@ -1814,7 +1823,7 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 
 | 参数 | 类型 | 必填 | 默认 | 含义 |
 | :--- | :--- | :--- | :--- | :--- |
-| `predicates` | `PropertyPredicate[]` | 否（`grade` 非空时可 `[]`） | `[]` | 当 `grade` 为空时至少 1 条。25 个字段（含 `condition_load_kg` / `condition_direction`）、26 个物性名、6 个比较符、2 个区间策略、6 个角色、6 个 UL94、5 个默认容差全部同 §3.4 |
+| `predicates` | `PropertyPredicate[]` | 否（`grade` 非空时可 `[]`） | `[]` | 当 `grade` 为空时至少 1 条。25 个字段（含 `condition_load_kg` / `condition_direction`）、33 个物性名（由 26 项基础词表向前扩容）、6 个比较符、2 个区间策略、6 个角色、6 个 UL94、5 个默认容差全部同 §3.4 |
 | `grade` | string 或 null | 否 | `null` | 牌号。非空时允许 `predicates=[]` 直接查询该牌号全量已收录物性。论文泛称试样用 §3.3 的 `{标签} [{doc_id}]` |
 | `polymer_family` | string 或 null | 否 | `null` | 34 个代码，见 §3.3 |
 | `manufacturer` | string 或 null | 否 | `null` | 厂商 |
@@ -1855,7 +1864,7 @@ curl.exe -s -w "`nHTTP:%{http_code}`n" "http://127.0.0.1:8000/api/v1/documents/d
 }
 ```
 
-不在 26 项词表里的名字，以及 `between` 缺少 `value_si_max`，都会在工具层校验失败。
+不在 33 项词表里的名字，以及 `between` 缺少 `value_si_max`，都会在工具层校验失败。
 
 ### 4.3 `search_literature_evidence`
 
@@ -1958,7 +1967,7 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 | :--- | :--- | :--- |
 | `abstained: false` 且 `abstention_reason: null` | 有可交付结果 | 再按模式读对应数组 |
 | `abstention_reason: "empty_intersection"` | 硬门控交集为空 | 如实说没有牌号满足。不要放宽条件再偷偷查一次然后当成功 |
-| `abstention_reason: "structured_parse_failed"` | 句子像筛选题，但没变成合法结构体（含 26 项以外的未知物性） | 门控对象为 `null`。请用户改写成 26 项词表里的条件，或改走文献工具 |
+| `abstention_reason: "structured_parse_failed"` | 句子像筛选题，但没变成合法结构体（含 33 项以外的未知物性） | 门控对象为 `null`。请用户改写成 33 项词表里的条件，或改走文献工具 |
 | `abstention_reason: "unsupported_polymer_family"` | Mode A/C 问句只点到 34 族以外的树脂（如 PVC 筛选） | HTTP 200。门控对象为 `null`。0 次向量、0 次百炼。请改问 §3.3 的 34 族，或改走没有筛选触发的文献检索 |
 | `abstention_reason: "no_evidence"` | 过滤后一路都没有，或精排返回空列表 | 放宽过滤或承认库里没有这段文献 |
 | `abstention_reason: "low_relevance"` | 精排最高分 `< 0.25` | `mechanism_context` / `results` 必须为空。PTFE 那句就是这个原因 |
@@ -1997,7 +2006,7 @@ Agent 不要调用一个「总结一切」的工具。按这个顺序：
 
 ### 6.1 真实 422
 
-未知物性名（不在 26 项里）：
+未知物性名（不在 33 项里）：
 
 ```json
 {

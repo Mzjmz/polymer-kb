@@ -318,6 +318,55 @@ _UNIT_KEYS = frozenset(
         "s",
         "phr",
         "k",
+        # OEM datasheet units (W20-S1)
+        "e-6/k",
+        "e-4/°c",
+        "e-4/℃",
+        "e-4/k",
+        "e-5/k",
+        "e-4",
+        "kjm-2",
+        "kj/m-2",
+        "kjm^-2",
+        "gcm-3",
+        "g/cm-3",
+        "gcm^-3",
+        "wm-1k-1",
+        "w/m*k",
+        "w/mk",
+        "w/(m*k)",
+        "kvmm-1",
+        "kv/mm",
+        "kv/cm",
+        "v/mil",
+        "mv/m",
+        "ohm.m",
+        "ohm*m",
+        "ω.m",
+        "ω*m",
+        "ohm/sq",
+        "ω/sq",
+        "[°c]",
+        "[℃]",
+        "[mpa]",
+        "[gpa]",
+        "[%]",
+        "[kj/m2]",
+        "[kv/mm]",
+        "[mpas]",
+        "[min]",
+        "[h]",
+        "[g]",
+        "%o2",
+        "%$o_{2}$",
+        "%o_{2}",
+        "psi",
+        "ksi",
+        "cp",
+        "mpas",
+        "mpa*s",
+        "pa*s",
+        "bar",
     }
 )
 _STANDARD_RE = re.compile(
@@ -1113,6 +1162,31 @@ def _is_unit_token(token: str) -> bool:
     return _is_unit_cell(token)
 
 
+_DUAL_SLASH_PART_RE = re.compile(
+    r"(?i)^\s*(?:\*|[-–—]|n/?a|n/?b|[<>≤≥~≈]?\s*[+-]?(?:\d+(?:[.,]\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:\s*\^?\{?\d{1,3}\}?)?)\s*$"
+)
+_DUAL_FOOTNOTE_RE = re.compile(r"\^?\{\[[^}]+\]\}|\[[0-9A-Za-z]{1,3}\]")
+_DUAL_SPACE_MEASURE_RE = re.compile(
+    r"(?i)^\s*\$?[<>≤≥~≈]?\s*[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?\$?\s+"
+    r"\$?[<>≤≥~≈]?\s*[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?\$?\s*$"
+)
+
+
+def _is_dual_measurement(text: str) -> bool:
+    collapsed = _collapse(text)
+    if _DUAL_SPACE_MEASURE_RE.fullmatch(collapsed):
+        return True
+    if "/" not in collapsed or _is_standard_cell(collapsed):
+        return False
+    parts = [p.strip() for p in collapsed.split("/")]
+    if len(parts) != 2:
+        return False
+    cleaned = [_DUAL_FOOTNOTE_RE.sub("", p).replace("$", "").strip() for p in parts]
+    if not all(_DUAL_SLASH_PART_RE.fullmatch(p) for p in cleaned):
+        return False
+    return any(any(ch.isdigit() for ch in p) for p in cleaned)
+
+
 def _cell_has_measurement(text: str) -> bool:
     if _is_standard_cell(text) or _is_grade_header(text):
         return False
@@ -1120,7 +1194,9 @@ def _cell_has_measurement(text: str) -> bool:
     if _NUMBER_RE.fullmatch(view):
         return True
     match = _NUMBER_UNIT_RE.fullmatch(view)
-    return match is not None and _is_unit_token(match.group(1))
+    if match is not None and _is_unit_token(match.group(1)):
+        return True
+    return _is_dual_measurement(text)
 
 
 def _cell_has_unit(text: str) -> bool:

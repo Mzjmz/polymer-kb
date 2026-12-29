@@ -164,12 +164,80 @@ class EmbeddingDimensionError(DashScopeError):
     """A vector length does not match the requested dimension."""
 
 
+_NON_RETRYABLE_ACCOUNT_ERROR_CODES: tuple[str, ...] = (
+    "Arrearage",
+    "InvalidApiKey",
+    "AccountSuspended",
+    "AccessDenied.Unpurchased",
+    "QuotaExhausted",
+)
+_ACCOUNT_ERROR_CODE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\barrearage\b", re.IGNORECASE), "Arrearage"),
+    (re.compile(r"\binvalid[_]?api[_]?key\b", re.IGNORECASE), "InvalidApiKey"),
+    (re.compile(r"\baccount[_]?suspended\b", re.IGNORECASE), "AccountSuspended"),
+    (
+        re.compile(r"\baccess[_]?denied\.unpurchased\b", re.IGNORECASE),
+        "AccessDenied.Unpurchased",
+    ),
+    (re.compile(r"\bquota[_]?exhausted\b", re.IGNORECASE), "QuotaExhausted"),
+)
+
+
+def _match_account_error_code(value: str) -> str | None:
+    for pattern, canonical in _ACCOUNT_ERROR_CODE_PATTERNS:
+        if pattern.search(value):
+            return canonical
+    return None
+
+
+def _parse_account_error_code(message: str) -> str | None:
+    if not message:
+        return None
+    brace_start = message.find("{")
+    brace_end = message.rfind("}")
+    if 0 <= brace_start < brace_end:
+        try:
+            parsed = json.loads(message[brace_start : brace_end + 1])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            parsed = None
+        if isinstance(parsed, Mapping):
+            candidates: list[str] = []
+            top_code = parsed.get("code")
+            if isinstance(top_code, str) and top_code.strip():
+                candidates.append(top_code.strip())
+            nested_error = parsed.get("error")
+            if isinstance(nested_error, Mapping):
+                nested_code = nested_error.get("code")
+                if isinstance(nested_code, str) and nested_code.strip():
+                    candidates.append(nested_code.strip())
+            # Authoritative JSON error code present: never fall through to scan message prose.
+            if candidates:
+                for candidate in candidates:
+                    matched = _match_account_error_code(candidate)
+                    if matched is not None:
+                        return matched
+                return None
+    return _match_account_error_code(message)
+
+
 class DashScopeHTTPError(DashScopeError):
     """DashScope returned a non-success status. The message is redacted."""
 
     def __init__(self, status_code: int, message: str) -> None:
         self.status_code = status_code
         super().__init__(message)
+
+    @property
+    def account_error_code(self) -> str | None:
+        """Read-only upstream non-retryable account error code, if detected."""
+
+        return _parse_account_error_code(str(self))
+
+    @property
+    def is_non_retryable_account_error(self) -> bool:
+        """True when the error indicates a non-retryable account/billing/key failure."""
+
+        return self.account_error_code is not None
 
 
 class DashScopeCircuitOpenError(DashScopeError):

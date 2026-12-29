@@ -113,6 +113,15 @@ _NEW_9_PROPERTIES = (
     "compressive_strength",
     "dissipation_factor",
 )
+_NEW_7_PROPERTIES = (
+    "unnotched_impact_kj_m2",
+    "unnotched_impact_j_m",
+    "shore_hardness_d",
+    "shore_hardness_a",
+    "surface_resistivity",
+    "dielectric_strength",
+    "thermal_conductivity",
+)
 
 
 def _make_fact(
@@ -247,11 +256,12 @@ def test_pes_and_ppsu_are_first_class_and_subfamily_helper_kept() -> None:
     assert detect_polymer_subfamily("PC blend") is None
 
 
-def test_vocabulary_has_26_properties_and_preserves_original_17() -> None:
+def test_vocabulary_has_33_properties_and_preserves_original_17() -> None:
     keys = tuple(PROPERTY_VOCABULARY)
-    assert len(keys) == 26
+    assert len(keys) == 33
     assert keys[:17] == _ORIGINAL_17_PROPERTIES
-    assert keys[17:] == _NEW_9_PROPERTIES
+    assert keys[17:26] == _NEW_9_PROPERTIES
+    assert keys[26:33] == _NEW_7_PROPERTIES
 
 
 @pytest.mark.parametrize(

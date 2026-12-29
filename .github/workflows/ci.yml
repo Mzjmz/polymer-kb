@@ -44,7 +44,7 @@ jobs:
           from polymer_kb.api.app import create_app
           from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 
-          assert len(PROPERTY_VOCABULARY) == 26, f"Expected 26 properties, got {len(PROPERTY_VOCABULARY)}"
+          assert len(PROPERTY_VOCABULARY) == 33, f"Expected 33 properties, got {len(PROPERTY_VOCABULARY)}"
 
           forbidden = re.compile(r"^\s*(?:from|import)\s+(?:awr|scipy|sklearn|cryptography)\b", re.M)
           hits = []

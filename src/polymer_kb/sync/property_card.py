@@ -103,6 +103,13 @@ PROPERTY_ZH_LABELS: Mapping[str, str] = {
     "flexural_strain": "弯曲应变",
     "compressive_strength": "压缩强度",
     "dissipation_factor": "介电损耗因数",
+    "unnotched_impact_kj_m2": "无缺口冲击强度(kJ/m2)",
+    "unnotched_impact_j_m": "悬臂梁无缺口冲击强度(J/m)",
+    "shore_hardness_d": "邵氏D硬度",
+    "shore_hardness_a": "邵氏A硬度",
+    "surface_resistivity": "表面电阻率",
+    "dielectric_strength": "介电强度",
+    "thermal_conductivity": "导热系数",
 }
 
 _CATEGORY_ORDER = (

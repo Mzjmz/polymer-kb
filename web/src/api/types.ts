@@ -1114,6 +1114,7 @@ export interface ReviewQueueItemPayload {
   file_name: string | null;
   scope_tag: string;
   reason_code: string;
+  blocked_high_risk_reason?: string | null;
   is_safe_deferral: boolean;
   status: string;
   reviewer_note: string | null;
@@ -1164,7 +1165,7 @@ export interface ReviewDecisionRequest {
   condition_frequency_hz?: number | null;
   condition_load_mpa?: number | null;
   condition_load_kg?: number | null;
-  condition_direction?: "MD" | "TD" | "ISO" | null;
+  condition_direction?: "MD" | "TD" | "ISO" | "IN_PLANE" | "THROUGH_PLANE" | null;
   clear_fields?: string[];
   reviewer_note?: string;
   supersede_existing?: string[];

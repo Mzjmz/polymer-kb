@@ -590,7 +590,7 @@ class ReviewDecisionRequest(BaseModel):
     condition_frequency_hz: float | None = Field(default=None, allow_inf_nan=False)
     condition_load_mpa: float | None = Field(default=None, allow_inf_nan=False)
     condition_load_kg: float | None = Field(default=None, allow_inf_nan=False)
-    condition_direction: Literal["MD", "TD", "ISO"] | None = None
+    condition_direction: Literal["MD", "TD", "ISO", "IN_PLANE", "THROUGH_PLANE"] | None = None
     clear_fields: list[ClearableReviewField] = Field(default_factory=list)
     reviewer_note: str = Field(default="", max_length=2000)
     supersede_existing: list[str] = Field(default_factory=list, max_length=50)

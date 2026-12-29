@@ -56,11 +56,14 @@ _NUM_SRC = (
     rf"|\d+(?:\.\d+)?)"
 )
 _UNIT_SRC = (
-    r"GPa|MPa|psi|kJ/m²|kJ/m2|kJ/m\^2|J/m²|J/m2|ft[·⋅*\-]?lbf?/in|J/m|ppm/K|"
+    r"GPa|MPa|psi|kJ/m²|kJ/m2|kJ/m\^2|kJ\s+m-2|mJ/mm²|mJ/mm2|J/m²|J/m2|J/cm|ft[·⋅*\-]?lbf?/in|kgf[·⋅*\-]?cm/cm|J/m|ppm/K|"
     r"kg/m³|kg/m3|g/cm³|g/cm3|g/cc|g/10\s*min|dg/min|vol%|volts?|"
     r"[TGMkm](?:Ω|Ω|ω|Ohm)[·⋅*\-]?cm|[TGMkm](?:Ω|Ω|ω|Ohm)[·⋅*\-]?m|"
     r"(?:Ω|Ω|ω|Ohm)[·⋅*\-]?cm|(?:Ω|Ω|ω|Ohm)[·⋅*\-]?m|"
     r"[TGMkm](?:Ω|Ω|ω|Ohm)/(?:sq|□)|(?:Ω|Ω|ω|Ohm)/(?:sq|□)|"
+    r"kV/mm|kV\s*mm-1|MV/m|V/mil|kV/cm|V/mm|"
+    r"W/\(m[·⋅*\s]*(?:K|°C)\)|W/m[·⋅*]?(?:K|°C)|W\s*m-1\s*K-1|BTU[·⋅*]?in/\(h[·⋅*]?ft[2²][·⋅*]?°?F\)|"
+    r"Shore\s*[DA]|Scale\s*[DA]|(?-i:H[DA])|"
     r"°C|℃|°F|℉|GHz|MHz|kHz|Hz|mm|%"
 )
 _QTY_RE = re.compile(
@@ -89,9 +92,10 @@ _COMPOUND_UNIT_OR_SCI_RE = re.compile(
     rf"^(?:{_UNIT_SRC}|"
     r"(?:k|m|u)?g/(?:cm[23]?|m[23]?|l|ml|cc|10\s*min|10|24h)|"
     r"cm[23]/(?:10\s*min|10|s)|m[23]/(?:10\s*min|10|h|hr|s|min)|ml/(?:10\s*min|10|min|h|hr)|"
-    r"kgf/cm2|lb/ft3|"
-    r"k?v/(?:mm|cm|m|mil)|mm/(?:min|s|mm)|cm/(?:min|s)|m/(?:min|s)|"
-    r"w/(?:m-?k|m-?c|m2-?k)|k?n/(?:mm2?|cm|m)|"
+    r"mj/mm2|j/cm|kgf[·*\-]?cm/cm|kgf/cm2|lb/ft3|"
+    r"k?v/(?:mm|cm|m|mil)|kv\s*mm-1|mv/m|mm/(?:min|s|mm)|cm/(?:min|s)|m/(?:min|s)|"
+    r"w/(?:m-?k|m-?c|m2-?k)|w/\(m[·*]?k\)|k?n/(?:mm2?|cm|m)|"
+    r"shore\s*[da]|scale\s*[da]|"
     r"ppm/(?:k|c|degc)|(?:10-\d+|1?e[+\-−]?\d+)/(?:k|c|degc|s|min|h|hr)|"
     r"(?:[tgmk]?ohm|pa|mpa|kpa)-?(?:cm|m|s)|(?:[tgmk]?ohm)/(?:sq|□|cm|m)|"
     r"\d+(?:\.\d+)?e[+\-−]?\d+)$",
@@ -196,6 +200,17 @@ _EXP_PREFIX_RE = re.compile(
     r"(?<![A-Za-z0-9])EXP:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+",
     re.IGNORECASE,
 )
+_PROJECT_CONTEXT_PREFIX_RE = re.compile(r"(?i)(?:项目|project)\s+$")
+
+
+def _project_scope_code(caller_scope_filter: str | None) -> str | None:
+    if not caller_scope_filter:
+        return None
+    text = str(caller_scope_filter).strip()
+    if text.casefold().startswith("project:"):
+        code = text.split(":", 1)[1].strip()
+        return code or None
+    return None
 _UNIT_INQUIRY_RE = re.compile(
     r"单位是什么|什么单位|以什么单位(?:表征|报告|表示|计量)?|计量单位|"
     r"单位(?:为|是)(?:什么|哪个|哪些)|"
@@ -295,7 +310,15 @@ _TEMP_PROCESS_VERB_RE = re.compile(
 )
 _ORPHAN_PREFERRED_PROPS: dict[str, frozenset[str]] = {
     "stress": frozenset({"hdt"}),
-    "length": frozenset({"ul94_rating", "notched_impact_kj_m2", "notched_impact_j_m", "impact"}),
+    "length": frozenset(
+        {
+            "ul94_rating",
+            "dielectric_strength",
+            "notched_impact_kj_m2",
+            "notched_impact_j_m",
+            "impact",
+        }
+    ),
     "freq": frozenset({"dielectric_constant", "dissipation_factor", "dielectric_strength"}),
 }
 # Optional hyphenated prefixes stay inside the brand, so ``e2e-Zytel 70G33L``
@@ -349,8 +372,19 @@ _BRAND_DENY = frozenset(
         "density",
         "water",
         "volume",
+        "surface",
+        "resistivity",
         "dielectric",
         "dissipation",
+        "breakdown",
+        "electric",
+        "thermal",
+        "conductivity",
+        "shore",
+        "scale",
+        "hardness",
+        "durometer",
+        "unnotched",
         "mfr",
         "mfi",
         "loi",
@@ -396,6 +430,7 @@ _BRAND_DENY = frozenset(
         "about",
         "grade",
         "grades",
+        "project",
         "material",
         "materials",
         "filter",
@@ -688,6 +723,15 @@ def _boundary(inner: str) -> str:
 _PROPERTY_SPECS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
     (re.compile(pattern, re.IGNORECASE), name, kind)
     for pattern, name, kind in (
+        (r"悬臂梁无缺口冲击强度", "unnotched_impact", "unnotched_impact"),
+        (r"简支梁无缺口冲击强度", "unnotched_impact", "unnotched_impact"),
+        (r"无缺口悬臂梁冲击强度", "unnotched_impact", "unnotched_impact"),
+        (r"无缺口简支梁冲击强度", "unnotched_impact", "unnotched_impact"),
+        (r"无缺口冲击强度", "unnotched_impact", "unnotched_impact"),
+        (r"无缺口冲击", "unnotched_impact", "unnotched_impact"),
+        (_boundary(r"un-?notched\s+izod\s+impact(?:\s+strength)?"), "unnotched_impact", "unnotched_impact"),
+        (_boundary(r"un-?notched\s+charpy\s+impact(?:\s+strength)?"), "unnotched_impact", "unnotched_impact"),
+        (_boundary(r"un-?notched\s+impact(?:\s+strength)?"), "unnotched_impact", "unnotched_impact"),
         (r"悬臂梁缺口冲击强度", "impact", "impact"),
         (r"简支梁缺口冲击强度", "impact", "impact"),
         (r"缺口冲击强度", "impact", "impact"),
@@ -823,6 +867,39 @@ _PROPERTY_SPECS: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
         (_boundary(r"dissipation\s+factor"), "dissipation_factor", "dielectric"),
         (_boundary(r"loss\s+tangent"), "dissipation_factor", "dielectric"),
         (_boundary(r"tan\s*(?:delta|δ)"), "dissipation_factor", "dielectric"),
+        (r"邵氏\s*D\s*硬度", "shore_hardness_d", "shore_d"),
+        (r"邵氏硬度\s*D", "shore_hardness_d", "shore_d"),
+        (r"肖氏\s*D\s*硬度", "shore_hardness_d", "shore_d"),
+        (r"邵氏\s*D", "shore_hardness_d", "shore_d"),
+        (r"肖氏\s*D", "shore_hardness_d", "shore_d"),
+        (_boundary(r"shore\s+d\s+hardness"), "shore_hardness_d", "shore_d"),
+        (_boundary(r"shore\s+hardness\s+d"), "shore_hardness_d", "shore_d"),
+        (_boundary(r"shore\s+d"), "shore_hardness_d", "shore_d"),
+        (_boundary(r"durometer\s+d"), "shore_hardness_d", "shore_d"),
+        (r"邵氏\s*A\s*硬度", "shore_hardness_a", "shore_a"),
+        (r"邵氏硬度\s*A", "shore_hardness_a", "shore_a"),
+        (r"肖氏\s*A\s*硬度", "shore_hardness_a", "shore_a"),
+        (r"邵氏\s*A", "shore_hardness_a", "shore_a"),
+        (r"肖氏\s*A", "shore_hardness_a", "shore_a"),
+        (_boundary(r"shore\s+a\s+hardness"), "shore_hardness_a", "shore_a"),
+        (_boundary(r"shore\s+hardness\s+a"), "shore_hardness_a", "shore_a"),
+        (_boundary(r"shore\s+a"), "shore_hardness_a", "shore_a"),
+        (_boundary(r"durometer\s+a"), "shore_hardness_a", "shore_a"),
+        (r"表面电阻率", "surface_resistivity", "surface_resistivity"),
+        (r"表面阻抗率", "surface_resistivity", "surface_resistivity"),
+        (_boundary(r"surface\s+resistivity"), "surface_resistivity", "surface_resistivity"),
+        (r"介电击穿强度", "dielectric_strength", "dielectric_strength"),
+        (r"击穿强度", "dielectric_strength", "dielectric_strength"),
+        (r"击穿场强", "dielectric_strength", "dielectric_strength"),
+        (r"介电强度", "dielectric_strength", "dielectric_strength"),
+        (r"电气强度", "dielectric_strength", "dielectric_strength"),
+        (_boundary(r"dielectric\s+strength"), "dielectric_strength", "dielectric_strength"),
+        (_boundary(r"breakdown\s+strength"), "dielectric_strength", "dielectric_strength"),
+        (_boundary(r"electric\s+strength"), "dielectric_strength", "dielectric_strength"),
+        (r"导热系数", "thermal_conductivity", "thermal_conductivity"),
+        (r"热导率", "thermal_conductivity", "thermal_conductivity"),
+        (r"导热率", "thermal_conductivity", "thermal_conductivity"),
+        (_boundary(r"thermal\s+conductivity"), "thermal_conductivity", "thermal_conductivity"),
     )
 )
 _COMP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -858,11 +935,17 @@ _KIND_QTYS = {
     "temp": frozenset({"temp"}),
     "percent": frozenset({"percent"}),
     "impact": frozenset({"impact_kj", "impact_j"}),
+    "unnotched_impact": frozenset({"impact_kj", "impact_j"}),
     "density": frozenset({"density"}),
     "resistivity": frozenset({"resistivity"}),
+    "surface_resistivity": frozenset({"surface_resistivity"}),
     "cte": frozenset({"cte"}),
     "enum": frozenset(),
     "dielectric": frozenset({"dimensionless"}),
+    "dielectric_strength": frozenset({"dielectric_strength"}),
+    "thermal_conductivity": frozenset({"thermal_conductivity"}),
+    "shore_d": frozenset({"shore_d"}),
+    "shore_a": frozenset({"shore_a"}),
     "mfr": frozenset({"mfr"}),
     "voltage": frozenset({"voltage"}),
 }
@@ -892,11 +975,12 @@ _STANDARD_PROPERTY_ALLOWLIST: dict[str, frozenset[str]] = {
     "ASTM D1525": frozenset({"vicat_softening_temp"}),
     "GB/T 1633": frozenset({"vicat_softening_temp"}),
     "JIS K 7206": frozenset({"vicat_softening_temp"}),
-    "ISO 179": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
-    "ISO 180": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
+    "ISO 179": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m", "unnotched_impact", "unnotched_impact_kj_m2", "unnotched_impact_j_m"}),
+    "ISO 180": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m", "unnotched_impact", "unnotched_impact_kj_m2", "unnotched_impact_j_m"}),
     "ASTM D256": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
-    "GB/T 1843": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
-    "GB/T 1043": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m"}),
+    "ASTM D4812": frozenset({"unnotched_impact", "unnotched_impact_kj_m2", "unnotched_impact_j_m"}),
+    "GB/T 1843": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m", "unnotched_impact", "unnotched_impact_kj_m2", "unnotched_impact_j_m"}),
+    "GB/T 1043": frozenset({"impact", "notched_impact_kj_m2", "notched_impact_j_m", "unnotched_impact", "unnotched_impact_kj_m2", "unnotched_impact_j_m"}),
     "ISO 1183": frozenset({"density"}),
     "ASTM D792": frozenset({"density"}),
     "GB/T 1033": frozenset({"density"}),
@@ -918,9 +1002,17 @@ _STANDARD_PROPERTY_ALLOWLIST: dict[str, frozenset[str]] = {
     "ASTM D2863": frozenset({"limiting_oxygen_index"}),
     "GB/T 2406": frozenset({"limiting_oxygen_index"}),
     "JIS K 7201": frozenset({"limiting_oxygen_index"}),
-    "IEC 60093": frozenset({"volume_resistivity"}),
-    "IEC 62631": frozenset({"volume_resistivity"}),
-    "ASTM D257": frozenset({"volume_resistivity"}),
+    "IEC 60093": frozenset({"volume_resistivity", "surface_resistivity"}),
+    "IEC 62631": frozenset({"volume_resistivity", "surface_resistivity"}),
+    "IEC 62631-3-2": frozenset({"surface_resistivity"}),
+    "ASTM D257": frozenset({"volume_resistivity", "surface_resistivity"}),
+    "ASTM D149": frozenset({"dielectric_strength"}),
+    "IEC 60243": frozenset({"dielectric_strength"}),
+    "ASTM D2240": frozenset({"shore_hardness_d", "shore_hardness_a"}),
+    "ISO 868": frozenset({"shore_hardness_d", "shore_hardness_a"}),
+    "ISO 22007": frozenset({"thermal_conductivity"}),
+    "ASTM E1461": frozenset({"thermal_conductivity"}),
+    "ASTM D5470": frozenset({"thermal_conductivity"}),
     "IEC 60112": frozenset({"comparative_tracking_index"}),
     "ASTM D3638": frozenset({"comparative_tracking_index"}),
     "GB/T 4207": frozenset({"comparative_tracking_index"}),
@@ -1040,6 +1132,7 @@ def route_query(
     *,
     enable_mode_a_routing: bool = True,
     alias_registry: Mapping[str, Any] | None = None,
+    caller_scope_filter: str | None = None,
 ) -> RouteDecision:
     """Choose Mode A, B, or C. Bare property names never open Mode A.
 
@@ -1098,6 +1191,7 @@ def route_query(
             alias_registry,
             has_comparator=has_comparator,
             has_rating=has_rating,
+            caller_scope_filter=caller_scope_filter,
         )
     )
     if (
@@ -1232,7 +1326,11 @@ def parse_structured_query(
 
     if not isinstance(query_text, str):
         raise TypeError("query_text must be a string")
-    decision = route_query(query_text, alias_registry=alias_registry)
+    decision = route_query(
+        query_text,
+        alias_registry=alias_registry,
+        caller_scope_filter=caller_scope_filter,
+    )
     candidate = (
         _extract_structured_filter_prefix(query_text, alias_registry=alias_registry)
         if decision.mode == "C"
@@ -1240,7 +1338,10 @@ def parse_structured_query(
     )
     prepared = _prepare(candidate)
     if _has_unsupported_family(prepared) and not _find_grades(
-        prepared, alias_registry, exclude_spans=_consumed_value_spans(prepared)
+        prepared,
+        alias_registry,
+        exclude_spans=_consumed_value_spans(prepared),
+        caller_scope_filter=caller_scope_filter,
     ):
         raise StructuredParseError("unsupported_polymer_family")
     try:
@@ -1416,6 +1517,7 @@ def _has_grade_filter(
     *,
     has_comparator: bool = False,
     has_rating: bool = False,
+    caller_scope_filter: str | None = None,
 ) -> bool:
     prepared = _prepare(text)
     screening = _SCREEN_CN.search(prepared) is not None or _SCREEN_EN.search(prepared) is not None
@@ -1425,6 +1527,7 @@ def _has_grade_filter(
         prepared,
         alias_registry,
         exclude_spans=_consumed_value_spans(prepared),
+        caller_scope_filter=caller_scope_filter,
     )
     if not grades:
         return False
@@ -1525,10 +1628,32 @@ def _kind_of_unit(unit: str) -> str:
         return "mfr"
     if key in {"v", "volt", "volts"}:
         return "voltage"
-    if key in {"kj/m^2", "kj/m2", "j/m^2", "j/m2"}:
+    if key in {"kj/m^2", "kj/m2", "kjm-2", "kjm^-2", "mj/mm^2", "mj/mm2", "j/m^2", "j/m2"}:
         return "impact_kj"
-    if key in {"j/m", "ft*lb/in", "ft-lb/in", "ftlb/in", "ft*lbf/in", "ft-lbf/in", "ftlbf/in"}:
+    if key in {
+        "j/m", "j/cm", "ft*lb/in", "ft-lb/in", "ftlb/in",
+        "ft*lbf/in", "ft-lbf/in", "ftlbf/in",
+        "kgf*cm/cm", "kgf-cm/cm", "kgfcm/cm",
+    }:
         return "impact_j"
+    if key in {"shored", "shore-d", "scaled", "scale-d", "hd"}:
+        return "shore_d"
+    if key in {"shorea", "shore-a", "scalea", "scale-a", "ha"}:
+        return "shore_a"
+    if key in {
+        "kv/mm", "kvmm-1", "kvmm^-1", "kv*mm-1", "kv*mm^-1",
+        "mv/m", "mvm-1", "mvm^-1", "v/mil", "kv/cm", "v/mm",
+    }:
+        return "dielectric_strength"
+    if key in {
+        "w/(m*k)", "w/m*k", "w/mk", "wm-1k-1", "wm^-1k^-1",
+        "w*m^-1*k^-1", "w*m-1*k-1", "w/(m*degc)", "w/m*degc", "w/mdegc", "w/m*c",
+        "btu*in/(h*ft^2*degf)", "btu*in/(h*ft2*degf)",
+        "btu*in/(h*ft^2*f)", "btu*in/(h*ft2*f)",
+        "btu*in/(hr*ft^2*degf)", "btu*in/(hr*ft2*degf)",
+        "btu*in/(hr*ft^2*f)", "btu*in/(hr*ft2*f)",
+    }:
+        return "thermal_conductivity"
     if key == "ppm/k":
         return "cte"
     if key in {"g/cm^3", "g/cm3", "g/cc", "kg/m^3", "kg/m3"}:
@@ -1943,6 +2068,8 @@ def _alias_surface(canonicals: Any) -> str | None:
 def _alias_spans(
     text: str,
     alias_registry: Mapping[str, Any] | None,
+    *,
+    caller_scope_filter: str | None = None,
 ) -> list[tuple[int, int, str]]:
     if not alias_registry:
         return []
@@ -1950,6 +2077,8 @@ def _alias_spans(
         items = list(alias_registry.items())
     except (TypeError, ValueError):
         return []
+    scope_code = _project_scope_code(caller_scope_filter)
+    scope_code_cf = scope_code.casefold() if scope_code else None
     spans: list[tuple[int, int, str]] = []
     for alias, canonicals in items:
         if not isinstance(alias, str) or not alias.strip():
@@ -1960,11 +2089,22 @@ def _alias_spans(
             continue
         if not surface or not _bounded_phrase(text, alias):
             continue
+        if scope_code_cf is not None and (
+            alias.strip().casefold() == scope_code_cf or surface.casefold() == scope_code_cf
+        ):
+            continue
         pattern = re.compile(
             rf"(?<![A-Za-z0-9]){re.escape(alias.strip())}(?![A-Za-z0-9])",
             re.IGNORECASE,
         )
         for found in pattern.finditer(text):
+            if (
+                _PROJECT_CONTEXT_PREFIX_RE.search(
+                    text[max(0, found.start() - 16) : found.start()]
+                )
+                is not None
+            ):
+                continue
             spans.append((found.start(), found.end(), surface))
     return spans
 
@@ -1974,9 +2114,12 @@ def _grade_token_spans(
     alias_registry: Mapping[str, Any] | None,
     *,
     exclude_spans: Sequence[_Span] = (),
+    caller_scope_filter: str | None = None,
 ) -> list[tuple[int, int, str]]:
     standards = [_Span(item.start, item.end) for item in _find_standards(text)]
     blocked = list(exclude_spans) + standards
+    scope_code = _project_scope_code(caller_scope_filter)
+    scope_code_cf = scope_code.casefold() if scope_code else None
     spans: list[tuple[int, int, str]] = []
     for token in _safe_tokens(text, alias_registry):
         if len(token) < 4:
@@ -1984,6 +2127,8 @@ def _grade_token_spans(
         if not any(char.isalpha() for char in token) or not any(char.isdigit() for char in token):
             continue
         if token.upper() in _NOT_GRADE_TOKENS:
+            continue
+        if scope_code_cf is not None and token.casefold() == scope_code_cf:
             continue
         if _is_unit_or_sci_noise_token(token):
             continue
@@ -1994,6 +2139,10 @@ def _grade_token_spans(
             found
             for found in occurrences
             if not _covered(found.start(), found.end(), blocked)
+            and _PROJECT_CONTEXT_PREFIX_RE.search(
+                text[max(0, found.start() - 16) : found.start()]
+            )
+            is None
         ]
         if occurrences and not free:
             continue
@@ -2007,6 +2156,7 @@ def _find_grades(
     alias_registry: Mapping[str, Any] | None,
     *,
     exclude_spans: Sequence[_Span] = (),
+    caller_scope_filter: str | None = None,
 ) -> list[str]:
     """Distinct grade mentions in left-to-right order, longest span first."""
 
@@ -2017,8 +2167,13 @@ def _find_grades(
         *_brand_middle_spans(text),
         *_brand_spans(text),
         *_brand_num3_spans(text),
-        *_alias_spans(text, alias_registry),
-        *_grade_token_spans(text, alias_registry, exclude_spans=exclude_spans),
+        *_alias_spans(text, alias_registry, caller_scope_filter=caller_scope_filter),
+        *_grade_token_spans(
+            text,
+            alias_registry,
+            exclude_spans=exclude_spans,
+            caller_scope_filter=caller_scope_filter,
+        ),
     ):
         if blocked and _covered(start, end, blocked):
             continue
@@ -2081,6 +2236,17 @@ _DIRECTION_SPECS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"(?<![A-Za-z0-9])isotropic(?![A-Za-z0-9])|各向同性", re.IGNORECASE),
         "ISO",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])in[\s\-_]*plane(?![A-Za-z0-9])|面内|平面内", re.IGNORECASE),
+        "IN_PLANE",
+    ),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9])(?:through|out[\s\-_]*of)[\s\-_]*plane(?![A-Za-z0-9])|贯穿(?:平面)?|面外|厚度方向",
+            re.IGNORECASE,
+        ),
+        "THROUGH_PLANE",
     ),
 )
 
@@ -2166,6 +2332,7 @@ def _assign_extended_conditions(
     _direction_props = frozenset(
         {
             "mold_shrinkage",
+            "thermal_conductivity",
             "tensile_strength",
             "tensile_modulus",
             "elongation_at_break",
@@ -2175,11 +2342,18 @@ def _assign_extended_conditions(
             "compressive_strength",
             "notched_impact_kj_m2",
             "notched_impact_j_m",
+            "unnotched_impact_kj_m2",
+            "unnotched_impact_j_m",
             "cte",
         }
     )
     _assign_one(load_kgs, "load_kg", _load_kg_props, _load_kg_props)
-    _assign_one(directions, "direction", frozenset({"mold_shrinkage"}), _direction_props)
+    _assign_one(
+        directions,
+        "direction",
+        frozenset({"mold_shrinkage", "thermal_conductivity"}),
+        _direction_props,
+    )
 
 
 def _assign_condition_states(
@@ -2294,6 +2468,10 @@ def _assign_between(props: list[_Prop], span: _Between) -> _Prop:
 
 
 def _resolve_name(prop: _Prop, kind: str | None) -> str:
+    if prop.name == "unnotched_impact":
+        if kind == "impact_j":
+            return "unnotched_impact_j_m"
+        return "unnotched_impact_kj_m2"
     if prop.name != "impact":
         return prop.name
     if kind == "impact_j":
@@ -2310,6 +2488,8 @@ def _assign_numeric(props: list[_Prop], quantities: list[_Qty]) -> list[_Qty]:
     seen_kinds = set(by_kind)
     for qty in quantities:
         if qty.kind in {"length", "freq"}:
+            continue
+        if any(qty.kind in _KIND_QTYS.get(kind, frozenset()) for kind in by_kind):
             continue
         owner = next((kind for kind, names in _KIND_QTYS.items() if qty.kind in names), None)
         if owner is not None:
@@ -2766,6 +2946,11 @@ def _parse_deterministic(
     properties = _find_properties(text)
     quantities = _find_quantities(text, blocked)
     consumed = blocked + [_Span(item.start, item.end) for item in quantities]
+    properties = [
+        prop
+        for prop in properties
+        if not any(span.start <= prop.start and prop.end <= span.end for span in consumed)
+    ]
     dimless_quantities = _find_dimensionless_quantities(text, consumed, properties)
     if dimless_quantities:
         quantities = sorted(quantities + dimless_quantities, key=lambda item: item.start)
@@ -2783,7 +2968,12 @@ def _parse_deterministic(
     else:
         family = None
         polymer_families = None
-    found_grades = _find_grades(text, alias_registry, exclude_spans=consumed)
+    found_grades = _find_grades(
+        text,
+        alias_registry,
+        exclude_spans=consumed,
+        caller_scope_filter=caller_scope_filter,
+    )
     if len(found_grades) >= 2:
         grade: str | None = None
         grades: list[str] | None = found_grades
@@ -2993,7 +3183,7 @@ def _query_parser_system_prompt() -> str:
             "JSON schema:",
             json.dumps(MultiPropertyFilterQuery.model_json_schema(), ensure_ascii=False),
             f"If the query asks for a property that is not in this {len(PROPERTY_VOCABULARY)}-item vocabulary",
-            "(for example char yield, thermal conductivity, haze, transmittance, or hardness),",
+            "(for example char yield, haze, transmittance, or Shore OO hardness),",
             "or the question cannot be mapped unambiguously, return {\"unparseable\": true}.",
             f"If the query filters by a polymer family outside {{{family_list}}}",
             "and does not name a specific grade, return {\"unparseable\": true}.",

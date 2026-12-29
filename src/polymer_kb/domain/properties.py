@@ -86,7 +86,7 @@ class OutOfPhysicalBoundsError(ValueError):
 
 
 class UnknownPropertyError(ValueError):
-    """``property_name_std`` is not in the 26-item vocabulary."""
+    """``property_name_std`` is not in the 33-item vocabulary."""
 
     def __init__(self, property_name_std: str) -> None:
         self.property_name_std = property_name_std
@@ -108,6 +108,7 @@ class PropertySpec:
     rejected_units: tuple[str, ...] = ()
     extended_min: float | None = None
     extended_max: float | None = None
+    exclusive_min: bool = False
 
     @property
     def is_enum(self) -> bool:
@@ -220,6 +221,15 @@ _VOLUME_RESISTIVITY_CASE_SENSITIVE_UNITS: dict[str, Converter] = {
     "mohmm": _multiply(1e-1),
 }
 
+_SURFACE_RESISTIVITY_CASE_SENSITIVE_UNITS: dict[str, Converter] = {
+    "tohm/sq": _multiply(1e12),
+    "gohm/sq": _multiply(1e9),
+    "Mohm/sq": _multiply(1e6),
+    "kohm/sq": _multiply(1e3),
+    "mohm/sq": _multiply(1e-3),
+    "ohm/sq": _identity,
+}
+
 _FACTOR_TABLES: dict[str, dict[str, Converter]] = {
     "density": {
         "g/cm3": _identity,
@@ -278,6 +288,85 @@ _FACTOR_TABLES: dict[str, dict[str, Converter]] = {
     },
     "flexural_strain": dict(_PERCENT),
     "compressive_strength": _STRESS_UNITS,
+    "unnotched_impact_kj_m2": {
+        "kj/m2": _identity,
+        "kj/m^2": _identity,
+        "kj*m-2": _identity,
+        "kj*m^-2": _identity,
+        "kjm-2": _identity,
+        "kjm^-2": _identity,
+        "mj/mm2": _identity,
+        "mj/mm^2": _identity,
+        "j/m2": _divide(1000.0),
+        "j/m^2": _divide(1000.0),
+    },
+    "unnotched_impact_j_m": {
+        "j/m": _identity,
+        "j/cm": _multiply(100.0),
+        "ft*lb/in": _multiply(53.37866),
+        "ft-lb/in": _multiply(53.37866),
+        "ftlb/in": _multiply(53.37866),
+        "ft*lbf/in": _multiply(53.37866),
+        "ft-lbf/in": _multiply(53.37866),
+        "ftlbf/in": _multiply(53.37866),
+        "kgf*cm/cm": _multiply(98.0665),
+        "kgf-cm/cm": _multiply(98.0665),
+        "kgfcm/cm": _multiply(98.0665),
+    },
+    "shore_hardness_d": {
+        "shored": _identity,
+        "shore-d": _identity,
+        "hd": _identity,
+        "scaled": _identity,
+        "scale-d": _identity,
+    },
+    "shore_hardness_a": {
+        "shorea": _identity,
+        "shore-a": _identity,
+        "ha": _identity,
+        "scalea": _identity,
+        "scale-a": _identity,
+    },
+    "surface_resistivity": {
+        "ohm/sq": _identity,
+        "ohm/□": _identity,
+    },
+    "dielectric_strength": {
+        "kv/mm": _identity,
+        "kvmm-1": _identity,
+        "kvmm^-1": _identity,
+        "kv*mm-1": _identity,
+        "kv*mm^-1": _identity,
+        "mv/m": _identity,
+        "mvm-1": _identity,
+        "mvm^-1": _identity,
+        "mv*m-1": _identity,
+        "mv*m^-1": _identity,
+        "v/mil": _multiply(0.0393700787),
+        "kv/cm": _multiply(0.1),
+        "v/mm": _multiply(0.001),
+    },
+    "thermal_conductivity": {
+        "w/(m*k)": _identity,
+        "w/m*k": _identity,
+        "w/mk": _identity,
+        "wm-1k-1": _identity,
+        "wm^-1k^-1": _identity,
+        "w*m^-1*k^-1": _identity,
+        "w*m-1*k-1": _identity,
+        "w/(m*degc)": _identity,
+        "w/m*degc": _identity,
+        "w/mdegc": _identity,
+        "w/m*c": _identity,
+        "btu*in/(h*ft^2*degf)": _multiply(0.1442279),
+        "btu*in/(h*ft2*degf)": _multiply(0.1442279),
+        "btu*in/(h*ft^2*f)": _multiply(0.1442279),
+        "btu*in/(h*ft2*f)": _multiply(0.1442279),
+        "btu*in/(hr*ft^2*degf)": _multiply(0.1442279),
+        "btu*in/(hr*ft2*degf)": _multiply(0.1442279),
+        "btu*in/(hr*ft^2*f)": _multiply(0.1442279),
+        "btu*in/(hr*ft2*f)": _multiply(0.1442279),
+    },
 }
 
 
@@ -293,6 +382,7 @@ def _spec(
     rejected_units: tuple[str, ...] = (),
     extended_min: float | None = None,
     extended_max: float | None = None,
+    exclusive_min: bool = False,
 ) -> PropertySpec:
     return PropertySpec(
         category=category,
@@ -306,6 +396,7 @@ def _spec(
         rejected_units=rejected_units,
         extended_min=extended_min,
         extended_max=extended_max,
+        exclusive_min=exclusive_min,
     )
 
 
@@ -591,6 +682,146 @@ PROPERTY_VOCABULARY: Mapping[str, PropertySpec] = MappingProxyType(
                 1.0,
                 1e-6,
             ),
+            _spec(
+                "Mechanical",
+                "unnotched_impact_kj_m2",
+                "kJ/m2",
+                (
+                    "kJ/m²",
+                    "kJ/m2",
+                    "kJ·m⁻²",
+                    "kJ·m^-2",
+                    "kJ·m-2",
+                    "kJ*m^-2",
+                    "kJ m-2",
+                    "mJ/mm²",
+                    "mJ/mm2",
+                    "J/m² (÷1000)",
+                    "J/m2 (÷1000)",
+                ),
+                0.0,
+                500.0,
+                1e-4,
+                rejected_units=("J/m", "ft·lb/in", "ft-lb/in", "J/cm", "kgf·cm/cm"),
+                exclusive_min=True,
+            ),
+            _spec(
+                "Mechanical",
+                "unnotched_impact_j_m",
+                "J/m",
+                (
+                    "J/m",
+                    "J/cm (×100)",
+                    "ft-lb/in (×53.37866)",
+                    "ft·lbf/in (×53.37866)",
+                    "kgf·cm/cm (×98.0665)",
+                ),
+                0.0,
+                5000.0,
+                1e-3,
+                rejected_units=("kJ/m²", "kJ/m2", "J/m²", "J/m2", "mJ/mm²", "mJ/mm2"),
+                exclusive_min=True,
+            ),
+            _spec(
+                "Mechanical",
+                "shore_hardness_d",
+                "Shore D",
+                ("Shore D", "HD", "Scale D"),
+                0.0,
+                100.0,
+                0.5,
+                rejected_units=(
+                    "Shore A",
+                    "HA",
+                    "Scale A",
+                    "Shore OO",
+                    "Rockwell",
+                    "HRM",
+                    "HRR",
+                    "HRB",
+                ),
+            ),
+            _spec(
+                "Mechanical",
+                "shore_hardness_a",
+                "Shore A",
+                ("Shore A", "HA", "Scale A"),
+                0.0,
+                100.0,
+                0.5,
+                rejected_units=(
+                    "Shore D",
+                    "HD",
+                    "Scale D",
+                    "Shore OO",
+                    "Rockwell",
+                    "HRM",
+                    "HRR",
+                    "HRB",
+                ),
+            ),
+            _spec(
+                "Electrical",
+                "surface_resistivity",
+                "Ohm/sq",
+                (
+                    "Ohm/sq",
+                    "Ω/sq",
+                    "Ohm/□",
+                    "Ω/□",
+                    "TOhm/sq (×1e12)",
+                    "GOhm/sq (×1e9)",
+                    "MOhm/sq (×1e6)",
+                    "kOhm/sq (×1e3)",
+                    "mOhm/sq (×1e-3)",
+                ),
+                1e-6,
+                1e22,
+                0.0,
+                rejected_units=(
+                    "Ohm·cm",
+                    "Ohm*cm",
+                    "Ω·cm",
+                    "Ohm·m",
+                    "Ohm*m",
+                    "Ω·m",
+                ),
+            ),
+            _spec(
+                "Electrical",
+                "dielectric_strength",
+                "kV/mm",
+                (
+                    "kV/mm",
+                    "kV mm-1",
+                    "MV/m (×1)",
+                    "V/mil (×0.0393700787)",
+                    "kV/cm (×0.1)",
+                    "V/mm (×0.001)",
+                ),
+                0.0,
+                500.0,
+                1e-4,
+                exclusive_min=True,
+            ),
+            _spec(
+                "Thermal",
+                "thermal_conductivity",
+                "W/(m*K)",
+                (
+                    "W/(m*K)",
+                    "W/m·K",
+                    "W/mK",
+                    "W/(m·K)",
+                    "W m-1K-1",
+                    "W·m^-1·K^-1",
+                    "BTU·in/(h·ft²·°F) (×0.1442279)",
+                ),
+                0.0,
+                500.0,
+                1e-4,
+                exclusive_min=True,
+            ),
         )
     }
 )
@@ -838,12 +1069,18 @@ def _bounds_error(
         else spec.physical_max
     )
     problems: list[str] = []
-    if si_lower is not None and effective_min is not None and si_lower < effective_min:
-        problems.append(f"si_lower {si_lower} < {effective_min}")
+    if si_lower is not None and effective_min is not None:
+        if spec.exclusive_min and si_lower <= effective_min:
+            problems.append(f"si_lower {si_lower} <= {effective_min}")
+        elif not spec.exclusive_min and si_lower < effective_min:
+            problems.append(f"si_lower {si_lower} < {effective_min}")
     if si_lower is not None and effective_max is not None and si_lower > effective_max:
         problems.append(f"si_lower {si_lower} > {effective_max}")
-    if si_upper is not None and effective_min is not None and si_upper < effective_min:
-        problems.append(f"si_upper {si_upper} < {effective_min}")
+    if si_upper is not None and effective_min is not None:
+        if spec.exclusive_min and si_upper <= effective_min:
+            problems.append(f"si_upper {si_upper} <= {effective_min}")
+        elif not spec.exclusive_min and si_upper < effective_min:
+            problems.append(f"si_upper {si_upper} < {effective_min}")
     if si_upper is not None and effective_max is not None and si_upper > effective_max:
         problems.append(f"si_upper {si_upper} > {effective_max}")
     if not problems:
@@ -867,7 +1104,11 @@ def _resolve_converter(property_name_std: str, raw_unit: str | None) -> Converte
             for rejected in spec.rejected_units
             for key in _unit_lookup_keys(rejected)
         }
-        if any(key in rejected_keys for key in _unit_lookup_keys(raw_unit)):
+        unit_keys = _unit_lookup_keys(raw_unit)
+        if any(key in rejected_keys for key in unit_keys) or (
+            property_name_std in {"shore_hardness_d", "shore_hardness_a"}
+            and any(key.startswith("rockwell") for key in unit_keys)
+        ):
             raise UnsupportedUnitError(
                 property_name_std,
                 raw_unit,
@@ -883,6 +1124,11 @@ def _resolve_converter(property_name_std: str, raw_unit: str | None) -> Converte
     if property_name_std == "volume_resistivity":
         cs_key = _normalize_resistivity_unit_case_sensitive(raw_unit)
         cs_converter = _VOLUME_RESISTIVITY_CASE_SENSITIVE_UNITS.get(cs_key)
+        if cs_converter is not None:
+            return cs_converter
+    if property_name_std == "surface_resistivity":
+        cs_key = _normalize_resistivity_unit_case_sensitive(raw_unit)
+        cs_converter = _SURFACE_RESISTIVITY_CASE_SENSITIVE_UNITS.get(cs_key)
         if cs_converter is not None:
             return cs_converter
     for key in _unit_lookup_keys(raw_unit):
@@ -1000,7 +1246,7 @@ def _units_equivalent(
 
     if not left_unit.strip() or not right_unit.strip():
         return False
-    if property_name_std == "volume_resistivity":
+    if property_name_std in {"volume_resistivity", "surface_resistivity"}:
         left_cs = _normalize_resistivity_unit_case_sensitive(left_unit)
         right_cs = _normalize_resistivity_unit_case_sensitive(right_unit)
         for token in ("-",):
@@ -1095,6 +1341,7 @@ def _normalize_resistivity_unit_case_sensitive(raw: str) -> str:
     )
     # Normalize "Ohm" to "ohm" and non-M/m SI prefixes without lowercasing "M" vs "m".
     text = re.sub(r"(?i)ohm", "ohm", text)
+    text = re.sub(r"/(?:(?i:sq(?:uare)?\.?)|□|▫)$", "/sq", text)
     if text.startswith(("T", "t")) and text[1:].startswith("ohm"):
         text = "t" + text[1:]
     elif text.startswith(("G", "g")) and text[1:].startswith("ohm"):

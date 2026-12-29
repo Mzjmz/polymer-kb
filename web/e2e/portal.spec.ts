@@ -24,7 +24,7 @@ const FAMILIES_34 = [
   "PA12", "PA11", "PA46", "PA612", "PA9T", "PA10T", "PES", "PPSU", "PMMA", "PTFE",
 ];
 
-const VOCAB_26 = [
+const VOCAB_33 = [
   { property_name_std: "density", category: "Physical", si_unit: "g/cm3", is_enum: false, enum_values: [] },
   { property_name_std: "water_absorption_24h", category: "Physical", si_unit: "%", is_enum: false, enum_values: [] },
   { property_name_std: "mold_shrinkage", category: "Processing", si_unit: "%", is_enum: false, enum_values: [] },
@@ -57,6 +57,13 @@ const VOCAB_26 = [
     is_enum: true,
     enum_values: ["V-0", "V-1", "V-2", "HB", "5VA", "5VB"],
   },
+  { property_name_std: "unnotched_impact_kj_m2", category: "Mechanical", si_unit: "kJ/m2", is_enum: false, enum_values: [] },
+  { property_name_std: "unnotched_impact_j_m", category: "Mechanical", si_unit: "J/m", is_enum: false, enum_values: [] },
+  { property_name_std: "shore_hardness_d", category: "Mechanical", si_unit: "Shore D", is_enum: false, enum_values: [] },
+  { property_name_std: "shore_hardness_a", category: "Mechanical", si_unit: "Shore A", is_enum: false, enum_values: [] },
+  { property_name_std: "surface_resistivity", category: "Electrical", si_unit: "Ohm/sq", is_enum: false, enum_values: [] },
+  { property_name_std: "dielectric_strength", category: "Electrical", si_unit: "kV/mm", is_enum: false, enum_values: [] },
+  { property_name_std: "thermal_conductivity", category: "Thermal", si_unit: "W/(m*K)", is_enum: false, enum_values: [] },
 ];
 
 const OVERVIEW_PAYLOAD = {
@@ -89,7 +96,7 @@ const OVERVIEW_PAYLOAD = {
     { doc_type: "PAPER", document_count: 100 },
   ],
   polymer_families: FAMILIES_34,
-  property_vocabulary: VOCAB_26,
+  property_vocabulary: VOCAB_33,
 };
 
 function makeFact(overrides: Record<string, unknown> = {}) {
@@ -652,10 +659,10 @@ test("full V3 portal E2E: QA stream & PDF bbox, Explorer .xlsx, Catalog PDF uplo
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
-  // 2. /explorer 26 properties dropdown + real .xlsx download (PK magic bytes)
+  // 2. /explorer 33 properties dropdown + real .xlsx download (PK magic bytes)
   await page.getByRole("link", { name: "牌号与物性筛选" }).click();
   const propSelect = page.getByLabel("第 1 条标准物性");
-  await expect(propSelect.locator("option")).toHaveCount(26);
+  await expect(propSelect.locator("option")).toHaveCount(33);
   await expect(propSelect.locator("optgroup[label='加工性能']")).toHaveCount(1);
 
   await page.getByLabel("第 1 条目标数值").fill("100");

@@ -24,6 +24,7 @@ from psycopg import Connection as PsycopgConnection
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
+from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from polymer_kb.api.auth import (
@@ -112,6 +113,9 @@ _BATCH_APPROVE_BLOCKED_REASONS: frozenset[str] = frozenset(
         "unsupported_enum",
         "invalid_condition_state",
         "plus_minus_unsupported",
+        "reverse_notched_impact_mismatch",
+        "no_break_qualitative",
+        "notched_impact_mismatch",
     }
 )
 _REASON_CODE_SPLIT_RE = re.compile(r"[,;|\s]+")
@@ -519,7 +523,15 @@ def _float_or_none(value: Any) -> float | None:
     return fval if math.isfinite(fval) else None
 
 
-def _build_review_item(row: dict[str, Any]) -> ReviewQueueItemPayload:
+class _WorkflowReviewQueueItemPayload(ReviewQueueItemPayload):
+    blocked_high_risk_reason: str | None = None
+
+
+class _WorkflowReviewQueueResponse(ReviewQueueResponse):
+    items: list[_WorkflowReviewQueueItemPayload] = Field(default_factory=list)
+
+
+def _build_review_item(row: dict[str, Any]) -> _WorkflowReviewQueueItemPayload:
     extra = row.get("condition_extra_json")
     extra_dict = extra if isinstance(extra, dict) else {}
     load_kg = row.get("condition_load_kg")
@@ -528,7 +540,11 @@ def _build_review_item(row: dict[str, Any]) -> ReviewQueueItemPayload:
     direction = row.get("condition_direction")
     if direction is None and "direction" in extra_dict:
         direction = extra_dict.get("direction")
-    return ReviewQueueItemPayload(
+    blocked_reason = _blocked_batch_approve_reason(
+        row.get("reason_code"),
+        row.get("verifier_report_json"),
+    )
+    return _WorkflowReviewQueueItemPayload(
         review_id=int(row["review_id"]),
         prop_id=_text_or_none(row.get("prop_id")),
         block_id=_text_or_none(row.get("block_id")),
@@ -536,6 +552,7 @@ def _build_review_item(row: dict[str, Any]) -> ReviewQueueItemPayload:
         file_name=_text_or_none(row.get("file_name")),
         scope_tag=str(row["scope_tag"]),
         reason_code=str(row["reason_code"]),
+        blocked_high_risk_reason=blocked_reason,
         is_safe_deferral=bool(row.get("is_safe_deferral", False)),
         status=str(row["status"]),
         reviewer_note=_text_or_none(row.get("reviewer_note")),
@@ -907,7 +924,7 @@ def create_workflows_router(
 
     @router.get(
         "/api/v1/review/queue",
-        response_model=ReviewQueueResponse,
+        response_model=_WorkflowReviewQueueResponse,
         include_in_schema=False,
     )
     def review_queue(
@@ -918,7 +935,7 @@ def create_workflows_router(
         safe_deferral_only: bool = False,
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0, le=1_000_000),
-    ) -> ReviewQueueResponse:
+    ) -> _WorkflowReviewQueueResponse:
         _reject_nul_fields(
             {
                 "caller_scope_filter": caller_scope_filter,
@@ -985,7 +1002,7 @@ def create_workflows_router(
                         p.grade_id, mg.canonical_grade, p.property_name_std,
                         p.review_status, p.trust_level, p.raw_value_str, p.raw_unit,
                         p.value_role, p.condition_state, p.conflict_group_id,
-                        p.si_lower, p.si_upper,
+                        p.si_lower, p.si_upper, p.verifier_report_json,
                         {extra_select_sql}
                     FROM review_queue q
                     JOIN raw_documents rd ON rd.doc_id = q.doc_id
@@ -999,7 +1016,7 @@ def create_workflows_router(
                 )
                 rows = [dict(row) for row in cursor.fetchall()]
 
-        return ReviewQueueResponse(
+        return _WorkflowReviewQueueResponse(
             scope_tag=effective_scope,
             status=status,
             total=total,
@@ -1050,6 +1067,35 @@ def create_workflows_router(
             if target_db and target_db.lower() in frozen_dbs:
                 return _frozen_v1_blocked_response()
 
+        principal = get_current_principal()
+        clean_note = (body.reviewer_note or "").strip()
+        auth_caller_id = (
+            (principal.caller_id or "").strip()
+            if (
+                principal is not None
+                and principal is not ANONYMOUS_PRINCIPAL
+                and principal.authenticated
+                and principal.auth_method != "none"
+                and (principal.caller_id or "").strip()
+            )
+            else ""
+        )
+        if auth_caller_id:
+            effective_note = (
+                f"[{auth_caller_id}] {clean_note}"
+                if clean_note
+                else f"reviewed_by={auth_caller_id}"
+            )
+            dismiss_note: str | None = effective_note
+            audit_actor = auth_caller_id
+        else:
+            effective_note = body.reviewer_note or ""
+            dismiss_note = body.reviewer_note
+            audit_actor = "anonymous"
+
+        response_payload: ReviewDecisionResponse | None = None
+        audit_event: dict[str, Any] | None = None
+
         try:
             with _service_connection(service) as conn:
                 blocked = _check_conn_frozen_v1_write(
@@ -1069,8 +1115,9 @@ def create_workflows_router(
                         cursor.execute(
                             """
                             SELECT
-                                q.review_id, q.prop_id, q.status, q.doc_id, rd.scope_tag,
-                                mp.grade_id, mp.property_name_std
+                                q.review_id, q.prop_id, q.status, q.doc_id, q.reason_code,
+                                rd.scope_tag,
+                                mp.grade_id, mp.property_name_std, mp.verifier_report_json
                             FROM review_queue q
                             JOIN raw_documents rd ON rd.doc_id = q.doc_id
                             LEFT JOIN material_properties mp ON mp.prop_id = q.prop_id
@@ -1096,6 +1143,7 @@ def create_workflows_router(
                         )
 
                     prop_id = _text_or_none(row.get("prop_id"))
+                    row_reason_code = _text_or_none(row.get("reason_code"))
                     if body.action == "dismiss":
                         if prop_id is not None:
                             return error_envelope(
@@ -1116,122 +1164,160 @@ def create_workflows_router(
                                     resolved_at = NOW()
                                 WHERE review_id = %(review_id)s
                                 """,
-                                {"review_id": review_id, "note": body.reviewer_note},
+                                {"review_id": review_id, "note": dismiss_note},
                             )
-                        return ReviewDecisionResponse(
+                        response_payload = ReviewDecisionResponse(
                             review_id=review_id,
                             action="dismiss",
                             prop_id=prop_id,
                             review_status="dismissed",
                         )
+                        audit_event = {
+                            "event": "review_single_decide",
+                            "decision_source": "single_api",
+                            "review_id": review_id,
+                            "property_id": prop_id,
+                            "decision": "dismiss",
+                            "actor": _safe_redact(audit_actor),
+                            "reason_code": row_reason_code,
+                            "request_id": get_current_request_id(),
+                        }
+                    else:
+                        if not prop_id:
+                            return error_envelope(
+                                status_code=422,
+                                code="NO_LINKED_PROPERTY",
+                                message=(
+                                    "Review item has no linked property; use action='dismiss'."
+                                ),
+                                request_id=get_current_request_id(),
+                            )
 
-                    if not prop_id:
-                        return error_envelope(
-                            status_code=422,
-                            code="NO_LINKED_PROPERTY",
-                            message=(
-                                "Review item has no linked property; use action='dismiss'."
-                            ),
-                            request_id=get_current_request_id(),
-                        )
-
-                    validated_supersede: list[str] = []
-                    if body.action in {"approve", "edit_approve"} and body.supersede_existing:
-                        for item in body.supersede_existing:
-                            if not isinstance(item, str) or not item.strip():
+                        if body.action == "approve":
+                            blocked_reason = _blocked_batch_approve_reason(
+                                row.get("reason_code"),
+                                row.get("verifier_report_json"),
+                            )
+                            if blocked_reason is not None:
                                 return error_envelope(
-                                    status_code=422,
-                                    code="INVALID_REVIEW_REQUEST",
-                                    message="supersede_existing entries must be non-empty strings.",
+                                    status_code=409,
+                                    code="HIGH_RISK_REQUIRES_MANUAL_EDIT",
+                                    message=(
+                                        f"high_risk_requires_manual_edit: reason_code "
+                                        f"'{blocked_reason}' cannot be approved directly; "
+                                        "use action='edit_approve' or 'reject' after manual "
+                                        "verification."
+                                    ),
                                     request_id=get_current_request_id(),
                                 )
-                        validated_supersede = list(
-                            dict.fromkeys(item.strip() for item in body.supersede_existing)
-                        )
-                        with conn.cursor(row_factory=dict_row) as cursor:
-                            cursor.execute(
-                                """
-                                SELECT mp.prop_id, mp.grade_id, mp.property_name_std, rd.scope_tag
-                                FROM material_properties mp
-                                JOIN raw_documents rd ON rd.doc_id = mp.doc_id
-                                WHERE mp.prop_id = ANY(%(ids)s)
-                                  AND rd.scope_tag = %(scope)s
-                                """,
-                                {"ids": validated_supersede, "scope": effective_scope},
-                            )
-                            sup_rows = {
-                                str(sr["prop_id"]): sr
-                                for sr in cursor.fetchall()
-                                if sr.get("prop_id") is not None
-                            }
-                        target_grade = _text_or_none(row.get("grade_id"))
-                        target_prop_name = _text_or_none(row.get("property_name_std"))
-                        if len(sup_rows) != len(validated_supersede):
-                            return JSONResponse(
-                                status_code=404,
-                                content={"detail": "not_found_or_out_of_scope"},
-                            )
-                        for sr in sup_rows.values():
-                            sr_scope = _text_or_none(sr.get("scope_tag"))
-                            if sr_scope is not None and sr_scope != effective_scope:
-                                return JSONResponse(
-                                    status_code=404,
-                                    content={"detail": "not_found_or_out_of_scope"},
-                                )
-                            if (
-                                target_grade is not None
-                                and _text_or_none(sr.get("grade_id")) != target_grade
-                            ):
-                                return JSONResponse(
-                                    status_code=404,
-                                    content={"detail": "not_found_or_out_of_scope"},
-                                )
-                            if (
-                                target_prop_name is not None
-                                and _text_or_none(sr.get("property_name_std")) != target_prop_name
-                            ):
-                                return JSONResponse(
-                                    status_code=404,
-                                    content={"detail": "not_found_or_out_of_scope"},
-                                )
 
-                    if body.action == "approve":
-                        result = approve_property(
-                            conn,
-                            prop_id,
-                            reviewer_note=body.reviewer_note,
-                            supersede_existing=validated_supersede,
+                        validated_supersede: list[str] = []
+                        if body.action in {"approve", "edit_approve"} and body.supersede_existing:
+                            for item in body.supersede_existing:
+                                if not isinstance(item, str) or not item.strip():
+                                    return error_envelope(
+                                        status_code=422,
+                                        code="INVALID_REVIEW_REQUEST",
+                                        message="supersede_existing entries must be non-empty strings.",
+                                        request_id=get_current_request_id(),
+                                    )
+                            validated_supersede = list(
+                                dict.fromkeys(item.strip() for item in body.supersede_existing)
+                            )
+                            with conn.cursor(row_factory=dict_row) as cursor:
+                                cursor.execute(
+                                    """
+                                    SELECT mp.prop_id, mp.grade_id, mp.property_name_std, rd.scope_tag
+                                    FROM material_properties mp
+                                    JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+                                    WHERE mp.prop_id = ANY(%(ids)s)
+                                      AND rd.scope_tag = %(scope)s
+                                    """,
+                                    {"ids": validated_supersede, "scope": effective_scope},
+                                )
+                                sup_rows = {
+                                    str(sr["prop_id"]): sr
+                                    for sr in cursor.fetchall()
+                                    if sr.get("prop_id") is not None
+                                }
+                            target_grade = _text_or_none(row.get("grade_id"))
+                            target_prop_name = _text_or_none(row.get("property_name_std"))
+                            if len(sup_rows) != len(validated_supersede):
+                                return JSONResponse(
+                                    status_code=404,
+                                    content={"detail": "not_found_or_out_of_scope"},
+                                )
+                            for sr in sup_rows.values():
+                                sr_scope = _text_or_none(sr.get("scope_tag"))
+                                if sr_scope is not None and sr_scope != effective_scope:
+                                    return JSONResponse(
+                                        status_code=404,
+                                        content={"detail": "not_found_or_out_of_scope"},
+                                    )
+                                if (
+                                    target_grade is not None
+                                    and _text_or_none(sr.get("grade_id")) != target_grade
+                                ):
+                                    return JSONResponse(
+                                        status_code=404,
+                                        content={"detail": "not_found_or_out_of_scope"},
+                                    )
+                                if (
+                                    target_prop_name is not None
+                                    and _text_or_none(sr.get("property_name_std")) != target_prop_name
+                                ):
+                                    return JSONResponse(
+                                        status_code=404,
+                                        content={"detail": "not_found_or_out_of_scope"},
+                                    )
+
+                        if body.action == "approve":
+                            result = approve_property(
+                                conn,
+                                prop_id,
+                                reviewer_note=effective_note,
+                                supersede_existing=validated_supersede,
+                            )
+                        elif body.action == "edit_approve":
+                            result = edit_approve_property(
+                                conn,
+                                prop_id,
+                                raw_value_str=body.raw_value_str,
+                                raw_unit=body.raw_unit,
+                                value_role=body.value_role,
+                                condition_state=body.condition_state,
+                                test_standard_raw=body.test_standard_raw,
+                                condition_temp_c=body.condition_temp_c,
+                                condition_thickness_mm=body.condition_thickness_mm,
+                                condition_frequency_hz=body.condition_frequency_hz,
+                                condition_load_mpa=body.condition_load_mpa,
+                                condition_load_kg=body.condition_load_kg,
+                                condition_direction=body.condition_direction,
+                                clear_fields=body.clear_fields,
+                                reviewer_note=effective_note,
+                                supersede_existing=validated_supersede,
+                            )
+                        else:
+                            result = reject_property(
+                                conn,
+                                prop_id,
+                                reviewer_note=effective_note,
+                            )
+                        response_payload = ReviewDecisionResponse(
+                            review_id=review_id,
+                            action=body.action,
+                            **result.as_dict(),
                         )
-                    elif body.action == "edit_approve":
-                        result = edit_approve_property(
-                            conn,
-                            prop_id,
-                            raw_value_str=body.raw_value_str,
-                            raw_unit=body.raw_unit,
-                            value_role=body.value_role,
-                            condition_state=body.condition_state,
-                            test_standard_raw=body.test_standard_raw,
-                            condition_temp_c=body.condition_temp_c,
-                            condition_thickness_mm=body.condition_thickness_mm,
-                            condition_frequency_hz=body.condition_frequency_hz,
-                            condition_load_mpa=body.condition_load_mpa,
-                            condition_load_kg=body.condition_load_kg,
-                            condition_direction=body.condition_direction,
-                            clear_fields=body.clear_fields,
-                            reviewer_note=body.reviewer_note,
-                            supersede_existing=validated_supersede,
-                        )
-                    else:
-                        result = reject_property(
-                            conn,
-                            prop_id,
-                            reviewer_note=body.reviewer_note,
-                        )
-                    return ReviewDecisionResponse(
-                        review_id=review_id,
-                        action=body.action,
-                        **result.as_dict(),
-                    )
+                        audit_event = {
+                            "event": "review_single_decide",
+                            "decision_source": "single_api",
+                            "review_id": review_id,
+                            "property_id": prop_id,
+                            "decision": str(body.action),
+                            "actor": _safe_redact(audit_actor),
+                            "reason_code": row_reason_code,
+                            "request_id": get_current_request_id(),
+                        }
         except ExpertConflictBlockedError as exc:
             raw_ids = [str(pid) for pid in exc.conflicting_prop_ids]
             visible_ids: list[str] = []
@@ -1284,6 +1370,14 @@ def create_workflows_router(
                 message=_safe_redact(str(exc)),
                 request_id=get_current_request_id(),
             )
+
+        assert response_payload is not None
+        if audit_event is not None:
+            _audit_logger.info(
+                "%s",
+                json.dumps(audit_event, ensure_ascii=False, sort_keys=True),
+            )
+        return response_payload
 
     @router.post(
         "/api/v1/review-queue/batch-decide",

@@ -211,7 +211,7 @@ def _verify_table_row(
 
 
 def test_vocabulary_locked_and_unitless_consistent() -> None:
-    assert len(PROPERTY_VOCABULARY) == 26
+    assert len(PROPERTY_VOCABULARY) == 33
     assert "unitless" in _DIMENSIONLESS_PLACEHOLDER_UNITS
     assert "unitless" in _DIMENSIONLESS_UNITS
     assert _strip_matching_trailing_unit("3.5 unitless", "unitless", "dielectric_constant") is None

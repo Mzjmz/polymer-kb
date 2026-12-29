@@ -28,7 +28,7 @@ test.describe("live gateway E2E", () => {
     "Set POLYMER_KB_LIVE_URL (e.g. http://127.0.0.1:8013) to run live gateway E2E checks.",
   );
 
-  test("validates health, 34x26 explorer, live catalog, and workbench tab state retention", async ({
+  test("validates health, 34x33 explorer, live catalog, and workbench tab state retention", async ({
     page,
     request,
   }) => {
@@ -55,7 +55,7 @@ test.describe("live gateway E2E", () => {
       db_name?: string;
     };
     expect(overview.polymer_families?.length).toBe(34);
-    expect(overview.property_vocabulary?.length).toBe(26);
+    expect(overview.property_vocabulary?.length).toBe(33);
     for (const fam of WAVE12_FAMILIES) {
       expect(overview.polymer_families).toContain(fam);
     }
@@ -63,7 +63,7 @@ test.describe("live gateway E2E", () => {
     await page.goto(`${LIVE_URL}/`, { waitUntil: "networkidle" });
     await expect(page.getByLabel("输入材料问题")).toBeVisible();
 
-    // 2. /explorer exposes all 34 families and 26 standard properties
+    // 2. /explorer exposes all 34 families and 33 standard properties
     await page.goto(`${LIVE_URL}/explorer`, { waitUntil: "networkidle" });
     const familySelect = page.locator("#exp-family-select");
     await expect(familySelect).toBeVisible();
@@ -76,7 +76,7 @@ test.describe("live gateway E2E", () => {
     }
 
     const propSelect = page.getByLabel("第 1 条标准物性");
-    await expect(propSelect.locator("option")).toHaveCount(26);
+    await expect(propSelect.locator("option")).toHaveCount(33);
     await expect(propSelect.locator("optgroup[label='加工性能']")).toHaveCount(1);
 
     // 3. /catalog loads live documents (embeds PdfUploadPanel) with zero frozen v1 banners

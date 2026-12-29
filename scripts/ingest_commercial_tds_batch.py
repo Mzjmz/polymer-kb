@@ -470,6 +470,21 @@ def _resolve_target_database(
     return cfg.database_url, cfg.pg_database.strip().lower(), False
 
 
+def _find_non_retryable_account_error(exc: BaseException) -> Any | None:
+    """Walk exception chain for a DashScopeHTTPError marked non-retryable account error."""
+
+    from polymer_kb.clients.dashscope import DashScopeHTTPError
+
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, DashScopeHTTPError) and cur.is_non_retryable_account_error:
+            return cur
+        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+    return None
+
+
 def _write_report(report_out: Path | None, payload: Mapping[str, Any]) -> None:
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     if report_out is not None:
@@ -671,12 +686,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     items_out: list[dict[str, Any]] = list(skipped_items)
     ingested_doc_ids: list[str] = []
     failed_count = 0
+    account_error_abort: dict[str, Any] | None = None
+    audit_report: dict[str, Any] | None = None
+    drain_report: dict[str, Any] | None = None
+    reconcile_report: dict[str, Any] | None = None
 
     try:
         with (
             connect(db_url, row_factory=dict_row) as conn,
-            MinerUClient.from_settings(settings) as mineru_client,
-            DashScopeClient.from_settings(settings) as dashscope_client,
+            MinerUClient(
+                settings.parsed_cache_dir,
+                api_key=settings.mineru_api_key,
+                base_url=settings.mineru_api_base_url,
+                allow_fake_ip_proxy=(
+                    getattr(settings, "mineru_allow_fake_ip_proxy", False) is True
+                ),
+            ) as mineru_client,
+            DashScopeClient(
+                settings.llm_cache_dir,
+                api_key=settings.dashscope_api_key,
+                base_url=settings.dashscope_base_url,
+                tenant_prefix=getattr(settings, "llm_cache_tenant_prefix", ""),
+                circuit_breaker_threshold=getattr(
+                    settings, "gateway_circuit_breaker_threshold", 5
+                ),
+                circuit_breaker_reset_s=getattr(
+                    settings, "gateway_circuit_breaker_reset_s", 30.0
+                ),
+            ) as dashscope_client,
         ):
             # Live DB guardrail even when DSN hides the database name (e.g. pooler/default DB).
             with conn.cursor() as cur:
@@ -728,45 +765,65 @@ def main(argv: Sequence[str] | None = None) -> int:
                 except Exception as exc:  # noqa: BLE001
                     conn.rollback()
                     failed_count += 1
+                    account_err = _find_non_retryable_account_error(exc)
                     items_out.append(
                         {
                             **asdict(entry),
                             "status": "failed",
                             "error": str(exc),
+                            **(
+                                {
+                                    "error_code": account_err.account_error_code,
+                                    "non_retryable_account_error": True,
+                                }
+                                if account_err is not None
+                                else {}
+                            ),
                         }
                     )
+                    if account_err is not None:
+                        resume_hint_path = str(args.report_out) if args.report_out else "<report-out>"
+                        account_error_abort = {
+                            "code": account_err.account_error_code,
+                            "status_code": account_err.status_code,
+                            "message": str(account_err),
+                            "failed_file": entry.file_name,
+                            "resume_hint": (
+                                f"Resolve DashScope account error ({account_err.account_error_code}) "
+                                f"and resume with --resume-from {resume_hint_path}"
+                            ),
+                        }
+                        break
 
-            audit_report: dict[str, Any] | None = None
-            if args.audit_zero_garbage:
-                audit_report = audit_zero_garbage(conn, ingested_doc_ids)
-                conn.rollback()
+            if account_error_abort is None:
+                if args.audit_zero_garbage:
+                    audit_report = audit_zero_garbage(conn, ingested_doc_ids)
+                    conn.rollback()
 
-            drain_report: dict[str, Any] | None = None
-            reconcile_report: dict[str, Any] | None = None
-            if args.drain_outbox or args.reconcile:
-                collection = (args.collection or settings.milvus_collection_name).strip()
-                milvus_uri = (args.milvus_uri or settings.milvus_uri).strip()
-                store = MilvusIndexStore(uri=milvus_uri, collection_name=collection)
-                embed_model = resolve_embedding_model_for_store(
-                    store,
-                    settings,
-                    explicit_cli_model=args.embedding_model,
-                    collection_name_hint=collection,
-                    context="ingest_commercial_tds_batch",
-                )
-                embed_fn = dashscope_embedder(dashscope_client, model=embed_model)
-                if args.drain_outbox and ingested_doc_ids:
-                    worker = MilvusSyncWorker(
-                        database_url=db_url,
-                        index_store=store,
-                        embed_fn=embed_fn,
-                        doc_ids=ingested_doc_ids,
+                if args.drain_outbox or args.reconcile:
+                    collection = (args.collection or settings.milvus_collection_name).strip()
+                    milvus_uri = (args.milvus_uri or settings.milvus_uri).strip()
+                    store = MilvusIndexStore(uri=milvus_uri, collection_name=collection)
+                    embed_model = resolve_embedding_model_for_store(
+                        store,
+                        settings,
+                        explicit_cli_model=args.embedding_model,
+                        collection_name_hint=collection,
+                        context="ingest_commercial_tds_batch",
                     )
-                    summary = worker.drain(doc_ids=ingested_doc_ids)
-                    drain_report = asdict(summary)
-                if args.reconcile and ingested_doc_ids:
-                    rec = check_reconcile(conn, store, doc_ids=ingested_doc_ids)
-                    reconcile_report = rec.as_dict()
+                    embed_fn = dashscope_embedder(dashscope_client, model=embed_model)
+                    if args.drain_outbox and ingested_doc_ids:
+                        worker = MilvusSyncWorker(
+                            database_url=db_url,
+                            index_store=store,
+                            embed_fn=embed_fn,
+                            doc_ids=ingested_doc_ids,
+                        )
+                        summary = worker.drain(doc_ids=ingested_doc_ids)
+                        drain_report = asdict(summary)
+                    if args.reconcile and ingested_doc_ids:
+                        rec = check_reconcile(conn, store, doc_ids=ingested_doc_ids)
+                        reconcile_report = rec.as_dict()
     except Exception as exc:  # noqa: BLE001
         payload = {
             "schema_version": "1.0",
@@ -780,6 +837,45 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         _write_report(args.report_out, payload)
         return 2
+
+    if account_error_abort is not None:
+        remaining = max(0, len(to_process) - len(ingested_doc_ids) - failed_count)
+        payload = {
+            "schema_version": "1.0",
+            "status": "aborted_account_error",
+            "aborted_early": True,
+            "dry_run": False,
+            "started_at_utc": started_at,
+            "finished_at_utc": datetime.now(UTC).isoformat(),
+            "source_mode": source_mode,
+            "source_path": source_path,
+            "target_database": target_db_name or None,
+            "target_database_url": redact_database_url(db_url),
+            "collection": args.collection or settings.milvus_collection_name,
+            "account_error": account_error_abort,
+            "summary": {
+                "discovered": len(entries),
+                "ingested": len(ingested_doc_ids),
+                "skipped_resume": len(skipped_items),
+                "failed": failed_count,
+                "remaining": remaining,
+            },
+            "drain_outbox": None,
+            "reconcile": None,
+            "audit_zero_garbage": None,
+            "items": items_out,
+        }
+        _write_report(args.report_out, payload)
+        resume_target = str(args.report_out) if args.report_out else "<report-out>"
+        sys.stderr.write(
+            f"FATAL: Aborted batch early due to non-retryable DashScope account error "
+            f"({account_error_abort['code']}, HTTP {account_error_abort['status_code']}) "
+            f"on {account_error_abort['failed_file']}. "
+            f"Completed={len(ingested_doc_ids)}, Failed={failed_count}, Remaining={remaining}. "
+            f"Fix the upstream account/billing/API-key issue and resume with "
+            f"--resume-from {resume_target}.\n"
+        )
+        return 3
 
     reconcile_ok = reconcile_report is None or reconcile_report.get("total_diff", 0) == 0
     audit_ok = audit_report is None or bool(audit_report.get("passed"))

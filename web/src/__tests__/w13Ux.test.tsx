@@ -162,7 +162,7 @@ describe("W13-02 Slice 3 UX & Data Integrity", () => {
 
   it("re-exports identical ontology constants from format.ts and formats Chinese warnings for all 9 new properties", () => {
     expect(EXTENDED_POLYMER_FAMILIES).toHaveLength(34);
-    expect(EXTENDED_PROPERTY_VOCABULARY).toHaveLength(26);
+    expect(EXTENDED_PROPERTY_VOCABULARY).toHaveLength(33);
     expect(EXTENDED_PROPERTY_CATEGORY_ORDER.length).toBeGreaterThanOrEqual(6);
     expect(FORMAT_FAMILIES).toBe(EXTENDED_POLYMER_FAMILIES);
     expect(FORMAT_LABELS).toBe(EXTENDED_PROPERTY_LABELS);
