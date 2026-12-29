@@ -1,4 +1,4 @@
-"""Offline unit & integration tests for Stage 11.2-A portal extras and legacy UI retirement.
+"""Offline unit & integration tests for Stage 11.2-A portal extras (headless).
 
 Covers:
 1. GET /api/v1/evidence/{block_id}/page-image (real PDF -> PNG render, headers, dimension cap,
@@ -6,10 +6,7 @@ Covers:
 2. POST /api/v1/feedback & GET /api/v1/feedback (scope isolation, reader role allowed, frozen
    polymer_kb 409 via both static DSN and live SELECT current_database() with IDLE rollback,
    admin-only allow_v1_write, rate limiting, missing-table graceful GET with zero DDL).
-3. /workbench SPA route (serves web/dist/index.html when present, auth-exempt GET/HEAD,
-   retired fallback when absent, CSP allows img-src blob:).
-4. Retired src/polymer_kb/api/ui.py (< 6 KB, zero <script>, zero CDN, HTML escaping).
-5. Hard redlines: exact 15-path OpenAPI, zero-IO /healthz, FastMCP 4 tools, sql/006 hygiene.
+3. Hard redlines: exact 15-path OpenAPI, zero-IO /healthz, FastMCP 4 tools, sql/006 hygiene.
 """
 
 from __future__ import annotations
@@ -41,7 +38,6 @@ from polymer_kb.api.auth import AuthPolicy, AuthPrincipal, is_auth_exempt_path
 from polymer_kb.api.metrics import _normalize_path_group
 from polymer_kb.api.middleware import _CORS_EXPOSE_HEADERS, is_heavy_llm_path
 from polymer_kb.api.service import PolymerKBService
-from polymer_kb.api.ui import render_web_ui_html
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -808,73 +804,8 @@ def test_feedback_get_handles_missing_table_gracefully_with_zero_ddl() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. /workbench SPA route, CSP blob:, retired ui.py, and hard redlines
+# 3. Hard redlines
 # ---------------------------------------------------------------------------
-
-
-def test_workbench_spa_route_dist_and_retired_fallback_and_csp_blob(tmp_path: Path) -> None:
-    dist = tmp_path / "dist"
-    dist.mkdir()
-    spa_html = "<!doctype html><html><body><div id='root'>V3 Workbench</div></body></html>"
-    (dist / "index.html").write_text(spa_html, encoding="utf-8")
-
-    app_dist = create_app(
-        PolymerKBService(),
-        auth_policy=_make_auth_policy(),
-        enable_mcp_http=False,
-        web_dist_dir=dist,
-        audit_log_enabled=False,
-    )
-    with TestClient(app_dist) as client:
-        # Auth-exempt GET and HEAD on /workbench in api_key mode
-        r_get = client.get("/workbench")
-        assert r_get.status_code == 200
-        assert r_get.text == spa_html
-        assert r_get.headers["cache-control"] == "no-cache"
-        csp = r_get.headers["content-security-policy"]
-        assert "img-src 'self' data: blob:;" in csp
-        assert "object-src 'none'" in csp
-
-        r_head = client.head("/workbench")
-        assert r_head.status_code == 200
-
-    # When web/dist is missing, /workbench returns retired lightweight fallback
-    app_fallback = create_app(
-        PolymerKBService(),
-        enable_mcp_http=False,
-        web_dist_dir=tmp_path / "nonexistent",
-        audit_log_enabled=False,
-    )
-    with TestClient(app_fallback) as client:
-        r_fb = client.get("/workbench")
-        assert r_fb.status_code == 200
-        assert len(r_fb.text.encode("utf-8")) < 8192
-        assert "<script" not in r_fb.text.lower()
-        assert "web/dist" in r_fb.text
-
-
-def test_retired_ui_module_size_zero_script_zero_cdn_and_escaping() -> None:
-    ui_path = ROOT / "src" / "polymer_kb" / "api" / "ui.py"
-    raw_source = ui_path.read_text(encoding="utf-8")
-    assert len(raw_source.encode("utf-8")) < 6144
-    assert "import awr" not in raw_source
-    assert "scipy" not in raw_source
-    assert "sklearn" not in raw_source
-
-    html_doc = render_web_ui_html(
-        title='<script>alert("x")</script>',
-        active_profile='v1"x',
-        db_name="db<1>",
-        collection_name="col&1",
-    )
-    assert len(html_doc.encode("utf-8")) < 6144
-    assert "<script" not in html_doc.lower()
-    assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;" in html_doc
-    assert "v1&quot;x" in html_doc
-    assert "db&lt;1&gt;" in html_doc
-    assert "col&amp;1" in html_doc
-    for forbidden in ("http://", "https://", "innerHTML", "localStorage", "sessionStorage"):
-        assert forbidden not in html_doc
 
 
 def test_hard_redlines_15_path_openapi_zero_io_healthz_4_tool_mcp_and_sql006() -> None:
@@ -1098,13 +1029,12 @@ def test_feedback_get_missing_table_preserves_injected_intrans_connection() -> N
 def test_workbench_auth_exempt_metrics_normalization_and_cors_pdf_headers(
     tmp_path: Path,
 ) -> None:
-    # auth.py exempt path check
-    assert is_auth_exempt_path("/workbench", "GET") is True
-    assert is_auth_exempt_path("/workbench", "HEAD") is True
+    # auth.py exempt path check: /workbench is retired and no longer exempt
+    assert is_auth_exempt_path("/workbench", "GET") is False
+    assert is_auth_exempt_path("/workbench", "HEAD") is False
     assert is_auth_exempt_path("/workbench", "POST") is False
 
     # metrics.py path normalization check
-    assert _normalize_path_group("/workbench") == "/workbench"
     assert _normalize_path_group("/api/v1/feedback") == "/api/v1/feedback"
     assert _normalize_path_group("/api/v1/evidence/blk1/page-image") == (
         "/api/v1/evidence/{id}/page-image"

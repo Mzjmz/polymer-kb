@@ -115,13 +115,6 @@ gateway:
   oidcScopesClaim: scopes
   oidcDefaultRole: reader
   oidcLeewayS: 60
-  oidcBrowser:
-    enabled: false
-    authorizeUrl: ""
-    tokenUrl: ""
-    clientId: ""
-    scopes: "openid profile email"
-    redirectPath: "/"
   extraEnv: []
 
 # Secret binding (NEVER store plaintext secrets in values.yaml).

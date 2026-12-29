@@ -74,7 +74,6 @@ data:
   LLM_CACHE_MAX_MB: {{ .Values.gateway.llmCacheMaxMb | quote }}
   LLM_CACHE_TTL_DAYS: {{ .Values.gateway.llmCacheTtlDays | quote }}
   LLM_CACHE_TENANT_PREFIX: {{ .Values.gateway.llmCacheTenantPrefix | quote }}
-  GATEWAY_WEB_DIST_DIR: "/app/web/dist"
   {{- if .Values.gateway.oidcIssuer }}
   GATEWAY_OIDC_ISSUER: {{ .Values.gateway.oidcIssuer | quote }}
   GATEWAY_OIDC_AUDIENCE: {{ .Values.gateway.oidcAudience | quote }}
@@ -83,11 +82,4 @@ data:
   GATEWAY_OIDC_SCOPES_CLAIM: {{ .Values.gateway.oidcScopesClaim | quote }}
   GATEWAY_OIDC_DEFAULT_ROLE: {{ .Values.gateway.oidcDefaultRole | quote }}
   GATEWAY_OIDC_LEEWAY_S: {{ .Values.gateway.oidcLeewayS | quote }}
-  {{- end }}
-  {{- if .Values.gateway.oidcBrowser.enabled }}
-  GATEWAY_OIDC_BROWSER_AUTHORIZE_URL: {{ .Values.gateway.oidcBrowser.authorizeUrl | quote }}
-  GATEWAY_OIDC_BROWSER_TOKEN_URL: {{ .Values.gateway.oidcBrowser.tokenUrl | quote }}
-  GATEWAY_OIDC_BROWSER_CLIENT_ID: {{ .Values.gateway.oidcBrowser.clientId | quote }}
-  GATEWAY_OIDC_BROWSER_SCOPES: {{ .Values.gateway.oidcBrowser.scopes | quote }}
-  GATEWAY_OIDC_BROWSER_REDIRECT_PATH: {{ .Values.gateway.oidcBrowser.redirectPath | quote }}
   {{- end }}

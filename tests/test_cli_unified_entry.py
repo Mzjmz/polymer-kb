@@ -299,8 +299,8 @@ def test_serve_passes_ui_profile_and_closes(
     assert created["host"] == "127.0.0.1"
     assert created["port"] == 8011
     assert seen["closed"] == 1
-    assert "Web UI: http://127.0.0.1:8011/" in captured.out
-    assert "Swagger: http://127.0.0.1:8011/docs" in captured.out
+    assert "Web UI:" not in captured.out
+    assert "API Docs: http://127.0.0.1:8011/docs" in captured.out
 
 
 def test_serve_closes_when_uvicorn_raises(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:

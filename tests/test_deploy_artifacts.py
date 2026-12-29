@@ -29,7 +29,6 @@ _EXPECTED_GATEWAY_ENV = {
     "GATEWAY_ENABLE_MCP_HTTP": "true",
     "GATEWAY_ENABLE_OPENAI_COMPAT": "false",
     "GATEWAY_AUDIT_LOG_ENABLED": "true",
-    "GATEWAY_WEB_DIST_DIR": "web/dist",
 }
 
 
@@ -38,17 +37,17 @@ def _assert_no_hardcoded_secrets(text: str, label: str) -> None:
         assert not pattern.search(text), f"Potential hardcoded secret in {label}: {pattern.pattern}"
 
 
-def test_dockerfile_is_multistage_non_root_and_fail_closed() -> None:
+def test_dockerfile_is_headless_python_non_root_and_fail_closed() -> None:
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     _assert_no_hardcoded_secrets(text, "Dockerfile")
 
-    assert re.search(r"^FROM\s+node:\S+\s+AS\s+web-builder\b", text, re.MULTILINE)
+    assert not re.search(r"^FROM\s+node:", text, re.MULTILINE)
     assert re.search(r"^FROM\s+python:3\.12-slim\s+AS\s+runtime\b", text, re.MULTILINE)
-    assert "npm ci" in text
-    assert "npm run build" in text
-    assert "COPY --from=web-builder /build/web/dist /app/web/dist" in text
+    assert "npm ci" not in text
+    assert "npm run build" not in text
+    assert "COPY --from=web-builder" not in text
     assert "COPY sql/ ./sql/" in text
-    assert "GATEWAY_WEB_DIST_DIR=/app/web/dist" in text
+    assert "GATEWAY_WEB_DIST_DIR" not in text
     assert re.search(r"^USER\s+polymer\s*$", text, re.MULTILINE)
     assert "EXPOSE 8000" in text
     assert "HEALTHCHECK" in text
@@ -112,7 +111,7 @@ def test_compose_gateway_overlay_is_safe_and_loopback_bound() -> None:
     assert env["GATEWAY_ENABLE_OPENAI_COMPAT"] == "${GATEWAY_ENABLE_OPENAI_COMPAT:-false}"
     assert env["GATEWAY_LLM_RATE_LIMIT_PER_MIN"] == "${GATEWAY_LLM_RATE_LIMIT_PER_MIN:-0}"
     assert env["GATEWAY_LLM_RATE_LIMIT_BURST"] == "${GATEWAY_LLM_RATE_LIMIT_BURST:-0}"
-    assert env["GATEWAY_WEB_DIST_DIR"] == "/app/web/dist"
+    assert "GATEWAY_WEB_DIST_DIR" not in env
 
     volumes = gateway["volumes"]
     assert volumes

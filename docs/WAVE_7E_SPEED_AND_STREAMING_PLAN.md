@@ -1,5 +1,8 @@
 # Wave 7E 优化设计方案：零精度损失极速响应与全模式真 Token 级流式体验包
 
+> [!NOTE]
+> **M1 Headless 归档声明**：本文为 Wave 7E 历史设计文档。其中 Track 7E-3 涉及的仓内 `web/`、`web/dist` 与 `src/polymer_kb/api/ui.py` 已迁至独立上层工作台仓库 **`polymer-studio`**（`apps/portal`），并于 M1 从 `polymer-kb` 彻底移除，不再作为本仓交付物；后端流式与检索加速设计及历史验收口径保持不变。
+
 > **状态**：待开工设计方案（已在 `.awr/intake/work-ledger.yaml` 登记为 `W7E-01` / `W7E-02` / `W7E-03`，状态 `ready`）
 > **基线**：`main @ 2387566`（`GW-06` 已完成并接入 React V3 阶段进度流，`1008+` Python 单测、`web` 单测与构建全绿、冻结 `v1` 对账 `total_diff=0`）
 > **治理铁律**：严格执行 **AWR 全流程闭环 + `Neon (XHigh)` 做大脑 + `Helium (High)` 并发开发 + `Helium (XHigh)` 挑刺复审**，严守 `src/` 与 `eval/` 零 `import awr`。
@@ -183,9 +186,9 @@ sequenceDiagram
 - `web/src/api/client.ts`
 - `web/src/state/PortalContext.tsx`
 - `web/src/pages/QaStudioPage.tsx`（及对应 CSS / `web/src/__tests__/pages.test.tsx`）
-- `src/polymer_kb/api/ui.py`
+- `src/polymer_kb/api/ui.py` *(已于 M1 迁入 `polymer-studio` 并移除)*
 - `tests/test_wave7e_ui_streaming.py`（新增）
-- 重建 `web/dist`
+- 重建 `web/dist` *(历史步骤，已随 M1 移除)*
 
 **核心设计细节**：
 1. **扩展 `web/src/api/client.ts:postAnswerStream`**：

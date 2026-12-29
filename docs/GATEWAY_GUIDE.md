@@ -12,7 +12,10 @@
 
 本文档面向部署运维、后端集成、Agent 宿主接入与安全审计人员，完整说明 `polymer-kb` **单端口统一公共入口（Unified Knowledge Gateway，`GW-01..GW-05`）** 的架构拓扑、全生命周期 CLI、认证与作用域隔离、多协议接入、容器与反向代理模板以及运维验收清单。
 
-> **密钥安全声明**：本文所有示例均使用占位符（如 `<YOUR_API_KEY>`），不包含任何真实 API Key 或生产口令。本地开发默认数据库密码仅以 `.env.example` 中的本地占位默认值为准；切勿将真实密钥提交到版本库或写入前端 URL / `localStorage`。
+> **密钥安全声明**：本文所有示例均使用占位符（如 `<YOUR_API_KEY>`），不包含任何真实 API Key 或生产口令。本地开发默认数据库密码仅以 `.env.example` 中的本地占位默认值为准；切勿将真实密钥提交到版本库或写入客户端 URL / 浏览器持久化存储。
+
+> [!NOTE]
+> **M1 Headless 纯粹 RAG 架构**：`polymer-kb` 本仓已彻底移除原仓内前端工程、内联回退控制台、SPA 静态托管及浏览器端 OIDC 配置端点。交互式 Web 工作台由独立仓库 **`polymer-studio`**（`apps/portal`）承载，通过 `Authorization: Bearer <JWT>` 或 `X-API-Key` 调用本网关 REST API。
 
 ---
 
@@ -23,15 +26,14 @@
 ```mermaid
 flowchart LR
     subgraph Clients["接入端"]
-        Browser["浏览器用户 (Web SPA)"]
+        Studio["polymer-studio 工作台 / 外部应用"]
         RESTClient["业务系统 / 脚本 (REST)"]
         MCPHost["Cursor / Claude / Agent (MCP)"]
-        OAIClient["OpenAI SDK / 聊天前端 (/v1)"]
+        OAIClient["OpenAI SDK / 客户端 (/v1)"]
     end
 
-    subgraph Gateway["单端口统一网关 (polymer-kb serve :8000)"]
-        MW["纯 ASGI 治理中间件\nRequest-ID · CORS · API Key/Scope\n限流 · 并发信号量 · 审计日志"]
-        SPA["React+TS Web 门户\n/ · /explorer · /catalog · /integrations\n(缺失 web/dist 时自动回退 ui.py)"]
+    subgraph Gateway["单端口统一网关 (polymer-kb serve :8000 · Headless)"]
+        MW["纯 ASGI 治理中间件\nRequest-ID · CORS · API Key/JWT/Scope\n限流 · 并发信号量 · 审计日志"]
         REST["REST OpenAPI\n/api/v1/* · /docs · /redoc\n/healthz · /readyz"]
         MCP["Streamable HTTP MCP\n/mcp (严格 4 个原子工具)"]
         OAI["可选 OpenAI 兼容层\n/v1/models · /v1/chat/completions\n(默认关闭)"]
@@ -43,11 +45,10 @@ flowchart LR
         MV[("Milvus\n混合向量索引")]
     end
 
-    Browser --> MW
+    Studio --> MW
     RESTClient --> MW
     MCPHost --> MW
     OAIClient --> MW
-    MW --> SPA
     MW --> REST
     MW --> MCP
     MW --> OAI
@@ -58,16 +59,15 @@ flowchart LR
     SVC --> MV
 ```
 
-### 1.1 四大协议面一览
+### 1.1 三大协议面一览（Headless 纯粹 RAG）
 
 | 协议面 | 路径 | 默认状态 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **现代 Web 门户 SPA** | `/`、`/explorer`、`/workbench`、`/catalog`、`/integrations`、`/assets/*` | 开启 | React + TypeScript + Vite 构建（`web/dist`），采用 V3 聚合物材料科技美学，内置 **3 套零蓝可切换色板**：`钛白`（`titanium-kapton`：钛白陶瓷 × 聚酰亚胺熔橙）、`碳纤`（`carbon-copper`：碳纤维黑 × 熔铜激光橙）、`偏光`（`dichroic-quartz`：光学石英 × 偏光干涉紫）。当 `web/dist/index.html` 不存在时自动回退至零依赖内联控制台 `src/polymer_kb/api/ui.py`。HTML 入口响应头为 `Cache-Control: no-cache`，带哈希静态资源为 `public, max-age=31536000, immutable` 并拒绝路径穿越。 |
-| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/docs-full`（完整版 Swagger UI）、`/redoc`、`/openapi.json`、`/openapi-full.json`（Wave 15-B 完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json` **锁定 15 条核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次、课题列表/快照/建议、3 个只读目录发现端点 `/api/v1/catalog/*`）。完整业务路由共 37 路径（以 `include_in_schema=False` 挂载，不污染核心 15 路径契约，由 `/openapi-full.json` 与 `/docs-full` 汇总暴露）：含 SSE 流式（`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream`）、工作台与审核（`api/workflows.py`、`api/wave6d.py`：导入/模板/克隆/PATCH/审核队列/`POST /api/v1/review/{review_id}/decision` 单条与 `POST /api/v1/review-queue/batch-decide` 批量审核，**共享 27 码高风险阻断清单**，含 `notched_impact_mismatch`、`reverse_notched_impact_mismatch` 与 `no_break_qualitative`、报告草稿/DoE）、门户扩展（`api/portal_extras.py`：PDF 单页渲染 `/api/v1/evidence/{block_id}/page-image`、反馈 `/api/v1/feedback`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`），以及 Wave 15-B 交付的身份自检与生命周期端点（`GET /api/v1/auth/me`、`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。Wave 20 在不增加公开路径数的前提下，将商业物性词表由 **26 项基础词表向前扩容至 33 项商业物性**（并扩展 `condition_direction` 支持 `IN_PLANE`/`THROUGH_PLANE`，冻结 `v1` 保持向后兼容）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
+| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/docs-full`（完整版 Swagger UI）、`/redoc`、`/openapi.json`、`/openapi-full.json`（Wave 15-B 完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json` **锁定 15 条核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次、课题列表/快照/建议、3 个只读目录发现端点 `/api/v1/catalog/*`）。其余业务路由共 **36 路径（38 操作）**，以 `include_in_schema=False` 挂载，由 `/openapi-full.json` 与 `/docs-full` 汇总暴露：含 SSE 流式（`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream`）、工作台与审核（`api/workflows.py`、`api/wave6d.py`：导入/模板/克隆/PATCH/审核队列/`POST /api/v1/review/{review_id}/decision` 单条与 `POST /api/v1/review-queue/batch-decide` 批量审核，**共享 27 码高风险阻断清单**，含 `notched_impact_mismatch`、`reverse_notched_impact_mismatch` 与 `no_break_qualitative`、报告草稿/DoE）、溯源与反馈扩展（`api/portal_extras.py`：PDF 单页渲染 `/api/v1/evidence/{block_id}/page-image`、反馈 `/api/v1/feedback`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`），以及身份自检与生命周期端点（`GET /api/v1/auth/me`、`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。Wave 20 在不增加公开路径数的前提下，将商业物性词表由 **26 项基础词表向前扩容至 33 项商业物性**（并扩展 `condition_direction` 支持 `IN_PLANE`/`THROUGH_PLANE`，冻结 `v1` 保持向后兼容）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
 | **Streamable HTTP MCP** | `/mcp`（内部通过 `_McpPathNormalizeMiddleware` 将精确 `/mcp` 规范化为 `/mcp/`，避免 `307` 重定向） | 开启（可用 `--no-mcp` 或 `GATEWAY_ENABLE_MCP_HTTP=false` 关闭） | **严格保持 4 个原子工具**（与 `stdio` 共用同一份 `create_mcp_server()`）：`resolve_material_entity`、`query_structured_properties`、`search_literature_evidence`、`get_evidence_source`。不暴露智能路由或自然语言合成工具，防止 Agent 将文献段落数字误当成已审核物性。 |
 | **OpenAI 兼容适配器** | `GET /v1/models`、`POST /v1/chat/completions`（`stream=false/true`） | **默认关闭**（需 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` 开启） | `include_in_schema=False` 注册，不污染 `/openapi.json`。对外暴露模型 ID `polymer-kb`，支持纯文本与多模态 `content` 数组中的 `type: "text"` 片段提取（上限 `4000` 字符）。响应 Markdown 显式保留 `[Mode X]`、`[Abstained: ...]`、`### Structured Facts`、`### Mechanism & Literature Context`（注明文献数字未核验）、`### Warnings` 与 `### Citations`；`usage` 字段固定为 `0` 占位。 |
 
-> **关键说明**：关于 15 条公开核心 REST 路径、37 路径完整业务路由与 4 个 MCP 工具的详细字段字典及真实响应抓包，请继续参阅 [`USAGE_GUIDE.md`](./USAGE_GUIDE.md)。
+> **关键说明**：关于 15 条公开核心 REST 路径、36 路径完整业务路由（38 操作）与 4 个 MCP 工具的详细字段字典及真实响应抓包，请继续参阅 [`USAGE_GUIDE.md`](./USAGE_GUIDE.md)。
 
 ---
 
@@ -75,16 +75,10 @@ flowchart LR
 
 项目通过 `pyproject.toml` 注册了统一入口命令 `polymer-kb`（指向 `polymer_kb.cli:main`）。
 
-### 2.1 前端构建与本地启动网关
+### 2.1 本地启动 Headless 统一网关
 
 ```powershell
-# 1. 构建 React + TS 门户静态资源（产出 web/dist）
-cd D:\codeSpace\BigModel\polymer-kb\web
-npm ci
-npm run build
-# 可选校验：npm run typecheck ; npm test
-
-# 2. 回到仓库根目录，启动单端口统一网关（默认绑定 127.0.0.1:8000）
+# 启动单端口 Headless 统一网关（默认绑定 127.0.0.1:8000）
 cd D:\codeSpace\BigModel\polymer-kb
 polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 ```
@@ -93,10 +87,11 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 
 启动后控制台会打印实际启用的入口：
 
-- `Web UI: http://127.0.0.1:8000/`（含 `/explorer`、`/catalog`、`/integrations`）
 - `Swagger: http://127.0.0.1:8000/docs`
 - `MCP HTTP: http://127.0.0.1:8000/mcp`（未传 `--no-mcp` 时）
 - `OpenAI Compat: http://127.0.0.1:8000/v1`（仅在 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` 时）
+
+> 可视化 Web 工作台已迁至独立仓库 **`polymer-studio`**（`apps/portal`），通过 REST API（`/api/v1/*`）与 CORS 跨域接入本网关。
 
 ### 2.2 全生命周期子命令速查表
 
@@ -104,7 +99,7 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 | :--- | :--- | :--- | :--- |
 | **查询** | `polymer-kb ask "<问题>"` | `--profile {v1,stress100}`、`--db-name`、`--collection`、`--direct`、`--no-verify`、`--experiment-id {E0,E1,E2a,E2b,E3,E4a,E4b}`、`--scope`、`--cross-doc`、`--top-k`、`--json` | 单次只读问答并退出 |
 | **查询** | `polymer-kb chat` | 同 `ask`（无 `--json`） | 只读交互式 REPL（内置 `/help`、`/profile`、`/status`、`/evidence <block_id>`、`/reset`、`/clear`、`/quit`、`/exit`；保留最近 6 轮上下文） |
-| **网关** | `polymer-kb serve` | `--profile`、`--db-name`、`--collection`、`--direct`、`--no-verify`、`--host`（默认 `127.0.0.1`）、`--port`（默认 `8000`）、`--auth-mode {none,api_key}`、`--workers`、`--limit-concurrency`、`--timeout-graceful-shutdown`、`--no-mcp`、`--enable-openai-compat`、`--allow-insecure-public` | 启动单端口统一网关（Web + REST + `/mcp` + 可选 `/v1`，支持多 Worker） |
+| **网关** | `polymer-kb serve` | `--profile`、`--db-name`、`--collection`、`--direct`、`--no-verify`、`--host`（默认 `127.0.0.1`）、`--port`（默认 `8000`）、`--auth-mode {none,api_key}`、`--workers`、`--limit-concurrency`、`--timeout-graceful-shutdown`、`--no-mcp`、`--enable-openai-compat`、`--allow-insecure-public` | 启动单端口 Headless 统一网关（REST OpenAPI + `/mcp` + 可选 `/v1`，支持多 Worker） |
 | **鉴权工具** | `polymer-kb auth hash-key` | 详见 `--help` | 生成 `pbkdf2_sha256`（或 `sha256`）API Key 哈希，避免配置文件明文存放密钥 |
 | **缓存清理** | `polymer-kb cache-gc` / `cache-migrate` | `--dry-run` 等 | 清理超限/过期 LLM 磁盘缓存或迁移旧缓存目录 |
 | **运维** | `polymer-kb status` | `--profile`、`--db-name`、`--collection`、`--direct`、`--json` | 检查 PostgreSQL、向量索引与 outbox 就绪态（`ready` 返回 `0`，否则 `1`） |
@@ -163,7 +158,6 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 | `GATEWAY_ENABLE_MCP_HTTP` / `GATEWAY_MCP_STATELESS_HTTP` | `true` / `true` | 是否挂载 `/mcp` Streamable HTTP 以及无状态模式开关 |
 | `GATEWAY_ENABLE_OPENAI_COMPAT` | `false` | 是否启用 `/v1/models` 与 `/v1/chat/completions`（等价 `--enable-openai-compat`） |
 | `GATEWAY_AUDIT_LOG_ENABLED` / `GATEWAY_AUDIT_LOG_FILE` / `GATEWAY_AUDIT_LOG_PER_WORKER` | `true` / `data/logs/audit.jsonl` / `false` | 结构化 JSONL 审计日志开关、路径与多 Worker 按 PID 分文件（`audit.<pid>.jsonl`） |
-| `GATEWAY_WEB_DIST_DIR` | `web/dist` | 前端 SPA 静态构建目录（缺失 `index.html` 时自动回退 `ui.py`） |
 
 **MinerU 代理 DNS 兼容变量（默认 fail-closed）**：
 
@@ -189,7 +183,7 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 ### 3.3 API Key 哈希、零依赖 OIDC/JWT 与作用域匹配
 
 - **API Key 哈希与负缓存**：除兼容明文 `key` 外，**生产推荐通过 `polymer-kb auth hash-key` 生成 `key_hash`（支持 `pbkdf2_sha256` 默认 `200,000` 次迭代 + 随机盐，以及 `sha256` 摘要）**，校验采用 `hmac.compare_digest` 恒定时间比对；内存内同时配备短 TTL 正缓存（30s）与负缓存（默认 15s / 2048 条，由 `GATEWAY_AUTH_NEG_CACHE_*` 控制）以及 `GATEWAY_AUTH_CONCURRENCY_LIMIT`（默认 `8`），抵御错密爆破导致的 CPU 放大攻击。
-- **零依赖 OIDC/JWT 登录与 `/api/v1/auth/me`**：无需安装第三方 JWT/cryptography 库，纯标准库支持 `HS256`（≥32 字节密钥）与 `RS256`（≥2048 位 RSA，JWKS 支持远程 URL / 文件 / 内联 JSON，响应上限 `1 MiB`）。Wave 15-B 同步提供前端登录态自检接口 **`GET /api/v1/auth/me`**（返回当前 `caller_id`、`role`、`allowed_scopes` 与鉴权方式，供前端按角色/作用域裁剪 UI 入口，权限裁决仍 100% 在服务端）。
+- **零依赖 OIDC/JWT 服务端验签与 `/api/v1/auth/me`**：无需安装第三方 JWT/cryptography 库，纯标准库支持 `HS256`（≥32 字节密钥）与 `RS256`（≥2048 位 RSA，JWKS 支持远程 URL / 文件 / 内联 JSON，响应上限 `1 MiB`）。浏览器端 OIDC 登录流由独立上层工作台 **`polymer-studio`** 负责，向本网关透传 `Authorization: Bearer <JWT>`；本网关提供 **`GET /api/v1/auth/me`**（返回当前 `caller_id`、`role`、`allowed_scopes` 与鉴权方式，供上层客户端按角色/作用域裁剪 UI 入口，权限裁决仍 100% 在服务端）。
 
 `AuthPolicy.from_settings()` 支持从 `GATEWAY_API_KEYS_JSON` 与 `GATEWAY_API_KEYS_FILE` 叠加加载（禁止重复 Key，启动即校验）。支持以下 JSON/YAML 结构：
 
@@ -272,14 +266,14 @@ keys:
 - **请求头传递**（二选一；若同时提供且不一致，返回 `401 UNAUTHORIZED`）：
   - `Authorization: Bearer <YOUR_API_KEY>`
   - `X-API-Key: <YOUR_API_KEY>`
-- **免鉴权安全 GET/HEAD 路径**（与 `src/polymer_kb/api/auth.py` `_AUTH_EXEMPT_GET_PATHS` 严格一致）：`/`、`/explorer`、`/workbench`、`/catalog`、`/integrations`、`/assets/*`（路径规范化后）、`/healthz`、`/favicon.ico`、`/api/v1/auth/oidc-config`。
+- **免鉴权安全 GET/HEAD 路径**（与 `src/polymer_kb/api/auth.py` `_AUTH_EXEMPT_GET_PATHS` 严格一致）：仅 `/healthz`（Headless 纯粹 RAG 模式已移除原 SPA 静态路径与浏览器 OIDC 配置发现端点）。
 - **API 文档与 OpenAPI 规范鉴权策略**：`/docs`、`/redoc`、`/openapi.json`、`/docs-full`、`/openapi-full.json` 在开启 `api_key` 模式（支持 API Key 与 OIDC JWT）下**均强制鉴权**（未携带有效凭证返回 `401`，防未授权接口枚举）；内网离线环境下 Swagger UI 静态资源需通过反向代理缓存，或直接携带请求头拉取 `/openapi.json` / `/openapi-full.json` JSON 规范。
 - **探针与指标独立鉴权**：
   - `GET /readyz`：除业务 API Key / JWT 外，支持独立 **`X-Probe-Token`**（`GATEWAY_PROBE_TOKEN`）或来源白名单 CIDR（`GATEWAY_PROBE_ALLOW_CIDRS`），即使触发 IP 鉴权失败防爆破限流仍可保活返回 `200`；
   - `GET /metrics`：要求 `role == "admin"` 或独立 **`X-Metrics-Token`**（`GATEWAY_METRICS_TOKEN`）；普通 `reader` Key 访问返回 `403 FORBIDDEN_ROLE`。
 - **需鉴权路径**：启用 `api_key` 模式（支持 API Key 与 OIDC JWT）后，所有 `/api/*`（含 `GET /api/v1/auth/me`）、`/mcp`、`/v1/*`、`/docs`、`/redoc`、`/openapi.json`、`/docs-full`、`/openapi-full.json` 以及未命中独立探针白名单/口令的 **`/readyz`** 与 **`/metrics`** 均要求通过鉴权。
 
-### 3.5 治理中间件与前端凭证策略
+### 3.5 治理中间件与客户端凭证策略
 
 网关使用**纯 ASGI** 实现 `GatewayGovernanceMiddleware`（`src/polymer_kb/api/middleware.py`，不使用 `BaseHTTPMiddleware`），确保 SSE 与 Streamable HTTP 长连接不被缓冲或破坏：
 
@@ -304,8 +298,8 @@ keys:
   - **在线 PDF 上传（`MAX_PDF_UPLOAD_BYTES`）**：**`30 MiB`**（`/api/v1/documents/upload`）；
   - **反向代理层上限**：Caddy `max_size 35MB` / Nginx `client_max_body_size 35m`（为 30 MiB PDF 预留 multipart 封装开销）。
 - **重型 LLM 路径并发与限流保护**：对 `POST /api/v1/answer`、`/api/v1/answer/stream`、`/api/v1/query`、`/api/v1/search/literature`、`/v1/chat/completions`、`/api/v1/projects/*/advise`、`/api/v1/projects/*/report-drafts/extract` 施加 `TokenBucketRateLimiter`（触发返回 `429` + `Retry-After`）与每事件循环 `asyncio.Semaphore`（`GATEWAY_MAX_CONCURRENT_LLM`，获取超时返回 `429 TOO_MANY_REQUESTS`）。
-- **结构化 JSON 审计日志**：记录器名称 `polymer_kb.gateway.audit`，每条记录包含 `timestamp`、`request_id`、`caller_id`、`role`、`protocol`（`web`/`rest`/`mcp`/`openai`/`probe`）、`method`、`path`、`status_code`、`latency_ms`，并在落日志前执行密钥脱敏。
-- **浏览器 `sessionStorage` 凭证策略**：Web 门户凭证弹窗（`web/src/components/CredentialModal.tsx`）仅将 API Key 暂存在当前标签页的 `sessionStorage`（键名 `polymer_kb_api_key`），关闭标签页即清除，**绝不写入 URL 或 `localStorage`**。权限与作用域裁决 100% 由服务端执行。
+- **结构化 JSON 审计日志**：记录器名称 `polymer_kb.gateway.audit`，每条记录包含 `timestamp`、`request_id`、`caller_id`、`role`、`protocol`（`rest`/`mcp`/`openai`/`probe`/`web`，其中 `web` 对应 `/docs`、`/openapi*`、`/metrics` 及未匹配默认 HTTP 路径）、`method`、`path`、`status_code`、`latency_ms`，并在落日志前执行密钥脱敏。
+- **客户端凭证传递策略**：外部应用与独立工作台（如 `polymer-studio`）统一通过 HTTPS 请求头 `Authorization: Bearer <JWT/API_KEY>` 或 `X-API-Key: <API_KEY>` 调用本网关，**绝不将凭证写入 URL 查询参数**。权限与作用域裁决 100% 由服务端执行。
 
 ---
 
@@ -471,7 +465,7 @@ print()
 
 仓库根目录的 `docker-compose.yml` 严格遵循既定 4 容器基线（`postgres`、`etcd`、`minio`、`milvus-standalone`），不混入应用层服务，以便开发与验收环境独立起停数据库/向量栈。
 
-网关容器通过 **多阶段 [`Dockerfile`](../Dockerfile) + 叠加编排文件 [`docker-compose.gateway.yml`](../docker-compose.gateway.yml)** 独立交付：
+网关容器通过 **纯 Python 单阶段精简镜像 [`Dockerfile`](../Dockerfile)（`python:3.12-slim`）+ 叠加编排文件 [`docker-compose.gateway.yml`](../docker-compose.gateway.yml)** 独立交付：
 
 ```powershell
 # 同时启动 4 个基础服务 + 统一网关叠加层
@@ -561,7 +555,6 @@ polymer-kb sync reconcile --profile v1 --check --json
 ### 6.4 交付验收核对清单
 
 - [ ] `docker compose ps` 中 4 个基础容器均为 `Up (healthy)`（`postgres`、`etcd`、`minio`、`milvus-standalone`）
-- [ ] `web/dist/index.html` 已构建，`GET /`、`/explorer`、`/catalog`、`/integrations` 均返回 `200`（如无构建产物，确认回退 `ui.py` 正常）
 - [ ] `GET /healthz` 返回 `200`（零 IO）；`GET /readyz` 返回 `200` 且 `status=ready`
 - [ ] 启用 `GATEWAY_AUTH_MODE=api_key` 后：未带 Key 访问 `/api/v1/*`、`/mcp`、`/readyz` 返回 `401`；越权或通配 `caller_scope_filter` 返回 `403`
 - [ ] 非回环地址（如 `0.0.0.0`）配合 `auth_mode=none` 启动被拒绝（退出码 `2`）
@@ -570,4 +563,4 @@ polymer-kb sync reconcile --profile v1 --check --json
 - [ ] 反向代理已关闭缓冲（Caddy `flush_interval -1` / Nginx `proxy_buffering off`），上传上限对齐 `35MB` / `35m`，SSE 进度流与 `/mcp` 实时可达
 - [ ] 多 Worker 部署已启用 `GATEWAY_REDIS_URL`（带强密码 `REDIS_PASSWORD`）及 `GATEWAY_AUDIT_LOG_PER_WORKER=true`，并完成 [`ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md`](./ENTERPRISE_OPS_AND_COMPLIANCE_RUNBOOK.md#7-上线前安全核对清单go-live-checklist) 上线前安全核对
 - [ ] `polymer-kb sync reconcile --profile v1 --check --json` 返回 `total_diff=0`
-- [ ] 仓库、文档与前端构建产物中无真实 API Key 或生产口令；前端 API Key 仅驻留 `sessionStorage`
+- [ ] 仓库与文档中无真实 API Key 或生产口令；客户端凭证仅通过 HTTPS 请求头传递

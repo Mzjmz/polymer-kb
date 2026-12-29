@@ -443,7 +443,7 @@ def test_docs_and_openapi_require_auth_in_api_key_mode_while_healthz_zero_io(
     assert is_auth_exempt_path("/openapi.json", "GET") is False
     assert is_auth_exempt_path("/metrics", "GET") is False
     assert is_auth_exempt_path("/healthz", "GET") is True
-    assert is_auth_exempt_path("/", "GET") is True
+    assert is_auth_exempt_path("/", "GET") is False
 
     policy = AuthPolicy(
         mode="api_key",
@@ -897,7 +897,6 @@ def test_cli_create_app_serve_and_sync_forward_w11_settings(
         gateway_trusted_proxies = "172.16.0.0/12"
         gateway_redis_url = "redis://127.0.0.1:6379/4"
         gateway_audit_log_enabled = False
-        gateway_web_dist_dir = Path("web/dist")
         llm_cache_dir = Path("data/llm_cache")
         dashscope_api_key = "sk-test"
         dashscope_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"

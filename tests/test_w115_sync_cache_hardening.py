@@ -884,7 +884,6 @@ def test_cli_serve_forwards_max_queue_depth(monkeypatch: pytest.MonkeyPatch) -> 
         gateway_llm_rate_limit_per_min = 0
         gateway_llm_rate_limit_burst = 0
         gateway_audit_log_enabled = True
-        gateway_web_dist_dir = Path("web/dist")
 
     class _FakeTarget:
         profile = "v1"

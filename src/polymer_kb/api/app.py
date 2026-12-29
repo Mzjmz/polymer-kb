@@ -11,19 +11,17 @@ import copy
 import inspect
 import logging
 import math
-import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 
 from polymer_kb.api.auth import (
@@ -35,7 +33,6 @@ from polymer_kb.api.auth import (
     enforce_project_code_scope,
     get_current_principal,
     get_current_request_id,
-    is_loopback_host,
 )
 from polymer_kb.api.document_upload import (
     _is_frozen_v1_target_db,
@@ -68,7 +65,6 @@ from polymer_kb.api.schemas import (
     HealthResponse,
     LiteratureSearchRequest,
     LiteratureSearchResponse,
-    OidcBrowserConfigResponse,
     ProjectAnalysisSnapshot,
     ProjectListResponse,
     ReadinessResponse,
@@ -78,23 +74,14 @@ from polymer_kb.api.schemas import (
 )
 from polymer_kb.api.service import PolymerKBService
 from polymer_kb.api.streaming import create_streaming_router
-from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.api.wave6d import create_wave6d_router
 from polymer_kb.api.workflows import _extract_dbname_from_dsn, create_workflows_router
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
-_DEFAULT_WEB_DIST_DIR = Path(__file__).resolve().parents[3] / "web" / "dist"
 _OPENAPI_FULL_EXCLUDED_PATHS: frozenset[str] = frozenset(
     {
         "/openapi-full.json",
         "/docs-full",
-        "/",
-        "/explorer",
-        "/catalog",
-        "/integrations",
-        "/workbench",
-        "/favicon.ico",
-        "/assets/{asset_path:path}",
     }
 )
 _logger = logging.getLogger(__name__)
@@ -106,9 +93,6 @@ GROUP BY status
 """
 
 
-_OIDC_SCOPE_SPLIT_RE = re.compile(r"[\s,]+")
-
-
 def _safe_get_setting(attr: str, default: Any) -> Any:
     try:
         from polymer_kb.config import get_settings
@@ -116,94 +100,6 @@ def _safe_get_setting(attr: str, default: Any) -> Any:
         return getattr(get_settings(), attr, default)
     except Exception:  # noqa: BLE001 - keep startup/tests resilient
         return default
-
-
-def _validate_oidc_browser_url(raw: Any) -> str | None:
-    if not isinstance(raw, str):
-        return None
-    cleaned = raw.strip()
-    if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
-        return None
-    try:
-        parsed = urlsplit(cleaned)
-        _ = parsed.port
-    except ValueError:
-        return None
-    hostname = (parsed.hostname or "").strip()
-    if not hostname or parsed.username is not None or parsed.password is not None:
-        return None
-    if parsed.fragment:
-        return None
-    scheme = parsed.scheme.lower()
-    if scheme == "https":
-        return cleaned
-    if scheme == "http" and is_loopback_host(hostname):
-        return cleaned
-    return None
-
-
-def _validate_oidc_browser_redirect_path(raw: Any) -> str | None:
-    if raw is None:
-        return "/"
-    if not isinstance(raw, str):
-        return None
-    cleaned = raw.strip()
-    if not cleaned:
-        return "/"
-    if (
-        not cleaned.startswith("/")
-        or cleaned.startswith("//")
-        or "\\" in cleaned
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
-    ):
-        return None
-    parsed = urlsplit(cleaned)
-    if parsed.scheme or parsed.netloc:
-        return None
-    return cleaned
-
-
-def _build_oidc_browser_config() -> OidcBrowserConfigResponse:
-    raw_auth = _safe_get_setting("gateway_oidc_browser_authorize_url", "")
-    raw_token = _safe_get_setting("gateway_oidc_browser_token_url", "")
-    raw_client = _safe_get_setting("gateway_oidc_browser_client_id", "")
-    raw_scopes = _safe_get_setting("gateway_oidc_browser_scopes", "openid profile email")
-    raw_redirect = _safe_get_setting("gateway_oidc_browser_redirect_path", "/")
-
-    auth_url = _validate_oidc_browser_url(raw_auth)
-    token_url = _validate_oidc_browser_url(raw_token)
-    client_id = raw_client.strip() if isinstance(raw_client, str) else ""
-    redirect_path = _validate_oidc_browser_redirect_path(raw_redirect)
-
-    if (
-        not auth_url
-        or not token_url
-        or not client_id
-        or redirect_path is None
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in client_id)
-    ):
-        return OidcBrowserConfigResponse(enabled=False)
-
-    scopes: list[str] = []
-    seen: set[str] = set()
-    if isinstance(raw_scopes, str):
-        for part in _OIDC_SCOPE_SPLIT_RE.split(raw_scopes.strip()):
-            token = part.strip()
-            if token and token not in seen:
-                seen.add(token)
-                scopes.append(token)
-    if not scopes:
-        scopes = ["openid", "profile", "email"]
-
-    return OidcBrowserConfigResponse(
-        enabled=True,
-        authorization_endpoint=auth_url,
-        token_endpoint=token_url,
-        client_id=client_id,
-        scopes=scopes,
-        redirect_path=redirect_path,
-        pkce_method="S256",
-    )
 
 
 def _is_service_frozen_db(service: Any, ui_db_name: str | None = None) -> bool:
@@ -299,21 +195,6 @@ def _accepts_kwarg(fn: Any, name: str) -> bool:
     return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
-def _resolve_spa_index(dist_dir: Path | None) -> Path | None:
-    """Return resolved ``index.html`` inside ``dist_dir``, or ``None`` if absent/escaped."""
-
-    if dist_dir is None:
-        return None
-    index_file = dist_dir / "index.html"
-    if not index_file.is_file():
-        return None
-    dist_root = dist_dir.resolve()
-    resolved_index = index_file.resolve()
-    if not resolved_index.is_relative_to(dist_root) or not resolved_index.is_file():
-        return None
-    return resolved_index
-
-
 def _ui_database_name() -> str:
     """Display label only. ``get_settings`` does not open PostgreSQL or Milvus."""
 
@@ -364,7 +245,6 @@ def create_app(
     audit_log_enabled: bool | None = None,
     audit_log_per_worker: bool | None = None,
     mcp_stateless_http: bool = True,
-    web_dist_dir: Path | str | None = None,
     probe_token: str | None = None,
     probe_allow_cidrs: str | Sequence[str] | None = None,
     metrics_token: str | None = None,
@@ -576,16 +456,6 @@ def create_app(
     app.state.ui_profile = ui_profile or "v1"
     app.state.ui_db_name = ui_db_name
     app.state.ui_collection_name = ui_collection_name or "polymer_knowledge_chunks"
-    resolved_web_dist: Path | None = (
-        Path(web_dist_dir)
-        if web_dist_dir is not None
-        and (
-            (isinstance(web_dist_dir, str) and bool(web_dist_dir.strip()))
-            or (isinstance(web_dist_dir, Path) and web_dist_dir != Path(""))
-        )
-        else None
-    )
-    app.state.web_dist_dir = resolved_web_dist
 
     @app.exception_handler(GatewayAuthError)
     async def _gateway_auth_error_handler(
@@ -712,16 +582,6 @@ def create_app(
             openapi_url="/openapi-full.json",
             title="Polymer-KB Full Commercial API Docs",
         )
-
-    @app.get(
-        "/api/v1/auth/oidc-config",
-        response_model=OidcBrowserConfigResponse,
-        include_in_schema=False,
-    )
-    def auth_oidc_config() -> OidcBrowserConfigResponse:
-        """Non-sensitive browser OIDC Authorization Code + PKCE discovery endpoint."""
-
-        return _build_oidc_browser_config()
 
     @app.get("/api/v1/auth/me", response_model=AuthMeResponse, include_in_schema=False)
     def auth_me() -> AuthMeResponse:
@@ -1136,81 +996,10 @@ def create_app(
             )
         )
 
-    def _render_legacy_console() -> HTMLResponse:
-        return HTMLResponse(
-            render_web_ui_html(
-                active_profile=ui_profile or "v1",
-                db_name=ui_db_name or _ui_database_name(),
-                collection_name=ui_collection_name or "polymer_knowledge_chunks",
-                default_verify_answer=resolved.default_verify_answer,
-            )
-        )
-
-    def _serve_spa_entry() -> Response:
-        index_path = _resolve_spa_index(resolved_web_dist)
-        if index_path is not None:
-            return FileResponse(
-                index_path,
-                media_type="text/html; charset=utf-8",
-                headers={"Cache-Control": "no-cache"},
-            )
-        return _render_legacy_console()
-
-    @app.api_route("/", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
-    def web_console() -> Response:
-        """Browser portal SPA shell with fallback to the legacy inline Q&A console."""
-
-        return _serve_spa_entry()
-
-    @app.api_route("/explorer", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
-    def spa_explorer() -> Response:
-        return _serve_spa_entry()
-
-    @app.api_route("/workbench", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
-    def spa_workbench() -> Response:
-        return _serve_spa_entry()
-
-    @app.api_route("/catalog", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
-    def spa_catalog() -> Response:
-        return _serve_spa_entry()
-
-    @app.api_route("/integrations", methods=["GET", "HEAD"], response_model=None, include_in_schema=False)
-    def spa_integrations() -> Response:
-        return _serve_spa_entry()
-
-    @app.api_route(
-        "/assets/{asset_path:path}",
-        methods=["GET", "HEAD"],
-        response_model=None,
-        include_in_schema=False,
-    )
-    def spa_asset(asset_path: str) -> Response:
-        if resolved_web_dist is None:
-            raise HTTPException(status_code=404, detail="not_found")
-        if (
-            not asset_path
-            or asset_path.startswith("/")
-            or "\x00" in asset_path
-            or "\\" in asset_path
-            or any(part in {"", ".", ".."} for part in asset_path.split("/"))
-        ):
-            raise HTTPException(status_code=404, detail="not_found")
-        dist_root = resolved_web_dist.resolve()
-        assets_root = (resolved_web_dist / "assets").resolve()
-        if not assets_root.is_dir() or not assets_root.is_relative_to(dist_root):
-            raise HTTPException(status_code=404, detail="not_found")
-        target = (assets_root / asset_path).resolve()
-        if not target.is_relative_to(assets_root) or not target.is_file():
-            raise HTTPException(status_code=404, detail="not_found")
-        return FileResponse(
-            target,
-            headers={"Cache-Control": "public, max-age=31536000, immutable"},
-        )
-
     return app
 
 
-app = create_app(web_dist_dir=_DEFAULT_WEB_DIST_DIR)
+app = create_app()
 
 
 __all__ = ["app", "create_app"]

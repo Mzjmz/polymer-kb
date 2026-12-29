@@ -12,8 +12,8 @@
 面向高分子材料物性表（TDS）、中英文科学文献与课题实验数据的本地可验证知识库引擎。基于 **PostgreSQL 16（L1–L5 事实真源，`sql/001..011`）+ Milvus 2.5.4（`v2` 生产基线：`qwen3.7` 2048 维 + 双列中英 BM25 + 精确词元混合索引）+ MinerU v4（多模态版面解析）+ 阿里云百炼 DashScope（确定性缓存与真流式）+ FastAPI / FastMCP** 构建，核心目标是在工程选材、机理检索与实验方案推荐中实现：**跨属性精确筛选、硬门控 0 误放、单元格级原文溯源、以及无答案安全拒答**。
 
 > [!NOTE]
-> **架构演进提示（前端已迁往 `polymer-studio` · v1.0 封版）**
-> 当前版本基线为 **`Polymer-KB v1.0（Stage A–C 纯粹 RAG 固底封版 · 2026-12-29）`**。交互式 Web 前端门户已完成 100% 迁移至独立上层工作台仓库 **`polymer-studio`**（`apps/portal`，M0 已闭环）；`polymer-kb` 本仓已冻结 `v1.0` 契约，即将进入 **M1 Headless 纯粹 RAG 模式**（后续将移除仓内 `web/` 与内联 `api/ui.py`，专注 PostgreSQL + Milvus + REST + MCP 底座）。
+> **Headless 纯粹 RAG 声明（M1 已完成前端彻底离仓 · v1.0 封版）**
+> 当前版本基线为 **`Polymer-KB v1.0（Stage A–C 纯粹 RAG 固底封版 · 2026-12-29）`**。本仓现为 **100% Headless 纯粹 RAG 底座**（PostgreSQL 16 + Milvus 2.5.4 + REST OpenAPI + Streamable HTTP/stdio FastMCP + CLI），原仓内前端工程与内联回退控制台已在 M1 彻底移除；交互式 Web 前端工作台请访问独立上层仓库 **`polymer-studio`**（`apps/portal`）。
 
 > 本文档保持零基础大白话风格：既帮助新手 30 秒看懂整个系统、掌握 `v1.0` 核心数据（**34 族、33 项物性、15 条公开 OpenAPI 接口 + 4 个 MCP 原子工具、`sql/001..011`、`qwen3.7` 2048 维、`93.0%` 156 题冷启动、`3,358` 项测试**），也保留完整的早期 `sql/001` 逐字段教学字典与 `E0–E4b` 消融图解供原理学习。
 
@@ -61,7 +61,7 @@
 | 2 | 这个物性、写法（如 `±`）、单位换算、数值大小，在数学和物理上合不合法？ |
 | 3 | 对前提极敏感的 HDT / UL94 / 介电常数，最关键的载荷 / 厚度 / 频率带齐了吗？ |
 
-- **重要提示（新手最常误解）**：两种需求现在都能满足。想拿**纯结构化 JSON 证据**（精确数值、测试条件、页码/行列坐标、原文片段，这是零幻觉底座）时，调 **`POST /api/v1/query`**，或用 4 个 MCP 工具。想直接看一段带 **`[doc_id|block_id|p.N]`** 坐标、并且逐句找过茬的自然语言时，调 **`POST /api/v1/answer`**。Mode A 的回答由代码按门控结果渲染，**不花聊天模型的钱**；Mode B/C 先用 `qwen-plus` 按证据写草稿（每句事实和因果都要挂坐标），再由另一个 `qwen-plus` 审稿人逐句核对：说反了、私自加了“最显著”，或把甲材料的机理套到乙材料上，这句就删掉或改写。
+- **重要提示（新手最常误解）**：两种需求现在都能满足。想拿**纯结构化 JSON 证据**（精确数值、测试条件、页码/行列坐标、原文片段，这是零幻觉底座）时，调 **`POST /api/v1/query`**，或用 4 个 MCP 工具。想直接看一段带 **`[doc_id|block_id|p.N]`** 坐标、并且逐句找过茬的自然语言时，调 **`POST /api/v1/answer`**。Mode A 的回答由代码按门控结果渲染，**不花聊天模型的钱**；Mode B/C 先用 `qwen-plus` 按证据写草稿（每句事实和因果都要挂坐标），再由独立异构模型 `deepseek-v4.1-flash`（`qwen-plus` 兜底）审稿人逐句核对：说反了、私自加了“最显著”，或把甲材料的机理套到乙材料上，这句就删掉或改写。
 
 ### 0.2 零基础黑话白话词典（看到不懂的词随时回来查）
 
@@ -82,7 +82,7 @@
 | **AI 与检索** | **RRF 与 DBSF + Max-Dominant** | 早期 `v1` 用 RRF（只看名次）把三路榜合在一起；**v1.0 `v2` 生产库升级为 DBSF + Max-Dominant 融合**，让单语第一名不会被多个弱命中凑数挤掉 |
 | **AI 与检索** | **Top-K / `recall_k` / Rerank** | `recall_k=20` 是“海选先挑 20 篇候选”；`Rerank`（精排）是请更聪明的裁判逐字细读重新打分（**`v2` 生产用 `qwen3.7-text-rerank`**，冻结 `v1` 用 `gte-rerank-v2`）；`top_k=5` 是“复赛只留前 5 名” |
 | **AI 与检索** | **拒答（Abstention）** | 库里确实没这个资料，数字还没审核通过，或者你在筛一种库里没收录的塑料（如 PVC）时，系统主动返回 `abstained: true` 说“查不到/不能放”，而不是硬凑一个近似答案 |
-| **AI 与检索** | **两阶段事实核查** | Mode B/C 写人话时分两步，都用 `qwen-plus` 且温度为 0，并各自永久缓存在本地。第 1 步（`answer-v3`）打草稿，每句事实和因果都要挂 `[doc_id|block_id|p.N]`。第 2 步（`answer-verify-v1`，函数 `dashscope_answer_verifier`）像严厉审稿人逐句找茬：把“升高”说成“降低”、私自加“最显著/主要”、或把机理套到别的材料上，没依据的句子删掉或改写。删光了就拒答 `insufficient_evidence`；审稿人自己出错，就退回第 1 步已经对过坐标的初稿。Mode A 查数字不走这两步 |
+| **AI 与检索** | **两阶段事实核查** | Mode B/C 写人话时分两步，均温度为 0，并各自永久缓存在本地。第 1 步（`answer-v7`，`qwen-plus`）打草稿，每句事实和因果都要挂 `[doc_id\|block_id\|p.N]`。第 2 步（`answer-verify-v7`，函数 `dashscope_answer_verifier`，异构 `deepseek-v4.1-flash` 优先 / `qwen-plus` 兜底）像严厉审稿人逐句找茬：把“升高”说成“降低”、私自加“最显著/主要”、或把机理套到别的材料上，没依据的句子删掉或改写。删光了就拒答 `insufficient_evidence`；审稿人自己出错，就退回第 1 步已经对过坐标的初稿。Mode A 查数字不走这两步 |
 | **架构与工程** | **L1–L5 五层架构** | 本项目把数据从原始到可检分成 5 层：L1 原始文档清单 → L2 版面解析块 → L3 结构化数值表 → L4 牌号/队列/评测辅助表 → L5 向量检索索引 |
 | **架构与工程** | **硬门控（Hard Gate）** | 用死板的 SQL 数学条件（如 `>= 190`）直接把不达标的材料踢出局，不给向量模糊相似度任何“蒙混过关”的机会 |
 | **架构与工程** | **逻辑视图（VIEW）** | 数据库里的“实时过滤窗口”：查询它就像查一张永远只包含“已审核、无冲突、最新版”干净数据的表，底层数据一改，窗口秒级同步 |
@@ -105,11 +105,11 @@
 | **3. 在线查询（Mode A 精确查数）** | **仅查本地 PostgreSQL**（可选回捞原文走 Milvus） | 跨属性筛选、牌号查表；若不需向量补全，**0 次外部模型调用** | 全本地毫秒级 |
 | **3. 在线查询（Mode A 解析兜底）** | **百炼 `qwen-plus`**（`temperature=0`） | 只有确定性解析失败时，`llm_parser` 才尝试产出带 `predicates` 的严格结构体。仍不合法则 `structured_parse_failed`，不改走 Mode B | ✅ 同一问句命中 `data/llm_cache/` 零费用 |
 | **3. 在线查询（Mode B / C 检索）** | **百炼 `qwen3.7-text-embedding` + `qwen3.7-text-rerank`**（冻结 v1 为 `text-embedding-v3` + `gte-rerank-v2`） | 把提问转成向量，并对粗排候选做精排。`POST /api/v1/query` 到此返回 JSON，不合成人话 | ✅ 相同提问命中 `data/llm_cache/` 零费用秒回 |
-| **3. 在线回答 `POST /api/v1/answer`（Mode B / C 第 1 步：合成）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="answer-v3"`） | 只根据已检索证据写草稿。每句事实和因果都必须挂 `[doc_id|block_id|p.N]`。Mode A 不调用这一步 | ✅ 相同问句与证据命中 `data/llm_cache/` 则零费用，不再发 HTTP |
-| **3. 在线回答 `POST /api/v1/answer`（Mode B / C 第 2 步：声明核查）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="answer-verify-v1"`，`dashscope_answer_verifier`） | 默认再请一个独立审稿人逐句找茬：方向有没有说反、有没有私自加“最显著/主要”、有没有把机理套到别的材料上。没依据的句子删掉或改写；删光了就拒答 `insufficient_evidence`。核查器出错则退回第 1 步已验过引用的初稿。Mode A 不调用 | ✅ 按问句、证据和草稿单独永久缓存；命中则不再发 HTTP |
+| **3. 在线回答 `POST /api/v1/answer`（Mode B / C 第 1 步：合成）** | **百炼 `qwen-plus`**（`temperature=0`，`prompt_version="answer-v7"`） | 只根据已检索证据写草稿。每句事实和因果都必须挂 `[doc_id\|block_id\|p.N]`。Mode A 不调用这一步 | ✅ 相同问句与证据命中 `data/llm_cache/` 则零费用，不再发 HTTP |
+| **3. 在线回答 `POST /api/v1/answer`（Mode B / C 第 2 步：声明核查）** | **异构 `deepseek-v4.1-flash` 优先 / `qwen-plus` 兜底**（`temperature=0`，`prompt_version="answer-verify-v7"`，`dashscope_answer_verifier`） | 默认再请一个独立审稿人逐句找茬：方向有没有说反、有没有私自加“最显著/主要”、有没有把机理套到别的材料上。没依据的句子删掉或改写；删光了就拒答 `insufficient_evidence`。核查器出错则退回第 1 步已验过引用的初稿。Mode A 不调用 | ✅ 按问句、证据和草稿单独永久缓存；命中则不再发 HTTP |
 | **4. 离线盲测评测（可选 `eval/`）** | `qwen-plus` + `deepseek-v4.1-flash` + `glm-5` | 仅跑 `eval/blind_eval.py` 盲测时用于生成评测答案与跨家族异构裁判打分 | ✅ 全部缓存至 `data/llm_cache/` |
 
-> **费用提醒**：阿里云百炼的免费试用额度通常只覆盖部分新模型，**`text-embedding-v3`、`gte-rerank-v2` 与 `qwen-plus` 都属于按量计费模型**（单次测试通常只是几厘到几分钱，但账户一旦欠费会返回 `Arrearage` 错误）。`llm_parser` 与 `POST /api/v1/answer` 的 Mode B/C **两步**（合成 `answer-v3`、声明核查 `answer-verify-v1`）都只在各自的本地缓存未命中时才发 HTTP，所以同一问句第二次问通常不再扣这两次的钱。Mode A 的筛选和 `/api/v1/answer` 的 Mode A 渲染不调用聊天模型。百炼报错时，异常文本里的 API Key 和 `Bearer` 令牌会被换成 `[REDACTED]`，不会把 Key 打进日志。请确保百炼账户状态正常即可。
+> **费用提醒**：阿里云百炼的免费试用额度通常只覆盖部分新模型，**`qwen3.7-text-embedding` / `text-embedding-v3`（冻结 `v1`）、`qwen3.7-text-rerank` / `gte-rerank-v2`（冻结 `v1`）与 `qwen-plus` 都属于按量计费模型**（单次测试通常只是几厘到几分钱，但账户一旦欠费会返回 `Arrearage` 错误）。`llm_parser` 与 `POST /api/v1/answer` 的 Mode B/C **两步**（合成 `answer-v7`、声明核查 `answer-verify-v7`）都只在各自的本地缓存未命中时才发 HTTP，所以同一问句第二次问通常不再扣这两次的钱。Mode A 的筛选和 `/api/v1/answer` 的 Mode A 渲染不调用聊天模型。百炼报错时，异常文本里的 API Key 和 `Bearer` 令牌会被换成 `[REDACTED]`，不会把 Key 打进日志。请确保百炼账户状态正常即可。
 
 ---
 
@@ -394,7 +394,7 @@ erDiagram
 | `doc_type` | `VARCHAR(20) NOT NULL` (`CHECK`) | 文档类型，仅允许 `'TDS'`（材料物性表）、`'PAPER'`（学术论文）、`'PATENT'`（专利） |
 | `polymer_family` | `VARCHAR(32) NOT NULL` (`CHECK`) | 高分子大类：**v1.0 `sql/007` 后为 34 族闭集**（`sql/002` 早期为 17 族，`sql/001` 最初为 4 族）。完整清单见 §3.1 |
 | `manufacturer` | `VARCHAR(100) NULL` | 生产商/品牌名（如 `"Celanese-Bench"`、`"BASF-Bench"`）；学术论文无生产商时为 `NULL` |
-| `scope_tag` | `VARCHAR(32) NOT NULL DEFAULT 'public'` | 可见域隔离标签（默认 `'public'`，可扩展 `'internal'`、`'lab'` 等），所有查询与审计强制等值过滤 |
+| `scope_tag` | `VARCHAR(64) NOT NULL DEFAULT 'public'` | 可见域隔离标签（`sql/003` 已由 `VARCHAR(32)` 扩至 `VARCHAR(64)`，默认 `'public'`，支持课题私有域 `'project:<code>'`），所有查询与审计强制等值过滤 |
 | `parser_fingerprint` | `VARCHAR(64) NULL` | 解析器与版本指纹（如 `"vlm:bef2c7d9"`），记录本次解析使用的 MinerU 后端与模型版本，用于判断是否需要重解析 |
 | `parse_status` | `VARCHAR(20) NOT NULL DEFAULT 'pending'` (`CHECK`) | 文档解析与抽取状态机：`'pending'`（待解析）→ `'parsed'`（L2 块已落库）→ `'extracted'`（L3 抽取完成）→ `'ready_for_index'`（校验与 Outbox 入队就绪，允许同步 Milvus）或 `'failed'`（失败） |
 | `milvus_synced_at` | `TIMESTAMPTZ NULL` | 最近一次由 `MilvusSyncWorker` 完成 Milvus 同步的 UTC 时间戳；尚未同步时为 `NULL` |
@@ -460,7 +460,7 @@ erDiagram
 | `reading_order_idx` | `INT NOT NULL` | 文档内阅读顺序索引（整数递增），保证重排与跨页续表检测按视觉阅读顺序进行 |
 | `block_type` | `VARCHAR(20) NOT NULL` (`CHECK`) | 语义块类型，仅允许 `'text'`（正文段落）、`'table'`（完整表格）、`'formula'`（数学/化学公式）、`'footnote'`（页脚注释）、`'heading'`（标题） |
 | `section_path` | `TEXT NULL` | 当前块所属的章节面包屑路径（如 `"3 结果与讨论 > 3.2 阻燃性能分析"`），由标题栈自动继承 |
-| `bbox` | `JSONB NOT NULL DEFAULT '[]'` | 页面边界框坐标数组，格式 `[{"page": 1, "coords": [x0, y0, x1, y1]}]`（MinerU 归一化坐标系），供 PDF 前端高亮定位 |
+| `bbox` | `JSONB NOT NULL DEFAULT '[]'` | 页面边界框坐标数组，格式 `[{"page": 1, "coords": [x0, y0, x1, y1]}]`（MinerU 归一化坐标系），供上层客户端高亮定位 PDF 原文 |
 | `content_text` | `TEXT NULL` | 块的可读纯文本内容（表格块会渲染为 `\|` 分隔的行列纯文本） |
 | `content_html` | `TEXT NULL` | 原始 HTML 内容（主要供 `table` 块保留 `rowspan`/`colspan` 原始表格结构） |
 | `content_latex` | `TEXT NULL` | 原始 LaTeX 内容（主要供 `formula` 公式块保留精确公式语法） |
@@ -685,7 +685,7 @@ erDiagram
 | `condition_provenance_json` | `JSONB NOT NULL DEFAULT '{}'` | 每个测试条件字段的出处追踪映射（如 `{"condition_state": "row_header", "condition_temp_c": "footnote:1"}`），确保条件非模型幻觉 |
 | `evidence_quote` | `TEXT NULL` | 从表格对应单元格截取的原文证据片段（如 `"7200"`），校验器 1A 关将其与 `table_grid_json[row][col]` 原文逐字核对 |
 | `evidence_page` | `INTEGER NULL` (`CHECK >= 1`) | 该物性在原 PDF 中出现的物理页码（≥ 1） |
-| `evidence_bbox` | `JSONB NULL` | 该物性对应表格块的页面边界框 JSON，供前端或审核员回看原文定位 |
+| `evidence_bbox` | `JSONB NULL` | 该物性对应表格块的页面边界框 JSON，供审核员或上层客户端回看原文定位 |
 
 #### （5）可信度、审核状态机、冲突与校验审计（9 字段）
 
@@ -1359,8 +1359,8 @@ polymer-kb/
 │   │   ├── router.py                      # 三模式路由；严格大写 HB；名单外树脂硬筛选直接拒答
 │   │   ├── reranker.py                    # 表头/脚注保护截断 + 百炼 Reranker
 │   │   ├── retriever.py                   # HybridRetriever；英文样板去噪与 unsupported_polymer_family
-│   │   └── answerer.py                    # Mode A 模板渲染；Mode B/C 先写草稿（answer-v3）再声明核查（answer-verify-v1）
-│   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI 9 端点 REST 服务
+│   │   └── answerer.py                    # Mode A 模板渲染；Mode B/C 先写草稿（answer-v7）再声明核查（answer-verify-v7）
+│   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI Headless REST 服务（15 条公开路径 / 36 条全量路径）
 │   └── mcp/server.py                      # FastMCP 4 个强类型薄封装工具（stdio 服务）
 ├── eval/                                  # Stage 5 评测框架（物理隔离：0 awr 导入）
 │   ├── tds_generator.py                   # 确定性开放基准 TDS PDF 生成器
@@ -1466,7 +1466,7 @@ python -m venv .venv
 .\.venv\Scripts\uvicorn.exe polymer_kb.api.app:app --host 127.0.0.1 --port 8000
 ```
 
-打开 **`http://127.0.0.1:8000/docs`** 即可可视化调试 **15 条公开 OpenAPI REST 接口**（外加 `polymer-kb serve` 同端口挂载的 **4 个 FastMCP 原子工具**，点 `Try it out` → 填 JSON → `Execute`，注意看 **`Server response → Response body`**，不是下方静态 `Example Value`）。下方表格先保留 9 个最核心问答/查表端点供新手上手，其余 6 个为 `/api/v1/projects*` 与 `/api/v1/catalog*`（完整 15 路径见 [`../README.md`](../README.md#123-fastapi-单端口-rest-端点一览)）：
+打开 **`http://127.0.0.1:8000/docs`** 即可可视化调试 **15 条公开 OpenAPI REST 接口**（外加 `polymer-kb serve` 同端口挂载的 **4 个 FastMCP 原子工具**，点 `Try it out` → 填 JSON → `Execute`，注意看 **`Server response → Response body`**，不是下方静态 `Example Value`）。下方表格先保留 9 个最核心问答/查表端点供新手上手，其余 6 个为 `/api/v1/projects*` 与 `/api/v1/catalog*`（完整 15 路径见 [`../README.md`](../README.md#113-fastapi-单端口-rest-端点一览)）：
 
 | 方法与路径 | 功能 | 关键返回契约 |
 | :--- | :--- | :--- |
@@ -1475,7 +1475,7 @@ python -m venv .venv
 | `GET /api/v1/entities/resolve` | 牌号实体消歧 | `exact_canonical` / `approved_alias` / `exact_token` + `relations` |
 | `POST /api/v1/query/properties` | **1:1 `MultiPropertyFilterQuery`**（8 个顶层字段，含 `grades`）PG 硬门控 | 单元格 `citation`、单桶完整 `conditions`、`multi_source_values`、`multi_condition_bucket_warning`、`cross_document_synthesis_warning` |
 | `POST /api/v1/query` | **三模式路由**（Mode A / B / C + `experiment_id` 开关）。返回结构化 JSON | `route`、`abstained`、`gated_structured_facts`、`supplementary_context`、`mechanism_context` |
-| `POST /api/v1/answer` | 同一路由结果上的接地回答。Mode A 为 0 次聊天模型。Mode B/C 默认两步：`answer-v3` 写草稿，`answer-verify-v1` 逐句核查，都是 `qwen-plus` 且 `temperature=0`，各自本地永久缓存 | `AnswerResponse`：`answer_text`、`citations[].verified`、`warnings`、`abstention_reason`、内嵌 `query_response` |
+| `POST /api/v1/answer` | 同一路由结果上的接地回答。Mode A 为 0 次聊天模型。Mode B/C 默认两步：`answer-v7`（`qwen-plus`）写草稿，`answer-verify-v7`（异构 `deepseek-v4.1-flash` 优先 / `qwen-plus` 兜底）逐句核查，均 `temperature=0`，各自本地永久缓存 | `AnswerResponse`：`answer_text`、`citations[].verified`、`warnings`、`abstention_reason`、内嵌 `query_response` |
 | `POST /api/v1/search/literature` | 显式 Mode B 混合文献/卡片检索 | 显式 `evidence_role`、`can_promote_numbers_as_verified_fact`、`rerank_score`、`channels` |
 | `GET /api/v1/evidence/{block_id}` | 原文块与单元格溯源（可选 `prop_id`） | 完整原文、HTML、LaTeX、`table_grid_json`、`linked_footnote_text`；放行行返 `property_fact`，未放行行仅返 `property_audit` |
 | `GET /api/v1/documents/{doc_id}/revisions` | 历史版次审计 | 同 `revision_group_key` 下全部同域版次、活跃块数与各审核状态计数 |
@@ -1587,7 +1587,7 @@ python -m venv .venv
 
 4. **就绪与接地回答（`GET /readyz`、`POST /api/v1/answer`）**：
    - `ReadinessResponse`：`status` 为 `"ready"`（HTTP 200）或 `"degraded"`（HTTP 503）。`postgres_ok` 与 `index_ok` 分别表示 4 项 PG 计数和向量索引探测是否成功。计数字段是 `documents_ready`、`active_blocks`、`searchable_properties`、`outbox_pending`（`milvus_sync_outbox.status = pending` 的条数，完全同步时期望 `0`）。`detail` 会把 Bearer、URL 密码和配置里的密钥脱敏成 `[REDACTED]`。`/healthz` 的 `ok` 只说明进程还在，不能代替这次检查。
-   - `AnswerResponse`：`answer_text` 是可读正文。Mode A 与 `structured_answer_text` 相同，由代码模板渲染，**0 次聊天模型**，也不调用声明核查器。Mode B/C 的机理解释默认走两步，两步都是 `qwen-plus`、`temperature=0`，并且各自永久缓存在 `data/llm_cache/`：第 1 步合成（`prompt_version="answer-v3"`，`dashscope_answer_synthesizer`）要求每句事实和因果都挂上 `[doc_id|block_id|p.N]`。如果草稿里的坐标一个都对不上已检索证据，整段拒答 `unverified_citations`，不再进入第 2 步；第 2 步声明核查（`prompt_version="answer-verify-v1"`，`dashscope_answer_verifier`）像审稿人逐句核对有没有把“升高”说成“降低”、有没有私自加“最显著/主要”、有没有把机理套到别的材料上，没依据的句子删掉或改写。核查器明确表示删完没有还站得住的事实时，`abstention_reason` 为 `"insufficient_evidence"`。核查器自己抛错，或者把原先已经对上的坐标全部删光，就退回第 1 步已经验过引用的初稿，不会空手而归。Mode B 把通过核查的文献说明写入 `answer_text` 与 `mechanism_answer_text`。Mode C 用 `[Verified Structured Properties]` 与 `[Literature Mechanism Context]` 分两段；机理缺失不挡住结构化结果，`warnings` 追加 `"no_grounded_literature_mechanism"`。`query_response` 是同一次路由检索的完整结果。
+   - `AnswerResponse`：`answer_text` 是可读正文。Mode A 与 `structured_answer_text` 相同，由代码模板渲染，**0 次聊天模型**，也不调用声明核查器。Mode B/C 的机理解释默认走两步，`temperature=0`，并且各自永久缓存在 `data/llm_cache/`：第 1 步合成（`prompt_version="answer-v7"`，`qwen-plus`，`dashscope_answer_synthesizer`）要求每句事实和因果都挂上 `[doc_id|block_id|p.N]`。如果草稿里的坐标一个都对不上已检索证据，整段拒答 `unverified_citations`，不再进入第 2 步；第 2 步声明核查（`prompt_version="answer-verify-v7"`，异构 `deepseek-v4.1-flash` 优先 / `qwen-plus` 兜底，`dashscope_answer_verifier`）像审稿人逐句核对有没有把“升高”说成“降低”、有没有私自加“最显著/主要”、有没有把机理套到别的材料上，没依据的句子删掉或改写。核查器明确表示删完没有还站得住的事实时，`abstention_reason` 为 `"insufficient_evidence"`。核查器自己抛错，或者把原先已经对上的坐标全部删光，就退回第 1 步已经验过引用的初稿，不会空手而归。Mode B 把通过核查的文献说明写入 `answer_text` 与 `mechanism_answer_text`。Mode C 用 `[Verified Structured Properties]` 与 `[Literature Mechanism Context]` 分两段；机理缺失不挡住结构化结果，`warnings` 追加 `"no_grounded_literature_mechanism"`。`query_response` 是同一次路由检索的完整结果。
    - `MultiPropertyFilterQuery` 增加第 8 个顶层字段 `grades: list[str] | None`。列表去空白、去空串并按原文去重，再与 `grade` 按 casefold 合并。默认 `build_default_retriever` 接入 `llm_parser=dashscope_structured_query_parser`（`qwen-plus`，`temperature=0`）。确定性解析失败才调用它；仍不合法则 `structured_parse_failed`，不回落 Mode B。MCP 的 `query_structured_properties` 仍是 7 个参数，不含 `grades`。
 
 ### 11.4 启动与接入 FastMCP 服务（4 个强类型薄封装工具）
@@ -1699,6 +1699,6 @@ Wave 1/2 优化后，该次复测的 `E4b` 结构化事实精确率提升至 **`
 | **4. 刚用 `pipeline ingest` 导入了新 PDF，但查机理搜不到？** | 入库管道只把同步事件写进了 PG 的 `milvus_sync_outbox`，还没刷进 Milvus | 运行 `.\.venv\Scripts\python.exe -m polymer_kb.sync.worker --drain --json`，再跑 `reconcile --check --json` 确认 `total_diff = 0` |
 | **5. PDF 明明有某个数字（如弯曲强度 `275 ± 10 MPa`），为什么查不到还拒答？** | 该行因为含 `±`、缺条件、单位非法或无表头，被确定性校验器安全拦进了 `review_queue`（处于 `pending_review`），视图 `v_searchable_properties` 禁止放行未审行 | 运行 `review_cli list --status open --json` 查看拦截原因码；确认无误后用 `review_cli approve` 或 `edit-approve` 人工批准，再跑 `worker --drain --json` 立即生效 |
 | **6. 电脑只有 8 GB 内存，起 Milvus 容器卡死或 OOM？** | Milvus + etcd + MinIO 组合对内存有一定要求 | 只启动 PG：`docker compose up -d postgres`，在 `.env` 设置 `RETRIEVAL_BACKEND=pg_local_fallback`，无需 Milvus 即可完整运行入库与查询 |
-| **7. 为什么有时拿到一堆 JSON，有时又能直接看到一段中文？** | 两条路都开着。`POST /api/v1/query` 和 4 个 MCP 工具返回结构化 JSON，这是零幻觉底座，不让聊天模型自由发挥。`POST /api/v1/answer` 在同一份证据上写人话：Mode A 用确定性模板，不花聊天模型的钱；Mode B/C 先用 `qwen-plus`（`answer-v3`，`temperature=0`）按证据写草稿，每句都要挂 `[doc_id|block_id|p.N]`，再用另一个 `qwen-plus`（`answer-verify-v1`）逐句找茬，说反了或没依据的句子会被删掉或改写 | 要表格和精确数字时调 `/api/v1/query`。要带坐标、并且找过茬的自然语言时调 `/api/v1/answer`。也可以按 §11.4 把 JSON 工具挂进 Cursor / Claude / AI Agent |
+| **7. 为什么有时拿到一堆 JSON，有时又能直接看到一段中文？** | 两条路都开着。`POST /api/v1/query` 和 4 个 MCP 工具返回结构化 JSON，这是零幻觉底座，不让聊天模型自由发挥。`POST /api/v1/answer` 在同一份证据上写人话：Mode A 用确定性模板，不花聊天模型的钱；Mode B/C 先用 `qwen-plus`（`answer-v7`，`temperature=0`）按证据写草稿，每句都要挂 `[doc_id\|block_id\|p.N]`，再用异构审稿器（`answer-verify-v7`，`deepseek-v4.1-flash` 优先 / `qwen-plus` 兜底）逐句找茬，说反了或没依据的句子会被删掉或改写 | 要表格和精确数字时调 `/api/v1/query`。要带坐标、并且找过茬的自然语言时调 `/api/v1/answer`。也可以按 §11.4 把 JSON 工具挂进 Cursor / Claude / AI Agent |
 | **8. 为什么问 PVC / PS / 芳纶做筛选，直接拒答 `unsupported_polymer_family`？** | 库里的高分子大类已通过 `sql/007` 扩到 §3.1 那 **34 种**（`ABS`/`POM`/`PBT`/`PPS`/`PMMA`/`PTFE`/`LCP`/`PEI`/`PA11/12/46/612/9T/10T`/`PPA`/`PES`/`PPSU` 现在都已支持！）。但 `PVC`（聚氯乙烯）、聚苯乙烯 `PS`、芳纶（`aramid`/`Kevlar`）、`PEKK`、`PBI`、`PETG`、`PHBV`、`ASA`、`SAN`、`PA610`、`PA6T` 仍不在 34 族里。做硬筛选且没点到已收录家族或具体牌号时，路由器直接拒答 `unsupported_polymer_family`，**0 次向量检索、0 次聊天模型**，绝不硬凑答案 | 换成已收录家族再问（如 `PA66`、`PC`、`ABS`、`PTFE`、`PEEK` 等）。如果只是问机理、句子里没有筛选数字，系统仍按 Mode B 去文献里找，找不到再因相关性太低拒答（`low_relevance`） |
-| **9. 网页前端去哪了？以后怎么用界面？** | 交互式 Web 门户已经 100% 迁往独立的上层工作台仓库 **`polymer-studio`**（`apps/portal`，M0 已闭环）。`polymer-kb` 本仓冻结 `v1.0` 后进入 **M1 Headless 纯粹 RAG 模式**，以后专注提供 PostgreSQL + Milvus + REST（15 公开端点）+ MCP（4 工具）底座 | 使用界面请打开 `polymer-studio`；只调后端/AI Agent 直接接本仓 REST API 或 `/mcp` |
+| **9. 网页前端去哪了？以后怎么用界面？** | 交互式 Web 门户已 100% 迁往独立的上层工作台仓库 **`polymer-studio`**（`apps/portal`）。`polymer-kb` 本仓已正式进入 **M1 Headless 纯粹 RAG 模式**，仓内所有前端代码与文档均已清理，以后专注提供 PostgreSQL + Milvus + REST（15 公开端点）+ MCP（4 工具）+ CLI 底座 | 使用界面请打开 `polymer-studio`；只调后端/AI Agent 直接接本仓 REST API 或 `/mcp` |

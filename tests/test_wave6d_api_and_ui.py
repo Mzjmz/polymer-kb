@@ -26,7 +26,6 @@ from polymer_kb.api.auth import (
     get_current_request_id,
 )
 from polymer_kb.api.middleware import error_envelope, install_gateway_middleware
-from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.api.wave6d import create_wave6d_router
 from polymer_kb.experiments.clone_and_draft import (
     MAX_REPORT_BYTES,
@@ -921,45 +920,6 @@ def test_confirm_report_draft_all_statuses_and_guards() -> None:
     )
     assert r_reader.status_code == 403
     assert r_reader.json()["error"]["code"] == "FORBIDDEN_ROLE"
-
-
-def test_ui_wave6d_dom_ids_security_redlines_and_js_syntax() -> None:
-    page = render_web_ui_html(
-        title="<b>Portal</b>",
-        active_profile="v1",
-        db_name="polymer_kb",
-        collection_name="polymer_knowledge_chunks",
-    )
-    assert len(page.encode("utf-8")) < 8192
-    assert "<script" not in page.lower()
-    assert "&lt;b&gt;Portal&lt;/b&gt;" in page
-    assert "<b>Portal</b>" not in page
-    for marker in (
-        "Profile v1",
-        "DB polymer_kb",
-        "Collection polymer_knowledge_chunks",
-        "web/dist",
-        "npm run build",
-        'href="/docs"',
-        'href="/healthz"',
-        'href="/readyz"',
-    ):
-        assert marker in page, f"Missing marker: {marker}"
-
-    for forbidden in (
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "document.write",
-        "http://",
-        "https://",
-        "localStorage",
-        "sessionStorage",
-        "fonts.googleapis",
-        "unpkg.com",
-        "jsdelivr",
-    ):
-        assert forbidden not in page, f"Forbidden marker present: {forbidden}"
 
 
 def test_create_app_mounts_wave6d_without_polluting_openapi_and_supports_project_only_key() -> None:

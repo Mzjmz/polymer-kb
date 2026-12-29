@@ -13,8 +13,8 @@
 面向高分子材料物性表（TDS）、中英文科学文献与课题实验数据的本地可验证知识库引擎与单端口融合网关。基于 **PostgreSQL 16（L1–L5 事实真源，`sql/001..011`）+ Milvus 2.5.4（`qwen3.7` 2048 维 + 双列中英 BM25 + 精确词元混合索引）+ MinerU v4（多模态版面解析）+ 阿里云百炼 DashScope（确定性缓存与真流式）+ FastAPI / FastMCP** 构建，核心目标是在工程选材、机理检索与实验方案推荐中实现：**跨属性精确筛选、硬门控 0 误放、单元格级原文溯源、跨语种高精度召回、零精度损失流式响应、以及无答案安全拒答**。
 
 > [!NOTE]
-> **架构演进提示（Frontend Decoupling → M1 Headless 纯粹 RAG）**
-> 交互式 Web 前端门户已完成 100% 迁移至独立上层工作台仓库 **`polymer-studio`**（`apps/portal`，M0 已闭环）。`polymer-kb` 本仓已冻结 **`v1.0` 契约**，即将进入 **M1 Headless 纯粹 RAG 模式**（后续将移除仓内 `web/` 与内联 `api/ui.py`，专注 PostgreSQL + Milvus + REST + MCP 底座）。
+> **Headless 纯粹 RAG 架构声明（M1 已完成前端彻底离仓）**
+> `polymer-kb` 现为 **100% Headless 纯粹 RAG 底座（PostgreSQL 16 + Milvus 2.5.4 + REST OpenAPI + Streamable HTTP/stdio FastMCP + CLI）**。交互式 Web 工作台已独立迁移至上层仓库 **`polymer-studio`**（`apps/portal`），原仓内前端代码、内联回退控制台与浏览器 OIDC 配置端点已在 M1 彻底移除。
 
 > **当前基线总览（`Polymer-KB v1.0` · Stage A–C 纯粹 RAG 固底封版 · 2026-12-29）**
 >
@@ -42,11 +42,10 @@
 7. [切块策略深度拆解、商采 TDS 适配与 MinerU 文本清洗](#7-切块策略深度拆解商采-tds-适配与-mineru-文本清洗)
 8. [从 PDF / 实验工作簿到向量库：入库、校验、冲突闭环与 Outbox 同步](#8-从-pdf--实验工作簿到向量库入库校验冲突闭环与-outbox-同步)
 9. [检索、跨语种 4 合 1 召回、DBSF + Max-Dominant 融合、精排与数值推演](#9-检索跨语种-4-合-1-召回dbsf--max-dominant-融合精排与数值推演)
-10. [前端迁移动态与历史 V3 门户说明（Headless 演进）](#10-前端迁移动态与历史-v3-门户说明headless-演进)
-11. [仓库目录结构](#11-仓库目录结构)
-12. [安装部署、统一网关与完整使用手册（CLI / REST / MCP / OpenAI / Docker）](#12-安装部署统一网关与完整使用手册cli--rest--mcp--openai--docker)
-13. [v1.0 冷启动评测、双轨真实压测与历史演进摘要](#13-v10-冷启动评测双轨真实压测与历史演进摘要)
-14. [测试验收、合规红线与 AWR 物理隔离](#14-测试验收合规红线与-awr-物理隔离)
+10. [仓库目录结构](#10-仓库目录结构)
+11. [安装部署、统一网关与完整使用手册（CLI / REST / MCP / OpenAI / Docker）](#11-安装部署统一网关与完整使用手册cli--rest--mcp--openai--docker)
+12. [v1.0 冷启动评测、双轨真实压测与历史演进摘要](#12-v10-冷启动评测双轨真实压测与历史演进摘要)
+13. [测试验收、合规红线与 AWR 物理隔离](#13-测试验收合规红线与-awr-物理隔离)
 
 ---
 
@@ -58,8 +57,8 @@
 | :--- | :--- |
 | **数值/区间与跨属性筛选失真**：向量相似度看不懂“拉伸强度 ≥ 190 MPa 且 HDT > 240 °C”，容易把 `180 MPa` 对照牌号放进答案 | **Mode A 硬门控**：数值筛选强制走 PostgreSQL 参数化 SQL（`v_searchable_properties`），默认同文档 `(grade_id, doc_id)` 求交集；`E4b` 盲测硬门控误放 **0 条**；Wave 7F 补齐同义词合并与谓词去重 |
 | **牌号串号与跨论文样本碰撞**：常规分词把 `70G33` 和 `70G33L` 混淆，跨论文 `S1`/`Neat EP` 同名碰撞 | **同源精确词元 + 论文样本按文档隔离**：入库与查询共用 `extract_exact_tokens` + Milvus `whitespace` 通道；`PAPER` 泛称试样自动隔离为 `"{label} [{doc_id}]"`，对照牌号与未登记颜色后缀严格独立建档 |
-| **测试条件张冠李戴**：干态 195 MPa 和湿态 135 MPa、HDT 1.8 MPa 和 0.45 MPa、UL94 0.8 mm 和 3.0 mm 混为一谈 | **全条件字段 + 多桶动态差异高亮**：每条事实显式存标准/试样/干湿态/温湿度/载荷/厚度/频率；命中 ≥ 2 个不等价条件桶触发 `multi_condition_bucket_warning=true`，前端按 8 维 NULL 感知容差自动高亮差异标签 |
-| **表格打碎、脚注丢失与中英文语义割裂**：固定字数腰斩表格；中文问句召回不了英文论文（如 `主链型苯并噁嗪含磷聚合物`、`a-MWCNTs`） | **多模态结构感知切块 + 跨语种 4 合 1 检索（Wave 8）**：二维 `table_grid_json` + 保护截断 Rerank；受控高分子双语词表 + `qwen-turbo` 缓存改写 + 中英双路并发召回/RRF + 2 路语言感知精排 + 英文/Unicode 作者行与期刊样板强降噪 |
+| **测试条件张冠李戴**：干态 195 MPa 和湿态 135 MPa、HDT 1.8 MPa 和 0.45 MPa、UL94 0.8 mm 和 3.0 mm 混为一谈 | **全条件字段 + 多桶差异告警**：每条事实显式存标准/试样/干湿态/温湿度/载荷/厚度/频率；命中 ≥ 2 个不等价条件桶触发 `multi_condition_bucket_warning=true`，供上层工作台（如 `polymer-studio`）按 8 维 NULL 感知容差展示差异标签 |
+| **表格打碎、脚注丢失与中英文语义割裂**：固定字数腰斩表格；中文问句召回不了英文论文（如 `主链型苯并噁嗪含磷聚合物`、`a-MWCNTs`） | **多模态结构感知切块 + 跨语种 4 合 1 检索（Wave 8）**：二维 `table_grid_json` + 保护截断 Rerank；受控高分子双语词表 + `deepseek-v4.1-flash` 缓存改写 + 中英双路并发召回/RRF + 2 路语言感知精排 + 英文/Unicode 作者行与期刊样板强降噪 |
 | **未审核/冲突数据污染答案与 LLM 幻觉**：无表头表、跨源矛盾数字被直接当成事实；长回答捏造括号举例或反转因果极性 | **安全转复核 + 专家双防线 + 二阶段差分核验**：异常/冲突落入 `pending_review`/`conflict`；`sql/004` 仅允许 `PAPER` 学术论文将 `mean ± sd` 转为安全闭区间 `[mean-sd, mean+sd]`（严禁 `TDS/PATENT/LAB_EXPERIMENT`）；Mode B/C 执行 `<1 ms` 符号预检 + `answer-v7`/`answer-verify-v7` 先查后判与防提示词泄漏 |
 | **研发实验闭环断裂**：课题内部试错配方散落在 Excel/周报里，难以与公开文献协同决策 | **Mode D 双源实验方案指导（`sql/003` + Wave 6D）**：5 张 L5 实验表 + 零依赖 7-Sheet `.xlsx` 模板/幂等入库 + 帕累托联合达标与 Gap/Delta/Redline 分析 + 确定性统计 DoE（`L4/L8/L9`、RSM CCD、最速上升）+ 复制微调与非标周报人工确认流 |
 
@@ -171,7 +170,7 @@
   - **`intervals_intersect` 边界**：闭端点按统一容差 $\varepsilon$ 放宽，开端点保持严格不等；`(220, +∞)` 与 `[200, 220]` 不相交（`FALSE`），与 `[220.0001, 220.0001]` 相交（`TRUE`）。
 - **测试条件 `NULL` 三分支等价规则**（`src/polymer_kb/domain/conditions.py`）：
   1. 两行同条件字段均为 `NULL` → 等价；一方为 `NULL`、另一方非 `NULL` → 不等价（拆桶）；双方非 `NULL` → 容差内等价（温度 `±2 °C`、湿度 `±5%`、载荷 `±0.05 MPa`、厚度 `±0.05 mm`、频率 `±5%` 相对容差；标准按 `test_standard_family` + `specimen_code`）。
-  2. 用户显式指定条件（如 `23 °C`）时**不命中**该列为 `NULL` 的行；未指定时命中 ≥ 2 个不等价桶触发 `multi_condition_bucket_warning=true`，前端忽略 `stat_*`/`_*`/嵌套对象的 `condition_extra_json` 噪声并动态高亮差异标签。
+  2. 用户显式指定条件（如 `23 °C`）时**不命中**该列为 `NULL` 的行；未指定时命中 ≥ 2 个不等价桶触发 `multi_condition_bucket_warning=true`，返回结构化条件回显供上层调用方（如 `polymer-studio`）忽略 `stat_*`/`_*`/嵌套对象的 `condition_extra_json` 噪声并展示差异。
 
 ---
 
@@ -591,7 +590,7 @@ WHERE mp.review_status IN ('auto_approved', 'approved')
 ### 7.2 三层协同切块、商采多版式 TDS 适配与 MinerU 文本卫生规范化
 
 1. **原子结构块（`block_builder.py`）**：每自然段 / 整张表（含安全合并跨页续表）/ 独立公式 / 标题天然成块；稳定 `block_id` 保证局部重解析不影响其他块；`table_grid_json` 完整保存行列坐标与 `footnote_map`。
-2. **结构化逻辑父子**：Mode A 从子事实经 `allowed_block_ids` 精确回捞原表父块；Mode B 通过 `property_card` 聚合父卡大幅提升查表召回（`E4a - E3` Block Recall@5 **+14.29%**）；`EvidenceDrawer` 借助 `reading_order_idx` 联动同页紧邻公式块（`adjacent_blocks`）。
+2. **结构化逻辑父子**：Mode A 从子事实经 `allowed_block_ids` 精确回捞原表父块；Mode B 通过 `property_card` 聚合父卡大幅提升查表召回（`E4a - E3` Block Recall@5 **+14.29%**）；`GET /api/v1/evidence/{block_id}` 借助 `reading_order_idx` 联动返回同页紧邻公式块（`adjacent_blocks`），供上层客户端溯源展示。
 3. **商采多版式 TDS 适配（[`src/polymer_kb/ingestion/tds_layout_adapters.py`](src/polymer_kb/ingestion/tds_layout_adapters.py)）**：严格门控于 `doc_type == "TDS"`（对论文零副作用），在不改动 `content_html`（保 `block_id` 稳定）前提下增强 `table_grid_json`，涵盖：**`dry/cond.` 双态斜杠拆解**、**行内条件上下文与 `MixRatio`/`Cure:` 跨表绑定**、以及**纯文本 KV 表格虚拟网格提取**（`extract_tds_plaintext_kv_tables`）。
 4. **双阶段边界保护截断与确定性清洗（`domain/text_clean.py`）**：入库 Milvus 按 UTF-8 字节边界与空格词元边界截断；送入 Rerank 按语义边界与独立预算保护；针对 PDF 私有区（PUA）连字（`\ue103→fi`、`\ue104→fl`、`\ue09d→ft`、`\uf02a→*` 与 `\ufb00..\ufb06`）、裸露 `<sup>`/`<sub>` 标签与 LaTeX 外部 `\*` 进行规范化清洗。
 
@@ -670,33 +669,12 @@ flowchart LR
 
 ---
 
-## 10. 前端迁移动态与历史 V3 门户说明（Headless 演进）
-
-> [!NOTE]
-> **frontend 迁移已完成（M0 闭环）**：交互式 Web 门户已 100% 迁移至独立上层工作台仓库 **`polymer-studio`**（`apps/portal`）。`polymer-kb` 仓内保留的 `web/`（React 19 + Vite 6 + TypeScript 5.7）与内联回退控制台 `src/polymer_kb/api/ui.py` 将在 **M1 Headless 纯粹 RAG 模式** 中移除，本仓此后专注 PostgreSQL + Milvus + REST + MCP 底座能力。
-
-仓内现存兼容门户仍保留以下特性（新开发请在 `polymer-studio` 中进行）：
-
-- **4 大门户页面**：
-  - **`/`（问答工作台 `QaStudioPage`）**：接入 `/api/v1/answer/stream` 真 Token 逐字流式（Mode A/C 物性秒出、可折叠原文直摘、琥珀「待核验」→「已通过 / 已自动纠偏 N 处 / 回退 / 快速」安全徽章）；紧凑有序角标 `[1][2]`（绿门控 / 紫文献 / 琥珀未核验）与底部参考文献 `ol.ref-list`；Mode D 双源看板（授权课题下拉、模板下载、拖拽上传预检入库、DoE 推荐、克隆微调编辑器、周报暂存/人工确认）与第 3 页签「人工审核工作台」（回退 UI 及完整工作流接口）。
-  - **`/explorer`（物性探索器 `ExplorerPage`）**：合并统一可排序对比表、干湿态快捷过滤、6 组 33 物性 `<optgroup>`、2×5 测试条件矩阵、按 `prop_id` 保守去重与 8 维容差多条件桶差异高亮。
-  - **`/catalog`（数据目录 `CatalogPage`）**：34 族活跃置顶、商业 TDS vs 论文试样真后端全局分页（`has_manufacturer`）、版次历史审计弹窗（`RevisionModal`）。
-  - **`/integrations`（接入中心 `IntegrationsPage`）**：REST / MCP HTTP / `stdio` / OpenAI SDK 可复制代码与 4 个 MCP 原子工具 Schema。
-- **3 套零科技蓝可切换色板（WCAG AA 对比度 ≥ 4.61:1）**：`钛白`（`titanium-kapton`：钛白陶瓷 × 聚酰亚胺熔橙）、`碳纤`（`carbon-copper`：碳纤维黑 × 熔铜激光橙）、`偏光`（`dichroic-quartz`：光学石英 × 偏光干涉紫）。
-- **纯 React AST 安全公式渲染（`web/src/utils/safeLatex.tsx` · `W8-04` / `W8-06`）**：
-  - 零 `dangerouslySetInnerHTML`、零 `innerHTML`、零 CDN、有界递归（`MAX_MATH_DEPTH = 8`、`MAX_TOKENS_PER_EXPR = 2000`）；
-  - 原生 JSX 还原上下标、分式、根号、希腊字母、关系符（如 `$\leqslant$`、`$\geqslant$`）、化学式与 `$W_{1}$`/`$m_{MC1}$` 等公式；
-  - Wave 8.5（`W8-06`）协同补充：纯 React 白名单解析遗留 `<sup>...</sup>` / `<sub>...</sub>`（带属性或非法标签仍按纯文本转义）、PUA 连字修复、LaTeX 外部 `\*` 反转义、`\tag{N}` 公式编号右对齐展示，并在 `EvidenceDrawer` 中借助 `adjacent_blocks` 无缝衔接相邻行间公式块。
-- **凭证安全**：API Key 仅驻留当前标签页 `sessionStorage`（键名 `polymer_kb_api_key`），**绝不写入 URL 或 `localStorage`**；凭证变更/清除同步清空受鉴权历史答案。
-
----
-
-## 11. 仓库目录结构
+## 10. 仓库目录结构
 
 ```text
 polymer-kb/
 ├── README.md                              # 本文档（Polymer-KB v1.0 完整技术手册）
-├── Dockerfile                             # 多阶段容器构建（非 root UID/GID 10001 + /healthz）
+├── Dockerfile                             # 纯 Python 单阶段精简镜像（python:3.12-slim，非 root UID/GID 10001 + /healthz）
 ├── .dockerignore                          # 构建上下文忽略规则
 ├── docker-compose.yml                     # 4 容器基础栈（PG 16 + Milvus 2.5.4 + MinIO + etcd）
 ├── docker-compose.gateway.yml             # 统一网关叠加编排文件
@@ -772,17 +750,16 @@ polymer-kb/
 │   ├── experiments/                       # Mode D: models, spreadsheet, importer, analytics, doe, advisor, clone_and_draft
 │   ├── api/                               # app, auth, lifecycle, middleware, schemas, service, streaming, workflows, wave6d, openai_compat
 │   └── mcp/server.py                      # FastMCP 4 个原子工具（create_mcp_http_app 强制共享鉴权）
-├── web/                                   # [已迁至 polymer-studio，M1 将移除] 历史 React 19 V3 门户
 ├── eval/                                  # 评测框架（blind_eval, stress100, eval_v2_suite 等）
 ├── data/eval/                             # 受版本控制锁文件与盲测归档（PDF/缓存/traces 均 gitignore）
-└── tests/                                 # 3,358 passed, 2 skipped 自动化回归测试
+└── tests/                                 # Headless M1 全量自动化测试（v1.0 封版基线 3,358 passed，M1 剔除已移除前端用例后全绿）
 ```
 
 ---
 
-## 12. 安装部署、统一网关与完整使用手册（CLI / REST / MCP / OpenAI / Docker）
+## 11. 安装部署、统一网关与完整使用手册（CLI / REST / MCP / OpenAI / Docker）
 
-### 12.1 环境初始化与前端构建（Windows PowerShell）
+### 11.1 环境初始化与启动（Windows PowerShell）
 
 ```powershell
 cd D:\codeSpace\BigModel\polymer-kb
@@ -798,26 +775,20 @@ python -m venv .venv
 .\.venv\Scripts\pip.exe install -e ".[dev]"
 .\.venv\Scripts\polymer-kb.exe db migrate --db-name polymer_kb_commercial_v2
 
-# 4. 构建 React 19 V3 门户静态资源（产出 web/dist）
-cd web
-npm ci
-npm run build
-cd ..
-
-# 5. 启动单端口统一网关（默认绑定 127.0.0.1:8000）
+# 4. 启动单端口统一网关（Headless 纯粹 RAG：REST OpenAPI + /mcp + 可选 /v1，默认绑定 127.0.0.1:8000）
 .\.venv\Scripts\polymer-kb.exe serve --profile v1 --host 127.0.0.1 --port 8000
 ```
 
 > **低配降级**：内存不足 16 GB 时可仅启动 `docker compose up -d postgres` 并在 `.env` 设置 `RETRIEVAL_BACKEND=pg_local_fallback`。  
 > **国内直连**：存在 `HTTP_PROXY` / `HTTPS_PROXY` 时，可在 `polymer-kb` 命令加 `--direct`（`trust_env=False`）。
 
-### 12.2 统一 `polymer-kb` 全生命周期 CLI 速查表
+### 11.2 统一 `polymer-kb` 全生命周期 CLI 速查表
 
 | 类别 | 命令 | 关键参数与用途 |
 | :--- | :--- | :--- |
 | **问答** | `polymer-kb ask "<问题>"` | `--profile {v1,stress100}`, `--direct`, `--no-verify`, `--experiment-id {E0..E4b}`, `--scope`, `--cross-doc`, `--top-k`, `--json` |
 | **问答** | `polymer-kb chat` | 只读多轮交互 REPL（保留最近 6 轮上下文；内置 `/help`, `/profile`, `/status`, `/evidence <block_id>`, `/reset`, `/clear`, `/quit`, `/exit`） |
-| **网关** | `polymer-kb serve` | `--host`, `--port`, `--auth-mode {none,api_key}`, `--no-mcp`, `--enable-openai-compat`, `--allow-insecure-public`（同时托管 Web + REST + `/mcp` + 可选 `/v1`） |
+| **网关** | `polymer-kb serve` | `--host`, `--port`, `--auth-mode {none,api_key}`, `--no-mcp`, `--enable-openai-compat`, `--allow-insecure-public`（同时托管 REST OpenAPI + `/mcp` + 可选 `/v1`） |
 | **状态** | `polymer-kb status` | 检查 PG、向量索引与 outbox 就绪态（`--json`；`ready` 退出码 `0`，否则 `1`） |
 | **MCP** | `polymer-kb mcp` | `--transport {stdio,http}`, `--host`, `--port` (默认 `8001`), `--path` (`/mcp`), `--auth-mode`, `--allow-insecure-public` |
 | **数据库** | `polymer-kb db migrate` | `--profile`, `--db-name`, `--database-url`；按序幂等执行 `sql/*.sql` |
@@ -829,7 +800,7 @@ cd ..
 | **实验** | `polymer-kb exp-import <input>` | 导入 `.xlsx`/`.json`/CSV 目录（`--sync`, `--dry-run`, `--no-outbox`, `--allow-v1-write`, `--json`；默认拦截写入冻结 `v1`） |
 | **实验** | `polymer-kb exp-advise <code> "<目标>"` | 运行 Mode D 双源实验方案建议（`--no-literature`, `--top-k`, `--json`；严格隔离 `project:<code>`） |
 
-### 12.3 FastAPI 单端口 REST 端点一览
+### 11.3 FastAPI 单端口 REST 端点一览
 
 #### A. 15 条公开 OpenAPI 契约端点（`/docs` / `/openapi.json`）
 
@@ -857,9 +828,10 @@ cd ..
 - **工作流（`api/workflows.py`）**：`GET /api/v1/projects/template.xlsx`、`POST /api/v1/projects/import`（10 MiB 分块限流 + Zip-Bomb/XXE 防护 + 冻结 `v1` 写保护 `409`）、`GET /api/v1/review/queue`、`POST /api/v1/review/{review_id}/decision`（`reviewer`/`admin` + Defense B）。
 - **Wave 6D（`api/wave6d.py`）**：`GET /api/v1/projects/{project_code}/doe`、`POST /api/v1/projects/{project_code}/runs/clone`、`POST /api/v1/projects/{project_code}/report-drafts/extract`、`POST /api/v1/projects/{project_code}/report-drafts/{review_id}/confirm`。
 - **可选 OpenAI 兼容层（`api/openai_compat.py`，默认关闭）**：`GET /v1/models`、`POST /v1/chat/completions`（`stream=false/true` 真流式，暴露模型 ID `polymer-kb`）。
-- **SPA 静态入口**：`GET/HEAD` `/`、`/explorer`、`/catalog`、`/integrations`、`/assets/{asset_path:path}`。
 
-### 12.4 FastMCP 4 个原子工具与网关安全护栏
+> 本仓为 Headless 纯粹 RAG 服务，不再内置任何 SPA 静态页面或 OIDC 浏览器发现端点；交互式 Web 工作台由独立仓库 **`polymer-studio`**（`apps/portal`）承载。
+
+### 11.4 FastMCP 4 个原子工具与网关安全护栏
 
 FastMCP 在 `stdio` 与 Streamable HTTP `/mcp` 上严格共用 **4 个原子工具**（无第 5 个工具）：`resolve_material_entity`、`query_structured_properties`（7 参数，不含 `grades`）、`search_literature_evidence`、`get_evidence_source`。
 
@@ -879,9 +851,9 @@ FastMCP 在 `stdio` 与 Streamable HTTP `/mcp` 上严格共用 **4 个原子工�
 - **Fail-Closed 非回环护栏**：绑定非回环地址（如 `0.0.0.0`）且 `GATEWAY_AUTH_MODE=none` 时拒绝启动（退出码 `2`），生产务必配置 `GATEWAY_AUTH_MODE=api_key` 与 `GATEWAY_API_KEYS_FILE` / `GATEWAY_API_KEYS_JSON`。
 - **纯 ASGI 治理中间件**：`X-Request-ID` 透传、统一 `error_envelope`、密钥自动脱敏、CORS、安全响应头、`TokenBucketRateLimiter`（`429 + Retry-After`）、每事件循环并发信号量（`GATEWAY_MAX_CONCURRENT_LLM`）与结构化 JSON 审计日志（`polymer_kb.gateway.audit`）。
 
-### 12.5 Docker 多阶段容器化与反代模板
+### 11.5 Docker 纯 Python 容器化与反代模板
 
-根目录 `docker-compose.yml` 严格保持 4 容器基础栈；网关通过多阶段 [`Dockerfile`](Dockerfile)（非 root UID/GID `10001`）与 [`docker-compose.gateway.yml`](docker-compose.gateway.yml) 叠加交付：
+根目录 `docker-compose.yml` 严格保持 4 容器基础栈；网关通过纯 Python 单阶段精简镜像 [`Dockerfile`](Dockerfile)（`python:3.12-slim`，非 root UID/GID `10001`）与 [`docker-compose.gateway.yml`](docker-compose.gateway.yml) 叠加交付：
 
 ```powershell
 docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
@@ -891,9 +863,9 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 
 ---
 
-## 13. v1.0 冷启动评测、双轨真实压测与历史演进摘要
+## 12. v1.0 冷启动评测、双轨真实压测与历史演进摘要
 
-### 13.1 v1.0 156 题严格冷启动评估（`commercial_v2` · [`docs/EVAL_V2_PRODUCTION_REPORT.md`](docs/EVAL_V2_PRODUCTION_REPORT.md)）
+### 12.1 v1.0 156 题严格冷启动评估（`commercial_v2` · [`docs/EVAL_V2_PRODUCTION_REPORT.md`](docs/EVAL_V2_PRODUCTION_REPORT.md)）
 
 启用 `--isolate-profile-cache`，各 Profile 独立临时缓存目录，只读直连 `polymer_kb_commercial_v2` + `polymer_knowledge_chunks_commercial_v2`（`qwen3.7-text-embedding` 2048 维 + `qwen3.7-text-rerank`）：
 
@@ -905,19 +877,19 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 
 > 相比早期 `stress100` 基线（`84.6%`），`full_verified` 总体通过率提升 **`+8.3 pp`**、Mode D 提升 **`+40.0 pp`**、Doc Hit@5 提升 **`+7.1 pp`**。
 
-### 13.2 双轨真实 PG + Milvus + 2-Worker 压测（[`docs/LOAD_BENCHMARK_REPORT.md`](docs/LOAD_BENCHMARK_REPORT.md)）
+### 12.2 双轨真实 PG + Milvus + 2-Worker 压测（[`docs/LOAD_BENCHMARK_REPORT.md`](docs/LOAD_BENCHMARK_REPORT.md)）
 
 已淘汰早期 `544.89 ms` 进程内 Mock ASGI 压测，改用双轨真实链路验证：
 
 - **Track 1（真实 PG16 只读 + 真实 Milvus + 真实 2-Worker Uvicorn 多进程，`c=4/8/16/32`，外网 DashScope 使用预计算 2048 维向量 + `20 ms` 抖动 stub，`redis_mode="disabled_local"`）**：
   - **`160/160` HTTP `200`**（0 错误）、峰值吞吐 **`46.53 req/s`**（`c=16`）；
-  - `corpus_generations` `EXPLAIN ANALYZE` 执行 **`0.118 ms`**；
+  - `corpus_generations` `EXPLAIN ANALYZE` 执行 **`0.118 ms`**（Stage C 压测运行；Stage A `sql/011` 单表基准为 `0.079 ms`）；
   - `pg_stat_activity` 峰值 total/active **`14/4`**；
   - 压测后双 PID `/metrics` 检查 `polymer_kb_llm_active_slots=0`（槽位全部归零）。
 - **Track 2（真实 DashScope API 分档独立空缓存真冷启动，`c=1/2`）**：
-  - **`12/12` 成功、`0%` 失败**（44 次 Live 调用、0 缓存命中），P50 **`4.28 s`** / P95 **`9.81 s`**，全部熔断器状态 **`closed`**。
+  - **`12/12` 成功、`0%` 失败**（44 次 Live 调用、0 缓存命中），P50 **`4.28 s`** / P95 **`9.81 s`**，期末快照全部熔断器状态 **`closed`**。
 
-### 13.3 三库 PG↔Milvus 双轨零差异对账
+### 12.3 三库 PG↔Milvus 双轨零差异对账
 
 | 数据库 / 集合角色 | `parsed_chunk` | `property_card` | 对账差异 (`total_diff`) |
 | :--- | :---: | :---: | :---: |
@@ -925,7 +897,7 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 | **`stress100`**（104 篇学术论文压测） | **`20,387`** | **`253`** | **`0`** |
 | **`commercial_v2`**（v1.0 商采 + 学术主库） | **`22,737`** | **`421`** | **`0`** |
 
-### 13.4 历史冻结盲测基线（E0–E4b · [`data/eval/eval_report_v1_official.md`](data/eval/eval_report_v1_official.md)）
+### 12.4 历史冻结盲测基线（E0–E4b · [`data/eval/eval_report_v1_official.md`](data/eval/eval_report_v1_official.md)）
 
 作为架构演进的历史消融基线保留（批次 `s502o-20261215T131415Z`，12 份冻结 PDF，40 题盲测 × 7 组 = 280 条轨迹，`n = 28` 检索/硬门控题，`Review-Gated Coverage = 28/30 = 93.3%`）：
 
@@ -941,7 +913,7 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 
 - **Layer 1 & 3（`E4b`）**：抽取 F1 **`98.5%`**、错误自动放行 **`0.0%`**、引用坐标合法率 **`91/91 (100%)`**、无答案拒答 **`10/10 (100%)`**；Wave 1/2 探索性复测结构化精确率 **`21/21 (100%)`**、忠实度 **`5/7 (71.4%)`**（[`eval_report_exploratory_post_peek.md`](data/eval/eval_report_exploratory_post_peek.md)）。
 
-### 13.5 演进里程碑摘要（完整记录见 [`docs/OPTIMIZATION_CHANGELOG.md`](docs/OPTIMIZATION_CHANGELOG.md)）
+### 12.5 演进里程碑摘要（完整记录见 [`docs/OPTIMIZATION_CHANGELOG.md`](docs/OPTIMIZATION_CHANGELOG.md)）
 
 | 波段 | 关键交付 | 代表性验收指标 |
 | :--- | :--- | :--- |
@@ -952,14 +924,15 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d --build
 | **Wave 7C** | 鉴权与自动发现课题、LIFO PG 连接池、令牌桶限流、SSE 进度流与多轮记忆、Web 导入与审核工作台 | 16 线程 64 查 **`132.1 ms`**、SSE TTFT **`3.6 ms`**、开放队列实时读 `1090` |
 | **GW-01..07** | 单端口统一网关、Streamable HTTP `/mcp`、可选 `/v1`、React 19 V3 门户、Dockerfile/Caddy/Nginx、学术角标引用与 WCAG AA、防提示词泄漏 | 毒舌甲方实机逐页复测 **`54 → 84 → 92 → 95/100`** |
 | **Wave 7D / 7E / 7F** | Mode C 三阶机理回退与 `answer-v6`、显式 `project:<code>` `raw_fact` 白名单、零精度损失真流式与精确缓存、Mode A 同义词合并与动态多条件高亮 | Mode C `mechanism_present` **`4/4`**, `verified_citations` **`27/27 (100%)`**；原 `27.02s` 题物性首屏 **`18.8 ms`** / 首字 **`3.65 s`** |
-| **Wave 8 (`W8-01..04`)** | Mode C 前缀隔离与跨子句条件绑定、跨语种 4 合 1 检索与语言感知精排、双语 Mode D 桥接与 `[外部文献\|...]` 护栏、纯 React `safeLatex.tsx` | 图 2 `UL94 V-0 + 1.6 mm` 精准放行、`082` PBOZ-DOPO **`5/5 (0.778)`**、`080` a-MWCNTs **`5/5 (0.819)`**；`1242 passed + web 67 passed` |
+| **Wave 8 (`W8-01..04`)** | Mode C 前缀隔离与跨子句条件绑定、跨语种 4 合 1 检索与语言感知精排、双语 Mode D 桥接与 `[外部文献\|...]` 护栏（前端安全公式渲染组件后随 M1 迁入 `polymer-studio`） | 图 2 `UL94 V-0 + 1.6 mm` 精准放行、`082` PBOZ-DOPO **`5/5 (0.778)`**、`080` a-MWCNTs **`5/5 (0.819)`**；`1242 passed` |
 | **Wave 8.5 (`W8-05..07`)** | MinerU 存储文本规范化（PUA/`<sup>`/`<sub>`/`\*`）、Unicode 作者行降噪、`adjacent_blocks` 邻近公式联动、前端 `\tag{N}` 与安全 `sup/sub` 渲染 | `stress100` 漏网作者行 `17→0`、冻结 `v1` 脚注绑定 `5/5` |
 | **Wave 9–19** | `qwen3.7` 2048 维 + 双列中英 BM25 + DBSF/Max-Dominant、`sql/005..010`（`pg_trgm`、反馈、34 族、上传队列、租户加固、33 物性 + 5 方向）、`tds_layout_adapters.py`、OIDC PKCE、Helm/CI/CD | `W9-07` Doc Hit@5 `100%`；`commercial_v2` 洁净重建；科学硬门禁补齐 |
 | **v1.0 封版（Stage A–C）** | `sql/011` `corpus_generations`（24 触发器）、零依赖 `contracts/`（`scope`/`authority`/`egress`/55 节点 `taxonomy`）、并发信号量（32/64）与独立线程池、`create_mcp_http_app()` 共享鉴权、双轨真压测与 156 题冷启动评估 | **`3,358 passed, 2 skipped`** · 156 题 **`93.0%`** · Track 1 **`46.53 req/s` (`160/160`)** · 三库 `total_diff=0` |
+| **M1 Headless 彻底离仓** | 交互式 Web 工作台完整迁至 **`polymer-studio`**（`apps/portal`）；彻底移除仓内前端工程、内联回退控制台、SPA 静态托管配置与浏览器 OIDC 配置端点及前端文档 | `polymer-kb` 收敛为 **100% Headless 纯粹 RAG 底座** |
 
 ---
 
-## 14. 测试验收、合规红线与 AWR 物理隔离
+## 13. 测试验收、合规红线与 AWR 物理隔离
 
 ```powershell
 cd D:\codeSpace\BigModel\polymer-kb

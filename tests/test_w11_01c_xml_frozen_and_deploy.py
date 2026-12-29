@@ -1218,7 +1218,8 @@ def test_docker_compose_gateway_mounts_and_env_passthrough() -> None:
     assert "/app/data/logs" in dockerfile
     assert "/app/data/llm_cache" in dockerfile
     assert "/app/data/parsed_cache" in dockerfile
-    assert "chown -R polymer:polymer /app/web/dist /app/data" in dockerfile
+    assert "chown -R polymer:polymer /app/data" in dockerfile
+    assert "/app/web/dist" not in dockerfile
 
 
 def test_docker_compose_config_exits_zero() -> None:

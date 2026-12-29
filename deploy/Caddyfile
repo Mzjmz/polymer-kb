@@ -56,7 +56,7 @@ kb.example.com {
 		}
 	}
 
-	# Default Web SPA and REST API traffic with response compression.
+	# Default REST API traffic with response compression.
 	handle {
 		encode zstd gzip
 		reverse_proxy 127.0.0.1:8000 {

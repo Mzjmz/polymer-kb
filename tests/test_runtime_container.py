@@ -44,7 +44,6 @@ _GATEWAY_ENV_KEYS = (
     "GATEWAY_ENABLE_MCP_HTTP",
     "GATEWAY_ENABLE_OPENAI_COMPAT",
     "GATEWAY_AUDIT_LOG_ENABLED",
-    "GATEWAY_WEB_DIST_DIR",
     "RETRIEVAL_BACKEND",
 )
 
@@ -91,7 +90,6 @@ def test_settings_gateway_defaults_paths_cors_and_repr(
     assert defaults.gateway_enable_mcp_http is True
     assert defaults.gateway_enable_openai_compat is False
     assert defaults.gateway_audit_log_enabled is True
-    assert defaults.gateway_web_dist_dir == defaults.project_root / "web" / "dist"
 
     secret_json = '[{"name":"ci","key":"pk-super-secret-value"}]'
     custom = Settings(
@@ -100,11 +98,9 @@ def test_settings_gateway_defaults_paths_cors_and_repr(
         gateway_auth_mode="api_key",
         gateway_api_keys_json=secret_json,
         gateway_api_keys_file=Path("secrets/keys.yaml"),
-        gateway_web_dist_dir=Path("custom/dist"),
         gateway_cors_origins=" https://a.test , , http://localhost:5173,  ",
         gateway_max_concurrent_llm=0,
     )
-    assert custom.gateway_web_dist_dir == tmp_path / "custom" / "dist"
     assert custom.gateway_api_keys_file == tmp_path / "secrets" / "keys.yaml"
     assert custom.cors_origins_list == ("https://a.test", "http://localhost:5173")
     assert "pk-super-secret-value" not in repr(custom)

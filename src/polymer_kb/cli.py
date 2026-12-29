@@ -212,7 +212,6 @@ def create_app(
     audit_log_enabled: bool | None = None,
     audit_log_per_worker: bool | None = None,
     mcp_stateless_http: bool = True,
-    web_dist_dir: Path | str | None = None,
     probe_token: str | None = None,
     probe_allow_cidrs: str | Sequence[str] | None = None,
     metrics_token: str | None = None,
@@ -246,7 +245,6 @@ def create_app(
         audit_log_enabled=audit_log_enabled,
         audit_log_per_worker=audit_log_per_worker,
         mcp_stateless_http=mcp_stateless_http,
-        web_dist_dir=web_dist_dir,
         probe_token=probe_token,
         probe_allow_cidrs=probe_allow_cidrs,
         metrics_token=metrics_token,
@@ -345,7 +343,10 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_query_flags(chat)
     chat.set_defaults(handler=_cmd_chat)
 
-    serve = subparsers.add_parser("serve", help="Serve the read-only HTTP API and Web UI.")
+    serve = subparsers.add_parser(
+        "serve",
+        help="Serve the Headless HTTP API (REST, MCP, and optional OpenAI-compatible).",
+    )
     _add_target_flags(serve)
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
@@ -727,7 +728,6 @@ def _build_serve_app_kwargs(
         "audit_log_enabled": settings.gateway_audit_log_enabled,
         "audit_log_per_worker": getattr(settings, "gateway_audit_log_per_worker", None),
         "mcp_stateless_http": getattr(settings, "gateway_mcp_stateless_http", True),
-        "web_dist_dir": getattr(settings, "gateway_web_dist_dir", None),
         "probe_token": getattr(settings, "gateway_probe_token", None),
         "probe_allow_cidrs": getattr(settings, "gateway_probe_allow_cidrs", None),
         "metrics_token": getattr(settings, "gateway_metrics_token", None),
@@ -932,8 +932,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         os.environ["POLYMER_KB_SERVE_ENABLE_OPENAI_COMPAT"] = (
             "1" if args.enable_openai_compat else "0"
         )
-        print(f"Web UI: http://{host}:{port}/")
-        print(f"Swagger: http://{host}:{port}/docs")
+        print(f"API Docs: http://{host}:{port}/docs")
         if enable_mcp:
             print(f"MCP HTTP: http://{host}:{port}/mcp")
         if enable_openai:
@@ -977,8 +976,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             enable_openai=enable_openai,
         )
         app = create_app(service, **app_kwargs)
-        print(f"Web UI: http://{host}:{port}/")
-        print(f"Swagger: http://{host}:{port}/docs")
+        print(f"API Docs: http://{host}:{port}/docs")
         if enable_mcp:
             print(f"MCP HTTP: http://{host}:{port}/mcp")
         if enable_openai:

@@ -22,7 +22,6 @@ from polymer_kb.api.schemas import (
     RoutedQueryRequest,
 )
 from polymer_kb.api.service import PolymerKBService
-from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.experiments.models import (
     ExperimentAdviseResult,
     ExternalLiteratureRef,
@@ -71,7 +70,7 @@ def test_default_verify_answer_security_headers_and_query_max_length() -> None:
     svc_fast = PolymerKBService(enable_answer_verification=False)
     assert svc_fast.default_verify_answer is False
     with TestClient(create_app(svc_fast)) as client:
-        page = client.get("/")
+        me = client.get("/api/v1/auth/me")
         health = client.get("/healthz")
         too_long = "a" * 4001
         r_lit = client.post("/api/v1/search/literature", json={"query": too_long})
@@ -82,12 +81,8 @@ def test_default_verify_answer_security_headers_and_query_max_length() -> None:
             json={"query": too_long, "caller_scope_filter": "project:pa66_demo"},
         )
 
-    assert page.status_code == 200
-    assert len(page.text.encode("utf-8")) < 8192
-    assert "<script" not in page.text.lower()
-    assert "二阶段核验 快速模式" in page.text
-
-    for resp in (page, health, r_lit):
+    assert me.status_code == 200
+    for resp in (me, health, r_lit):
         assert resp.headers.get("x-content-type-options") == "nosniff"
         assert resp.headers.get("x-frame-options") == "DENY"
         assert resp.headers.get("referrer-policy") == "same-origin"
@@ -103,11 +98,9 @@ def test_default_verify_answer_security_headers_and_query_max_length() -> None:
     assert RoutedQueryRequest(query="x").query == "x"
     assert ExperimentAdviseRequest(query="x").query == "x"
 
-    # Default True still renders verified mode label.
+    # Default True remains set on service.
     svc_default = PolymerKBService(enable_answer_verification=True)
-    with TestClient(create_app(svc_default)) as client:
-        default_page = client.get("/")
-    assert "二阶段核验 已开启" in default_page.text
+    assert svc_default.default_verify_answer is True
 
 
 class _CardLookupCursor:
@@ -311,35 +304,6 @@ def test_property_card_external_ref_and_evidence_source_fallback(
     assert ev_foreign.reason == "not_found_or_out_of_scope"
 
 
-def test_ui_security_invariants_markdown_mode_d_and_node_check() -> None:
-    page = render_web_ui_html(
-        title='<img src=x onerror="alert(1)">',
-        active_profile="v1",
-        db_name="polymer_kb",
-        collection_name="polymer_knowledge_chunks",
-    )
-    assert len(page.encode("utf-8")) < 8192
-    assert "<script" not in page.lower()
-    assert '<img src=x onerror="alert(1)">' not in page
-    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in page
-    assert "http://" not in page
-    assert "https://" not in page
-    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
-        assert sink not in page
-    assert '<link rel="icon" href="data:image/svg+xml,' in page
-    for marker in (
-        "Profile v1",
-        "DB polymer_kb",
-        "Collection polymer_knowledge_chunks",
-        "web/dist",
-        "npm run build",
-        'href="/docs"',
-        'href="/healthz"',
-        'href="/readyz"',
-    ):
-        assert marker in page, f"missing UI marker: {marker}"
-
-
 def test_cli_utf8_topk_bounds_and_exp_import_sync(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -423,13 +387,6 @@ def test_cli_utf8_topk_bounds_and_exp_import_sync(
     )
     payload = json.loads(capsys.readouterr().out)
     assert payload["sync_summary"]["claimed_chunks"] == 2
-
-
-def test_ui_split_table_cells_preserves_citations_via_node() -> None:
-    page = render_web_ui_html()
-    assert len(page.encode("utf-8")) < 8192
-    assert "<script" not in page.lower()
-    assert "web/dist" in page
 
 
 def test_cli_exp_import_sync_uses_create_index_store_and_fails_on_failed_chunks(

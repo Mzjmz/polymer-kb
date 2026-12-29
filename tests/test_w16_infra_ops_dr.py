@@ -121,7 +121,6 @@ def test_cli_create_app_forwards_all_kwargs(monkeypatch: pytest.MonkeyPatch) -> 
         "audit_log_enabled": True,
         "audit_log_per_worker": True,
         "mcp_stateless_http": False,
-        "web_dist_dir": "web/dist",
         "probe_token": "probe-tok",
         "probe_allow_cidrs": "127.0.0.1/32",
         "metrics_token": "metrics-tok",

@@ -19,7 +19,6 @@ from polymer_kb.api.schemas import (
     RoutedQueryResponse,
 )
 from polymer_kb.api.streaming import STAGE_LABELS, create_streaming_router, format_sse_event
-from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.query.answerer import synthesize_grounded_answer
 from polymer_kb.query.models import (
     CellCitation,
@@ -809,45 +808,6 @@ def test_schemas_backward_compat_and_multiturn_fields() -> None:
     assert resp.resolved_query is None
     resp2 = _sample_answer_response(resolved_query="Zytel 70G33L 的湿态拉伸强度是多少？")
     assert resp2.resolved_query == "Zytel 70G33L 的湿态拉伸强度是多少？"
-
-
-# ---------------------------------------------------------------------------
-# UI invariants & JS syntax tests
-# ---------------------------------------------------------------------------
-
-
-def test_ui_sse_and_multiturn_invariants_and_js_check() -> None:
-    page = render_web_ui_html(
-        title="<script>x</script>",
-        active_profile="v1",
-        db_name="polymer_kb",
-        collection_name="polymer_knowledge_chunks",
-    )
-    assert len(page.encode("utf-8")) < 8192
-    assert "<script" not in page.lower()
-    assert "&lt;script&gt;x&lt;/script&gt;" in page
-    for token in (
-        "Profile v1",
-        "DB polymer_kb",
-        "Collection polymer_knowledge_chunks",
-        "web/dist",
-        "npm run build",
-        'href="/docs"',
-        'href="/healthz"',
-        'href="/readyz"',
-    ):
-        assert token in page
-
-    for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
-        assert forbidden not in page
-    for cdn in (
-        "https://",
-        "http://",
-        "fonts.googleapis",
-        "unpkg.com",
-        "jsdelivr",
-    ):
-        assert cdn not in page
 
 
 # ---------------------------------------------------------------------------

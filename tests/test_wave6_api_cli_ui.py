@@ -19,7 +19,6 @@ from polymer_kb.api.schemas import (
     ProjectListResponse,
 )
 from polymer_kb.api.service import PolymerKBService
-from polymer_kb.api.ui import render_web_ui_html
 from polymer_kb.cli import main
 from polymer_kb.config import get_settings
 from polymer_kb.experiments.models import (
@@ -540,30 +539,3 @@ def test_cli_exp_advise_formats_report_json_and_closes(
     assert code_missing == 1
     assert seen["closed"] == 3
     assert "missing_proj" in err_missing
-
-
-def test_web_ui_mode_d_tab_invariants_and_js_syntax() -> None:
-    page = render_web_ui_html(
-        active_profile="stress100",
-        db_name="polymer_kb_stress100",
-        collection_name="polymer_knowledge_chunks_stress100",
-    )
-    assert len(page.encode("utf-8")) < 8192
-    assert "<script" not in page.lower()
-    for marker in (
-        "Polymer-KB 知识库控制台",
-        "Profile stress100",
-        "DB polymer_kb_stress100",
-        "Collection polymer_knowledge_chunks_stress100",
-        "web/dist",
-        'href="/docs"',
-        'href="/healthz"',
-        'href="/readyz"',
-    ):
-        assert marker in page
-
-    assert "http://" not in page
-    assert "https://" not in page
-    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
-        assert sink not in page
-    assert '<link rel="icon" href="data:image/svg+xml,' in page

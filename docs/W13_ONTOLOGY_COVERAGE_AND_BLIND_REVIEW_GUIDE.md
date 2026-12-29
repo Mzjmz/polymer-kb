@@ -77,14 +77,9 @@ D:\codeSpace\BigModel\polymer-kb\.venv\Scripts\python.exe scripts/eval_w13_ontol
 
 # 3. 单元测试 + stress100 回滚集成测试
 D:\codeSpace\BigModel\polymer-kb\.venv\Scripts\python.exe -m pytest tests/test_w13_03_ontology_corpus.py -v
-
-# 4. 活库 Playwright E2E（需显式传入 POLYMER_KB_LIVE_URL；未设置时自动 skip，不污染离线 CI）
-$env:npm_config_cache = 'D:\codeSpace\BigModel\polymer-kb\.venv\.npm-cache'
-$env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1'
-$env:POLYMER_KB_LIVE_URL = 'http://127.0.0.1:8013'
-Set-Location web
-npx playwright test e2e/live-gateway.spec.ts
 ```
+
+> 注：原仓内前端工程与浏览器端 E2E 测试已随 M1 Headless 架构调整迁往独立仓库 **`polymer-studio`**。
 
 ### 2.2 本轮实测结果摘要
 
@@ -96,7 +91,6 @@ npx playwright test e2e/live-gateway.spec.ts
 | 双语查询路由 & 解析（离线） | 中文 **36/36**、英文 **36/36**、`unsupported_polymer_family=0` | 17 新族不再被误拒 |
 | V2 物性卡渲染（离线） | **33/33** 通过 | 中文标签完整、零 `N/A`、`melt_flow_rate` 归入 `Processing (加工性能)` |
 | PG 回滚端到端入库 + 硬门控 | **33/33** 放行（`pg_failures=0`），事务回滚零残留（`polymer_kb_stress100`: `107 → 107`） | 发现并修复 `verifier.py:86` 后，含全部 5 条 `melt_flow_rate` 在内 100% 自动放行通过硬门控 |
-| `web/` 类型检查 & 离线 Playwright | `tsc --noEmit` 0 错误；`portal.spec.ts` **1 passed**、`live-gateway.spec.ts` **1 skipped** | 离线 CI 100% 绿 |
 
 > **已发现并修复的真实缺陷记录**：
 > 在初轮 `pg-rollback` 实测中，暴露出 `src/polymer_kb/ingestion/verifier.py:86` 的 `_ROLE_PATTERNS` `"min"` 正则未排除 `/` 与数字前缀，导致 `melt_flow_rate` 单位 `g/10min`、`dg/min` 在 `row_headers` 中被误判为统计角色 `"min"`（最小值），触发 `value_role_header_contradiction`（5 条 MFR 被拦入 `pending_review`）。

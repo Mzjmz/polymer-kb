@@ -684,12 +684,19 @@ def test_docs_and_openapi_counts_aligned() -> None:
     pub_paths = client.get("/openapi.json").json()["paths"]
     full_paths = client.get("/openapi-full.json").json()["paths"]
     assert len(pub_paths) == 15
-    assert len(full_paths) == 37
+    assert len(full_paths) == 36
+    op_count = sum(
+        1
+        for methods in full_paths.values()
+        for m in methods
+        if m.lower() in {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
+    )
+    assert op_count == 38
 
     gw = (ROOT / "docs" / "GATEWAY_GUIDE.md").read_text(encoding="utf-8")
     assert "30+ 条" not in gw
     assert "30+ 完整业务路由" not in gw
-    assert "37 路径" in gw
+    assert "36 路径" in gw
     for p in sorted(_AUTH_EXEMPT_GET_PATHS):
         assert f"`{p}`" in gw
     for doc_path in ("/docs", "/redoc", "/openapi.json", "/docs-full", "/openapi-full.json"):
@@ -706,6 +713,3 @@ def test_docs_and_openapi_counts_aligned() -> None:
     assert "31254d8" in changelog
     assert "Toxic-Reviewer-W16 VERDICT: PASS" in changelog
     assert "W16.5-01" in changelog
-
-    app_css = (ROOT / "web" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
-    assert ".callout-subtle {" in app_css

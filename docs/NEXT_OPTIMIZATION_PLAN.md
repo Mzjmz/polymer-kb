@@ -1,5 +1,8 @@
 # Polymer-KB 下一阶段优化方案（Wave 5 / OPT-5 预案）
 
+> [!NOTE]
+> **M1 Headless 归档声明**：本文为 Wave 5 历史规划文档。原仓内 Web 控制台 `src/polymer_kb/api/ui.py` 与前端相关实现已迁至独立上层工作台仓库 **`polymer-studio`**（`apps/portal`），并于 M1 从 `polymer-kb` 彻底移除，不再作为本仓交付物；历史验收指标原样保留供溯源。
+
 > **状态**：✅ **已完成并验收提交**（2026-12-22，commit `0134b9e`，`570 passed`，100 篇忠实度 `11/12` / 英文 `3/3`，`/api/v1/answer p95` 腰斩至 `15.98s`）。  
 > **最新总账与后续待办（Wave 7B / 7C / 6D）请统一查看**：[OPTIMIZATION_CHANGELOG.md](./OPTIMIZATION_CHANGELOG.md)  
 > **原基线 Commit**：`a4a8a97`（全量测试 `544 passed`，冻结 `v1` 账本 `1055 + 22 / total_diff=0`）

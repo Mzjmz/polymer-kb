@@ -13,7 +13,6 @@ import ipaddress
 import json
 import math
 import os
-import posixpath
 import re
 import secrets
 import threading
@@ -93,18 +92,7 @@ _INTERNAL_REDIS_HOSTS: frozenset[str] = frozenset(
     {"localhost", "127.0.0.1", "::1", "redis", "polymer-kb-redis"}
 )
 
-_AUTH_EXEMPT_GET_PATHS: frozenset[str] = frozenset(
-    {
-        "/",
-        "/healthz",
-        "/favicon.ico",
-        "/explorer",
-        "/catalog",
-        "/integrations",
-        "/workbench",
-        "/api/v1/auth/oidc-config",
-    }
-)
+_AUTH_EXEMPT_GET_PATHS: frozenset[str] = frozenset({"/healthz"})
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -2095,11 +2083,7 @@ def is_auth_exempt_path(path: str, method: str = "GET") -> bool:
     lowered = path.lower()
     if any(token in lowered for token in ("..", "\\", "%2e", "%2f", "%5c")):
         return False
-    if path in _AUTH_EXEMPT_GET_PATHS:
-        return True
-    if path.startswith("/assets/"):
-        return posixpath.normpath(path).startswith("/assets/")
-    return False
+    return path in _AUTH_EXEMPT_GET_PATHS
 
 
 __all__ = [

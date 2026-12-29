@@ -41,7 +41,6 @@ _ALLOWED_HTTP_METHODS: frozenset[str] = frozenset(
 
 _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
     {
-        "/",
         "/healthz",
         "/readyz",
         "/metrics",
@@ -52,11 +51,6 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
         "/openapi.json",
         "/openapi-full.json",
         "/api/v1/auth/me",
-        "/favicon.ico",
-        "/explorer",
-        "/catalog",
-        "/integrations",
-        "/workbench",
         "/v1/models",
         "/v1/chat/completions",
         "/api/v1/entities/resolve",
@@ -180,8 +174,6 @@ def _normalize_path_group(path: str) -> str:
         return cleaned
     if cleaned == "/mcp" or cleaned.startswith("/mcp/"):
         return "/mcp"
-    if cleaned.startswith("/assets/"):
-        return "/assets/{asset}"
     if _EVIDENCE_PAGE_IMAGE_RE.match(cleaned):
         return "/api/v1/evidence/{id}/page-image"
     if cleaned.startswith("/api/v1/evidence/"):

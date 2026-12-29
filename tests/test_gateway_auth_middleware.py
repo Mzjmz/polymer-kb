@@ -423,9 +423,10 @@ class TestScopesHeadersAndBindPolicy:
             validate_public_bind_policy(host=host, auth_mode="api_key")
 
     def test_exempt_paths_and_heavy_llm_paths(self) -> None:
-        assert is_auth_exempt_path("/", "GET") is True
+        assert is_auth_exempt_path("/healthz", "GET") is True
         assert is_auth_exempt_path("/healthz", "HEAD") is True
-        assert is_auth_exempt_path("/assets/app.js", "GET") is True
+        assert is_auth_exempt_path("/", "GET") is False
+        assert is_auth_exempt_path("/assets/app.js", "GET") is False
         assert is_auth_exempt_path("/assets/../api/v1/projects", "GET") is False
         assert is_auth_exempt_path("/assets/%2e%2e/api/v1/projects", "GET") is False
         assert is_auth_exempt_path("/assets/%2E%2E/api/v1/projects", "GET") is False
@@ -433,6 +434,7 @@ class TestScopesHeadersAndBindPolicy:
         assert is_auth_exempt_path("/assets/a%2fb.js", "GET") is False
         assert is_auth_exempt_path("/assets/a%5cb.js", "GET") is False
         assert is_auth_exempt_path("/assets/", "GET") is False
+        assert is_auth_exempt_path("/api/v1/auth/oidc-config", "GET") is False
         assert is_auth_exempt_path("/api/v1/answer", "OPTIONS") is False
         assert is_auth_exempt_path("/readyz", "GET") is False
         assert is_auth_exempt_path("/readyz", "HEAD") is False
@@ -459,14 +461,12 @@ class TestGatewayGovernanceMiddleware:
             TestClient(app) as client,
         ):
             r1 = client.get("/healthz")
-            r2 = client.get("/")
         assert r1.status_code == 200
-        assert r2.status_code == 200
-        for resp in (r1, r2):
-            assert resp.headers["X-Request-ID"].startswith("req_")
-            assert resp.headers["X-Content-Type-Options"] == "nosniff"
-            assert resp.headers["X-Frame-Options"] == "DENY"
-            assert resp.headers["Referrer-Policy"] == "same-origin"
+        assert r1.headers["X-Request-ID"].startswith("req_")
+        assert r1.headers["X-Content-Type-Options"] == "nosniff"
+        assert r1.headers["X-Frame-Options"] == "DENY"
+        assert r1.headers["Referrer-Policy"] == "same-origin"
+        assert is_auth_exempt_path("/", "GET") is False
 
     def test_request_id_preservation_and_replacement(self) -> None:
         app = _build_test_app(auth_policy=AuthPolicy(mode="none"))

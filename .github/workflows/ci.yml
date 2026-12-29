@@ -45,6 +45,8 @@ jobs:
           from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 
           assert len(PROPERTY_VOCABULARY) == 33, f"Expected 33 properties, got {len(PROPERTY_VOCABULARY)}"
+          assert not Path("web").exists(), "Headless Pure-RAG red-line: web/ directory must not exist"
+          assert not Path("src/polymer_kb/api/ui.py").exists(), "Headless Pure-RAG red-line: src/polymer_kb/api/ui.py must not exist"
 
           forbidden = re.compile(r"^\s*(?:from|import)\s+(?:awr|scipy|sklearn|cryptography)\b", re.M)
           hits = []
@@ -107,43 +109,6 @@ jobs:
             --ignore=tests/test_standards_conflicts_and_revisions.py \
             --ignore=tests/test_w9_04_exact_and_channels.py \
             --ignore=tests/test_w9_07_v2_index_chunking.py
-
-  web-typecheck-test-build:
-    name: Web Typecheck, Tests & Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install web dependencies
-        run: npm ci
-
-      - name: TypeScript typecheck
-        run: npx tsc --noEmit
-
-      - name: Check zero dangerouslySetInnerHTML in web/src
-        run: |
-          if grep -rn "dangerouslySetInnerHTML" src/; then
-            echo "ERROR: dangerouslySetInnerHTML is forbidden in web/src" >&2
-            exit 1
-          fi
-
-      - name: Run Vitest unit tests
-        run: npx vitest run
-
-      - name: Build production bundle
-        run: npm run build
 
   ops-scripts-and-compose:
     name: Ops Scripts & Docker Compose Validation

@@ -368,9 +368,9 @@ def test_auth_and_scope_enforced_across_rest_and_mcp_http() -> None:
     )
 
     with TestClient(app) as client:
-        # Exempt endpoints stay open without API key.
+        # Exempt endpoints stay open without API key; removed root SPA path is no longer exempt.
         assert client.get("/healthz").status_code == 200
-        assert client.get("/").status_code == 200
+        assert client.get("/").status_code == 401
 
         # Protected endpoints reject unauthenticated callers with unified envelope + X-Request-ID.
         for method, path in (

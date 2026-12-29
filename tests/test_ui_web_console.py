@@ -1,9 +1,8 @@
-"""Offline checks for the built-in browser Q&A console."""
+"""Offline checks for backend answer verification, citations, healthz, and MCP count."""
 
 from __future__ import annotations
 
 import asyncio
-import sys
 from collections.abc import Mapping, Sequence
 from typing import Any, Self
 
@@ -13,8 +12,6 @@ from fastapi.testclient import TestClient
 from polymer_kb.api.app import create_app
 from polymer_kb.api.schemas import AnswerRequest
 from polymer_kb.api.service import PolymerKBService
-from polymer_kb.api.ui import render_web_ui_html
-from polymer_kb.config import get_settings
 from polymer_kb.query.retriever import EvidenceItem, QueryResponse
 from polymer_kb.query.router import RouteDecision
 
@@ -35,129 +32,6 @@ _REST_PATHS = {
     "/api/v1/catalog/documents",
     "/api/v1/catalog/grades",
 }
-
-_CDN_MARKERS = (
-    "https://cdn",
-    "http://cdn",
-    "fonts.googleapis",
-    "unpkg.com",
-    "jsdelivr",
-    "https://",
-    "http://",
-)
-
-
-def test_get_root_renders_self_contained_console() -> None:
-    database = get_settings().pg_database
-    with TestClient(create_app(PolymerKBService())) as client:
-        response = client.get("/")
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "text/html; charset=utf-8"
-    body = response.text
-    assert len(body.encode("utf-8")) < 8192
-    assert "Polymer-KB 知识库控制台" in body
-    assert "Profile v1" in body
-    assert f"DB {database}" in body
-    assert "Collection polymer_knowledge_chunks" in body
-    assert "web/dist" in body
-    assert "npm run build" in body
-    assert 'href="/docs"' in body
-    assert 'href="/healthz"' in body
-    assert 'href="/readyz"' in body
-    assert '<link rel="icon" href="data:image/svg+xml,' in body
-    assert "<script" not in body.lower()
-    for marker in _CDN_MARKERS:
-        assert marker not in body
-    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
-        assert sink not in body
-
-
-def test_console_does_not_embed_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
-    password = "pw-sentinel-ui-console-9f3a2c"
-    api_key = "sk-sentinel-ui-console-9f3a2c"
-    mineru_key = "mineru-sentinel-ui-console-9f3a2c"
-    monkeypatch.setenv("PG_PASSWORD", password)
-    monkeypatch.setenv("DASHSCOPE_API_KEY", api_key)
-    monkeypatch.setenv("MINERU_API_KEY", mineru_key)
-    monkeypatch.setenv("MILVUS_URI", "http://secret-milvus.example:19530")
-    get_settings.cache_clear()
-    try:
-        with TestClient(create_app(PolymerKBService())) as client:
-            body = client.get("/").text
-        settings = get_settings()
-        assert password not in body
-        assert api_key not in body
-        assert mineru_key not in body
-        assert "secret-milvus.example" not in body
-        assert "postgresql://" not in body
-        if settings.database_url:
-            assert settings.database_url not in body
-        if settings.pg_password:
-            assert settings.pg_password not in body
-        if settings.dashscope_api_key:
-            assert settings.dashscope_api_key not in body
-        if settings.mineru_api_key:
-            assert settings.mineru_api_key not in body
-        if settings.dashscope_base_url:
-            assert settings.dashscope_base_url not in body
-        if settings.mineru_api_base_url:
-            assert settings.mineru_api_base_url not in body
-        for marker in _CDN_MARKERS:
-            assert marker not in body
-    finally:
-        get_settings.cache_clear()
-
-
-def test_render_web_ui_html_escapes_interpolated_text() -> None:
-    page = render_web_ui_html(
-        title="<script>alert(1)</script>",
-        active_profile='v1" onload="x',
-        db_name="a<b",
-        collection_name="c&d",
-    )
-
-    assert "<script>alert(1)</script>" not in page
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
-    assert "v1&quot; onload=&quot;x" in page
-    assert "a&lt;b" in page
-    assert "c&amp;d" in page
-    assert page.count("&lt;script&gt;alert(1)&lt;/script&gt;") >= 2
-
-
-def test_custom_labels_do_not_open_databases(monkeypatch: pytest.MonkeyPatch) -> None:
-    def forbid_settings() -> None:
-        raise AssertionError("get_settings should not run when UI labels are explicit")
-
-    monkeypatch.setattr("polymer_kb.config.get_settings", forbid_settings)
-
-    def forbid_connect(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("database connect")
-
-    for module_name in ("psycopg", "psycopg2", "pymilvus"):
-        module = sys.modules.get(module_name)
-        connect = getattr(module, "connect", None) if module is not None else None
-        if connect is not None:
-            monkeypatch.setattr(module, "connect", forbid_connect)
-
-    service = PolymerKBService()
-    app = create_app(
-        service,
-        ui_profile="stress100",
-        ui_db_name="polymer_kb_stress100",
-        ui_collection_name="polymer_knowledge_chunks_stress100",
-    )
-    with TestClient(app) as client:
-        page = client.get("/")
-        health = client.get("/healthz")
-
-    assert page.status_code == 200
-    assert "Profile stress100" in page.text
-    assert "DB polymer_kb_stress100" in page.text
-    assert "Collection polymer_knowledge_chunks_stress100" in page.text
-    assert health.status_code == 200
-    assert health.json() == {"status": "ok", "service": "polymer-kb"}
-
 
 def test_healthz_stays_zero_io_and_openapi_omits_console() -> None:
     class CursorProbe:
@@ -196,28 +70,6 @@ def test_fastmcp_tool_count_stays_four() -> None:
         "resolve_material_entity",
         "search_literature_evidence",
     ]
-
-
-def test_ui_markdown_citation_helpers_and_js_syntax() -> None:
-    page = render_web_ui_html()
-    assert len(page.encode("utf-8")) < 8192
-    assert "<script" not in page.lower()
-    assert "web/dist" in page
-    assert "npm run build" in page
-    assert 'href="/docs"' in page
-    assert 'href="/healthz"' in page
-    assert 'href="/readyz"' in page
-    for marker in _CDN_MARKERS:
-        assert marker not in page
-    for sink in (
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "document.write",
-        "localStorage",
-        "sessionStorage",
-    ):
-        assert sink not in page
 
 
 def _mode_b_response(*, doc_ids: tuple[str, ...] = ("doc-1",)) -> QueryResponse:

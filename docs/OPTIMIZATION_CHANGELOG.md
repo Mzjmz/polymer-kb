@@ -1,5 +1,8 @@
 # Polymer-KB 演进总账与待开工优化清单（Optimization Changelog & Backlog）
 
+> [!NOTE]
+> **M1 Headless 归档声明**：本文记录 `polymer-kb` 历史全波段演进事实（含早期仓内 `web/`、`web/dist`、`src/polymer_kb/api/ui.py`、`GATEWAY_WEB_DIST_DIR`、`GATEWAY_OIDC_BROWSER_*` 与 `/api/v1/auth/oidc-config` 交付验收记录，均原样保留供历史溯源）。自 **M1（2026-12-29）** 起，交互式 Web 工作台已独立迁移至 **`polymer-studio`**（`apps/portal`），上述全部仓内前端产物已从 `polymer-kb` 彻底移除，本仓现为 **100% Headless 纯粹 RAG 底座**。
+
 > **维护规则（最高治理铁律）**：
 > 1. **AWR 全流程闭环强制令**：无论是每一次的**版本优化、性能优化、Bug 修复还是前端建设**，全部必须通过 **AWR**（`.awr/intake/work-ledger.yaml` 建单 → `awr work prepare/claim` 认领 → 实施与实测 → 落盘 `.awr/artifacts/*-report.json` 验收证据 → `awr work prepare-completion` / `awr work complete` 关单）进行全生命周期闭环管理，同时严守 `src/polymer_kb/` 与 `eval/` **零 `import awr`** 的物理隔离红线。
 > 2. **三层协作开发模式铁律**：严格执行 **「`Neon (XHigh)` 做大脑 + `Helium (High)` 并发开发 + `Helium (XHigh)` 挑刺复审」**（疑难架构决策交 `Neon (XHigh)` 拍板），每次大改必须全量 `ruff` + `pytest` + 冻结 `v1` 对账 `total_diff=0` 后提交。

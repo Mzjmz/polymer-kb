@@ -327,15 +327,16 @@ def test_ci_workflow_structure_lf_and_least_privilege() -> None:
     jobs: dict[str, Any] = doc["jobs"]
     for job_name in (
         "python-quality-and-tests",
-        "web-typecheck-test-build",
         "ops-scripts-and-compose",
         "helm-chart-lint",
     ):
         assert job_name in jobs, f"Missing CI job {job_name!r}"
+    assert "web-typecheck-test-build" not in jobs
 
     raw_text = raw_bytes.decode("utf-8")
     assert "PROPERTY_VOCABULARY" in raw_text
-    assert "dangerouslySetInnerHTML" in raw_text
+    assert 'not Path("web").exists()' in raw_text
+    assert 'not Path("src/polymer_kb/api/ui.py").exists()' in raw_text
     assert "backup_pg_milvus.sh" in raw_text
     assert "ingest_commercial_tds_batch.py" in raw_text
     assert "helm lint charts/polymer-kb" in raw_text
@@ -429,7 +430,8 @@ def test_compose_env_example_and_ha_guide_hardening() -> None:
 
     env_text = ENV_EXAMPLE.read_text(encoding="utf-8")
     assert "leave empty for unauthenticated loopback dev" not in env_text
-    assert "GATEWAY_OIDC_BROWSER_" in env_text
+    assert "GATEWAY_OIDC_BROWSER_" not in env_text
+    assert "GATEWAY_WEB_DIST_DIR" not in env_text
 
     assert HA_GUIDE.is_file()
     guide = HA_GUIDE.read_text(encoding="utf-8")

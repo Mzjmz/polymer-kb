@@ -1053,42 +1053,6 @@ def test_create_app_mounts_workflows_without_polluting_openapi() -> None:
         assert rev_forbid.status_code == 403
 
 
-def test_web_ui_workbench_upload_dropdown_review_zero_innerhtml_zero_cdn_and_node_check() -> None:
-    from polymer_kb.api.ui import render_web_ui_html
-
-    page = render_web_ui_html(
-        active_profile="stress100",
-        db_name="polymer_kb_stress100",
-        collection_name="polymer_knowledge_chunks_stress100",
-    )
-    assert len(page.encode("utf-8")) < 8192
-    assert "<script" not in page.lower()
-    for required_token in (
-        "Polymer-KB 知识库控制台",
-        "Profile stress100",
-        "DB polymer_kb_stress100",
-        "Collection polymer_knowledge_chunks_stress100",
-        "web/dist",
-        "npm run build",
-        'href="/docs"',
-        'href="/healthz"',
-        'href="/readyz"',
-    ):
-        assert required_token in page, f"Missing UI token: {required_token}"
-
-    for forbidden in (
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "document.write",
-        "http://",
-        "https://",
-        "localStorage",
-        "sessionStorage",
-    ):
-        assert forbidden not in page, f"Forbidden token in ui.py: {forbidden}"
-
-
 # ---------------------------------------------------------------------------
 # W7C-03 Adversarial Review Regression Tests (P0-1, P1-4..7, P1-10, P2-3..7)
 # ---------------------------------------------------------------------------
