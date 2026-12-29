@@ -2086,6 +2086,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/m1-headless-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-dce2be64b47ede67f8f3cfd1e2ee7347"
+  "title": "Polymer-KB M1.1: Final Headless tail cleanup (GATEWAY_GUIDE API Docs prefix & rename backend-only test_ui_web_console.py)"
+  "status": "completed"
+  "acceptance": ["docs/GATEWAY_GUIDE.md:90 updated from Swagger: to API Docs: matching cli.py Headless output","tests/test_ui_web_console.py renamed to tests/test_backend_api_and_answer_contract.py with zero UI references and all tests passing","Independent read-only Gemini Helium (XHigh) toxic review returns VERDICT: PASS (0 Blocker, 0 Major); ruff=0 and targeted pytest 0 failed"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Complete WORK-dce2be64b47ede67f8f3cfd1e2ee7347 and verify commit d30ab2b"
+  "priority": "P1"
+  "evidence": [".awr/artifacts/m1-1-tail-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
