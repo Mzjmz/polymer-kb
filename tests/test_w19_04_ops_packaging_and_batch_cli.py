@@ -435,3 +435,15 @@ def test_compose_env_example_and_ha_guide_hardening() -> None:
     guide = HA_GUIDE.read_text(encoding="utf-8")
     for topic in ("Patroni", "etcd", "MinIO", "Sentinel", "Vault", "gpg", "RTO", "backup_pg_milvus.sh", "GATEWAY_PROBE_ALLOW_CIDRS", "X-Probe-Token"):
         assert topic in guide, f"Missing topic {topic!r} in deploy/ENTERPRISE_HA_TLS_GUIDE.md"
+
+
+def test_batch_cli_uses_real_connect_signature_without_row_factory() -> None:
+    import inspect
+
+    from polymer_kb.db.connection import connect
+
+    params = list(inspect.signature(connect).parameters)
+    assert params == ["database_url"]
+    src = BATCH_CLI.read_text(encoding="utf-8")
+    assert "row_factory=dict_row" not in src
+    assert "connect(db_url)" in src

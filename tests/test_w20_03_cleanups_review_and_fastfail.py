@@ -564,7 +564,8 @@ def test_batch_cli_fast_fails_on_wrapped_account_error(
         (pdf_dir / name).write_bytes(f"%PDF-1.4\n% {name}\n".encode("ascii"))
     report_path = tmp_path / "report.json"
 
-    def _fake_connect(*args: Any, **kwargs: Any) -> _FakeConn:
+    def _fake_connect(database_url: str | None = None) -> _FakeConn:
+        assert database_url is not None
         return _FakeConn(lambda sql, _p: [{"db_name": "polymer_kb_commercial"}] if "current_database()" in sql else [])
 
     calls: list[str] = []
@@ -691,7 +692,7 @@ def test_cleanup_cli_uses_reject_property_idempotent_and_safe_orphan_prune(
             "prop_id": "p_dirty_grade",
             "doc_id": "d3",
             "grade_id": "g_dirty_ref",
-            "canonical_grade": "% H@L",
+            "canonical_grade": "% H@L UPR-2",
             "property_name_std": "density",
             "review_status": "approved",
             "verifier_report_json": None,
@@ -710,8 +711,8 @@ def test_cleanup_cli_uses_reject_property_idempotent_and_safe_orphan_prune(
     ]
     grades = [
         {"grade_id": "g_ok", "canonical_grade": "PA66 GF30", "polymer_family": "PA66"},
-        {"grade_id": "g_dirty_ref", "canonical_grade": "% H@L", "polymer_family": "PA66"},
-        {"grade_id": "g_dirty_orphan", "canonical_grade": "% H@L", "polymer_family": "PA66"},
+        {"grade_id": "g_dirty_ref", "canonical_grade": "% H@L UPR-2", "polymer_family": "PA66"},
+        {"grade_id": "g_dirty_orphan", "canonical_grade": "% H@L UPR-6", "polymer_family": "PA66"},
     ]
 
     def _handler(sql: str, params: Any) -> list[dict[str, Any]]:
@@ -746,9 +747,13 @@ def test_cleanup_cli_uses_reject_property_idempotent_and_safe_orphan_prune(
             as_dict=lambda: {"prop_id": prop_id, "review_status": "rejected"},
         )
 
+    def _connect_exact_sig(database_url: str | None = None) -> _FakeConn:
+        assert database_url is not None
+        return conn
+
     dry_report_path = tmp_path / "dry.json"
     with (
-        patch("polymer_kb.db.connection.connect", return_value=conn),
+        patch("polymer_kb.db.connection.connect", side_effect=_connect_exact_sig),
         patch("polymer_kb.ingestion.review_cli.reject_property", side_effect=_fake_reject),
     ):
         rc_dry = cleanup_mod.main(
@@ -772,7 +777,7 @@ def test_cleanup_cli_uses_reject_property_idempotent_and_safe_orphan_prune(
 
     apply_report_path = tmp_path / "apply.json"
     with (
-        patch("polymer_kb.db.connection.connect", return_value=conn),
+        patch("polymer_kb.db.connection.connect", side_effect=_connect_exact_sig),
         patch("polymer_kb.ingestion.review_cli.reject_property", side_effect=_fake_reject),
     ):
         rc_apply = cleanup_mod.main(
@@ -798,7 +803,7 @@ def test_cleanup_cli_uses_reject_property_idempotent_and_safe_orphan_prune(
     reject_calls.clear()
     rerun_report_path = tmp_path / "rerun.json"
     with (
-        patch("polymer_kb.db.connection.connect", return_value=conn),
+        patch("polymer_kb.db.connection.connect", side_effect=_connect_exact_sig),
         patch("polymer_kb.ingestion.review_cli.reject_property", side_effect=_fake_reject),
     ):
         rc_rerun = cleanup_mod.main(

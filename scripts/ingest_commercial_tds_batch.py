@@ -666,8 +666,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     # Lazy heavy imports only on live execution (zero side effects in --dry-run).
-    from psycopg.rows import dict_row
-
     from polymer_kb.clients.dashscope import DashScopeClient
     from polymer_kb.clients.mineru import MinerUClient
     from polymer_kb.config import get_settings
@@ -693,7 +691,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         with (
-            connect(db_url, row_factory=dict_row) as conn,
+            connect(db_url) as conn,
             MinerUClient(
                 settings.parsed_cache_dir,
                 api_key=settings.mineru_api_key,

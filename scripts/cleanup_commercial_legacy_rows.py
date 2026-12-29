@@ -6,7 +6,7 @@ without editing ``material_properties`` via raw SQL:
    ``condition_state_header_mismatch`` OR whose linked ``review_queue.reason_code``
    contains ``condition_state_header_mismatch``.
 2. ``review_status = 'approved'`` rows linked to dirty grade names matching
-   ``--dirty-grade-regex`` (default: ``^\\s*%\\s*H@L\\s*$``).
+   ``--dirty-grade-regex`` (default: ``^\\s*%\\s*H@L\\b``).
 
 Every mutation goes through ``polymer_kb.ingestion.review_cli.reject_property``
 so conflict partition reconciliation and ``milvus_sync_outbox`` enqueueing stay
@@ -37,7 +37,7 @@ from urllib.parse import quote_plus
 PROTECTED_BASELINE_DATABASES: frozenset[str] = frozenset(
     {"polymer_kb", "polymer_kb_stress100"}
 )
-DEFAULT_DIRTY_GRADE_REGEX = r"^\s*%\s*H@L\s*$"
+DEFAULT_DIRTY_GRADE_REGEX = r"^\s*%\s*H@L\b"
 DEFAULT_BACKUP_DIR = Path(r"D:\polymer-kb-backups")
 TARGET_REASON_CODE = "condition_state_header_mismatch"
 DEFAULT_REVIEWER_NOTE = "[w20-cleanup] legacy dirty row auto-rejected for re-verification"
@@ -438,7 +438,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dirty-grade-regex",
         type=str,
         default=DEFAULT_DIRTY_GRADE_REGEX,
-        help="Case-insensitive regex for dirty canonical_grade names (default: ^\\s*%%\\s*H@L\\s*$).",
+        help="Case-insensitive regex for dirty canonical_grade names (default: ^\\s*%%\\s*H@L\\b).",
     )
     parser.add_argument(
         "--reviewer-note",
@@ -503,8 +503,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
         return 2
 
-    from psycopg.rows import dict_row
-
     from polymer_kb.config import get_settings
     from polymer_kb.db.connection import connect
 
@@ -519,7 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     reconcile_report: dict[str, Any] | None = None
 
     try:
-        with connect(db_url, row_factory=dict_row) as conn:
+        with connect(db_url) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT current_database() AS db_name")
                 row = cur.fetchone()
