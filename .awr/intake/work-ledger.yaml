@@ -2056,6 +2056,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/v1-stage-b-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-43dddfb9a1c384d8be7d67653130d547"
+  "title": "Polymer-KB v1.0 Stage C: Real PG+Milvus+2-Worker dual-track load bench, cold 156-Q eval & blind-review pack"
+  "status": "completed"
+  "acceptance": ["Real dual-track load benchmark script scripts/bench_real_pg_milvus_load.py runs Track 1 (local PG+Milvus+2-Worker Uvicorn saturation with precomputed vectors/stub at c=4,8,16,32 measuring O(1) corpus_generations <1ms, pg_stat_activity peak, Milvus throughput, P50/P95/P99) and Track 2 (real DashScope API smoke c=1..2)","Strict cold-start 156-Q evaluation (--isolate-profile-cache on D:) executed on polymer_kb_commercial_v2 and archived to docs/EVAL_V2_PRODUCTION_REPORT.md, docs/LOAD_BENCHMARK_REPORT.md updated with real dual-track metrics, and 30-Q blind-review evaluation pack prepared","Independent read-only Gemini Helium (XHigh) toxic-reviewer-v1c returns VERDICT: PASS (0 Blocker, 0 Major); ruff=0, full pytest 0 failed, contract invariants intact, user README.md/docs/README_PLAIN.md untouched pending approval"]
+  "goal": "evolution-goal"
+  "kind": "implementation"
+  "next_action": "Complete WORK-43dddfb9a1c384d8be7d67653130d547 and verify commit 2296898"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/v1-stage-c-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
