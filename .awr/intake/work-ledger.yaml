@@ -2066,6 +2066,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/v1-stage-c-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-1d09637cea307d305fad6986f1705829"
+  "title": "Polymer-KB v1.0 Docs Sync: Update README.md and docs/README_PLAIN.md to v1.0 baseline and push origin/main"
+  "status": "completed"
+  "acceptance": ["README.md and docs/README_PLAIN.md updated to verified v1.0 metrics (34 families, 33 properties, 5 directions, sql/001..011 O(1) corpus_generations, contracts boundary & 55-node taxonomy, cold-start 156-Q 93.0%, real dual-track load bench up to 46.53 rps, 3358+ pytest, triple-DB reconcile diff=0) while strictly preserving user's architecture-overview.png embed and 4-gate plain-language table","Independent read-only Gemini Helium (XHigh) toxic review returns VERDICT: PASS (0 Blocker, 0 Major); no secrets leaked, no src/sql/data/eval modified, my_project_exp.xlsx and node_modules remain untracked","Doc sync committed cleanly alongside docs/assets/architecture-overview.png, AWR closed and verified, and main pushed cleanly to origin/main"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Complete WORK-1d09637cea307d305fad6986f1705829 and push origin/main"
+  "priority": "P1"
+  "evidence": [".awr/artifacts/v1-docs-sync-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
