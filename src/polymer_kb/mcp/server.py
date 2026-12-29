@@ -172,6 +172,7 @@ def create_mcp_server(
         grade: str | None = None,
         include_property_cards: bool = True,
         top_k: int = 5,
+        allow_taxonomy_analogy: bool = False,
     ) -> LiteratureSearchResponse:
         """Search Mode B literature. Raw table numbers stay unverified."""
 
@@ -184,6 +185,7 @@ def create_mcp_server(
             grade=grade,
             include_property_cards=include_property_cards,
             top_k=top_k,
+            allow_taxonomy_analogy=allow_taxonomy_analogy,
         )
         return resolved.search_literature_evidence(request)
 

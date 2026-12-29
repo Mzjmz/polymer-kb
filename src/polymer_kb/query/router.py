@@ -155,6 +155,21 @@ _MECH_EN = re.compile(
     r"\breason\b|\bcauses?\b|\beffect\s+of\b|\brole\s+of\b",
     re.IGNORECASE,
 )
+_DISJUNCTION_COMPARATOR_RE = re.compile(
+    r">=|<=|≥|≤|>|<|=|＝|≠|"
+    r"不低于|不少于|不超过|高于|大于|低于|小于|至少|至多|以上|以下|等于|范围|区间|"
+    r"\bbetween\b|\bat\s+least\b|\bat\s+most\b|\bgreater\s+than\b|\bless\s+than\b|"
+    r"\babove\b|\bbelow\b|\bover\b|\bunder\b|\bequals?\b|\bno\s+less\b|\bno\s+more\b|"
+    r"\bexceed\w*\b|\bwithin\b",
+    re.IGNORECASE,
+)
+_DISJUNCTION_SCREEN_RE = re.compile(
+    r"筛选|寻找|找出|推荐|列出|排行|排名|最高|最低|"
+    r"\b(?:filter|find|recommend|screen|list|rank|show|top\s*\d+|highest|lowest|best)\b",
+    re.IGNORECASE,
+)
+_DISJUNCTION_AND_RE = re.compile(r"并且|以及|且|和|\band\b", re.IGNORECASE)
+_DISJUNCTION_OR_RE = re.compile(r"或者|或|\bor\b", re.IGNORECASE)
 _SCREEN_CN = re.compile(r"(?:筛选|推荐|找出|列出)[\s\S]{0,80}?(?:牌号|材料)")
 _SCREEN_EN = re.compile(
     r"\b(?:filter|recommend|find|screen|list|show|rank)\b[\s\S]{0,80}?\bgrades?\b",
@@ -328,13 +343,22 @@ _BRAND_RE = re.compile(
     r"((?:[A-Za-z][A-Za-z0-9]{0,30}-){0,3}[A-Za-z][A-Za-z0-9]{1,30})[ \t]+"
     r"((?=[A-Za-z0-9./+\-]{4,})[A-Za-z0-9./+\-]*\d[A-Za-z0-9./+\-]*)(?![A-Za-z0-9])"
 )
-# ``Araldite LY 556`` keeps a short all-caps middle token. The 4-character
-# code rule above stays in place so ``HDT 220`` is still not a grade.
+# ``Araldite LY 556`` and ``VICTREX PEEK 450G`` keep an uppercase middle token.
+# The 4-character code rule above stays in place so ``HDT 220`` is still not a grade.
 _BRAND_MIDDLE_RE = re.compile(
     r"(?<![A-Za-z0-9])"
     r"([A-Za-z][A-Za-z0-9]{2,30})[ \t]+"
-    r"([A-Z]{2,4})[ \t]+"
-    r"(\d{3,5})(?![A-Za-z0-9])"
+    r"([A-Z]{2,5})[ \t]+"
+    r"(\d{3,5}|\d{2,5}[A-Z][A-Z0-9]{0,6})(?![A-Za-z0-9])"
+)
+# Common 3rd-segment commercial color/lot suffix (e.g. ``Delrin 500P NC010``,
+# ``Zytel FR50 NC010``, ``Crastin S600F20 NC010``, ``Ultradur B4300G6 Q151``).
+# Strictly uppercase so prose words are never swallowed into the grade name.
+_GRADE_COLOR_SUFFIX_TAIL_RE = re.compile(
+    r"[ \t]+((?:NC|BK|BL|WH|RD|GY|GN|YL|OR|BR|NT|WT|CL)\d{2,6}|Q\d{2,4})(?![A-Za-z0-9])"
+)
+_GRADE_SUFFIX_TOKEN_RE = re.compile(
+    r"^(?:(?:NC|BK|BL|WH|RD|GY|GN|YL|OR|BR|NT|WT|CL)\d{2,6}|Q\d{2,4})$"
 )
 # ``Epon 828`` is a brand plus a 3-digit code. Longer codes stay on ``_BRAND_RE``.
 _BRAND_NUM3_RE = re.compile(
@@ -1988,8 +2012,12 @@ def _safe_tokens(text: str, alias_registry: Mapping[str, Any] | None) -> list[st
 
 
 def _bounded_phrase(text: str, alias: str) -> bool:
+    parts = [re.escape(part) for part in alias.strip().split()]
+    if not parts:
+        return False
+    joined = r"\s+".join(parts)
     pattern = re.compile(
-        rf"(?<![A-Za-z0-9]){re.escape(alias.strip())}(?![A-Za-z0-9])",
+        rf"(?<![A-Za-z0-9]){joined}(?![A-Za-z0-9])",
         re.IGNORECASE,
     )
     return pattern.search(text) is not None
@@ -1999,6 +2027,24 @@ def _accepted_brand(brand: str) -> bool:
     return brand.casefold() not in _BRAND_DENY
 
 
+_QTY_UNIT_FOLLOWS_RE = re.compile(
+    rf"\s*(?:(?:{_UNIT_SRC})(?![A-Za-z0-9%²³^])|(?-i:V)(?![A-Za-z0-9%²³^]|-[012])|(?-i:K)(?![A-Za-z]))",
+    re.IGNORECASE,
+)
+_CODE_WITH_UNIT_SUFFIX_RE = re.compile(
+    rf"^{_NUM_SRC}(?:{_UNIT_SRC}|(?-i:V)|(?-i:K)|kPa)$",
+    re.IGNORECASE,
+)
+
+
+def _is_code_with_unit_noise(token: str) -> bool:
+    cleaned = token.strip()
+    return (
+        _COMPOUND_UNIT_OR_SCI_RE.fullmatch(cleaned) is not None
+        or _CODE_WITH_UNIT_SUFFIX_RE.fullmatch(cleaned) is not None
+    )
+
+
 def _brand_middle_spans(text: str) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
     for found in _BRAND_MIDDLE_RE.finditer(text):
@@ -2006,6 +2052,10 @@ def _brand_middle_spans(text: str) -> list[tuple[int, int, str]]:
         if not _accepted_brand(brand):
             continue
         if middle.casefold() in _MIDDLE_DENY or middle.casefold() in _BRAND_DENY:
+            continue
+        if _is_code_with_unit_noise(code):
+            continue
+        if code.isdigit() and _QTY_UNIT_FOLLOWS_RE.match(text, found.end()) is not None:
             continue
         spans.append((found.start(), found.end(), " ".join(f"{brand} {middle} {code}".split())))
     return spans
@@ -2040,9 +2090,21 @@ def _brand_spans(text: str) -> list[tuple[int, int, str]]:
             continue
         if code.upper() in _NOT_GRADE_TOKENS:
             continue
-        if _is_unit_or_sci_noise_token(code):
+        if _is_code_with_unit_noise(code):
             continue
-        spans.append((found.start(), found.end(), " ".join(f"{brand} {code}".split())))
+        end = found.end()
+        surface = " ".join(f"{brand} {code}".split())
+        tail = _GRADE_COLOR_SUFFIX_TAIL_RE.match(text, end)
+        if tail is not None:
+            suffix = tail.group(1)
+            if (
+                suffix.upper() not in _NOT_GRADE_TOKENS
+                and not _is_code_with_unit_noise(suffix)
+                and _QTY_UNIT_FOLLOWS_RE.match(text, tail.end()) is None
+            ):
+                end = tail.end()
+                surface = f"{surface} {suffix}"
+        spans.append((found.start(), end, surface))
     return spans
 
 
@@ -2051,6 +2113,8 @@ def _brand_num3_spans(text: str) -> list[tuple[int, int, str]]:
     for found in _BRAND_NUM3_RE.finditer(text):
         brand, code = found.group(1), found.group(2)
         if not _accepted_brand(brand):
+            continue
+        if _QTY_UNIT_FOLLOWS_RE.match(text, found.end()) is not None:
             continue
         spans.append((found.start(), found.end(), f"{brand} {code}"))
     return spans
@@ -2093,8 +2157,12 @@ def _alias_spans(
             alias.strip().casefold() == scope_code_cf or surface.casefold() == scope_code_cf
         ):
             continue
+        parts = [re.escape(part) for part in alias.strip().split()]
+        if not parts:
+            continue
+        joined = r"\s+".join(parts)
         pattern = re.compile(
-            rf"(?<![A-Za-z0-9]){re.escape(alias.strip())}(?![A-Za-z0-9])",
+            rf"(?<![A-Za-z0-9]){joined}(?![A-Za-z0-9])",
             re.IGNORECASE,
         )
         for found in pattern.finditer(text):
@@ -2130,7 +2198,7 @@ def _grade_token_spans(
             continue
         if scope_code_cf is not None and token.casefold() == scope_code_cf:
             continue
-        if _is_unit_or_sci_noise_token(token):
+        if _is_code_with_unit_noise(token):
             continue
         if _UNSUPPORTED_FAMILY_RE.fullmatch(token.strip()):
             continue
@@ -2143,12 +2211,64 @@ def _grade_token_spans(
                 text[max(0, found.start() - 16) : found.start()]
             )
             is None
+            and not (
+                _GRADE_SUFFIX_TOKEN_RE.fullmatch(token) is not None
+                and _QTY_UNIT_FOLLOWS_RE.match(text, found.end()) is not None
+            )
         ]
         if occurrences and not free:
             continue
         for found in free:
             spans.append((found.start(), found.end(), token))
     return spans
+
+
+def _find_grade_spans_raw(
+    text: str,
+    alias_registry: Mapping[str, Any] | None,
+    *,
+    exclude_spans: Sequence[_Span] = (),
+    caller_scope_filter: str | None = None,
+) -> list[tuple[int, int, str]]:
+    """Distinct grade mention spans in left-to-right order, longest span first.
+
+    Registered ``alias_registry`` spans break length ties over heuristic regexes
+    so full multi-word registered grades stay intact and are never fragmented.
+    """
+
+    standards = [_Span(item.start, item.end) for item in _find_standards(text)]
+    blocked = list(exclude_spans) + standards
+    ranked: list[tuple[int, int, int, str]] = []
+    for start, end, surface in _alias_spans(
+        text, alias_registry, caller_scope_filter=caller_scope_filter
+    ):
+        if blocked and _covered(start, end, blocked):
+            continue
+        ranked.append((start, end, 0, surface))
+    for start, end, surface in (
+        *_brand_middle_spans(text),
+        *_brand_spans(text),
+        *_brand_num3_spans(text),
+        *_grade_token_spans(
+            text,
+            alias_registry,
+            exclude_spans=exclude_spans,
+            caller_scope_filter=caller_scope_filter,
+        ),
+    ):
+        if blocked and _covered(start, end, blocked):
+            continue
+        ranked.append((start, end, 1, surface))
+    ranked.sort(key=lambda item: (-(item[1] - item[0]), item[2], item[0]))
+    taken: list[_Span] = []
+    chosen: list[tuple[int, int, str]] = []
+    for start, end, _prio, surface in ranked:
+        if _covered(start, end, taken):
+            continue
+        taken.append(_Span(start, end))
+        chosen.append((start, end, surface))
+    chosen.sort(key=lambda item: item[0])
+    return chosen
 
 
 def _find_grades(
@@ -2160,27 +2280,14 @@ def _find_grades(
 ) -> list[str]:
     """Distinct grade mentions in left-to-right order, longest span first."""
 
-    standards = [_Span(item.start, item.end) for item in _find_standards(text)]
-    blocked = list(exclude_spans) + standards
-    matches: list[tuple[int, int, Any]] = []
-    for start, end, surface in (
-        *_brand_middle_spans(text),
-        *_brand_spans(text),
-        *_brand_num3_spans(text),
-        *_alias_spans(text, alias_registry, caller_scope_filter=caller_scope_filter),
-        *_grade_token_spans(
-            text,
-            alias_registry,
-            exclude_spans=exclude_spans,
-            caller_scope_filter=caller_scope_filter,
-        ),
-    ):
-        if blocked and _covered(start, end, blocked):
-            continue
-        matches.append((start, end, surface))
     grades: list[str] = []
     seen: set[str] = set()
-    for _start, _end, surface in _greedy_spans(matches):
+    for _start, _end, surface in _find_grade_spans_raw(
+        text,
+        alias_registry,
+        exclude_spans=exclude_spans,
+        caller_scope_filter=caller_scope_filter,
+    ):
         key = str(surface).casefold()
         if not key or key in seen:
             continue
@@ -2932,6 +3039,78 @@ def _screening(text: str) -> bool:
     return _SCREEN_CN.search(text) is not None or _SCREEN_EN.search(text) is not None
 
 
+def _is_strict_property_disjunction(
+    text: str,
+    *,
+    quantities: list[_Qty],
+    betweens: list[_Between],
+    found_grades: list[str],
+    grade_spans: list[_Span],
+    standards: list[_Standard],
+    selected: list[_Prop],
+    predicates: list[PropertyPredicate],
+    rating_mentions: list[tuple[int, int, str]],
+    is_top_n: bool,
+    is_pareto: bool,
+) -> bool:
+    """True only when ALL 6 strict guards for single-grade property OR lookup pass."""
+
+    # Guard 1: no comparator / rating constraint anywhere.
+    if _DISJUNCTION_COMPARATOR_RE.search(text) is not None:
+        return False
+    if any(prop.comparator is not None for prop in selected):
+        return False
+    if rating_mentions:
+        return False
+    protected = list(grade_spans) + [_Span(s.start, s.end) for s in standards]
+    # Guard 2: no numeric quantity or stray digit outside grade/standard spans.
+    if quantities:
+        return False
+    if any(ch.isdigit() and not _covered(idx, idx + 1, protected) for idx, ch in enumerate(text)):
+        return False
+    # Guard 3: no interval/range constraint.
+    if betweens:
+        return False
+    # Guard 4: exactly one concrete target grade.
+    if len(found_grades) != 1:
+        return False
+    # Guard 5: no screening / ranking trigger wording.
+    if (
+        _screening(text)
+        or _DISJUNCTION_SCREEN_RE.search(text) is not None
+        or is_top_n
+        or is_pareto
+    ):
+        return False
+    # Guard 6: no mixed AND conjunctions, and every side of OR maps to a valid property.
+    if any(
+        not _covered(m.start(), m.end(), protected)
+        for m in _DISJUNCTION_AND_RE.finditer(text)
+    ):
+        return False
+    or_matches = [
+        m
+        for m in _DISJUNCTION_OR_RE.finditer(text)
+        if not _covered(m.start(), m.end(), protected)
+    ]
+    if not or_matches:
+        return False
+    if len(selected) < 2 or len(predicates) < 2:
+        return False
+    or_segments: list[tuple[int, int]] = []
+    cursor = 0
+    for m in or_matches:
+        or_segments.append((cursor, m.start()))
+        cursor = m.end()
+    or_segments.append((cursor, len(text)))
+    if len(or_segments) < 2:
+        return False
+    for seg_start, seg_end in or_segments:
+        if not any(seg_start <= prop.start and prop.end <= seg_end for prop in selected):
+            return False
+    return True
+
+
 def _parse_deterministic(
     query_text: str,
     *,
@@ -2968,12 +3147,21 @@ def _parse_deterministic(
     else:
         family = None
         polymer_families = None
-    found_grades = _find_grades(
+    grade_spans_raw = _find_grade_spans_raw(
         text,
         alias_registry,
         exclude_spans=consumed,
         caller_scope_filter=caller_scope_filter,
     )
+    found_grades: list[str] = []
+    _seen_grades: set[str] = set()
+    for _gs, _ge, _gsurface in grade_spans_raw:
+        _gkey = str(_gsurface).casefold()
+        if not _gkey or _gkey in _seen_grades:
+            continue
+        _seen_grades.add(_gkey)
+        found_grades.append(str(_gsurface))
+    grade_spans = [_Span(gs, ge) for gs, ge, _gsurface in grade_spans_raw]
     if len(found_grades) >= 2:
         grade: str | None = None
         grades: list[str] | None = found_grades
@@ -3153,6 +3341,19 @@ def _parse_deterministic(
     if is_top_n:
         sort_by, sort_direction = _extract_sort_spec(text, selected)
     compute_pareto = bool(is_pareto and len(predicates) >= 2)
+    property_disjunction = _is_strict_property_disjunction(
+        text,
+        quantities=quantities,
+        betweens=betweens,
+        found_grades=found_grades,
+        grade_spans=grade_spans,
+        standards=standards,
+        selected=selected,
+        predicates=predicates,
+        rating_mentions=rating_mentions,
+        is_top_n=is_top_n,
+        is_pareto=is_pareto,
+    )
     return MultiPropertyFilterQuery(
         grade=grade,
         grades=grades,
@@ -3166,6 +3367,7 @@ def _parse_deterministic(
         sort_direction=sort_direction,
         top_n=top_n,
         compute_pareto=compute_pareto,
+        property_disjunction=property_disjunction,
     )
 
 

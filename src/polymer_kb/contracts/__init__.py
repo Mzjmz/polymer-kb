@@ -22,20 +22,32 @@ from polymer_kb.contracts.scope import (
     project_scope_tag,
     validate_scope_tag,
 )
+from polymer_kb.contracts.taxonomy import (
+    TAXONOMY_NODES,
+    TaxonomyNode,
+    TaxonomyTier,
+    expand_taxonomy_terms,
+    resolve_taxonomy_analogies,
+)
 
 __all__ = [
     "ACTIVE_EGRESS_SCOPE",
     "AUTHORITY_TIER_RANK",
     "MAX_SCOPE_TAG_LEN",
+    "TAXONOMY_NODES",
     "AuthorityTier",
     "PrivateEgressBlockedError",
     "PrivateEgressPolicy",
+    "TaxonomyNode",
+    "TaxonomyTier",
     "derive_authority_tier",
     "egress_scope_context",
     "enforce_private_egress_policy",
+    "expand_taxonomy_terms",
     "normalize_project_code",
     "parse_allowlist_hosts",
     "project_scope_tag",
     "resolve_private_egress_policy",
+    "resolve_taxonomy_analogies",
     "validate_scope_tag",
 ]

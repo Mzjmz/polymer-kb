@@ -230,6 +230,9 @@ _KV_VALUE_UNIT_RE = re.compile(
 _KV_STD_INLINE_RE = re.compile(
     r"(?i)\(\s*((?:ISO|IEC|ASTM|DIN|UL|DSC|DMA)[^)]{1,24})\s*\)"
 )
+_KV_NON_CURE_SECTION_RE = re.compile(
+    r"(?i)^\s*(?:storage|packaging|handling|safety|precautions?|shelf\s+life|warranty|legal|disclaimer)\b"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1438,7 +1441,7 @@ class AdhesiveMixCureScopeAdapter:
                 row_cure = _collapse(row_sched) if row_sched is not None else current_cure
 
                 if row_cure or (is_cured_table and mix_info):
-                    ctx_obj: dict[str, Any] = {}
+                    ctx_obj: dict[str, Any] = {"adapter": self.name}
                     if mix_info:
                         ctx_obj.update(mix_info)
                     if row_cure:
@@ -1641,10 +1644,13 @@ def extract_tds_plaintext_kv_tables(
             idx += 1
             continue
 
-        # Update active cure schedule when a Cure/Cured context line appears
+        # Update active cure schedule when a Cure/Cured context line appears;
+        # reset on section boundaries (headings without cure, Storage/Packaging/Handling/Safety).
         cure_match = _CURE_SCHEDULE_RE.search(text)
         if cure_match and re.search(r"(?i)\bcure[sd]?\b", text):
             active_cure = _collapse(cure_match.group(0))
+        elif getattr(blk, "block_type", None) == "heading" or _KV_NON_CURE_SECTION_RE.search(text):
+            active_cure = None
 
         # Pattern B: inline "Label: Value Unit" in the same block
         if ":" in text and not text.rstrip().endswith(":"):
@@ -1654,6 +1660,10 @@ def extract_tds_plaintext_kv_tables(
                 matches = list(_KV_VALUE_UNIT_RE.finditer(after))
                 if matches:
                     std_m = _KV_STD_INLINE_RE.search(text)
+                    blk_id = str(
+                        getattr(blk, "block_id", "") or getattr(blk, "source_key", "")
+                    )
+                    label_txt = _collapse(m_prop.group("prop"))
                     for m_val in matches:
                         row = _build_kv_row(
                             prop=m_prop.group("prop"),
@@ -1661,15 +1671,13 @@ def extract_tds_plaintext_kv_tables(
                             standard=std_m.group(1).strip() if std_m else "",
                             cure_schedule=active_cure,
                             page_no=int(getattr(blk, "page_no", 1)),
-                            source_key=str(
-                                getattr(blk, "block_id", "") or getattr(blk, "source_key", "")
-                            ),
+                            source_key=blk_id,
+                            value_block_id=blk_id,
+                            label_block_id=blk_id,
+                            label_text=label_txt,
                         )
                         kv_rows.append(row)
-                    _add_unique(
-                        source_ids,
-                        str(getattr(blk, "block_id", "") or getattr(blk, "source_key", "")),
-                    )
+                    _add_unique(source_ids, blk_id)
                     if first_page is None:
                         first_page = int(getattr(blk, "page_no", 1))
                     idx += 1
@@ -1707,6 +1715,9 @@ def extract_tds_plaintext_kv_tables(
                                 cure_schedule=active_cure,
                                 page_no=int(getattr(val_blk, "page_no", 1)),
                                 source_key=f"{src_key}+{val_key}",
+                                value_block_id=val_key,
+                                label_block_id=src_key,
+                                label_text=text,
                             )
                         )
                     _add_unique(source_ids, src_key)
@@ -1772,6 +1783,9 @@ def _build_kv_row(
     cure_schedule: str | None,
     page_no: int,
     source_key: str,
+    value_block_id: str = "",
+    label_block_id: str = "",
+    label_text: str = "",
 ) -> dict[str, Any]:
     val_primary = (m_val.group("val2") or m_val.group("val1") or "").strip()
     unit_primary = (m_val.group("unit2") or m_val.group("unit1") or "").strip()
@@ -1785,6 +1799,9 @@ def _build_kv_row(
         "cure_schedule": cure_schedule,
         "page_no": page_no,
         "source_key": source_key,
+        "value_block_id": value_block_id,
+        "label_block_id": label_block_id,
+        "label_text": label_text or _collapse(prop),
     }
 
 

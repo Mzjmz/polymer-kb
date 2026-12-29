@@ -15,6 +15,8 @@ from typing import Any
 
 from psycopg.rows import dict_row
 
+from polymer_kb.contracts.authority import AUTHORITY_TIER_RANK, derive_authority_tier
+from polymer_kb.contracts.taxonomy import resolve_taxonomy_analogies
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.conditions import TestCondition, conditions_equal, value_role_bucket
 from polymer_kb.domain.properties import UL94_ORDER, ul94_min_rating_set
@@ -29,8 +31,11 @@ from polymer_kb.query.models import (
 )
 from polymer_kb.query.sql_builder import (
     BuiltQuery,
+    _is_explicit_project_scope,
+    _scope_targets,
     _shared_clauses,
     build_multi_property_query,
+    is_safe_property_disjunction,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,6 +74,11 @@ SELECT
           AND table_name = 'v_searchable_properties'
           AND column_name IN ('condition_load_kg', 'condition_direction')
     ) AS v_009_count
+"""
+_DOC_TYPE_BATCH_SQL = """
+SELECT doc_id, doc_type
+FROM raw_documents
+WHERE doc_id = ANY(%(doc_ids)s)
 """
 _LOAD_KG_TOL = 0.05
 _COMPARATOR_SYM = {
@@ -180,54 +190,61 @@ def execute_pg_gate(
     *,
     conn: Any = None,
     database_url: str | None = None,
+    raw_query: str | None = None,
 ) -> GatedQueryResult:
     """Run the hard gate. ``conn`` is used as-is when the caller passes one."""
 
     if conn is not None:
-        has_alias_scope, has_009_cond = _probe_009_schema(conn)
-        built = build_multi_property_query(
-            query,
-            alias_scope_column=has_alias_scope,
-            condition_009_columns=has_009_cond,
-        )
-        records = _fetch(conn, built)
-        if not records:
-            near_miss = (
-                _diagnose_near_miss(
-                    query,
-                    conn,
-                    alias_scope_column=has_alias_scope,
-                    condition_009_columns=has_009_cond,
-                )
-                if query.enable_near_miss and query.predicates
-                else []
-            )
-            return _empty_result(query, near_miss_candidates=near_miss)
-    else:
-        with connect(database_url) as owned:
-            has_alias_scope, has_009_cond = _probe_009_schema(owned)
-            built = build_multi_property_query(
+        return _execute_with_conn(query, conn, raw_query=raw_query)
+    with connect(database_url) as owned:
+        return _execute_with_conn(query, owned, raw_query=raw_query)
+
+
+def _execute_with_conn(
+    query: MultiPropertyFilterQuery,
+    conn: Any,
+    *,
+    raw_query: str | None = None,
+) -> GatedQueryResult:
+    has_alias_scope, has_009_cond = _probe_009_schema(conn)
+    built = build_multi_property_query(
+        query,
+        alias_scope_column=has_alias_scope,
+        condition_009_columns=has_009_cond,
+    )
+    records = _fetch(conn, built)
+    if not records:
+        near_miss = (
+            _diagnose_near_miss(
                 query,
+                conn,
                 alias_scope_column=has_alias_scope,
                 condition_009_columns=has_009_cond,
             )
-            records = _fetch(owned, built)
-            if not records:
-                near_miss = (
-                    _diagnose_near_miss(
-                        query,
-                        owned,
-                        alias_scope_column=has_alias_scope,
-                        condition_009_columns=has_009_cond,
-                    )
-                    if query.enable_near_miss and query.predicates
-                    else []
-                )
-                return _empty_result(query, near_miss_candidates=near_miss)
+            if query.enable_near_miss and query.predicates
+            else []
+        )
+        return _empty_result(
+            query,
+            near_miss_candidates=near_miss,
+            raw_query=raw_query,
+        )
     facts = [_fact_from_row(row) for row in records]
+    doc_ids = sorted({fact.doc_id for fact in facts if fact.doc_id})
+    doc_types = _batch_fetch_doc_types(conn, doc_ids)
+    facts = _enrich_authority(facts, doc_types)
     pareto_ids = _compute_pareto_grade_ids(facts, query)
     facts = _apply_sort_and_top_n(facts, query)
     buckets = _bucket_facts(facts)
+    conflict_alternatives: list[GatedPropertyFact] = []
+    if query.include_conflicts and facts:
+        conflict_alternatives = _fetch_conflict_alternatives(
+            query,
+            conn,
+            grade_ids=sorted({fact.grade_id for fact in facts}),
+            property_names=sorted({fact.property_name_std for fact in facts}),
+            condition_009_columns=has_009_cond,
+        )
     return GatedQueryResult(
         abstained=False,
         abstention_reason=None,
@@ -240,14 +257,207 @@ def execute_pg_gate(
         buckets=buckets,
         near_miss_candidates=[],
         pareto_grade_ids=pareto_ids,
+        conflict_alternatives=conflict_alternatives,
     )
+
+
+def _authority_rank(fact: GatedPropertyFact) -> int:
+    tier = fact.authority_tier or derive_authority_tier(
+        fact.doc_type,
+        fact.trust_level,
+        fact.scope_tag,
+    )
+    return AUTHORITY_TIER_RANK.get(tier, AUTHORITY_TIER_RANK["unverified_other"])
+
+
+def _execute_fetchall_safe(
+    conn: Any,
+    sql: str,
+    params: dict[str, Any],
+) -> list[dict[str, Any]]:
+    tx_factory = getattr(conn, "transaction", None)
+    if callable(tx_factory):
+        with tx_factory(), conn.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(sql, params)
+            return list(cursor.fetchall())
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(sql, params)
+        return list(cursor.fetchall())
+
+
+def _batch_fetch_doc_types(conn: Any, doc_ids: list[str]) -> dict[str, str]:
+    """Single PK batch lookup for ``raw_documents.doc_type`` (< 0.3 ms)."""
+
+    if not doc_ids:
+        return {}
+    try:
+        rows = _execute_fetchall_safe(conn, _DOC_TYPE_BATCH_SQL, {"doc_ids": doc_ids})
+    except Exception as exc:  # noqa: BLE001 - optional metadata lookup must not break gate
+        logger.debug("doc_type batch lookup skipped: %s", exc)
+        return {}
+    return {
+        str(row["doc_id"]): str(row["doc_type"])
+        for row in rows
+        if row.get("doc_id") and row.get("doc_type")
+    }
+
+
+def _enrich_authority(
+    facts: list[GatedPropertyFact],
+    doc_types: Mapping[str, str],
+) -> list[GatedPropertyFact]:
+    enriched: list[GatedPropertyFact] = []
+    for fact in facts:
+        dt = doc_types.get(fact.doc_id, fact.doc_type)
+        tier = derive_authority_tier(dt, fact.trust_level, fact.scope_tag)
+        enriched.append(
+            fact.model_copy(update={"doc_type": dt, "authority_tier": tier})
+        )
+    return enriched
+
+
+def _conflict_scope_trust_clause(
+    query: MultiPropertyFilterQuery,
+    params: dict[str, Any],
+) -> str:
+    scopes = _scope_targets(query)
+    parts: list[str] = []
+    for idx, scope in enumerate(scopes):
+        param_name = "scope" if idx == 0 else f"conflict_extra_scope_{idx - 1}"
+        params[param_name] = scope
+        if query.min_trust_level == "expert_verified":
+            trust_sql = "mp.trust_level = 'expert_verified'"
+        elif query.min_trust_level == "model_extracted":
+            trust_sql = "mp.trust_level IN ('model_extracted', 'expert_verified')"
+        elif _is_explicit_project_scope(scope):
+            trust_sql = (
+                "mp.trust_level IN ('raw_fact', 'model_extracted', 'expert_verified')"
+            )
+        else:
+            trust_sql = "mp.trust_level IN ('model_extracted', 'expert_verified')"
+        parts.append(f"(rd.scope_tag = %({param_name})s AND {trust_sql})")
+    return parts[0] if len(parts) == 1 else "(" + " OR ".join(parts) + ")"
+
+
+def _fetch_conflict_alternatives(
+    query: MultiPropertyFilterQuery,
+    conn: Any,
+    *,
+    grade_ids: list[str],
+    property_names: list[str],
+    condition_009_columns: bool = False,
+) -> list[GatedPropertyFact]:
+    """Read-only opt-in fetch of conflicting rows via ``idx_mp_grade_doc_property``."""
+
+    if not grade_ids or not property_names:
+        return []
+    params: dict[str, Any] = {
+        "conflict_grade_ids": grade_ids,
+        "conflict_prop_names": property_names,
+    }
+    scope_clause = _conflict_scope_trust_clause(query, params)
+    extra_009_select = (
+        ",\n        mp.condition_load_kg,\n        mp.condition_direction"
+        if condition_009_columns
+        else ""
+    )
+    sql = (
+        "SELECT\n"
+        "        mp.prop_id,\n"
+        "        mp.doc_id,\n"
+        "        rd.doc_revision,\n"
+        "        rd.doc_type,\n"
+        "        mp.block_id,\n"
+        "        mp.grade_id,\n"
+        "        mg.canonical_grade,\n"
+        "        mg.polymer_family,\n"
+        "        mg.manufacturer,\n"
+        "        mp.property_category,\n"
+        "        mp.property_name_std,\n"
+        "        mp.property_name_raw,\n"
+        "        mp.value_role,\n"
+        "        mp.raw_value_str,\n"
+        "        mp.raw_unit,\n"
+        "        mp.value_relation,\n"
+        "        mp.si_lower,\n"
+        "        mp.si_lower_inclusive,\n"
+        "        mp.si_upper,\n"
+        "        mp.si_upper_inclusive,\n"
+        "        mp.is_approximate,\n"
+        "        mp.si_unit,\n"
+        "        mp.enum_value_std,\n"
+        "        mp.trust_level,\n"
+        "        mp.review_status,\n"
+        "        rd.scope_tag,\n"
+        "        mp.test_standard_raw,\n"
+        "        mp.test_standard_family,\n"
+        "        mp.specimen_code,\n"
+        "        mp.condition_state,\n"
+        "        mp.condition_temp_c,\n"
+        "        mp.condition_humidity_pct,\n"
+        "        mp.condition_load_mpa,\n"
+        "        mp.condition_thickness_mm,\n"
+        "        mp.condition_frequency_hz,\n"
+        "        mp.condition_extra_json,\n"
+        "        mp.evidence_quote,\n"
+        "        mp.evidence_page,\n"
+        "        mp.evidence_bbox,\n"
+        "        mp.source_row_idx,\n"
+        "        mp.source_col_idx,\n"
+        "        mp.bound_col_header,\n"
+        "        mp.bound_footnote_markers"
+        f"{extra_009_select}\n"
+        "    FROM material_properties mp\n"
+        "    JOIN raw_documents rd ON rd.doc_id = mp.doc_id\n"
+        "    JOIN material_grades mg ON mg.grade_id = mp.grade_id\n"
+        f"    WHERE {scope_clause}\n"
+        "      AND rd.is_latest_revision IS TRUE\n"
+        "      AND mp.review_status = 'conflict'\n"
+        "      AND mp.conflict_group_id IS NOT NULL\n"
+        "      AND mp.grade_id = ANY(%(conflict_grade_ids)s)\n"
+        "      AND mp.property_name_std = ANY(%(conflict_prop_names)s)\n"
+        "    ORDER BY mp.grade_id, mp.property_name_std, mp.doc_id, mp.prop_id"
+    )
+    try:
+        rows = _execute_fetchall_safe(conn, sql, params)
+    except Exception as exc:  # noqa: BLE001 - optional conflict lookup must not break gate
+        logger.debug("conflict alternatives lookup skipped: %s", exc)
+        return []
+    alternatives: list[GatedPropertyFact] = []
+    for row in rows:
+        enriched_row = dict(row)
+        enriched_row.setdefault("match_certainty", "possible_overlap")
+        enriched_row.setdefault("predicate_idx", -1)
+        fact = _fact_from_row(enriched_row)
+        doc_type = str(row["doc_type"]) if row.get("doc_type") else fact.doc_type
+        tier = derive_authority_tier(doc_type, fact.trust_level, fact.scope_tag)
+        alternatives.append(
+            fact.model_copy(update={"doc_type": doc_type, "authority_tier": tier})
+        )
+    alternatives.sort(
+        key=lambda f: (
+            f.grade_id,
+            f.property_name_std,
+            _authority_rank(f),
+            f.doc_id,
+            f.prop_id,
+        )
+    )
+    return alternatives
 
 
 def _empty_result(
     query: MultiPropertyFilterQuery,
     *,
     near_miss_candidates: list[dict[str, Any]] | None = None,
+    raw_query: str | None = None,
 ) -> GatedQueryResult:
+    suggestions: list[dict[str, Any]] = []
+    fallback_mode: str | None = None
+    if raw_query and raw_query.strip():
+        suggestions = resolve_taxonomy_analogies(raw_query)
+        if suggestions:
+            fallback_mode = "taxonomy_analogy"
     return GatedQueryResult(
         abstained=True,
         abstention_reason="empty_intersection",
@@ -260,6 +470,9 @@ def _empty_result(
         buckets=[],
         near_miss_candidates=list(near_miss_candidates or []),
         pareto_grade_ids=[],
+        conflict_alternatives=[],
+        fallback_mode=fallback_mode,
+        analogy_suggestions=suggestions,
     )
 
 
@@ -446,13 +659,14 @@ def _bucket_facts(facts: list[GatedPropertyFact]) -> list[ConditionBucketGroup]:
     for group in groups:
         head = group[0]
         unique = _unique_by_prop_id(group)
+        unique.sort(key=_authority_rank)
         buckets.append(
             ConditionBucketGroup(
                 grade_id=head.grade_id,
                 canonical_grade=head.canonical_grade,
                 property_name_std=head.property_name_std,
                 value_role_bucket=value_role_bucket(head.value_role),
-                conditions=head.conditions,
+                conditions=unique[0].conditions,
                 facts=unique,
                 multi_source_values=len(unique) >= 2,
             )
@@ -570,7 +784,20 @@ def _apply_sort_and_top_n(
 ) -> list[GatedPropertyFact]:
     """Sort passed ``(grade_id, doc_id)`` groups by ``sort_by`` and slice to ``top_n``."""
 
-    if not facts or (query.sort_by is None and query.top_n is None):
+    if not facts:
+        return facts
+    if query.sort_by is None and query.top_n is None:
+        if is_safe_property_disjunction(query):
+            return sorted(
+                facts,
+                key=lambda f: (
+                    f.grade_id,
+                    f.property_name_std,
+                    _authority_rank(f),
+                    f.doc_id,
+                    f.prop_id,
+                ),
+            )
         return facts
 
     def _group_key(fact: GatedPropertyFact) -> tuple[str, str]:
@@ -601,19 +828,28 @@ def _apply_sort_and_top_n(
         # Conservative worst-case across multiple condition buckets within the same group.
         return min(vals) if descending else max(vals)
 
-    keys_with_metric = [(gk, _metric(gfacts)) for gk, gfacts in grouped.items()]
+    def _best_auth(group_facts: list[GatedPropertyFact]) -> int:
+        return min(
+            (_authority_rank(f) for f in group_facts),
+            default=AUTHORITY_TIER_RANK["unverified_other"],
+        )
+
+    keys_with_metric = [
+        (gk, _metric(gfacts), _best_auth(gfacts)) for gk, gfacts in grouped.items()
+    ]
     if sort_prop is not None:
         keys_with_metric.sort(
             key=lambda item: (
                 item[1] is None,
                 -(item[1] or 0.0) if descending else (item[1] or 0.0),
+                item[2],
                 item[0][0],
                 item[0][1],
             )
         )
     if query.top_n is not None:
         # Slice by distinct grade_id while keeping document-group ordering.
-        kept_keys: list[tuple[tuple[str, str], float | None]] = []
+        kept_keys: list[tuple[tuple[str, str], float | None, int]] = []
         seen_grades: set[str] = set()
         for item in keys_with_metric:
             gid = item[0][0]
@@ -624,7 +860,7 @@ def _apply_sort_and_top_n(
             kept_keys.append(item)
         keys_with_metric = kept_keys
     ordered: list[GatedPropertyFact] = []
-    for gk, _m in keys_with_metric:
+    for gk, _m, _auth in keys_with_metric:
         ordered.extend(grouped[gk])
     return ordered
 

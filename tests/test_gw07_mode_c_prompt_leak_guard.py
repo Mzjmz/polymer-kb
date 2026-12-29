@@ -243,6 +243,8 @@ def test_retriever_mode_c_sets_mechanism_query_matched_and_fallback(
         "supplementary_context",
         "mechanism_context",
         "experiment_id",
+        "fallback_mode",
+        "analogy_suggestions",
     }
 
     # 2. First candidate abstains, second candidate (raw clause) matches.

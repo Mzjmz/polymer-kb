@@ -88,6 +88,34 @@ class BuiltQuery:
     params: dict[str, Any]
 
 
+def is_safe_property_disjunction(query: MultiPropertyFilterQuery) -> bool:
+    """Return True only for single-grade pure property-lookup OR queries.
+
+    Enforces a defense-in-depth double check against ``property_disjunction``:
+    ``query.grade`` must be non-empty with a single target grade, at least two
+    predicates must be present, and no predicate may carry numeric/enum filters.
+    """
+
+    if not query.property_disjunction:
+        return False
+    targets = _grade_targets(query)
+    if not query.grade or not query.grade.strip() or len(targets) != 1:
+        return False
+    if len(query.predicates) < 2:
+        return False
+    for pred in query.predicates:
+        if (
+            pred.comparator is not None
+            or pred.value_si is not None
+            or pred.value_si_min is not None
+            or pred.value_si_max is not None
+            or pred.enum_value_std is not None
+            or pred.enum_values_std
+        ):
+            return False
+    return True
+
+
 def build_multi_property_query(
     query: MultiPropertyFilterQuery,
     *,
@@ -98,6 +126,9 @@ def build_multi_property_query(
 
     Each predicate is its own CTE. ``allow_cross_doc_join`` is false by
     default, so the intersection key is ``(grade_id, doc_id)``. When
+    ``is_safe_property_disjunction(query)`` is true, the single target grade
+    returns any requested property row via ``UNION`` instead of requiring
+    same-document intersection across all predicates. When
     ``alias_scope_column`` is true (post-``sql/009`` schema), approved alias
     lookups are strictly bound to ``ea.scope_tag = v.scope_tag``. When
     ``condition_009_columns`` is true (post-``sql/009`` view), SELECT projects
@@ -137,7 +168,10 @@ def build_multi_property_query(
     ]
     count = len(query.predicates)
     cross = query.allow_cross_doc_join
-    partial_compare = bool(query.allow_partial_grade_comparison and _grade_targets(query))
+    partial_compare = bool(
+        is_safe_property_disjunction(query)
+        or (query.allow_partial_grade_comparison and _grade_targets(query))
+    )
     parts = ctes + [
         "matched_keys AS (\n" + _matched_keys_sql(count, cross, partial_compare=partial_compare) + "\n)",
         "gated AS (\n" + _union_sql(count, cross) + "\n)",

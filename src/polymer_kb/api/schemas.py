@@ -128,6 +128,7 @@ class LiteratureSearchRequest(BaseModel):
     include_property_cards: bool = True
     top_k: int = Field(default=5, ge=1, le=50)
     experiment_id: ExperimentId | None = None
+    allow_taxonomy_analogy: bool = False
 
 
 class LiteratureSearchResponse(BaseModel):
@@ -138,6 +139,8 @@ class LiteratureSearchResponse(BaseModel):
     abstention_reason: str | None = None
     experiment_id: str | None = None
     results: list[EvidenceItemPayload] = Field(default_factory=list)
+    fallback_mode: str | None = None
+    analogy_suggestions: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class RoutedQueryRequest(BaseModel):
@@ -153,6 +156,8 @@ class RoutedQueryRequest(BaseModel):
     include_property_cards: bool | None = None
     enable_mode_a_routing: bool | None = None
     fetch_mode_a_supplementary_context: bool = True
+    include_conflicts: bool = False
+    allow_taxonomy_analogy: bool = False
 
 
 class RoutedQueryResponse(BaseModel):
@@ -166,6 +171,8 @@ class RoutedQueryResponse(BaseModel):
     gated_structured_facts: GatedQueryResult | None = None
     supplementary_context: list[EvidenceItemPayload] = Field(default_factory=list)
     mechanism_context: list[EvidenceItemPayload] = Field(default_factory=list)
+    fallback_mode: str | None = None
+    analogy_suggestions: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AdjacentBlockContext(BaseModel):
@@ -320,6 +327,8 @@ class AnswerResponse(BaseModel):
     resolved_query: str | None = None
     verification_status: Literal["verified_pass", "verified_patched", "skipped", "fallback"] | None = None
     verification_patch_count: int = 0
+    fallback_mode: str | None = None
+    analogy_suggestions: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ProjectListEntry(BaseModel):

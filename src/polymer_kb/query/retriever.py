@@ -33,6 +33,10 @@ from polymer_kb.clients.dashscope import (
     CacheMissInOfflineModeError,
     NonZeroTemperatureError,
 )
+from polymer_kb.contracts.taxonomy import (
+    expand_taxonomy_terms,
+    resolve_taxonomy_analogies,
+)
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.bilingual import (
     BilingualRewriteFn,
@@ -477,6 +481,8 @@ class QueryResponse:
     experiment_id: str | None = None
     mechanism_query: str | None = None
     bilingual_en_query: str | None = None
+    fallback_mode: str | None = None
+    analogy_suggestions: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready copy. Tuples become lists. Gate rows use ``model_dump``."""
@@ -495,6 +501,8 @@ class QueryResponse:
             "supplementary_context": [_item_dict(item) for item in self.supplementary_context],
             "mechanism_context": [_item_dict(item) for item in self.mechanism_context],
             "experiment_id": self.experiment_id,
+            "fallback_mode": self.fallback_mode,
+            "analogy_suggestions": list(self.analogy_suggestions),
         }
 
 
@@ -506,6 +514,8 @@ class LiteratureSearchResult:
     abstained: bool
     abstention_reason: str | None
     bilingual_en_query: str | None = None
+    fallback_mode: str | None = None
+    analogy_suggestions: list[dict[str, Any]] = field(default_factory=list)
 
 
 _REF_HEADER_RE = re.compile(r"\breferences\b|参考文献|■\s*references", re.IGNORECASE)
@@ -2479,6 +2489,8 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        include_conflicts: bool = False,
+        allow_taxonomy_analogy: bool = False,
         on_stage: StageCallback | None = None,
         on_structured: StructuredCallback | None = None,
     ) -> QueryResponse:
@@ -2525,6 +2537,7 @@ class HybridRetriever:
                 polymer_family=polymer_family,
                 doc_type=doc_type,
                 canonical_grade=canonical_grade,
+                allow_taxonomy_analogy=allow_taxonomy_analogy,
                 on_stage=on_stage,
             )
         rerank_emitted = False
@@ -2552,6 +2565,7 @@ class HybridRetriever:
                 polymer_family=polymer_family,
                 doc_type=doc_type,
                 canonical_grade=canonical_grade,
+                include_conflicts=include_conflicts,
                 on_stage=_stage_once,
             )
             if not gated.abstained and gated.gated_structured_facts is not None:
@@ -2674,6 +2688,7 @@ class HybridRetriever:
                 min_trust_level=min_trust_level,
                 config=cfg,
                 alias_registry=aliases,
+                include_conflicts=include_conflicts,
                 on_stage=_stage_once,
             )
             if parse_abstained is not None:
@@ -2777,6 +2792,10 @@ class HybridRetriever:
                         mechanism=mechanism,
                         mechanism_query=matched_candidate,
                         bilingual_en_query=literature.bilingual_en_query,
+                        fallback_mode=getattr(gated, "fallback_mode", None),
+                        analogy_suggestions=list(
+                            getattr(gated, "analogy_suggestions", None) or []
+                        ),
                     )
                 with stage_lock:
                     gate_aborted.set()
@@ -2826,6 +2845,7 @@ class HybridRetriever:
                 polymer_family=polymer_family,
                 doc_type=doc_type,
                 canonical_grade=canonical_grade,
+                include_conflicts=include_conflicts,
                 on_stage=_stage_once,
             )
             if gated.abstained:
@@ -2849,6 +2869,10 @@ class HybridRetriever:
                         mechanism=mechanism,
                         mechanism_query=matched_candidate,
                         bilingual_en_query=literature.bilingual_en_query,
+                        fallback_mode=getattr(gated, "fallback_mode", None),
+                        analogy_suggestions=list(
+                            getattr(gated, "analogy_suggestions", None) or []
+                        ),
                     )
                 return gated
             if gated.gated_structured_facts is not None:
@@ -2877,6 +2901,7 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        allow_taxonomy_analogy: bool = False,
         on_stage: StageCallback | None = None,
     ) -> LiteratureSearchResult:
         """Hybrid literature search for Mode B and for ``search_literature_evidence``.
@@ -2895,6 +2920,7 @@ class HybridRetriever:
             polymer_family=polymer_family,
             doc_type=doc_type,
             canonical_grade=canonical_grade,
+            allow_taxonomy_analogy=allow_taxonomy_analogy,
             on_stage=on_stage,
             emit_retrieving=True,
         )
@@ -3240,6 +3266,8 @@ class HybridRetriever:
         canonical_grade: str | None,
         on_stage: StageCallback | None,
         precomputed_vector: Sequence[float] | None = None,
+        taxonomy_terms: Sequence[str] = (),
+        taxonomy_suggestions: Sequence[dict[str, Any]] = (),
         cancel_event: threading.Event | None = None,
     ) -> LiteratureSearchResult:
         """Bidirectional ZH<->EN and comparison sub-query retrieval via QueryPlan."""
@@ -3426,12 +3454,28 @@ class HybridRetriever:
                 comparison_matchers,
                 limit=cfg.pre_rerank_limit,
             )
+        planned_tax_mode: str | None = None
+        if taxonomy_terms and not (cancel_event is not None and cancel_event.is_set()):
+            merged = self._taxonomy_weak_expand_hits(
+                query_text,
+                taxonomy_terms,
+                merged,
+                retrieval_filter=retrieval_filter,
+                cfg=cfg,
+                aliases=aliases,
+                cancel_event=cancel_event,
+            )
+            planned_tax_mode = "taxonomy_analogy"
         if not merged:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="no_evidence",
-                bilingual_en_query=en_query_out,
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="no_evidence",
+                    bilingual_en_query=en_query_out,
+                ),
+                fallback_mode=planned_tax_mode,
+                suggestions=list(taxonomy_suggestions) if planned_tax_mode else [],
             )
         if not cfg.use_rerank:
             deduped_merged = [
@@ -3445,11 +3489,15 @@ class HybridRetriever:
                     database_url=self.database_url,
                     scope_tag=retrieval_filter.caller_scope_filter,
                 )
-            return LiteratureSearchResult(
-                items=items,
-                abstained=False,
-                abstention_reason=None,
-                bilingual_en_query=en_query_out,
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=items,
+                    abstained=False,
+                    abstention_reason=None,
+                    bilingual_en_query=en_query_out,
+                ),
+                fallback_mode=planned_tax_mode,
+                suggestions=list(taxonomy_suggestions) if planned_tax_mode else [],
             )
         if self.rerank_fn is None:
             raise RuntimeError(_RERANK_REQUIRED)
@@ -3503,13 +3551,18 @@ class HybridRetriever:
             en_query=en_query_out,
             on_stage=on_stage,
         )
-        return self._finalize_ranked(
+        planned_final = self._finalize_ranked(
             ranked,
             cfg=cfg,
             canonical_grade=canonical_grade,
             en_query=en_query_out,
             caller_scope_filter=retrieval_filter.caller_scope_filter,
             comparison_target_matchers=comparison_matchers,
+        )
+        return self._annotate_taxonomy_result(
+            planned_final,
+            fallback_mode=planned_tax_mode,
+            suggestions=list(taxonomy_suggestions) if planned_tax_mode else [],
         )
 
     def _search_bilingual_literature(
@@ -3524,6 +3577,8 @@ class HybridRetriever:
         on_stage: StageCallback | None,
         precomputed_vector: Sequence[float] | None,
         precomputed_en_vector: Sequence[float] | None,
+        taxonomy_terms: Sequence[str] = (),
+        taxonomy_suggestions: Sequence[dict[str, Any]] = (),
         cancel_event: threading.Event | None = None,
     ) -> LiteratureSearchResult:
         if cancel_event is not None and cancel_event.is_set():
@@ -3737,12 +3792,28 @@ class HybridRetriever:
                     trgm_hint_hits,
                     limit=max(cfg.recall_k, 24),
                 )
+        bi_tax_mode: str | None = None
+        if taxonomy_terms and not (cancel_event is not None and cancel_event.is_set()):
+            merged = self._taxonomy_weak_expand_hits(
+                query_text,
+                taxonomy_terms,
+                merged,
+                retrieval_filter=retrieval_filter,
+                cfg=cfg,
+                aliases=aliases,
+                cancel_event=cancel_event,
+            )
+            bi_tax_mode = "taxonomy_analogy"
         if not merged:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="no_evidence",
-                bilingual_en_query=en_query,
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="no_evidence",
+                    bilingual_en_query=en_query,
+                ),
+                fallback_mode=bi_tax_mode,
+                suggestions=list(taxonomy_suggestions) if bi_tax_mode else [],
             )
         if not cfg.use_rerank:
             deduped_merged = [
@@ -3756,11 +3827,15 @@ class HybridRetriever:
                     database_url=self.database_url,
                     scope_tag=retrieval_filter.caller_scope_filter,
                 )
-            return LiteratureSearchResult(
-                items=items,
-                abstained=False,
-                abstention_reason=None,
-                bilingual_en_query=en_query,
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=items,
+                    abstained=False,
+                    abstention_reason=None,
+                    bilingual_en_query=en_query,
+                ),
+                fallback_mode=bi_tax_mode,
+                suggestions=list(taxonomy_suggestions) if bi_tax_mode else [],
             )
         if self.rerank_fn is None:
             raise RuntimeError(_RERANK_REQUIRED)
@@ -3785,12 +3860,17 @@ class HybridRetriever:
                 en_query=en_query,
                 on_stage=on_stage,
             )
-            return self._finalize_ranked(
+            bi_unified_final = self._finalize_ranked(
                 ranked,
                 cfg=cfg,
                 canonical_grade=canonical_grade,
                 en_query=en_query,
                 caller_scope_filter=retrieval_filter.caller_scope_filter,
+            )
+            return self._annotate_taxonomy_result(
+                bi_unified_final,
+                fallback_mode=bi_tax_mode,
+                suggestions=list(taxonomy_suggestions) if bi_tax_mode else [],
             )
 
         zh_indexed: list[tuple[int, SearchHit]] = []
@@ -3922,11 +4002,15 @@ class HybridRetriever:
             combined_scored = _rerank_bucket(en_query, en_indexed, cancel_event)
 
         if not combined_scored:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="no_evidence",
-                bilingual_en_query=en_query,
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="no_evidence",
+                    bilingual_en_query=en_query,
+                ),
+                fallback_mode=bi_tax_mode,
+                suggestions=list(taxonomy_suggestions) if bi_tax_mode else [],
             )
         combined_scored.sort(key=lambda item: (-item[2], item[0]))
         ranked: list[tuple[SearchHit, float]] = _dedup_child_chunks_by_block_id(
@@ -3950,17 +4034,84 @@ class HybridRetriever:
             ranked = ranked[: cfg.top_k]
         best = ranked[0][1]
         if best < cfg.min_relevance_score:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="low_relevance",
-                bilingual_en_query=en_query,
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="low_relevance",
+                    bilingual_en_query=en_query,
+                ),
+                fallback_mode=bi_tax_mode,
+                suggestions=list(taxonomy_suggestions) if bi_tax_mode else [],
             )
-        return LiteratureSearchResult(
-            items=[_evidence(hit, rerank_score=score) for hit, score in ranked],
-            abstained=False,
-            abstention_reason=None,
-            bilingual_en_query=en_query,
+        return self._annotate_taxonomy_result(
+            LiteratureSearchResult(
+                items=[_evidence(hit, rerank_score=score) for hit, score in ranked],
+                abstained=False,
+                abstention_reason=None,
+                bilingual_en_query=en_query,
+            ),
+            fallback_mode=bi_tax_mode,
+            suggestions=list(taxonomy_suggestions) if bi_tax_mode else [],
+        )
+
+    def _taxonomy_weak_expand_hits(
+        self,
+        query_text: str,
+        taxonomy_terms: Sequence[str],
+        base_hits: list[SearchHit],
+        *,
+        retrieval_filter: RetrievalFilter,
+        cfg: RetrievalConfig,
+        aliases: Mapping[str, Any] | None,
+        cancel_event: threading.Event | None = None,
+    ) -> list[SearchHit]:
+        """Weak dense/BM25 taxonomy expansion with ``use_exact=False`` (zero exact-token pollution)."""
+
+        if not taxonomy_terms or (cancel_event is not None and cancel_event.is_set()):
+            return base_hits
+        expanded_query = f"{query_text} {' '.join(taxonomy_terms)}"
+        weak_cfg = replace(cfg, use_exact=False)
+        expanded_vector = (
+            self._embed_query(expanded_query, cancel_event=cancel_event)
+            if weak_cfg.use_dense
+            else None
+        )
+        weak_hits = self._search(
+            expanded_query,
+            retrieval_filter,
+            weak_cfg,
+            aliases,
+            query_vector=expanded_vector,
+            cancel_event=cancel_event,
+        )
+        if not weak_hits:
+            return base_hits
+        limit = max(cfg.recall_k, cfg.pre_rerank_limit)
+        merged = list(base_hits)
+        seen_ids = {hit.chunk_id for hit in merged}
+        for hit in weak_hits:
+            if hit.chunk_id in seen_ids:
+                continue
+            seen_ids.add(hit.chunk_id)
+            merged.append(hit)
+            if len(merged) >= limit:
+                break
+        return merged
+
+    def _annotate_taxonomy_result(
+        self,
+        result: LiteratureSearchResult,
+        *,
+        fallback_mode: str | None,
+        suggestions: list[dict[str, Any]],
+    ) -> LiteratureSearchResult:
+        if not fallback_mode and not suggestions:
+            return result
+        return replace(
+            result,
+            fallback_mode=fallback_mode,
+            analogy_suggestions=list(suggestions),
         )
 
     def _search_literature_impl(
@@ -3973,6 +4124,7 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        allow_taxonomy_analogy: bool = False,
         on_stage: StageCallback | None = None,
         emit_retrieving: bool = True,
         precomputed_vector: Sequence[float] | None = None,
@@ -3990,6 +4142,12 @@ class HybridRetriever:
         cfg = config if config is not None else (self.config or RetrievalConfig())
         if emit_retrieving:
             _emit_stage(on_stage, "retrieving", {"mode": "B", "trigger_reasons": []})
+        taxonomy_terms: tuple[str, ...] = ()
+        taxonomy_suggestions: list[dict[str, Any]] = []
+        taxonomy_fallback_mode: str | None = None
+        if allow_taxonomy_analogy:
+            taxonomy_terms = expand_taxonomy_terms(query_text)
+            taxonomy_suggestions = resolve_taxonomy_analogies(query_text)
         aliases = self._resolve_aliases(alias_registry, scope_tag=caller_scope_filter)
         kinds = ("parsed_chunk", "property_card") if cfg.include_property_cards else ("parsed_chunk",)
         retrieval_filter = RetrievalFilter(
@@ -4012,6 +4170,8 @@ class HybridRetriever:
                     canonical_grade=canonical_grade,
                     on_stage=on_stage,
                     precomputed_vector=precomputed_vector,
+                    taxonomy_terms=taxonomy_terms,
+                    taxonomy_suggestions=taxonomy_suggestions,
                     cancel_event=cancel_event,
                 )
         if (
@@ -4033,6 +4193,8 @@ class HybridRetriever:
                     on_stage=on_stage,
                     precomputed_vector=precomputed_vector,
                     precomputed_en_vector=precomputed_en_vector,
+                    taxonomy_terms=taxonomy_terms,
+                    taxonomy_suggestions=taxonomy_suggestions,
                     cancel_event=cancel_event,
                 )
         if cfg.use_dense:
@@ -4051,6 +4213,19 @@ class HybridRetriever:
             query_vector=query_vector,
             cancel_event=cancel_event,
         )
+        if allow_taxonomy_analogy and taxonomy_terms and not (
+            cancel_event is not None and cancel_event.is_set()
+        ):
+            hits = self._taxonomy_weak_expand_hits(
+                query_text,
+                taxonomy_terms,
+                hits,
+                retrieval_filter=retrieval_filter,
+                cfg=cfg,
+                aliases=aliases,
+                cancel_event=cancel_event,
+            )
+            taxonomy_fallback_mode = "taxonomy_analogy"
         trgm_hint_hits = self._recall_trgm_grade_hints(
             query_text,
             retrieval_filter=retrieval_filter,
@@ -4061,10 +4236,14 @@ class HybridRetriever:
         if trgm_hint_hits:
             hits = self._merge_trgm_hint_hits(hits, trgm_hint_hits, limit=max(cfg.recall_k, cfg.pre_rerank_limit))
         if not hits:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="no_evidence",
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="no_evidence",
+                ),
+                fallback_mode=taxonomy_fallback_mode,
+                suggestions=taxonomy_suggestions,
             )
         if cfg.filter_literature_noise:
             hits = self._filter_literature_noise(
@@ -4076,10 +4255,14 @@ class HybridRetriever:
                 query_vector=query_vector,
             )
         if not hits:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="no_evidence",
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="no_evidence",
+                ),
+                fallback_mode=taxonomy_fallback_mode,
+                suggestions=taxonomy_suggestions,
             )
         if not cfg.use_rerank:
             deduped_hits = [
@@ -4093,10 +4276,14 @@ class HybridRetriever:
                     database_url=self.database_url,
                     scope_tag=caller_scope_filter,
                 )
-            return LiteratureSearchResult(
-                items=items,
-                abstained=False,
-                abstention_reason=None,
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=items,
+                    abstained=False,
+                    abstention_reason=None,
+                ),
+                fallback_mode=taxonomy_fallback_mode,
+                suggestions=taxonomy_suggestions,
             )
         if self.rerank_fn is None:
             raise RuntimeError(_RERANK_REQUIRED)
@@ -4112,10 +4299,14 @@ class HybridRetriever:
         else:
             ranked = rerank_hits(query_text, hits, rerank_fn=self.rerank_fn, top_k=cfg.top_k)
         if not ranked:
-            return LiteratureSearchResult(
-                items=[],
-                abstained=True,
-                abstention_reason="no_evidence",
+            return self._annotate_taxonomy_result(
+                LiteratureSearchResult(
+                    items=[],
+                    abstained=True,
+                    abstention_reason="no_evidence",
+                ),
+                fallback_mode=taxonomy_fallback_mode,
+                suggestions=taxonomy_suggestions,
             )
         ranked = self._maybe_crag_rescue(
             query_text,
@@ -4128,12 +4319,17 @@ class HybridRetriever:
             en_query=None,
             on_stage=on_stage,
         )
-        return self._finalize_ranked(
+        final_res = self._finalize_ranked(
             ranked,
             cfg=cfg,
             canonical_grade=canonical_grade,
             en_query=None,
             caller_scope_filter=caller_scope_filter,
+        )
+        return self._annotate_taxonomy_result(
+            final_res,
+            fallback_mode=taxonomy_fallback_mode,
+            suggestions=taxonomy_suggestions,
         )
 
     def _resolve_nl_trgm_grade_hints(
@@ -4531,6 +4727,7 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        allow_taxonomy_analogy: bool = False,
         on_stage: StageCallback | None = None,
     ) -> QueryResponse:
         _emit_stage(
@@ -4546,6 +4743,7 @@ class HybridRetriever:
             polymer_family=polymer_family,
             doc_type=doc_type,
             canonical_grade=canonical_grade,
+            allow_taxonomy_analogy=allow_taxonomy_analogy,
             on_stage=on_stage,
             emit_retrieving=False,
         )
@@ -4557,6 +4755,8 @@ class HybridRetriever:
                 abstained=True,
                 reason=literature.abstention_reason,
                 bilingual_en_query=literature.bilingual_en_query,
+                fallback_mode=literature.fallback_mode,
+                analogy_suggestions=literature.analogy_suggestions,
             )
         return _response(
             query=query_text,
@@ -4564,6 +4764,8 @@ class HybridRetriever:
             config=config,
             mechanism=literature.items,
             bilingual_en_query=literature.bilingual_en_query,
+            fallback_mode=literature.fallback_mode,
+            analogy_suggestions=literature.analogy_suggestions,
         )
 
     def _parse_gate_query(
@@ -4577,6 +4779,7 @@ class HybridRetriever:
         min_trust_level: TrustLevel | None,
         config: RetrievalConfig,
         alias_registry: Mapping[str, Any] | None,
+        include_conflicts: bool = False,
         on_stage: StageCallback | None = None,
     ) -> tuple[MultiPropertyFilterQuery | None, QueryResponse | None]:
         _emit_stage(
@@ -4594,12 +4797,16 @@ class HybridRetriever:
                     alias_registry=alias_registry,
                     llm_parser=self.llm_parser,
                 )
+                if include_conflicts:
+                    parsed = parsed.model_copy(update={"include_conflicts": True})
             else:
                 updates: dict[str, Any] = {
                     "caller_scope_filter": caller_scope_filter,
                     "allow_cross_doc_join": allow_cross_doc_join,
                     "min_trust_level": min_trust_level,
                 }
+                if include_conflicts:
+                    updates["include_conflicts"] = True
                 if structured_query.caller_scope_filter != caller_scope_filter:
                     updates["extra_scope_filters"] = None
                 parsed = structured_query.model_copy(update=updates)
@@ -4632,7 +4839,13 @@ class HybridRetriever:
         canonical_grade: str | None = None,
         on_stage: StageCallback | None = None,
     ) -> QueryResponse:
-        gated = execute_pg_gate(parsed, conn=self.conn, database_url=self.database_url)
+        gate_kwargs: dict[str, Any] = {
+            "conn": self.conn,
+            "database_url": self.database_url,
+        }
+        if _callable_accepts_kwarg(execute_pg_gate, "raw_query"):
+            gate_kwargs["raw_query"] = query_text
+        gated = execute_pg_gate(parsed, **gate_kwargs)
         if gated.abstained:
             return _response(
                 query=query_text,
@@ -4641,6 +4854,8 @@ class HybridRetriever:
                 abstained=True,
                 reason="empty_intersection",
                 gated=gated,
+                fallback_mode=getattr(gated, "fallback_mode", None),
+                analogy_suggestions=list(getattr(gated, "analogy_suggestions", None) or []),
             )
         supplementary = self._supplementary(
             query_text,
@@ -4675,6 +4890,7 @@ class HybridRetriever:
         polymer_family: str | None = None,
         doc_type: str | None = None,
         canonical_grade: str | None = None,
+        include_conflicts: bool = False,
         on_stage: StageCallback | None = None,
     ) -> QueryResponse:
         parsed, abstained_resp = self._parse_gate_query(
@@ -4686,6 +4902,7 @@ class HybridRetriever:
             min_trust_level=min_trust_level,
             config=config,
             alias_registry=alias_registry,
+            include_conflicts=include_conflicts,
             on_stage=on_stage,
         )
         if abstained_resp is not None:
@@ -4764,6 +4981,8 @@ def _response(
     mechanism: list[EvidenceItem] | None = None,
     mechanism_query: str | None = None,
     bilingual_en_query: str | None = None,
+    fallback_mode: str | None = None,
+    analogy_suggestions: list[dict[str, Any]] | None = None,
 ) -> QueryResponse:
     return QueryResponse(
         query=query,
@@ -4776,6 +4995,8 @@ def _response(
         experiment_id=config.experiment_id,
         mechanism_query=mechanism_query,
         bilingual_en_query=bilingual_en_query,
+        fallback_mode=fallback_mode,
+        analogy_suggestions=list(analogy_suggestions or []),
     )
 
 

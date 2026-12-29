@@ -139,6 +139,8 @@ class MultiPropertyFilterQuery(BaseModel):
     top_n: int | None = None
     compute_pareto: bool = False
     enable_near_miss: bool = True
+    property_disjunction: bool = False
+    include_conflicts: bool = False
 
     @model_validator(mode="after")
     def _normalize_grades(self) -> MultiPropertyFilterQuery:
@@ -252,6 +254,8 @@ class GatedPropertyFact(BaseModel):
     trust_level: str
     review_status: str
     scope_tag: str
+    doc_type: str | None = None
+    authority_tier: str | None = None
     match_certainty: Literal["strict_guaranteed", "possible_overlap"]
     predicate_idx: int
     conditions: ConditionEcho
@@ -284,3 +288,6 @@ class GatedQueryResult(BaseModel):
     buckets: list[ConditionBucketGroup]
     near_miss_candidates: list[dict[str, Any]] = Field(default_factory=list)
     pareto_grade_ids: list[str] = Field(default_factory=list)
+    conflict_alternatives: list[GatedPropertyFact] = Field(default_factory=list)
+    fallback_mode: str | None = None
+    analogy_suggestions: list[dict[str, Any]] = Field(default_factory=list)

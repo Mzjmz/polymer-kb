@@ -243,10 +243,18 @@ _NO_BREAK_TEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _NO_BREAK_N_UNIT_RE = re.compile(
-    r"^\s*n\s+(?:kj\s*/\s*m[2²\^]*|j\s*/\s*m[2²\^]*|mj\s*/\s*mm[2²\^]*|j\s*/\s*cm|ft[\s·*\-]*lbf?\s*/\s*in|kgf[\s·*\-]*cm\s*/\s*cm)\s*$",
+    r"^\s*n\s+(?:kj\s*/\s*m[2²\^]*|kj\s*[·*]?\s*m\^?-?2|j\s*/\s*m[2²\^]*|mj\s*/\s*mm[2²\^]*|j\s*/\s*cm|ft[\s·*\-]*lbf?\s*/\s*in|kgf[\s·*\-]*cm\s*/\s*cm)\s*$",
     re.IGNORECASE,
 )
 _NO_BREAK_BARE_N_RE = re.compile(r"^\s*n\s*$", re.IGNORECASE)
+_NO_BREAK_LATEX_CMD_PREFIX_RE = re.compile(
+    r"\\(?:text|mathrm|rm|operatorname)\s*\{",
+    re.IGNORECASE,
+)
+_BARE_OHM_TOKEN_RE = re.compile(
+    r"(?<=\d)\s*(?:ohm|Ω|Ω|ω)(?=$|\s|[-–—~至到,])",
+    re.IGNORECASE,
+)
 _IMPACT_UNIT_HINT_RE = re.compile(
     r"(?i)(?:kj\s*/\s*m[2²\^]*|j\s*/\s*m[2²\^]*|mj\s*/\s*mm[2²\^]*|j\s*/\s*cm|ft[\s·*\-]*lbf?\s*/\s*in|kgf[\s·*\-]*cm\s*/\s*cm|kj\s*m-2)"
 )
@@ -368,7 +376,11 @@ _SOURCE_UNIT_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("frequency", "khz", re.compile(r"(?i)(?<![A-Za-z])kHz(?![A-Za-z])")),
     ("frequency", "hz", re.compile(r"(?i)(?<![A-Za-z])Hz(?![A-Za-z])")),
     # Density
-    ("density", "g/cm3", re.compile(r"(?i)(?<![A-Za-z])(?:g\s*/\s*cm\^?3|g\s*/\s*cc)(?![A-Za-z0-9])")),
+    (
+        "density",
+        "g/cm3",
+        re.compile(r"(?i)(?<![A-Za-z])(?:g\s*/\s*cm\^?3|g\s*/\s*cc|g\s*[·*]?\s*cm\^?-?3)(?![A-Za-z0-9])"),
+    ),
     ("density", "kg/m3", re.compile(r"(?i)(?<![A-Za-z])kg\s*/\s*m\^?3(?![A-Za-z0-9])")),
     # CTE (match before temperature so /K never triggers Kelvin!)
     ("cte", "1e-6/k", re.compile(r"(?i)(?<![A-Za-z])(?:ppm|10\^-6|1e-6)\s*/\s*(?:°\s*)?[CK](?![A-Za-z])|ppm\s*/\s*deg\s*C(?![A-Za-z])")),
@@ -582,8 +594,19 @@ def _verify_loaded(
 ) -> VerifiedPropertyDraft:
     grid = block.table_grid_json or {}
     cell, coordinate_reasons = _locate_cell(candidate, block, grid)
+    is_table = str(block.block_type).lower() == "table"
+    dual_entry = (
+        _dual_state_entry_for_cell(cell, grid, candidate.source_row_idx, candidate.source_col_idx)
+        if (cell is not None and is_table)
+        else None
+    )
+    dual_split = _verified_dual_state_split(candidate, dual_entry)
     value_reasons: list[str] = []
-    if cell is not None and not _value_in_cell(candidate.raw_value_str, str(cell.get("text") or "")):
+    if cell is not None and not _value_in_cell(
+        candidate.raw_value_str,
+        str(cell.get("text") or ""),
+        dual_half_value=dual_split[1] if dual_split is not None else None,
+    ):
         value_reasons.append("cell_value_mismatch")
 
     col_headers = _texts(cell.get("col_headers") if cell else None)
@@ -603,14 +626,20 @@ def _verify_loaded(
             candidate.value_role,
             allow_auto_approve_min_max=allow_auto_approve_min_max,
         )
-        state, state_reasons = _resolve_state(candidate.condition_state, col_headers)
+        state, state_reasons = _resolve_state(
+            candidate.condition_state,
+            col_headers,
+            allow_dual_state_split=dual_split is not None,
+        )
+        if dual_entry is not None and dual_entry.get("is_ocr_suspect"):
+            state_reasons.append("dual_state_ocr_suspect")
         grade = _resolve_grade(
             candidate,
             col_headers,
             row_headers,
             doc_context,
             grade_store,
-            table=str(block.block_type).lower() == "table",
+            table=is_table,
         )
 
     resolved_load_kg, resolved_direction = _resolve_extra_conditions(
@@ -844,8 +873,54 @@ def _locate_cell(
     return cell, []
 
 
-def _value_in_cell(raw: str, cell_text: str) -> bool:
+def _dual_state_entry_for_cell(
+    cell: dict[str, Any] | None,
+    grid: dict[str, Any],
+    row: int | None,
+    col: int | None,
+) -> dict[str, Any] | None:
+    if cell is not None and isinstance(cell.get("dual_state"), dict):
+        return cell["dual_state"]
+    if row is None or col is None:
+        return None
+    for entry in grid.get("dual_state_slash_values") or ():
+        if (
+            isinstance(entry, dict)
+            and entry.get("row_idx") == row
+            and entry.get("col_idx") == col
+        ):
+            return entry
+    return None
+
+
+def _verified_dual_state_split(
+    candidate: ExtractedPropertyCandidate,
+    dual_entry: dict[str, Any] | None,
+) -> tuple[ConditionState, str] | None:
+    if dual_entry is None or dual_entry.get("is_ocr_suspect"):
+        return None
+    declared_split = str(getattr(candidate, "dual_state_split", None) or "").strip().casefold()
+    declared_state = _canonicalize_state(candidate.condition_state)
+    if declared_split not in {"dry", "conditioned"} or declared_state != declared_split:
+        return None
+    half_key = "dry" if declared_split == "dry" else "cond"
+    expected = str(dual_entry.get(half_key) or "").strip()
+    if not expected:
+        return None
+    if _match_text(candidate.raw_value_str) != _match_text(expected):
+        return None
+    return declared_split, expected  # type: ignore[return-value]
+
+
+def _value_in_cell(
+    raw: str,
+    cell_text: str,
+    *,
+    dual_half_value: str | None = None,
+) -> bool:
     raw_n = _match_text(raw)
+    if dual_half_value is not None and raw_n and raw_n == _match_text(dual_half_value):
+        return True
     cell_n = _match_text(cell_text)
     if not raw_n or not cell_n or not _bounded_contains(raw_n, cell_n):
         return False
@@ -920,6 +995,8 @@ def _roles_in(*texts: str) -> list[str]:
 def _resolve_state(
     raw_state: str | None,
     col_headers: list[str],
+    *,
+    allow_dual_state_split: bool = False,
 ) -> tuple[ConditionState, list[str]]:
     header_states = _header_states(col_headers)
     declared = _canonicalize_state(raw_state)
@@ -928,6 +1005,8 @@ def _resolve_state(
         reasons.append("invalid_condition_state")
         declared = "unspecified"
     state: ConditionState = declared
+    if allow_dual_state_split and state in {"dry", "conditioned"}:
+        return state, reasons
     if len(header_states) > 1:
         reasons.append("condition_state_header_mismatch")
     elif len(header_states) == 1:
@@ -1153,6 +1232,7 @@ def _resolve_extra_conditions(
         table,
         candidate.source_row_idx,
         candidate.source_col_idx,
+        plaintext_kv_label_text=getattr(candidate, "plaintext_kv_label_text", None),
     )
     if load_kg is None and candidate.property_name_std == "melt_flow_rate":
         found_loads: list[float] = []
@@ -1200,6 +1280,7 @@ def _check_conditions(
         table,
         candidate.source_row_idx,
         candidate.source_col_idx,
+        plaintext_kv_label_text=getattr(candidate, "plaintext_kv_label_text", None),
     )
     others = _other_footnotes(grid, exclusive) if table else []
     caption = block.caption or ""
@@ -1291,6 +1372,38 @@ def _row_metadata_cells(
     return found
 
 
+def _adhesive_row_context_sources(
+    cell: dict[str, Any],
+    grid: dict[str, Any],
+    row: int | None,
+) -> list[tuple[str, str]]:
+    """Explicitly scoped adhesive mix/cure provenance from ``adhesive_mix_cure_scope`` only."""
+
+    ctx: dict[str, Any] | None = None
+    raw_cell_ctx = cell.get("row_condition_context")
+    if isinstance(raw_cell_ctx, dict) and raw_cell_ctx.get("adapter") == "adhesive_mix_cure_scope":
+        ctx = raw_cell_ctx
+    elif row is not None:
+        for entry in grid.get("row_condition_contexts") or ():
+            if (
+                isinstance(entry, dict)
+                and entry.get("row_idx") == row
+                and entry.get("adapter") == "adhesive_mix_cure_scope"
+            ):
+                ctx = entry
+                break
+    if ctx is None:
+        return []
+    out: list[tuple[str, str]] = []
+    mix_wt = str(ctx.get("mix_ratio_by_weight") or "").strip()
+    if mix_wt:
+        out.append(("adhesive_mix_ratio", f"mix ratio by weight {mix_wt}"))
+    cure_sched = str(ctx.get("cure_schedule") or "").strip()
+    if cure_sched:
+        out.append(("adhesive_cure_schedule", f"Cure: {cure_sched}"))
+    return out
+
+
 def _whitelist_sources(
     cell: dict[str, Any],
     grid: dict[str, Any],
@@ -1298,6 +1411,8 @@ def _whitelist_sources(
     table: bool,
     row: int | None = None,
     col: int | None = None,
+    *,
+    plaintext_kv_label_text: str | None = None,
 ) -> list[tuple[str, str]]:
     sources: list[tuple[str, str]] = []
     text = str(cell.get("text") or "")
@@ -1315,8 +1430,12 @@ def _whitelist_sources(
             sibling_text = str(sibling.get("text") or "").strip()
             if sibling_text:
                 sources.append(("row_metadata", sibling_text))
-    elif text:
-        sources.append(("body", text))
+        sources.extend(_adhesive_row_context_sources(cell, grid, row))
+    else:
+        if text:
+            sources.append(("body", text))
+        if plaintext_kv_label_text and plaintext_kv_label_text.strip():
+            sources.append(("plaintext_kv_label", plaintext_kv_label_text.strip()))
     return sources
 
 
@@ -1517,6 +1636,8 @@ _CANONICAL_UNIT_ALIASES: dict[str, tuple[str, str]] = {
     "hz": ("frequency", "hz"),
     "g/cm3": ("density", "g/cm3"),
     "g/cm^3": ("density", "g/cm3"),
+    "gcm-3": ("density", "g/cm3"),
+    "g*cm-3": ("density", "g/cm3"),
     "g/cc": ("density", "g/cm3"),
     "kg/m3": ("density", "kg/m3"),
     "kg/m^3": ("density", "kg/m3"),
@@ -1576,6 +1697,7 @@ _CANONICAL_UNIT_ALIASES: dict[str, tuple[str, str]] = {
     "kv/cm": ("dielectric_strength", "kv/cm"),
     "v/mm": ("dielectric_strength", "v/mm"),
     "w/(m*k)": ("thermal_conductivity", "w/(m*k)"),
+    "w/(mk)": ("thermal_conductivity", "w/(m*k)"),
     "w/m*k": ("thermal_conductivity", "w/(m*k)"),
     "w/mk": ("thermal_conductivity", "w/(m*k)"),
     "wm-1k-1": ("thermal_conductivity", "w/(m*k)"),
@@ -1832,6 +1954,19 @@ def _check_source_unit_consistency(
     return ["unit_mismatch_with_source"]
 
 
+def _clean_no_break_latex(text: str) -> str:
+    cleaned = _NO_BREAK_LATEX_CMD_PREFIX_RE.sub("", text)
+    cleaned = (
+        cleaned.replace("\\,", " ")
+        .replace("\\ ", " ")
+        .replace("~", " ")
+        .replace("$", "")
+        .replace("{", "")
+        .replace("}", "")
+    )
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _is_no_break_qualitative(
     property_name_std: str,
     raw_value_str: str | None,
@@ -1844,14 +1979,16 @@ def _is_no_break_qualitative(
     text = raw_value_str.strip()
     if not text:
         return False
-    if _NO_BREAK_TEXT_RE.fullmatch(text):
+    cleaned = _clean_no_break_latex(text)
+    if _NO_BREAK_TEXT_RE.fullmatch(text) or _NO_BREAK_TEXT_RE.fullmatch(cleaned):
         return True
-    if _NO_BREAK_N_UNIT_RE.fullmatch(text):
+    if _NO_BREAK_N_UNIT_RE.fullmatch(text) or _NO_BREAK_N_UNIT_RE.fullmatch(cleaned):
         return True
+    cleaned_unit = _clean_no_break_latex(raw_unit) if raw_unit else ""
     return bool(
         _NO_BREAK_BARE_N_RE.fullmatch(text)
-        and raw_unit
-        and _IMPACT_UNIT_HINT_RE.search(raw_unit)
+        and cleaned_unit
+        and _IMPACT_UNIT_HINT_RE.search(cleaned_unit)
     )
 
 
@@ -1893,17 +2030,21 @@ def _normalize(
         candidate.raw_unit,
     ):
         return _null_norm("exact", family, specimen, category), ["no_break_qualitative"]
+    effective_raw_value = candidate.raw_value_str
     effective_raw_unit = candidate.raw_unit
     if (
         candidate.property_name_std == "surface_resistivity"
         and _is_bare_ohm_unit(candidate.raw_unit)
         and _allows_bare_ohm_surface_resistivity(row_context, caption_context)
     ):
+        stripped_ohm = _BARE_OHM_TOKEN_RE.sub("", candidate.raw_value_str).strip()
+        if stripped_ohm:
+            effective_raw_value = stripped_ohm
         effective_raw_unit = "Ohm/sq"
     try:
         result = normalize_property_value(
             candidate.property_name_std,
-            candidate.raw_value_str,
+            effective_raw_value,
             effective_raw_unit,
             allow_plus_minus=allow_plus_minus,
             polymer_family=polymer_family,
@@ -2030,6 +2171,9 @@ def _scientific_contexts(
     else:
         if not candidate.evidence_quote and cell_text:
             row_parts.append(cell_text)
+        kv_label = getattr(candidate, "plaintext_kv_label_text", None)
+        if kv_label and str(kv_label).strip():
+            row_parts.append(str(kv_label).strip())
         block_caption = str(block.caption or "").strip()
         if block_caption:
             caption_parts.append(block_caption)

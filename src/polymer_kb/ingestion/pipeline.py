@@ -53,6 +53,7 @@ from polymer_kb.ingestion.grade_resolver import (
     alias_key,
     clean_grade_surface,
 )
+from polymer_kb.ingestion.tds_layout_adapters import extract_tds_plaintext_kv_tables
 from polymer_kb.ingestion.verifier import VerifiedPropertyDraft, verify_block_extraction
 
 DocType = Literal["TDS", "PAPER", "PATENT", "LAB_EXPERIMENT", "PROJECT_REPORT"]
@@ -733,6 +734,7 @@ def _extract_documents_blocks(
     parse_failures: list[dict[str, Any]] = []
     extracted = 0
     candidates = 0
+    extracted_with_candidates: set[str] = set()
     for block in blocks:
         if not _should_extract(block, extract_text_blocks):
             continue
@@ -798,6 +800,8 @@ def _extract_documents_blocks(
                 for item in verified
             )
             continue
+        if extraction.candidates:
+            extracted_with_candidates.add(block.block_id)
         candidates += len(extraction.candidates)
         drafts.extend(
             verify_block_extraction(
@@ -809,6 +813,99 @@ def _extract_documents_blocks(
                 doc_type=metadata.doc_type,
             )
         )
+    if metadata.doc_type == "TDS" and blocks:
+        kv_tables = extract_tds_plaintext_kv_tables(
+            blocks,
+            doc_id=blocks[0].doc_id,
+            doc_type=metadata.doc_type,
+        )
+        blocks_by_id = {block.block_id: block for block in blocks}
+        seen_kv_val_ids: set[str] = set()
+        for kv_table in kv_tables:
+            for row in kv_table.get("rows") or ():
+                val_block_id = str(row.get("value_block_id") or "").strip()
+                if (
+                    not val_block_id
+                    or val_block_id in seen_kv_val_ids
+                    or val_block_id in extracted_with_candidates
+                ):
+                    continue
+                val_block = blocks_by_id.get(val_block_id)
+                if val_block is None:
+                    continue
+                seen_kv_val_ids.add(val_block_id)
+                label_text = str(row.get("label_text") or row.get("property") or "").strip()
+                label_block_id = str(row.get("label_block_id") or "").strip() or None
+                cure_schedule = str(row.get("cure_schedule") or "").strip()
+                caption_parts = [
+                    part
+                    for part in (label_text, f"Cure: {cure_schedule}" if cure_schedule else "")
+                    if part
+                ]
+                ext_caption = " | ".join(caption_parts)
+                # Derive an isolated extraction cache hash so KV calls never collide with
+                # plain-block caches or across different adjacent labels, while keeping
+                # val_block.block_id / val_block.content_hash strictly unmodified.
+                kv_content_hash = hashlib.sha256(
+                    f"{val_block.content_hash}|kv_label:{label_text}|kv_cure:{cure_schedule}".encode()
+                ).hexdigest()
+                ext_block = replace(
+                    val_block,
+                    content_hash=kv_content_hash,
+                    caption=ext_caption if ext_caption else val_block.caption,
+                )
+                context = _grade_context(val_block, metadata, primary_id)
+                extracted += 1
+                try:
+                    extraction = extract_block_properties(
+                        ext_block,
+                        context,
+                        dashscope_client,
+                        model_id=model_id,
+                        prompt_version=prompt_version,
+                        schema_version=schema_version,
+                    )
+                except (CacheMissInOfflineModeError, DashScopeConfigError, NonZeroTemperatureError):
+                    raise
+                except DashScopeError as exc:
+                    parse_failures.append(
+                        {
+                            "block_id": val_block.block_id,
+                            "reason_code": "extraction_failed_deferred",
+                            "error_reason": type(exc).__name__,
+                            "is_safe_deferral": True,
+                            "extraction_meta_json": {
+                                "source": "plaintext_kv",
+                                "label_block_id": label_block_id,
+                                "error": type(exc).__name__,
+                            },
+                        }
+                    )
+                    continue
+                if not extraction.candidates:
+                    continue
+                stamped = [
+                    cand.model_copy(
+                        update={
+                            "plaintext_kv_label_text": label_text or None,
+                            "plaintext_kv_label_block_id": label_block_id,
+                        }
+                    )
+                    for cand in extraction.candidates
+                ]
+                extraction = extraction.model_copy(update={"candidates": stamped})
+                candidates += len(stamped)
+                # Verify strictly against the original unmodified real value block.
+                drafts.extend(
+                    verify_block_extraction(
+                        extraction,
+                        val_block,
+                        context,
+                        store,
+                        allow_paper_plus_minus=allow_paper_plus_minus,
+                        doc_type=metadata.doc_type,
+                    )
+                )
     return drafts, extracted, candidates, parse_failures
 
 

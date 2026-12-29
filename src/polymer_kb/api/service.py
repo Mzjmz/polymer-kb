@@ -67,6 +67,7 @@ from polymer_kb.clients.dashscope import (
 )
 from polymer_kb.config import get_settings
 from polymer_kb.contracts.egress import ACTIVE_EGRESS_SCOPE, egress_scope_context
+from polymer_kb.contracts.taxonomy import resolve_taxonomy_analogies
 from polymer_kb.db.connection import connect
 from polymer_kb.domain.bilingual import (
     dashscope_bilingual_query_rewriter,
@@ -130,7 +131,7 @@ from polymer_kb.sync.worker import dashscope_embedder
 _KIND_RANK = {"exact_canonical": 0, "approved_alias": 1, "exact_token": 2}
 _NOT_FOUND = "not_found_or_out_of_scope"
 _ANSWER_CACHE_PROMPT_VERSIONS = "answer-v7|answer-verify-v7|bilingual-v2"
-_ANSWER_CACHE_RETRIEVAL_VERSION = "retrieval-v16a"
+_ANSWER_CACHE_RETRIEVAL_VERSION = "retrieval-v17a"
 _ANSWER_CACHE_ROUTER_VERSION = "router-v16a"
 
 
@@ -940,19 +941,30 @@ class PolymerKBService:
             fetch_mode_a_supplementary_context=request.fetch_mode_a_supplementary_context,
             base_config=getattr(retriever, "config", None),
         )
+        effective_structured = request.structured_query
+        if request.include_conflicts and effective_structured is not None:
+            effective_structured = effective_structured.model_copy(
+                update={"include_conflicts": True}
+            )
+        query_kwargs: dict[str, Any] = {
+            "structured_query": effective_structured,
+            "caller_scope_filter": request.caller_scope_filter,
+            "allow_cross_doc_join": request.allow_cross_doc_join,
+            "min_trust_level": request.min_trust_level,
+            "config": config,
+        }
+        if request.include_conflicts and _accepts_kwarg(retriever.query, "include_conflicts"):
+            query_kwargs["include_conflicts"] = True
+        if request.allow_taxonomy_analogy and _accepts_kwarg(
+            retriever.query, "allow_taxonomy_analogy"
+        ):
+            query_kwargs["allow_taxonomy_analogy"] = True
         with (
             scoped_llm_cache(request.caller_scope_filter),
             egress_scope_context(request.caller_scope_filter),
         ):
-            response = retriever.query(
-                request.query,
-                structured_query=request.structured_query,
-                caller_scope_filter=request.caller_scope_filter,
-                allow_cross_doc_join=request.allow_cross_doc_join,
-                min_trust_level=request.min_trust_level,
-                config=config,
-            )
-        return _routed_response(response)
+            response = retriever.query(request.query, **query_kwargs)
+        return _routed_response(response, fallback_query=request.query)
 
     def clear_answer_cache(self) -> None:
         """Clear the bounded in-RAM exact-normalized answer cache."""
@@ -1153,13 +1165,24 @@ class PolymerKBService:
             fetch_mode_a_supplementary_context=request.fetch_mode_a_supplementary_context,
             base_config=getattr(retriever, "config", None),
         )
+        effective_structured = request.structured_query
+        if request.include_conflicts and effective_structured is not None:
+            effective_structured = effective_structured.model_copy(
+                update={"include_conflicts": True}
+            )
         query_kwargs: dict[str, Any] = {
-            "structured_query": request.structured_query,
+            "structured_query": effective_structured,
             "caller_scope_filter": request.caller_scope_filter,
             "allow_cross_doc_join": request.allow_cross_doc_join,
             "min_trust_level": request.min_trust_level,
             "config": config,
         }
+        if request.include_conflicts and _accepts_kwarg(retriever.query, "include_conflicts"):
+            query_kwargs["include_conflicts"] = True
+        if request.allow_taxonomy_analogy and _accepts_kwarg(
+            retriever.query, "allow_taxonomy_analogy"
+        ):
+            query_kwargs["allow_taxonomy_analogy"] = True
         if on_stage is not None and _accepts_kwarg(retriever.query, "on_stage"):
             query_kwargs["on_stage"] = on_stage
         if on_structured is not None and _accepts_kwarg(retriever.query, "on_structured"):
@@ -1254,24 +1277,30 @@ class PolymerKBService:
             fetch_mode_a_supplementary_context=None,
             base_config=getattr(retriever, "config", None),
         )
+        search_kwargs: dict[str, Any] = {
+            "caller_scope_filter": request.caller_scope_filter,
+            "config": config,
+            "polymer_family": _blank_to_none(request.polymer_family),
+            "doc_type": request.doc_type,
+            "canonical_grade": _blank_to_none(request.grade),
+        }
+        if request.allow_taxonomy_analogy and _accepts_kwarg(
+            retriever.search_literature, "allow_taxonomy_analogy"
+        ):
+            search_kwargs["allow_taxonomy_analogy"] = True
         with (
             scoped_llm_cache(request.caller_scope_filter),
             _monotonic_egress_scope(request.caller_scope_filter),
         ):
-            result = retriever.search_literature(
-                request.query,
-                caller_scope_filter=request.caller_scope_filter,
-                config=config,
-                polymer_family=_blank_to_none(request.polymer_family),
-                doc_type=request.doc_type,
-                canonical_grade=_blank_to_none(request.grade),
-            )
+            result = retriever.search_literature(request.query, **search_kwargs)
         return LiteratureSearchResponse(
             query=request.query,
             abstained=result.abstained,
             abstention_reason=result.abstention_reason,
             experiment_id=config.experiment_id,
             results=[_evidence_payload(item) for item in result.items],
+            fallback_mode=getattr(result, "fallback_mode", None),
+            analogy_suggestions=list(getattr(result, "analogy_suggestions", None) or []),
         )
 
     def get_evidence_source(
@@ -2890,6 +2919,8 @@ def _answer_cache_key(
             else None
         ),
         "allow_cross_doc_join": bool(request.allow_cross_doc_join),
+        "include_conflicts": bool(request.include_conflicts),
+        "allow_taxonomy_analogy": bool(request.allow_taxonomy_analogy),
         "min_trust_level": request.min_trust_level,
         "experiment_id": request.experiment_id,
         "top_k": request.top_k,
@@ -2966,7 +2997,10 @@ def _answer_response(
     resolved_query: str | None = None,
 ) -> AnswerResponse:
     names = doc_file_names or {}
-    routed = _routed_response(grounded.query_response)
+    routed = _routed_response(
+        grounded.query_response,
+        fallback_query=display_query if display_query is not None else grounded.query,
+    )
     return AnswerResponse(
         query=display_query if display_query is not None else grounded.query,
         resolved_query=resolved_query,
@@ -2991,11 +3025,42 @@ def _answer_response(
         query_response=routed,
         verification_status=grounded.verification_status,  # type: ignore[arg-type]
         verification_patch_count=int(grounded.verification_patch_count),
+        fallback_mode=routed.fallback_mode,
+        analogy_suggestions=list(routed.analogy_suggestions),
     )
 
 
-def _routed_response(response: QueryResponse) -> RoutedQueryResponse:
+def _routed_response(
+    response: QueryResponse,
+    *,
+    fallback_query: str | None = None,
+) -> RoutedQueryResponse:
     route = response.route
+    gated = response.gated_structured_facts
+    fallback_mode = getattr(response, "fallback_mode", None)
+    suggestions = list(getattr(response, "analogy_suggestions", None) or [])
+    if not fallback_mode and gated is not None:
+        fallback_mode = getattr(gated, "fallback_mode", None)
+    if not suggestions and gated is not None:
+        suggestions = list(getattr(gated, "analogy_suggestions", None) or [])
+    if (
+        response.abstained
+        and route.mode == "A"
+        and not suggestions
+        and fallback_query
+        and fallback_query.strip()
+    ):
+        found = resolve_taxonomy_analogies(fallback_query)
+        if found:
+            fallback_mode = "taxonomy_analogy"
+            suggestions = found
+            if gated is not None and not gated.analogy_suggestions:
+                gated = gated.model_copy(
+                    update={
+                        "fallback_mode": "taxonomy_analogy",
+                        "analogy_suggestions": list(found),
+                    }
+                )
     return RoutedQueryResponse(
         query=response.query,
         route=RouteDecisionPayload(
@@ -3008,11 +3073,13 @@ def _routed_response(response: QueryResponse) -> RoutedQueryResponse:
         abstained=response.abstained,
         abstention_reason=response.abstention_reason,
         experiment_id=response.experiment_id,
-        gated_structured_facts=response.gated_structured_facts,
+        gated_structured_facts=gated,
         supplementary_context=[
             _evidence_payload(item) for item in response.supplementary_context
         ],
         mechanism_context=[_evidence_payload(item) for item in response.mechanism_context],
+        fallback_mode=fallback_mode,
+        analogy_suggestions=suggestions,
     )
 
 

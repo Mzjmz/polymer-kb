@@ -493,5 +493,5 @@ def test_w16_5_retriever_multi_hit_pypdf_fallback_does_not_bypass_tau_low() -> N
 
 
 def test_w16_5_answer_cache_versions_bumped() -> None:
-    assert _ANSWER_CACHE_RETRIEVAL_VERSION == "retrieval-v16a"
+    assert _ANSWER_CACHE_RETRIEVAL_VERSION == "retrieval-v17a"
     assert _ANSWER_CACHE_ROUTER_VERSION == "router-v16a"

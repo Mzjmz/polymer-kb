@@ -1,12 +1,14 @@
 """Idempotent live-DB cleanup CLI for legacy commercial TDS dirty rows.
 
-Safely retires legacy ``approved`` rows that should never have been approved
-without editing ``material_properties`` via raw SQL:
-1. ``review_status = 'approved'`` rows whose ``verifier_report_json`` contains
-   ``condition_state_header_mismatch`` OR whose linked ``review_queue.reason_code``
-   contains ``condition_state_header_mismatch``.
-2. ``review_status = 'approved'`` rows linked to dirty grade names matching
-   ``--dirty-grade-regex`` (default: ``^\\s*%\\s*H@L\\b``).
+Safely retires legacy ``approved`` / ``auto_approved`` rows that should never
+have been admitted without editing ``material_properties`` via raw SQL:
+1. ``review_status IN ('approved', 'auto_approved')`` rows whose
+   ``verifier_report_json`` contains ``condition_state_header_mismatch`` OR
+   whose linked ``review_queue.reason_code`` contains
+   ``condition_state_header_mismatch``.
+2. ``review_status IN ('approved', 'auto_approved')`` rows linked to dirty
+   grade names matching ``--dirty-grade-regex`` (default:
+   ``(?:^\\s*%\\s*H@L\\b|^\\s*\\d+(?:\\.\\d+)?\\s*wt\\.?%\\s*$)``).
 
 Every mutation goes through ``polymer_kb.ingestion.review_cli.reject_property``
 so conflict partition reconciliation and ``milvus_sync_outbox`` enqueueing stay
@@ -37,7 +39,7 @@ from urllib.parse import quote_plus
 PROTECTED_BASELINE_DATABASES: frozenset[str] = frozenset(
     {"polymer_kb", "polymer_kb_stress100"}
 )
-DEFAULT_DIRTY_GRADE_REGEX = r"^\s*%\s*H@L\b"
+DEFAULT_DIRTY_GRADE_REGEX = r"(?:^\s*%\s*H@L\b|^\s*\d+(?:\.\d+)?\s*wt\.?%\s*$)"
 DEFAULT_BACKUP_DIR = Path(r"D:\polymer-kb-backups")
 TARGET_REASON_CODE = "condition_state_header_mismatch"
 DEFAULT_REVIEWER_NOTE = "[w20-cleanup] legacy dirty row auto-rejected for re-verification"
@@ -176,9 +178,10 @@ def discover_legacy_targets(
     dirty_grade_regex: str = DEFAULT_DIRTY_GRADE_REGEX,
     target_reason_code: str = TARGET_REASON_CODE,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Return ``(property_targets, dirty_grade_candidates)`` for approved legacy rows.
+    """Return ``(property_targets, dirty_grade_candidates)`` for searchable legacy rows.
 
-    Read-only query; never mutates the database.
+    Scans both ``approved`` and ``auto_approved`` rows. Read-only query; never
+    mutates the database.
     """
 
     compiled_grade_re = re.compile(dirty_grade_regex, re.IGNORECASE)
@@ -210,7 +213,7 @@ def discover_legacy_targets(
             FROM material_properties mp
             LEFT JOIN material_grades mg ON mg.grade_id = mp.grade_id
             LEFT JOIN review_queue q ON q.prop_id = mp.prop_id
-            WHERE mp.review_status = 'approved'
+            WHERE mp.review_status IN ('approved', 'auto_approved')
             ORDER BY mp.prop_id ASC
             """
         )
@@ -219,13 +222,15 @@ def discover_legacy_targets(
             prop_id = str(row.get("prop_id") or "").strip()
             if not prop_id:
                 continue
+            review_status = str(row.get("review_status") or "").strip().lower()
             reasons: list[str] = []
-            if verifier_report_has_reason(row.get("verifier_report_json"), reason_lower):
-                reasons.append(f"verifier_report:{reason_lower}")
-            q_tokens: set[str] = set()
-            _extract_reason_tokens(row.get("queue_reason_code"), q_tokens)
-            if reason_lower in q_tokens:
-                reasons.append(f"review_queue:{reason_lower}")
+            if review_status == "approved":
+                if verifier_report_has_reason(row.get("verifier_report_json"), reason_lower):
+                    reasons.append(f"verifier_report:{reason_lower}")
+                q_tokens: set[str] = set()
+                _extract_reason_tokens(row.get("queue_reason_code"), q_tokens)
+                if reason_lower in q_tokens:
+                    reasons.append(f"review_queue:{reason_lower}")
             canonical_grade = str(row.get("canonical_grade") or "")
             if canonical_grade and compiled_grade_re.search(canonical_grade):
                 reasons.append("dirty_grade_pattern")
@@ -438,7 +443,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--dirty-grade-regex",
         type=str,
         default=DEFAULT_DIRTY_GRADE_REGEX,
-        help="Case-insensitive regex for dirty canonical_grade names (default: ^\\s*%%\\s*H@L\\b).",
+        help=(
+            "Case-insensitive regex for dirty canonical_grade names "
+            "(default: (?:^\\s*%%\\s*H@L\\b|^\\s*\\d+(?:\\.\\d+)?\\s*wt\\.?%%\\s*$))."
+        ),
     )
     parser.add_argument(
         "--reviewer-note",

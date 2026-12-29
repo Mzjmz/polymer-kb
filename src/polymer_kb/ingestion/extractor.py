@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -55,6 +56,18 @@ _CANDIDATE_FIELDS = (
     "bound_footnote_markers",
     "evidence_quote",
     "evidence_page",
+)
+_ALLOWED_LLM_CANDIDATE_FIELDS: frozenset[str] = frozenset(_CANDIDATE_FIELDS) | {
+    "condition_extra_json",
+    "llm_self_note",
+}
+_SERVER_PROVENANCE_FIELDS: frozenset[str] = frozenset(
+    {
+        "dual_state_split",
+        "plaintext_kv_label_text",
+        "plaintext_kv_label_block_id",
+        "condition_provenance_json",
+    }
 )
 _MAX_SERIALIZED_PROMPT_CHARS = 18_000
 _UL94_ENUM = "V-0, V-1, V-2, HB, 5VA, 5VB"
@@ -220,6 +233,9 @@ class ExtractedPropertyCandidate(BaseModel):
     evidence_quote: str | None = None
     evidence_page: int | None = None
     llm_self_note: str | None = None
+    dual_state_split: str | None = None
+    plaintext_kv_label_text: str | None = None
+    plaintext_kv_label_block_id: str | None = None
 
     @field_validator("property_name_std", "raw_value_str", mode="before")
     @classmethod
@@ -244,6 +260,16 @@ class ExtractedPropertyCandidate(BaseModel):
             return None
         text = str(value).strip()
         return text or None
+
+    @field_validator("dual_state_split", mode="before")
+    @classmethod
+    def _optional_dual_state_split(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip().casefold()
+        if text in {"dry", "conditioned"}:
+            return text
+        return None
 
     @field_validator("value_role", "condition_state", mode="before")
     @classmethod
@@ -358,7 +384,7 @@ def extract_block_properties(
         )
     plan = _row_chunk_plan(block, max_table_rows_per_call, max_cells_per_call)
     if plan is None:
-        return _extract_call(
+        single = _extract_call(
             block,
             doc_context,
             dashscope_client,
@@ -369,6 +395,10 @@ def extract_block_properties(
             max_tokens=None,
             row_chunks=None,
         )
+        split_single = _split_dual_state_candidates(single.candidates, block)
+        if split_single is not single.candidates:
+            return single.model_copy(update={"candidates": split_single})
+        return single
     header_rows, data_rows, effective_rows = plan
     batches = _row_batches(data_rows, effective_rows)
     merged: list[ExtractedPropertyCandidate] = []
@@ -444,6 +474,7 @@ def extract_block_properties(
         meta["parse_error"] = errors[0]
     safe_deferral = bool(failed_chunks)
     deferral_reason = "partial_table_chunk_failed" if failed_chunks else None
+    merged = _split_dual_state_candidates(merged, block)
     return BlockExtractionResult(
         block_id=block.block_id,
         content_hash=block.content_hash,
@@ -603,6 +634,23 @@ def _chunk_block(
     grid["header_row_indices"] = list(range(header_count))
     grid["has_valid_header"] = header_count > 0
     grid["num_cols"] = max((len(row) for row in chosen if isinstance(row, list)), default=0)
+    raw_row_ctxs = grid.get("row_condition_contexts")
+    if isinstance(raw_row_ctxs, list):
+        row_index_map = {orig_idx: new_idx for new_idx, orig_idx in enumerate(order)}
+        remapped_ctxs: list[dict[str, Any]] = []
+        for ctx_entry in raw_row_ctxs:
+            if not isinstance(ctx_entry, dict):
+                continue
+            orig_r = ctx_entry.get("row_idx")
+            if (
+                isinstance(orig_r, int)
+                and not isinstance(orig_r, bool)
+                and orig_r in row_index_map
+            ):
+                updated = dict(ctx_entry)
+                updated["row_idx"] = row_index_map[orig_r]
+                remapped_ctxs.append(updated)
+        grid["row_condition_contexts"] = remapped_ctxs
     return replace(
         block,
         content_text=_rows_text(chosen),
@@ -675,13 +723,117 @@ def _deferred_result(
     )
 
 
+def _split_dual_state_candidates(
+    candidates: list[ExtractedPropertyCandidate],
+    block: ParsedBlockDraft,
+) -> list[ExtractedPropertyCandidate]:
+    """Split non-suspect ``dual_state_slash_values`` candidates into dry/conditioned rows.
+
+    Never splits ``is_ocr_suspect=True`` cells and never keeps the merged
+    ``unspecified`` row alongside split rows (preventing ``same_conflict_key``).
+    """
+
+    if not candidates or str(block.block_type).lower() != "table":
+        return candidates
+    grid = block.table_grid_json or {}
+    dual_entries = grid.get("dual_state_slash_values")
+    if not isinstance(dual_entries, list) or not dual_entries:
+        return candidates
+    non_suspect: dict[tuple[int, int], dict[str, Any]] = {}
+    for entry in dual_entries:
+        if not isinstance(entry, dict) or entry.get("is_ocr_suspect"):
+            continue
+        r_idx = entry.get("row_idx")
+        c_idx = entry.get("col_idx")
+        if isinstance(r_idx, int) and isinstance(c_idx, int):
+            non_suspect[(r_idx, c_idx)] = entry
+    if not non_suspect:
+        return candidates
+
+    def _has_split_digit(val: Any) -> str | None:
+        text = str(val or "").strip()
+        if not text or not re.search(r"\d", text):
+            return None
+        return text
+
+    def _norm_dual_raw(text: str) -> str:
+        cleaned = re.sub(r"\^?\{\[[^\]]+\]\}|\[[0-9A-Za-z]{1,3}\]", "", text)
+        cleaned = cleaned.replace("$", "").replace("−", "-").replace("–", "-").replace("—", "-")
+        return re.sub(r"\s+", "", cleaned).strip()
+
+    out: list[ExtractedPropertyCandidate] = []
+    seen_split_keys: set[tuple[int, int, str, str]] = set()
+    changed = False
+    for cand in candidates:
+        r_idx = cand.source_row_idx
+        c_idx = cand.source_col_idx
+        entry = non_suspect.get((r_idx, c_idx)) if (r_idx is not None and c_idx is not None) else None
+        if entry is None:
+            out.append(cand)
+            continue
+        state_norm = (cand.condition_state or "").strip().casefold()
+        raw_text = (cand.raw_value_str or "").strip()
+        entry_raw = str(entry.get("raw") or "").strip()
+        # Only split when raw_value_str matches the cell's full dual-state expression;
+        # never overwrite a mismatched/hallucinated number just because state is unspecified.
+        is_merged = bool(
+            entry_raw
+            and raw_text
+            and _norm_dual_raw(raw_text) == _norm_dual_raw(entry_raw)
+        )
+        if is_merged:
+            emitted_any = False
+            for state_key, val_key in (("dry", "dry"), ("conditioned", "cond")):
+                half_val = _has_split_digit(entry.get(val_key))
+                if half_val is None:
+                    continue
+                dedupe_key = (int(r_idx), int(c_idx), cand.property_name_std, state_key)
+                if dedupe_key in seen_split_keys:
+                    emitted_any = True
+                    continue
+                seen_split_keys.add(dedupe_key)
+                out.append(
+                    cand.model_copy(
+                        update={
+                            "raw_value_str": half_val,
+                            "condition_state": state_key,
+                            "dual_state_split": state_key,
+                        }
+                    )
+                )
+                emitted_any = True
+            if emitted_any:
+                changed = True
+                continue
+            out.append(cand)
+            continue
+        if state_norm in {"dry", "cond", "conditioned"}:
+            canon_state = "dry" if state_norm == "dry" else "conditioned"
+            dedupe_key = (int(r_idx), int(c_idx), cand.property_name_std, canon_state)
+            if dedupe_key in seen_split_keys:
+                changed = True
+                continue
+            expected_val = _has_split_digit(entry.get("dry" if canon_state == "dry" else "cond"))
+            if expected_val is not None and raw_text == expected_val:
+                seen_split_keys.add(dedupe_key)
+                if cand.dual_state_split != canon_state:
+                    changed = True
+                    cand = cand.model_copy(
+                        update={"condition_state": canon_state, "dual_state_split": canon_state}
+                    )
+                out.append(cand)
+                continue
+        out.append(cand)
+    return out if changed else candidates
+
+
 def _messages(
     block: ParsedBlockDraft,
     doc_context: DocumentGradeContext,
     schema_version: str,
 ) -> list[dict[str, str]]:
     grid = block.table_grid_json or {}
-    payload = {
+    payload: dict[str, Any] = {
         "block_id": block.block_id,
         "block_type": block.block_type,
         "caption": block.caption,
@@ -694,6 +846,9 @@ def _messages(
         "schema_version": schema_version,
         "table_grid_json": block.table_grid_json,
     }
+    row_ctxs = grid.get("row_condition_contexts")
+    if row_ctxs:
+        payload["row_condition_contexts"] = row_ctxs
     user = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return [
         {"role": "system", "content": _SYSTEM_PROMPT},
@@ -710,8 +865,13 @@ def _parse_candidates(parsed: Any, content: str) -> tuple[list[ExtractedProperty
         return [], "response_has_no_candidates"
     candidates: list[ExtractedPropertyCandidate] = []
     for row in rows:
+        sanitized = {
+            key: value
+            for key, value in row.items()
+            if key in _ALLOWED_LLM_CANDIDATE_FIELDS and key not in _SERVER_PROVENANCE_FIELDS
+        }
         try:
-            candidates.append(ExtractedPropertyCandidate.model_validate(row))
+            candidates.append(ExtractedPropertyCandidate.model_validate(sanitized))
         except ValidationError:
             continue
     return candidates, None
