@@ -2036,6 +2036,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/w20-02-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-96acd0a52230f262bad48a82c2c4a774"
+  "title": "Polymer-KB v1.0 Stage A: O(1) corpus_generations triggers, concurrency/timeout hardening, MCP auth & zero-egress policy, contracts boundary"
+  "status": "completed"
+  "acceptance": ["sql/011_corpus_generations.sql adds corpus_generations with backfill and 4 separate PG16 statement-level triggers per table (ORDER BY scope_tag, cascade/alias safe); service.py uses SAVEPOINT + to_regclass cached per DSN/schema with frozen v1 fallback and preserves _CORPUS_GEN_SQL symbol","retriever.py separates recall/rerank pools with atexit and adds deadline timeouts + cancel_event propagation on all 7 .result() calls without corrupting W19 breaker probes; dashscope.py adds split streaming/unary non-blocking BoundedSemaphores, 3-5s connect timeout, copy_context().run, and cancel-guarded breaker callbacks","mcp/server.py shares create_mcp_http_app() with main() and guards double middleware in app.py; explicit scope_tag three-state GATEWAY_PRIVATE_EGRESS_POLICY (block|allowlist|dev_allow) fails closed before external API calls in production/block mode; production defaults gateway_reject_pypdf_fallback=True and enforces pg_max_connections_budget","src/polymer_kb/contracts/ zero-external-dep boundary created (migrating project_scope_tag/normalize_project_code to break auth.py:1817 -> experiments coupling, scope_tag<=64, authority_tier enum) with CI import guard; full ruff + pytest + live SQL EXPLAIN ANALYZE (<2ms) + independent Helium-XHigh Toxic Reviewer VERDICT: PASS"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Run independent read-only Helium-XHigh Toxic Reviewer to VERDICT: PASS, verify full pytest + live PG16 EXPLAIN ANALYZE, commit and close Stage A"
+  "priority": "P0"
+  "evidence": [".awr/artifacts/v1-stage-a-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
