@@ -29,7 +29,6 @@ from polymer_kb.api.schemas import (
     EvidenceSourceResponse,
     HealthResponse,
     LiteratureSearchResponse,
-    ProjectListResponse,
     ReadinessResponse,
     ResolveEntityResponse,
     RouteDecisionPayload,
@@ -49,9 +48,6 @@ _REST_PATHS = {
     "/api/v1/search/literature",
     "/api/v1/evidence/{block_id}",
     "/api/v1/documents/{doc_id}/revisions",
-    "/api/v1/projects",
-    "/api/v1/projects/{project_code}/snapshot",
-    "/api/v1/projects/{project_code}/advise",
     "/api/v1/catalog/overview",
     "/api/v1/catalog/documents",
     "/api/v1/catalog/grades",
@@ -81,9 +77,6 @@ class _FakeGatewayService:
         self.answer_calls: list[Any] = []
         self.lit_calls: list[Any] = []
         self.revisions_calls: list[Any] = []
-        self.project_calls: list[Any] = []
-        self.snapshot_calls: list[Any] = []
-        self.advise_calls: list[Any] = []
         self.close_calls = 0
         self.answer_hook: Any = None
 
@@ -210,23 +203,6 @@ class _FakeGatewayService:
         caller_scope_filter: str = "public",
     ) -> Any:
         self.revisions_calls.append((doc_id, caller_scope_filter))
-        return None
-
-    def list_projects(self, *, caller_scope_filter: str = "public") -> ProjectListResponse:
-        self.project_calls.append(caller_scope_filter)
-        return ProjectListResponse(projects=[])
-
-    def get_project_snapshot(
-        self,
-        project_code: str,
-        *,
-        caller_scope_filter: str = "public",
-    ) -> Any:
-        self.snapshot_calls.append((project_code, caller_scope_filter))
-        return None
-
-    def advise_next_experiment(self, project_code: str, body: Any) -> Any:
-        self.advise_calls.append((project_code, body))
         return None
 
     def close(self) -> None:
@@ -560,7 +536,7 @@ def test_rest_endpoint_defense_in_depth_blocks_non_json_and_unauthenticated() ->
             assert r_nested.status_code == 403, f"{path}: {r_nested.text}"
             assert r_nested.json()["error"]["code"] == "FORBIDDEN_SCOPE"
 
-        # 3) Literature and Mode D advise with non-standard Content-Type
+        # 3) Literature with non-standard Content-Type
         r_lit = client.post(
             "/api/v1/search/literature",
             content=json.dumps({"query": "PA66", "caller_scope_filter": "project:secret"}),
@@ -569,13 +545,13 @@ def test_rest_endpoint_defense_in_depth_blocks_non_json_and_unauthenticated() ->
         assert r_lit.status_code == 403
         assert r_lit.json()["error"]["code"] == "FORBIDDEN_SCOPE"
 
+        # Legacy Mode D advise route is removed (404 even with authorized scope)
         r_adv = client.post(
             "/api/v1/projects/secret/advise",
-            content=json.dumps({"query": "next?", "caller_scope_filter": "project:secret"}),
-            headers=headers,
+            content=json.dumps({"query": "next?", "caller_scope_filter": "public"}),
+            headers={"X-API-Key": _KEY_PUBLIC, "Content-Type": "application/json"},
         )
-        assert r_adv.status_code == 403
-        assert r_adv.json()["error"]["code"] == "FORBIDDEN_SCOPE"
+        assert r_adv.status_code == 404
 
     # 4) Calling endpoint handlers directly with ANONYMOUS_PRINCIPAL (authenticated=False)
     #    must fail closed with 401 via _require_authenticated / _enforce_scope.
@@ -598,7 +574,6 @@ def test_rest_endpoint_defense_in_depth_blocks_non_json_and_unauthenticated() ->
     assert service.routed_query_calls == []
     assert service.answer_calls == []
     assert service.lit_calls == []
-    assert service.advise_calls == []
     assert service.resolve_calls == []
     assert service.evidence_calls == []
 

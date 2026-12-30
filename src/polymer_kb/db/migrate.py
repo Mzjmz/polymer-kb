@@ -140,23 +140,49 @@ class MigrationChecksumError(RuntimeError):
         )
 
 
+OPT_IN_MIGRATIONS: frozenset[str] = frozenset(
+    {"012_archive_legacy_studio_tables.sql"}
+)
+
+
 def sql_directory() -> Path:
     """Directory of ``*.sql`` migrations, next to the project root."""
 
     return get_settings().project_root / "sql"
 
 
+def discover_migrations(
+    directory: Path | None = None,
+    *,
+    include_opt_in: bool = False,
+) -> list[Path]:
+    """Return ordered ``*.sql`` migration files, excluding opt-in archives by default."""
+
+    target_dir = sql_directory() if directory is None else directory
+    if not target_dir.is_dir():
+        raise FileNotFoundError(f"SQL directory not found: {target_dir}")
+    return sorted(
+        path
+        for path in target_dir.glob("*.sql")
+        if path.is_file() and (include_opt_in or path.name not in OPT_IN_MIGRATIONS)
+    )
+
+
 def apply_migrations(
     database_url: str | None = None,
     *,
     allow_frozen_v1_migrate: bool = False,
+    apply_archive_012: bool = False,
 ) -> list[str]:
     """Apply pending ``sql/*.sql`` files in name order.
 
     Refuses to migrate databases listed in ``frozen_v1_db_names`` (default:
     ``("polymer_kb",)``) unless ``allow_frozen_v1_migrate=True`` is supplied.
-    Returns the versions applied by this call. An empty list means every file
-    was already applied and still matches its checksum.
+    Opt-in archive migrations listed in ``OPT_IN_MIGRATIONS`` (including
+    ``012_archive_legacy_studio_tables.sql``) are skipped unless
+    ``apply_archive_012=True`` is explicitly passed.
+    Returns the versions applied by this call. An empty list means every
+    selected file was already applied and still matches its checksum.
     """
 
     frozen_names = _frozen_v1_names()
@@ -166,10 +192,7 @@ def apply_migrations(
         frozen_names,
         allow_frozen_v1_migrate=allow_frozen_v1_migrate,
     )
-    directory = sql_directory()
-    if not directory.is_dir():
-        raise FileNotFoundError(f"SQL directory not found: {directory}")
-    scripts = sorted(path for path in directory.glob("*.sql") if path.is_file())
+    scripts = discover_migrations(include_opt_in=apply_archive_012)
     applied: list[str] = []
     with connect(database_url) as conn:
         live_db = _live_conn_dbname(conn)
@@ -217,11 +240,20 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Allow running migrations against frozen v1 databases (e.g. polymer_kb).",
     )
+    parser.add_argument(
+        "--apply-archive-012",
+        action="store_true",
+        help=(
+            "Opt in to running 012_archive_legacy_studio_tables.sql (drops legacy "
+            "Studio/L5 tables; NEVER run on frozen v1 database polymer_kb)."
+        ),
+    )
     args = parser.parse_args(argv)
     try:
         applied = apply_migrations(
             args.database_url,
             allow_frozen_v1_migrate=bool(args.allow_frozen_v1_migrate),
+            apply_archive_012=bool(args.apply_archive_012),
         )
     except (MigrationChecksumError, RuntimeError) as exc:
         print(str(exc), file=sys.stderr)

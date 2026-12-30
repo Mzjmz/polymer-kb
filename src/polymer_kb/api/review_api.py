@@ -1,8 +1,8 @@
-"""Web workflow routes: template download, experiment import, and review queue.
+"""Review queue REST API routes.
 
-All routes are registered with ``include_in_schema=False`` so the locked
-15-path public OpenAPI contract remains unchanged. Importing this module
-performs no disk, database, or network IO.
+All routes are registered with ``include_in_schema=False`` so the public v2.0
+``/openapi.json`` contract remains strictly limited to the 12 pure-RAG paths.
+Importing this module performs no disk, database, or network IO.
 """
 
 from __future__ import annotations
@@ -11,34 +11,36 @@ import json
 import logging
 import math
 import re
-import tempfile
-import zipfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext, suppress
-from pathlib import Path
-from typing import Annotated, Any, Literal
+from collections.abc import Callable
+from contextlib import nullcontext
+from typing import Any, Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
-from psycopg import Connection as PsycopgConnection
-from psycopg import ProgrammingError
-from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from pydantic import Field
-from starlette.concurrency import run_in_threadpool
 
+from polymer_kb.api._helpers import (
+    _check_conn_frozen_v1_write,
+    _frozen_db_names,
+    _frozen_v1_blocked_response,
+    _reject_nul_fields,
+    _require_admin_role,
+    _require_writer_role,
+    _resolve_policy,
+    _resolve_target_db_name,
+    _safe_redact,
+    _service_connection,
+)
 from polymer_kb.api.auth import (
     ANONYMOUS_PRINCIPAL,
     AuthPolicy,
-    GatewayAuthError,
     LazyAuthPolicy,
     get_current_principal,
     get_current_request_id,
 )
 from polymer_kb.api.middleware import error_envelope
 from polymer_kb.api.schemas import (
-    ImportIssuePayload,
-    ProjectImportResponse,
     ReviewBatchDecideRequest,
     ReviewBatchDecideResponse,
     ReviewBatchItemFailure,
@@ -48,44 +50,13 @@ from polymer_kb.api.schemas import (
     ReviewQueueResponse,
 )
 from polymer_kb.config import get_settings
-from polymer_kb.db.connection import connect
-from polymer_kb.experiments.importer import import_experiment_workbook, parse_experiment_workbook
-from polymer_kb.experiments.models import (
-    deterministic_exp_doc_id,
-    normalize_project_code,
-    project_scope_tag,
-)
-from polymer_kb.experiments.spreadsheet import (
-    DEFAULT_MAX_ZIP_ENTRIES,
-    DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
-    SHEET_FORMULATION,
-    SHEET_OUTCOMES,
-    SHEET_PROCESS,
-    SHEET_PROJECT,
-    SHEET_RESULTS,
-    SHEET_RUNS,
-    SHEET_TARGETS,
-    validate_safe_zip_archive,
-    write_experiment_template_xlsx,
-)
 from polymer_kb.ingestion.conflicts import ExpertConflictBlockedError, _optional_009_columns
 from polymer_kb.ingestion.review_cli import (
     approve_property,
     edit_approve_property,
     reject_property,
 )
-from polymer_kb.runtime import redact_secrets
 
-MAX_IMPORT_BYTES = 10 * 1024 * 1024
-MAX_XLSX_UNCOMPRESSED_BYTES = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES
-MAX_XLSX_MEMBERS = DEFAULT_MAX_ZIP_ENTRIES
-
-_ALLOWED_IMPORT_EXTENSIONS: frozenset[str] = frozenset({".xlsx", ".json"})
-_IMPORT_CHUNK_BYTES = 64 * 1024
-_WRITER_ROLES: frozenset[str] = frozenset({"reviewer", "admin"})
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
-_EMPTY_SETTINGS = object()
-_XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _audit_logger = logging.getLogger("polymer_kb.gateway.audit")
 _BATCH_APPROVE_BLOCKED_REASONS: frozenset[str] = frozenset(
     {
@@ -184,259 +155,6 @@ def _blocked_batch_approve_reason(
     return None
 
 
-def _safe_redact(message: str) -> str:
-    try:
-        return redact_secrets(message)
-    except Exception:  # noqa: BLE001 - error formatting must never crash
-        return redact_secrets(message, settings=_EMPTY_SETTINGS)
-
-
-def _resolve_policy(
-    policy_provider: LazyAuthPolicy | AuthPolicy | Callable[[], AuthPolicy],
-) -> AuthPolicy:
-    if isinstance(policy_provider, AuthPolicy):
-        return policy_provider
-    get_fn = getattr(policy_provider, "get", None)
-    if callable(get_fn):
-        return get_fn()
-    if callable(policy_provider):
-        return policy_provider()
-    raise TypeError("policy_provider must be an AuthPolicy, LazyAuthPolicy, or callable")
-
-
-def _require_writer_role(policy: AuthPolicy) -> None:
-    if policy.mode != "api_key":
-        return
-    principal = get_current_principal()
-    if principal is None or not principal.authenticated:
-        raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
-    if principal.role not in _WRITER_ROLES:
-        raise GatewayAuthError(
-            403,
-            "FORBIDDEN_ROLE",
-            "Reviewer or admin role is required for write operations.",
-        )
-
-
-def _require_admin_role(policy: AuthPolicy) -> None:
-    if policy.mode != "api_key":
-        return
-    principal = get_current_principal()
-    if principal is None or not principal.authenticated:
-        raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
-    if principal.role != "admin":
-        raise GatewayAuthError(
-            403,
-            "FORBIDDEN_ROLE",
-            "Admin role is required to override frozen v1 write protection.",
-        )
-
-
-def _contains_nul(obj: Any) -> bool:
-    stack: list[Any] = [obj]
-    while stack:
-        current = stack.pop()
-        if isinstance(current, str):
-            if "\x00" in current:
-                return True
-        elif isinstance(current, dict):
-            for key, val in current.items():
-                stack.append(key)
-                stack.append(val)
-        elif isinstance(current, (list, tuple, set)):
-            stack.extend(current)
-    return False
-
-
-def _safe_source_name(filename: str | None, fallback_ext: str) -> str:
-    raw = Path(filename or "").name
-    cleaned = _CONTROL_CHARS_RE.sub("", raw).strip()
-    cleaned = cleaned.replace("\\", "_").replace("/", "_")
-    if not cleaned or cleaned in {".", ".."}:
-        return f"upload{fallback_ext}"
-    if len(cleaned) > 128:
-        stem = Path(cleaned).stem[: 128 - len(fallback_ext)]
-        return f"{stem}{fallback_ext}"
-    return cleaned
-
-
-def _validate_xlsx_zip_safety(raw_bytes: bytes) -> None:
-    validate_safe_zip_archive(
-        raw_bytes,
-        label="xlsx",
-        max_members=MAX_XLSX_MEMBERS,
-        max_uncompressed_bytes=MAX_XLSX_UNCOMPRESSED_BYTES,
-        chunk_bytes=_IMPORT_CHUNK_BYTES,
-    )
-
-
-def _infer_issue_sheet(field: str | None) -> str | None:
-    if not field:
-        return None
-    if field.startswith("project.target_spec"):
-        return SHEET_TARGETS
-    if field.startswith("project."):
-        return SHEET_PROJECT
-    if field.startswith("formulation"):
-        return SHEET_FORMULATION
-    if field.startswith("process_params"):
-        return SHEET_PROCESS
-    if field.startswith("test_results"):
-        return SHEET_RESULTS
-    if field.startswith("outcomes"):
-        return SHEET_OUTCOMES
-    if field.startswith(("runs", "run_code", "parent_run_code", "overall_status", "run_date")):
-        return SHEET_RUNS
-    return None
-
-
-def _extract_dbname_from_dsn(dsn: str | None) -> str:
-    if not isinstance(dsn, str) or not dsn.strip():
-        return ""
-    try:
-        info = conninfo_to_dict(dsn.strip())
-    except ProgrammingError:
-        return ""
-    raw_name = info.get("dbname")
-    if not isinstance(raw_name, str):
-        return ""
-    return raw_name.strip().rstrip("/")
-
-
-def _frozen_db_names(settings: Any) -> set[str]:
-    """Return explicit frozen v1 baseline database names from settings.
-
-    Always includes ``"polymer_kb"``. Never adds the active
-    ``settings.pg_database`` or ``settings.database_url`` so isolated/custom
-    production databases remain writable while ``polymer_kb`` stays guarded.
-    """
-
-    names: set[str] = {"polymer_kb"}
-    raw = getattr(settings, "frozen_v1_db_names", None)
-    items: list[Any] = []
-    if isinstance(raw, str):
-        stripped = raw.strip()
-        if stripped.startswith("["):
-            try:
-                parsed = json.loads(stripped)
-            except json.JSONDecodeError:
-                parsed = None
-            if isinstance(parsed, list):
-                items = parsed
-            else:
-                items = [part for part in stripped.split(",")]
-        elif stripped:
-            items = [part for part in stripped.split(",")]
-    elif isinstance(raw, (list, tuple, set, frozenset)):
-        items = list(raw)
-    for item in items:
-        cleaned = str(item or "").strip().rstrip("/").lower()
-        if cleaned:
-            names.add(cleaned)
-    return names
-
-
-def _is_psycopg_connection(conn: Any) -> bool:
-    if isinstance(conn, PsycopgConnection):
-        return True
-    cls = getattr(conn, "__class__", None)
-    mod = getattr(cls, "__module__", "")
-    return isinstance(mod, str) and (mod == "psycopg" or mod.startswith("psycopg."))
-
-
-def _current_conn_db_name(conn: Any) -> str:
-    cursor_fn = getattr(conn, "cursor", None)
-    if not callable(cursor_fn):
-        return ""
-    info = getattr(conn, "info", None)
-    tx_status = getattr(info, "transaction_status", None)
-    autocommit = bool(getattr(conn, "autocommit", False))
-    was_idle = (not autocommit) and (
-        (not isinstance(tx_status, bool) and tx_status == 0)
-        or getattr(tx_status, "name", "") == "IDLE"
-    )
-    is_real_pg = _is_psycopg_connection(conn)
-    row: Any = None
-    raised = False
-    try:
-        try:
-            cursor_ctx = cursor_fn(row_factory=dict_row)
-        except TypeError:
-            if is_real_pg:
-                raise
-            cursor_ctx = cursor_fn()
-        with cursor_ctx as cursor:
-            cursor.execute("SELECT current_database() AS db_name")
-            row = cursor.fetchone()
-    except (TypeError, AttributeError, NotImplementedError, ProgrammingError):
-        if is_real_pg:
-            raised = True
-            raise
-        return ""
-    except BaseException:
-        raised = True
-        raise
-    finally:
-        if was_idle:
-            rollback_fn = getattr(conn, "rollback", None)
-            if callable(rollback_fn):
-                if raised:
-                    with suppress(Exception):
-                        rollback_fn()
-                else:
-                    rollback_fn()
-    if isinstance(row, dict):
-        raw = row.get("db_name")
-        return str(raw).strip().rstrip("/") if raw is not None else ""
-    if isinstance(row, (tuple, list)) and row and row[0] is not None:
-        return str(row[0]).strip().rstrip("/")
-    return ""
-
-
-def _frozen_v1_blocked_response() -> JSONResponse:
-    return error_envelope(
-        status_code=409,
-        code="FROZEN_V1_WRITE_BLOCKED",
-        message=(
-            "Refusing write to frozen v1 database; pass allow_v1_write=true "
-            "or target an isolated database."
-        ),
-        request_id=get_current_request_id(),
-    )
-
-
-def _check_conn_frozen_v1_write(
-    conn: Any,
-    *,
-    allow_v1_write: bool,
-    settings: Any | None = None,
-) -> JSONResponse | None:
-    if allow_v1_write:
-        return None
-    active_settings = settings if settings is not None else get_settings()
-    frozen_dbs = _frozen_db_names(active_settings)
-    live_db = _current_conn_db_name(conn)
-    if live_db and live_db.lower() in frozen_dbs:
-        return _frozen_v1_blocked_response()
-    return None
-
-
-def _resolve_target_db_name(
-    service: Any,
-    *,
-    ui_db_name: str | None = None,
-    settings: Any | None = None,
-) -> str:
-    _ = ui_db_name  # display-only label must never govern frozen-v1 write checks
-    active_settings = settings if settings is not None else get_settings()
-    fallback_db = (getattr(active_settings, "pg_database", "") or "").strip().rstrip("/")
-    effective_dsn = getattr(service, "_database_url", None) or getattr(
-        active_settings, "database_url", None
-    )
-    parsed = _extract_dbname_from_dsn(effective_dsn)
-    return parsed or fallback_db
-
-
 def _escape_like_literal(prefix: str) -> str:
     return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -483,30 +201,6 @@ def _build_batch_scope_predicate(
     return "(" + " OR ".join(clauses) + ")", params
 
 
-@contextmanager
-def _service_connection(service: Any) -> Iterator[Any]:
-    conn_ctx = getattr(service, "_connection", None)
-    if callable(conn_ctx):
-        with conn_ctx() as conn:
-            yield conn
-        return
-    injected = getattr(service, "_conn", None)
-    if injected is not None:
-        yield injected
-        return
-    with connect(getattr(service, "_database_url", None)) as conn:
-        yield conn
-
-
-def _reject_nul_fields(fields: dict[str, str | None]) -> None:
-    for name, value in fields.items():
-        if value is not None and "\x00" in value:
-            raise HTTPException(
-                status_code=422,
-                detail=f"{name} must not contain NUL bytes",
-            )
-
-
 def _text_or_none(value: Any) -> str | None:
     if value is None:
         return None
@@ -523,15 +217,15 @@ def _float_or_none(value: Any) -> float | None:
     return fval if math.isfinite(fval) else None
 
 
-class _WorkflowReviewQueueItemPayload(ReviewQueueItemPayload):
+class _ReviewQueueItemPayload(ReviewQueueItemPayload):
     blocked_high_risk_reason: str | None = None
 
 
-class _WorkflowReviewQueueResponse(ReviewQueueResponse):
-    items: list[_WorkflowReviewQueueItemPayload] = Field(default_factory=list)
+class _ReviewQueueResponse(ReviewQueueResponse):
+    items: list[_ReviewQueueItemPayload] = Field(default_factory=list)
 
 
-def _build_review_item(row: dict[str, Any]) -> _WorkflowReviewQueueItemPayload:
+def _build_review_item(row: dict[str, Any]) -> _ReviewQueueItemPayload:
     extra = row.get("condition_extra_json")
     extra_dict = extra if isinstance(extra, dict) else {}
     load_kg = row.get("condition_load_kg")
@@ -544,7 +238,7 @@ def _build_review_item(row: dict[str, Any]) -> _WorkflowReviewQueueItemPayload:
         row.get("reason_code"),
         row.get("verifier_report_json"),
     )
-    return _WorkflowReviewQueueItemPayload(
+    return _ReviewQueueItemPayload(
         review_id=int(row["review_id"]),
         prop_id=_text_or_none(row.get("prop_id")),
         block_id=_text_or_none(row.get("block_id")),
@@ -582,349 +276,22 @@ def _build_review_item(row: dict[str, Any]) -> _WorkflowReviewQueueItemPayload:
     )
 
 
-def create_workflows_router(
+def create_review_router(
     service: Any,
     *,
-    policy_provider: LazyAuthPolicy | Callable[[], AuthPolicy],
+    policy_provider: LazyAuthPolicy | AuthPolicy | Callable[[], AuthPolicy],
     require_authenticated: Callable[[], None],
     enforce_scope: Callable[[str], str],
     ui_db_name: str | None = None,
 ) -> APIRouter:
-    """Build an APIRouter exposing template download, project import, and review APIs."""
+    """Build an APIRouter exposing review queue and reviewer decision APIs."""
 
+    _ = ui_db_name  # display-only label must never govern frozen-v1 checks
     router = APIRouter()
-
-    @router.get("/api/v1/projects/template.xlsx", include_in_schema=False)
-    def download_project_template(sample: bool = True) -> Response:
-        require_authenticated()
-        fname = (
-            "experiment_template_sample.xlsx"
-            if sample
-            else "experiment_template_blank.xlsx"
-        )
-        with tempfile.TemporaryDirectory(prefix="polymer_kb_tpl_") as tmp_dir:
-            tmp_file = Path(tmp_dir) / fname
-            write_experiment_template_xlsx(tmp_file, include_sample=sample)
-            data = tmp_file.read_bytes()
-        return Response(
-            content=data,
-            media_type=_XLSX_MEDIA_TYPE,
-            headers={
-                "Content-Disposition": f'attachment; filename="{fname}"',
-                "Cache-Control": "no-store",
-            },
-        )
-
-    def _process_import_sync(
-        raw_bytes: bytes,
-        raw_filename: str,
-        suffix: str,
-        *,
-        policy: AuthPolicy,
-        dry_run: bool,
-        enqueue_outbox: bool,
-        sync: bool,
-        allow_v1_write: bool,
-        declared_scope: str | None = None,
-        declared_project_code: str | None = None,
-    ) -> ProjectImportResponse | JSONResponse:
-        if suffix == ".xlsx":
-            try:
-                _validate_xlsx_zip_safety(raw_bytes)
-            except ValueError as exc:
-                return error_envelope(
-                    status_code=422,
-                    code="INVALID_XLSX",
-                    message=_safe_redact(str(exc)),
-                    request_id=get_current_request_id(),
-                )
-
-        safe_source_name = _safe_source_name(raw_filename, suffix)
-        with tempfile.TemporaryDirectory(prefix="polymer_kb_imp_") as tmp_dir:
-            upload_path = Path(tmp_dir) / f"upload{suffix}"
-            upload_path.write_bytes(raw_bytes)
-            try:
-                workbook = parse_experiment_workbook(upload_path)
-            except (
-                ValueError,
-                json.JSONDecodeError,
-                KeyError,
-                zipfile.BadZipFile,
-                RecursionError,
-            ) as exc:
-                return error_envelope(
-                    status_code=422,
-                    code="INVALID_WORKBOOK",
-                    message=_safe_redact(str(exc)),
-                    request_id=get_current_request_id(),
-                )
-
-        if _contains_nul(workbook.model_dump()):
-            return error_envelope(
-                status_code=422,
-                code="INVALID_WORKBOOK",
-                message="Workbook content must not contain NUL bytes.",
-                request_id=get_current_request_id(),
-            )
-
-        try:
-            project_code = normalize_project_code(workbook.project.project_code)
-        except ValueError as exc:
-            if policy.mode == "api_key":
-                return error_envelope(
-                    status_code=422,
-                    code="INVALID_PROJECT_CODE",
-                    message=_safe_redact(str(exc)),
-                    request_id=get_current_request_id(),
-                )
-            project_code = None
-
-        if project_code is not None:
-            expected_scope = project_scope_tag(project_code)
-            if declared_project_code is not None and project_code != declared_project_code:
-                return error_envelope(
-                    status_code=403,
-                    code="FORBIDDEN_SCOPE",
-                    message="Workbook project_code does not match declared project_code.",
-                    request_id=get_current_request_id(),
-                )
-            if declared_scope is not None and expected_scope != declared_scope:
-                return error_envelope(
-                    status_code=403,
-                    code="FORBIDDEN_SCOPE",
-                    message="Workbook project scope does not match declared caller_scope_filter.",
-                    request_id=get_current_request_id(),
-                )
-            if policy.mode == "api_key":
-                enforce_scope(expected_scope)
-                if not dry_run:
-                    _require_writer_role(policy)
-
-        active_settings = get_settings()
-        frozen_dbs = _frozen_db_names(active_settings)
-        if not dry_run and not allow_v1_write and getattr(service, "_conn", None) is None:
-            target_db = _resolve_target_db_name(service, settings=active_settings)
-            if target_db and target_db.lower() in frozen_dbs:
-                return _frozen_v1_blocked_response()
-
-        if not dry_run and not allow_v1_write:
-            with _service_connection(service) as conn:
-                blocked = _check_conn_frozen_v1_write(
-                    conn,
-                    allow_v1_write=allow_v1_write,
-                    settings=active_settings,
-                )
-                if blocked is not None:
-                    return blocked
-                use_tx = (
-                    getattr(service, "_conn", None) is None
-                    and callable(getattr(conn, "transaction", None))
-                )
-                tx_ctx = conn.transaction() if use_tx else nullcontext()
-                with tx_ctx:
-                    result = import_experiment_workbook(
-                        workbook,
-                        conn=conn,
-                        database_url=None,
-                        source_name=safe_source_name,
-                        dry_run=dry_run,
-                        enqueue_outbox=enqueue_outbox,
-                    )
-        else:
-            result = import_experiment_workbook(
-                workbook,
-                conn=getattr(service, "_conn", None),
-                database_url=getattr(service, "_database_url", None),
-                source_name=safe_source_name,
-                dry_run=dry_run,
-                enqueue_outbox=enqueue_outbox,
-            )
-
-        sync_summary: dict[str, Any] | None = None
-        warnings: list[str] = []
-        if sync and not dry_run and result.valid and enqueue_outbox and result.outbox_enqueued > 0:
-            retriever = getattr(service, "_retriever", None)
-            index_store = getattr(retriever, "index_store", None) if retriever is not None else None
-            embed_fn = getattr(retriever, "embed_fn", None) if retriever is not None else None
-            db_url = getattr(service, "_database_url", None) or getattr(
-                retriever, "database_url", None
-            )
-            if index_store is not None and callable(embed_fn) and isinstance(db_url, str) and db_url:
-                imported_doc_ids = (
-                    [
-                        deterministic_exp_doc_id(project_code, run.run_code)
-                        for run in workbook.runs
-                        if isinstance(run.run_code, str) and run.run_code.strip()
-                    ]
-                    if project_code is not None
-                    else []
-                )
-                if imported_doc_ids:
-                    try:
-                        from polymer_kb.sync.worker import MilvusSyncWorker
-
-                        worker = MilvusSyncWorker(
-                            database_url=db_url,
-                            index_store=index_store,
-                            embed_fn=embed_fn,
-                        )
-                        raw_summary = worker.drain(doc_ids=imported_doc_ids).as_dict()
-                        if isinstance(raw_summary.get("errors"), list):
-                            raw_summary = dict(raw_summary)
-                            raw_summary["errors"] = [
-                                _safe_redact(str(err)) for err in raw_summary["errors"]
-                            ]
-                        sync_summary = raw_summary
-                    except Exception as exc:  # noqa: BLE001 - committed PG import still returns 200
-                        warnings.append(f"sync_failed: {_safe_redact(str(exc))}")
-            else:
-                warnings.append("sync_skipped: retriever not initialized or offline")
-
-        issues = [
-            ImportIssuePayload(
-                severity=issue.severity,
-                sheet=_infer_issue_sheet(issue.field),
-                run_code=issue.run_code,
-                field=issue.field,
-                message=issue.message,
-            )
-            for issue in result.validation.issues
-        ]
-        return ProjectImportResponse(
-            project_code=result.project_code,
-            project_id=result.project_id,
-            scope_tag=result.scope_tag,
-            dry_run=result.dry_run,
-            valid=result.valid,
-            runs_imported=result.runs_imported,
-            properties_imported=result.properties_imported,
-            outcomes_imported=result.outcomes_imported,
-            outbox_enqueued=result.outbox_enqueued,
-            issues=issues,
-            sync_summary=sync_summary,
-            warnings=warnings,
-        )
-
-    @router.post(
-        "/api/v1/projects/import",
-        response_model=ProjectImportResponse,
-        include_in_schema=False,
-    )
-    async def import_project(
-        file: Annotated[UploadFile, File()],
-        dry_run: bool = Form(True),
-        enqueue_outbox: bool = Form(True),
-        sync: bool = Form(False),
-        allow_v1_write: bool = Form(False),
-        caller_scope_filter: str | None = Form(None),
-        project_code: str | None = Form(None),
-    ) -> ProjectImportResponse | JSONResponse:
-        try:
-            require_authenticated()
-            policy = _resolve_policy(policy_provider)
-            _reject_nul_fields(
-                {
-                    "caller_scope_filter": caller_scope_filter,
-                    "project_code": project_code,
-                }
-            )
-            if not dry_run:
-                _require_writer_role(policy)
-                if allow_v1_write and policy.mode == "api_key":
-                    _require_admin_role(policy)
-
-            declared_scope: str | None = None
-            declared_project_code: str | None = None
-            if caller_scope_filter is not None and caller_scope_filter.strip():
-                declared_scope = enforce_scope(caller_scope_filter.strip())
-            if project_code is not None and project_code.strip():
-                try:
-                    declared_project_code = normalize_project_code(project_code.strip())
-                except ValueError as exc:
-                    return error_envelope(
-                        status_code=422,
-                        code="INVALID_PROJECT_CODE",
-                        message=_safe_redact(str(exc)),
-                        request_id=get_current_request_id(),
-                    )
-                expected_declared_scope = project_scope_tag(declared_project_code)
-                if declared_scope is not None and declared_scope != expected_declared_scope:
-                    return error_envelope(
-                        status_code=403,
-                        code="FORBIDDEN_SCOPE",
-                        message=(
-                            "Declared caller_scope_filter does not match declared project_code."
-                        ),
-                        request_id=get_current_request_id(),
-                    )
-                declared_scope = enforce_scope(expected_declared_scope)
-            if policy.mode == "api_key":
-                principal = get_current_principal()
-                if principal is None or not principal.authenticated:
-                    raise GatewayAuthError(401, "UNAUTHORIZED", "Missing authentication context.")
-                if not principal.has_project_scope_access():
-                    raise GatewayAuthError(
-                        403,
-                        "FORBIDDEN_SCOPE",
-                        "Caller has no project scope access required for project import.",
-                    )
-
-            raw_filename = file.filename or ""
-            suffix = Path(raw_filename).suffix.lower()
-            if suffix not in _ALLOWED_IMPORT_EXTENSIONS:
-                return error_envelope(
-                    status_code=422,
-                    code="UNSUPPORTED_FILE_TYPE",
-                    message=(
-                        f"Unsupported file extension {suffix or '(none)'!r}; "
-                        "only .xlsx and .json are allowed."
-                    ),
-                    request_id=get_current_request_id(),
-                )
-
-            chunks: list[bytes] = []
-            total_bytes = 0
-            while True:
-                chunk = await file.read(_IMPORT_CHUNK_BYTES)
-                if not chunk:
-                    break
-                total_bytes += len(chunk)
-                if total_bytes > MAX_IMPORT_BYTES:
-                    return error_envelope(
-                        status_code=413,
-                        code="PAYLOAD_TOO_LARGE",
-                        message=f"Import file exceeds maximum size of {MAX_IMPORT_BYTES} bytes.",
-                        request_id=get_current_request_id(),
-                    )
-                chunks.append(chunk)
-            raw_bytes = b"".join(chunks)
-            if not raw_bytes:
-                return error_envelope(
-                    status_code=422,
-                    code="EMPTY_FILE",
-                    message="Uploaded import file is empty.",
-                    request_id=get_current_request_id(),
-                )
-
-            return await run_in_threadpool(
-                _process_import_sync,
-                raw_bytes,
-                raw_filename,
-                suffix,
-                policy=policy,
-                dry_run=dry_run,
-                enqueue_outbox=enqueue_outbox,
-                sync=sync,
-                allow_v1_write=allow_v1_write,
-                declared_scope=declared_scope,
-                declared_project_code=declared_project_code,
-            )
-        finally:
-            await file.close()
 
     @router.get(
         "/api/v1/review/queue",
-        response_model=_WorkflowReviewQueueResponse,
+        response_model=_ReviewQueueResponse,
         include_in_schema=False,
     )
     def review_queue(
@@ -935,7 +302,7 @@ def create_workflows_router(
         safe_deferral_only: bool = False,
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0, le=1_000_000),
-    ) -> _WorkflowReviewQueueResponse:
+    ) -> _ReviewQueueResponse:
         _reject_nul_fields(
             {
                 "caller_scope_filter": caller_scope_filter,
@@ -1016,7 +383,7 @@ def create_workflows_router(
                 )
                 rows = [dict(row) for row in cursor.fetchall()]
 
-        return _WorkflowReviewQueueResponse(
+        return _ReviewQueueResponse(
             scope_tag=effective_scope,
             status=status,
             total=total,
@@ -1327,21 +694,21 @@ def create_workflows_router(
                         _service_connection(service) as filter_conn,
                         filter_conn.cursor(row_factory=dict_row) as cursor,
                     ):
-                            cursor.execute(
-                                """
-                                SELECT mp.prop_id
-                                FROM material_properties mp
-                                JOIN raw_documents rd ON rd.doc_id = mp.doc_id
-                                WHERE mp.prop_id = ANY(%(ids)s)
-                                  AND rd.scope_tag = %(scope)s
-                                """,
-                                {"ids": raw_ids, "scope": effective_scope},
-                            )
-                            in_scope_set = {
-                                str(r["prop_id"])
-                                for r in cursor.fetchall()
-                                if r.get("prop_id") is not None
-                            }
+                        cursor.execute(
+                            """
+                            SELECT mp.prop_id
+                            FROM material_properties mp
+                            JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+                            WHERE mp.prop_id = ANY(%(ids)s)
+                              AND rd.scope_tag = %(scope)s
+                            """,
+                            {"ids": raw_ids, "scope": effective_scope},
+                        )
+                        in_scope_set = {
+                            str(r["prop_id"])
+                            for r in cursor.fetchall()
+                            if r.get("prop_id") is not None
+                        }
                     visible_ids = [pid for pid in raw_ids if pid in in_scope_set]
                 except Exception:  # noqa: BLE001 - fail closed: never leak foreign prop IDs
                     visible_ids = []
@@ -1727,8 +1094,5 @@ def create_workflows_router(
 
 
 __all__ = [
-    "MAX_IMPORT_BYTES",
-    "MAX_XLSX_MEMBERS",
-    "MAX_XLSX_UNCOMPRESSED_BYTES",
-    "create_workflows_router",
+    "create_review_router",
 ]

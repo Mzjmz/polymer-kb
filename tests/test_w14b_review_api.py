@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from polymer_kb.api import workflows as workflows_mod
+from polymer_kb.api import review_api as review_api_mod
 from polymer_kb.api.auth import AuthPolicy
 from polymer_kb.api.schemas import ReviewDecisionRequest, ReviewQueueItemPayload
 from polymer_kb.ingestion.conflicts import PropertyRowSnapshot
@@ -125,7 +125,7 @@ def _build_app(conn: _CaptureConn) -> FastAPI:
     policy = AuthPolicy(mode="none")
     app = FastAPI()
     app.include_router(
-        workflows_mod.create_workflows_router(
+        review_api_mod.create_review_router(
             _FakeService(conn),
             policy_provider=lambda: policy,
             require_authenticated=lambda: None,
@@ -288,7 +288,7 @@ def test_review_queue_dual_db_fallback_and_decision_passthrough() -> None:
     client = TestClient(app)
 
     # Pre-009 queue read: omits native 009 columns in SQL and reads fallback from extra_json
-    with patch.object(workflows_mod, "_optional_009_columns", return_value=()):
+    with patch.object(review_api_mod, "_optional_009_columns", return_value=()):
         resp = client.get("/api/v1/review/queue?caller_scope_filter=public&status=open")
     assert resp.status_code == 200
     item = resp.json()["items"][0]
@@ -323,7 +323,7 @@ def test_review_queue_dual_db_fallback_and_decision_passthrough() -> None:
 
         return _Res()
 
-    with patch.object(workflows_mod, "edit_approve_property", side_effect=_fake_edit_approve):
+    with patch.object(review_api_mod, "edit_approve_property", side_effect=_fake_edit_approve):
         res_ok = client.post(
             "/api/v1/review/42/decision",
             json={

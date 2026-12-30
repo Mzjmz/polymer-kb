@@ -443,7 +443,7 @@ class TestScopesHeadersAndBindPolicy:
         assert is_auth_exempt_path("/", "POST") is False
 
         assert is_heavy_llm_path("/api/v1/answer", "POST") is True
-        assert is_heavy_llm_path("/api/v1/projects/alpha/advise", "POST") is True
+        assert is_heavy_llm_path("/api/v1/projects/alpha/advise", "POST") is False
         assert is_heavy_llm_path("/mcp", "POST") is True
         assert is_heavy_llm_path("/mcp/", "POST") is True
         assert is_heavy_llm_path("/api/v1/answer", "GET") is False
@@ -538,18 +538,18 @@ class TestGatewayGovernanceMiddleware:
             assert unauth.json()["error"]["code"] == "UNAUTHORIZED"
 
             # Implicit default "public" denied for project-only key on GET scope-bearing endpoint
-            proj_default = client.get(
-                "/api/v1/projects", headers={"X-API-Key": "pk-proj-a"}
+            ev_default = client.get(
+                "/api/v1/evidence/blk_1", headers={"X-API-Key": "pk-proj-a"}
             )
-            assert proj_default.status_code == 403
-            assert proj_default.json()["error"]["code"] == "FORBIDDEN_SCOPE"
+            assert ev_default.status_code == 403
+            assert ev_default.json()["error"]["code"] == "FORBIDDEN_SCOPE"
 
             # Explicit allowed project scope succeeds on GET
-            proj_ok = client.get(
-                "/api/v1/projects?caller_scope_filter=project:alpha",
+            ev_ok = client.get(
+                "/api/v1/evidence/blk_1?caller_scope_filter=project:alpha",
                 headers={"X-API-Key": "pk-proj-a"},
             )
-            assert proj_ok.status_code == 200
+            assert ev_ok.status_code == 200
 
             # Public key cannot read project:alpha via query param
             pub_denied = client.get(

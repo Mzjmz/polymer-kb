@@ -352,7 +352,7 @@ def test_preauth_ip_failure_flood_guard_blocks_before_pbkdf2() -> None:
 
     asyncio.run(_run())
     rendered = metrics.render_prometheus()
-    assert 'polymer_kb_rate_limited_total{path_group="/api/v1/projects"} 2' in rendered
+    assert 'polymer_kb_rate_limited_total{path_group="/other"} 2' in rendered
     assert 'polymer_kb_errors_total{code="TOO_MANY_REQUESTS"} 2' in rendered
 
 
@@ -551,7 +551,7 @@ def test_auth_concurrency_semaphore_limits_and_releases_cleanly() -> None:
             assert resp.headers["Retry-After"] == "1"
     rendered = metrics.render_prometheus()
     expected_429 = statuses.count(429)
-    assert f'polymer_kb_rate_limited_total{{path_group="/api/v1/projects"}} {expected_429}' in rendered
+    assert f'polymer_kb_rate_limited_total{{path_group="/other"}} {expected_429}' in rendered
     assert f'polymer_kb_errors_total{{code="TOO_MANY_REQUESTS"}} {expected_429}' in rendered
 
 

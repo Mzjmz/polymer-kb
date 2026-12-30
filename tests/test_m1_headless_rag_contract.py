@@ -2,7 +2,7 @@
 
 Ensures frontend assets, inline UI fallback, SPA/browser-OIDC routes, and related
 settings/CI jobs stay completely removed while preserving all core RAG, PDF
-page-image, upload, review, OpenAPI (15 paths), and FastMCP (4 tools) contracts.
+page-image, upload, review, OpenAPI v2.0 (12 paths), and FastMCP (4 tools) contracts.
 """
 
 from __future__ import annotations
@@ -43,9 +43,6 @@ _EXPECTED_PUBLIC_OPENAPI_PATHS = frozenset(
         "/api/v1/search/literature",
         "/api/v1/evidence/{block_id}",
         "/api/v1/documents/{doc_id}/revisions",
-        "/api/v1/projects",
-        "/api/v1/projects/{project_code}/snapshot",
-        "/api/v1/projects/{project_code}/advise",
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
@@ -133,7 +130,7 @@ def test_removed_routes_require_auth_in_api_key_mode_while_healthz_exempt() -> N
         assert client.get("/api/v1/auth/oidc-config").status_code == 401
 
 
-def test_core_headless_endpoints_openapi_15_and_required_routes() -> None:
+def test_core_headless_endpoints_openapi_12_and_required_routes() -> None:
     class _ZeroIoProbe:
         def __init__(self) -> None:
             self.calls = 0
@@ -146,7 +143,11 @@ def test_core_headless_endpoints_openapi_15_and_required_routes() -> None:
             self.calls += 1
 
     probe = _ZeroIoProbe()
-    app = create_app(PolymerKBService(conn=probe), auth_policy=AuthPolicy(mode="none"))
+    app = create_app(
+        PolymerKBService(conn=probe),
+        auth_policy=AuthPolicy(mode="none"),
+        enable_openai_compat=True,
+    )
     registered_paths = {getattr(route, "path", None) for route in app.routes}
     for removed in (
         "/",
@@ -170,25 +171,29 @@ def test_core_headless_endpoints_openapi_15_and_required_routes() -> None:
 
         openapi = client.get("/openapi.json")
         assert openapi.status_code == 200
-        pub_paths = set(openapi.json()["paths"])
-        assert len(pub_paths) == 15
+        spec = openapi.json()
+        assert spec["info"]["version"] == "2.0.0"
+        pub_paths = set(spec["paths"])
+        assert len(pub_paths) == 12
         assert pub_paths == _EXPECTED_PUBLIC_OPENAPI_PATHS
 
         full_openapi = client.get("/openapi-full.json")
         assert full_openapi.status_code == 200
         full_spec_paths = full_openapi.json()["paths"]
         full_paths = set(full_spec_paths)
-        assert len(full_paths) == 36
+        assert len(full_paths) == 25
         op_count = sum(
             1
             for methods in full_spec_paths.values()
             for method in methods
             if method.lower() in {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
         )
-        assert op_count == 38
+        assert op_count == 25
         for required in _REQUIRED_CORE_ROUTES:
             assert required in full_paths, f"Missing required route {required!r}"
         assert "/api/v1/auth/oidc-config" not in full_paths
+        assert "/api/v1/projects" not in full_paths
+        assert "/api/v1/feedback" not in full_paths
 
 
 def test_fastmcp_keeps_exact_four_tools() -> None:

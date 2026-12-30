@@ -20,16 +20,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import json
-import logging
 import sys
 import threading
 import time
 import types
-import zipfile
 from datetime import UTC, datetime, timedelta
-from typing import Any, Self
+from typing import Any
 from unittest.mock import patch
 
 import httpx
@@ -38,13 +35,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import polymer_kb.api.auth as auth_mod
-import polymer_kb.api.workflows as workflows_mod
 from polymer_kb.api.auth import (
     AuthPolicy,
     AuthPrincipal,
     GatewayAuthError,
     _ApiKeyRecord,
-    enforce_current_scope,
     get_current_principal,
     hash_api_key,
     is_auth_exempt_path,
@@ -53,13 +48,10 @@ from polymer_kb.api.middleware import (
     _REDIS_TOKEN_BUCKET_LUA,
     _REDIS_TOKEN_BUCKET_PEEK_LUA,
     _REDIS_TOKEN_BUCKET_REFUND_LUA,
-    AUDIT_LOGGER_NAME,
     GatewayGovernanceMiddleware,
     RedisTokenBucketRateLimiter,
     install_gateway_middleware,
 )
-from polymer_kb.api.portal_extras import create_portal_extras_router
-from polymer_kb.api.workflows import create_workflows_router
 from polymer_kb.config import Settings
 
 _MIN_PBKDF2_ITERS = 100_000
@@ -177,54 +169,6 @@ class _FakeRedisClient:
         return self._backend.eval(script, numkeys, key, *args)
 
 
-class _FakeFeedbackCursor:
-    def __init__(self, conn: _FakeFeedbackConn) -> None:
-        self._conn = conn
-        self._row: dict[str, Any] | None = None
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        return None
-
-    def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
-        lower = sql.lower()
-        if "select current_database()" in lower:
-            self._row = {"db_name": self._conn.db_name}
-            return
-        if "insert into answer_feedback" in lower:
-            assert params is not None
-            fid = len(self._conn.rows) + 1
-            row = {
-                "feedback_id": fid,
-                "created_at": datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC),
-                **params,
-            }
-            self._conn.rows.append(row)
-            self._row = {"feedback_id": fid, "created_at": row["created_at"]}
-            return
-        self._row = None
-
-    def fetchone(self) -> dict[str, Any] | None:
-        return self._row
-
-
-class _FakeFeedbackConn:
-    def __init__(self, db_name: str = "polymer_kb_test_w14c") -> None:
-        self.db_name = db_name
-        self.autocommit = True
-        self.rows: list[dict[str, Any]] = []
-
-    def cursor(self, **_kwargs: Any) -> _FakeFeedbackCursor:
-        return _FakeFeedbackCursor(self)
-
-
-class _FakeService:
-    def __init__(self, conn: _FakeFeedbackConn | None = None) -> None:
-        self._conn = conn
-
-
 # ---------------------------------------------------------------------------
 # 1. Config defaults & blank-string coercion
 # ---------------------------------------------------------------------------
@@ -235,8 +179,6 @@ def test_w14c_settings_defaults_and_blank_env_coercion() -> None:
     assert cfg.gateway_probe_token == ""
     assert cfg.gateway_probe_allow_cidrs == ""
     assert cfg.gateway_metrics_token == ""
-    assert cfg.gateway_feedback_rate_limit_per_min == 30
-    assert cfg.gateway_feedback_min_role == ""
     assert cfg.gateway_auth_neg_cache_ttl_s == 15.0
     assert cfg.gateway_auth_neg_cache_max_size == 2048
     assert cfg.gateway_upload_reap_interval_s == 60.0
@@ -249,8 +191,6 @@ def test_w14c_settings_defaults_and_blank_env_coercion() -> None:
 
     blank_cfg = Settings(
         _env_file=None,
-        gateway_feedback_min_role="",
-        gateway_feedback_rate_limit_per_min="",  # type: ignore[arg-type]
         gateway_auth_neg_cache_ttl_s="",  # type: ignore[arg-type]
         gateway_auth_neg_cache_max_size="",  # type: ignore[arg-type]
         gateway_upload_reap_interval_s="",  # type: ignore[arg-type]
@@ -260,8 +200,6 @@ def test_w14c_settings_defaults_and_blank_env_coercion() -> None:
         gateway_limit_concurrency="",  # type: ignore[arg-type]
         gateway_timeout_graceful_shutdown="",  # type: ignore[arg-type]
     )
-    assert blank_cfg.gateway_feedback_min_role == ""
-    assert blank_cfg.gateway_feedback_rate_limit_per_min == 30
     assert blank_cfg.gateway_auth_neg_cache_ttl_s == 15.0
     assert blank_cfg.gateway_auth_neg_cache_max_size == 2048
     assert blank_cfg.gateway_workers == 1
@@ -442,177 +380,6 @@ def test_redis_auth_fail_limiter_shared_across_nodes_and_refunds(
 
 
 # ---------------------------------------------------------------------------
-# 4. Feedback independent rate limit, server request_id & write role policy
-# ---------------------------------------------------------------------------
-
-
-def _build_feedback_app(
-    policy: AuthPolicy,
-    *,
-    conn: _FakeFeedbackConn,
-    feedback_rate_limit_per_min: int | None = None,
-    llm_rate_limit_per_min: int = 0,
-) -> FastAPI:
-    app = FastAPI()
-    svc = _FakeService(conn)
-
-    def _require_auth() -> None:
-        if policy.mode == "api_key":
-            p = get_current_principal()
-            if p is None or not p.authenticated:
-                raise GatewayAuthError(401, "UNAUTHORIZED", "Missing auth.")
-
-    def _enforce_scope(scope: str) -> str:
-        return enforce_current_scope(policy, scope)
-
-    app.include_router(
-        create_portal_extras_router(
-            svc,
-            policy_provider=policy,
-            require_authenticated=_require_auth,
-            enforce_scope=_enforce_scope,
-        )
-    )
-    install_gateway_middleware(
-        app,
-        auth_policy=policy,
-        llm_rate_limit_per_min=llm_rate_limit_per_min,
-        feedback_rate_limit_per_min=feedback_rate_limit_per_min,
-        audit_log_enabled=False,
-    )
-    return app
-
-
-def test_feedback_default_rate_limit_and_server_request_id_anti_spoof(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    policy = AuthPolicy(
-        mode="api_key",
-        principals_by_key={
-            "pk-reader": AuthPrincipal(
-                caller_id="r1",
-                role="reader",
-                allowed_scopes=frozenset({"public"}),
-                authenticated=True,
-            ),
-            "pk-reviewer": AuthPrincipal(
-                caller_id="rev1",
-                role="reviewer",
-                allowed_scopes=frozenset({"public"}),
-                authenticated=True,
-            ),
-        },
-    )
-    conn = _FakeFeedbackConn()
-    app = _build_feedback_app(policy, conn=conn, llm_rate_limit_per_min=0, feedback_rate_limit_per_min=5)
-
-    local_settings = types.SimpleNamespace(
-        gateway_deployment_profile="local_dev",
-        gateway_feedback_min_role="",
-        frozen_v1_db_names=("polymer_kb",),
-        pg_database="polymer_kb_test_w14c",
-        database_url="postgresql://u:p@127.0.0.1:5432/polymer_kb_test_w14c",
-    )
-
-    with (
-        patch("polymer_kb.api.portal_extras.get_settings", return_value=local_settings),
-        caplog.at_level(logging.INFO, logger=AUDIT_LOGGER_NAME),
-        TestClient(app) as client,
-    ):
-        resp = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "pk-reader", "X-Request-ID": "srv_trace_123"},
-            json={
-                "query": "PA66 Tg?",
-                "rating": "up",
-                "caller_scope_filter": "public",
-                "request_id": "forged_client_id_999",
-            },
-        )
-        assert resp.status_code == 201
-        data = resp.json()
-        # Server generates an unforgeable fb_ request_id; header and body IDs are audit metadata.
-        assert data["request_id"].startswith("fb_")
-        assert data["request_id"] not in {"srv_trace_123", "forged_client_id_999"}
-        assert conn.rows[0]["request_id"] == data["request_id"]
-        audit_entries = [
-            json.loads(rec.getMessage())
-            for rec in caplog.records
-            if "answer_feedback_submitted" in rec.getMessage()
-        ]
-        assert audit_entries
-        assert audit_entries[-1]["request_id"] == data["request_id"]
-        assert audit_entries[-1]["http_request_id"] == "srv_trace_123"
-        assert audit_entries[-1]["client_correlation_id"] == "forged_client_id_999"
-
-        # Dedicated feedback limiter (burst=min(5, max(5, 1))=5) blocks 6th request with 429.
-        for _ in range(4):
-            ok = client.post(
-                "/api/v1/feedback",
-                headers={"X-API-Key": "pk-reader"},
-                json={"query": "q", "rating": "up"},
-            )
-            assert ok.status_code == 201
-        rl = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "pk-reader"},
-            json={"query": "q", "rating": "up"},
-        )
-        assert rl.status_code == 429
-        assert int(rl.headers["retry-after"]) >= 1
-
-    # Production profile defaults min role to 'reviewer' (rejects reader with 403).
-    prod_settings = types.SimpleNamespace(
-        gateway_deployment_profile="production",
-        gateway_feedback_min_role="",
-        frozen_v1_db_names=("polymer_kb",),
-        pg_database="polymer_kb_test_w14c",
-        database_url="postgresql://u:p@127.0.0.1:5432/polymer_kb_test_w14c",
-    )
-    prod_app = _build_feedback_app(policy, conn=_FakeFeedbackConn(), feedback_rate_limit_per_min=30)
-    with (
-        patch("polymer_kb.api.portal_extras.get_settings", return_value=prod_settings),
-        TestClient(prod_app) as client,
-    ):
-        r_reader = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "pk-reader"},
-            json={"query": "q", "rating": "up"},
-        )
-        assert r_reader.status_code == 403
-        assert r_reader.json()["error"]["code"] == "FORBIDDEN_ROLE"
-
-        r_rev = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "pk-reviewer"},
-            json={"query": "q", "rating": "down"},
-        )
-        assert r_rev.status_code == 201
-
-    # Explicit gateway_feedback_min_role="reviewer" also rejects reader in local_dev.
-    explicit_settings = types.SimpleNamespace(
-        gateway_deployment_profile="local_dev",
-        gateway_feedback_min_role="reviewer",
-        frozen_v1_db_names=("polymer_kb",),
-        pg_database="polymer_kb_test_w14c",
-        database_url="postgresql://u:p@127.0.0.1:5432/polymer_kb_test_w14c",
-    )
-    exp_app = _build_feedback_app(policy, conn=_FakeFeedbackConn(), feedback_rate_limit_per_min=30)
-    with (
-        patch("polymer_kb.api.portal_extras.get_settings", return_value=explicit_settings),
-        TestClient(exp_app) as client,
-    ):
-        assert (
-            client.post(
-                "/api/v1/feedback",
-                headers={"X-API-Key": "pk-reader"},
-                json={"query": "q", "rating": "up"},
-            ).status_code
-            == 403
-        )
-
-
-# ---------------------------------------------------------------------------
 # 5. /readyz probe token / CIDR & /metrics admin / metrics token
 # ---------------------------------------------------------------------------
 
@@ -702,102 +469,6 @@ def test_readyz_probe_allowlist_and_metrics_admin_token_enforcement() -> None:
             r_cidr = cidr_client.get("/readyz")
             assert r_cidr.status_code == 200
             assert r_cidr.json()["caller"] == "probe"
-
-
-# ---------------------------------------------------------------------------
-# 6. Import dry_run=True pre-parse scope gates
-# ---------------------------------------------------------------------------
-
-
-def _build_minimal_xlsx_bytes() -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("[Content_Types].xml", "<Types/>")
-    return buf.getvalue()
-
-
-def test_import_dry_run_rejects_unauthorized_scope_before_zip_parse() -> None:
-    policy = AuthPolicy(
-        mode="api_key",
-        principals_by_key={
-            "pk-pub-only": AuthPrincipal(
-                caller_id="pub_user",
-                role="reviewer",
-                allowed_scopes=frozenset({"public"}),
-                authenticated=True,
-            ),
-            "pk-alpha": AuthPrincipal(
-                caller_id="alpha_user",
-                role="reviewer",
-                allowed_scopes=frozenset({"project:alpha"}),
-                authenticated=True,
-            ),
-        },
-    )
-    app = FastAPI()
-
-    def _require_auth() -> None:
-        p = get_current_principal()
-        if p is None or not p.authenticated:
-            raise GatewayAuthError(401, "UNAUTHORIZED", "Missing auth.")
-
-    def _enforce_scope(scope: str) -> str:
-        return enforce_current_scope(policy, scope)
-
-    app.include_router(
-        create_workflows_router(
-            _FakeService(),
-            policy_provider=policy,
-            require_authenticated=_require_auth,
-            enforce_scope=_enforce_scope,
-        )
-    )
-    install_gateway_middleware(app, auth_policy=policy, audit_log_enabled=False)
-
-    xlsx_bytes = _build_minimal_xlsx_bytes()
-    zip_called = False
-
-    def _boom_zip(*_args: Any, **_kwargs: Any) -> None:
-        nonlocal zip_called
-        zip_called = True
-        raise AssertionError("_validate_xlsx_zip_safety MUST NOT be called before scope check!")
-
-    with (
-        patch.object(workflows_mod, "_validate_xlsx_zip_safety", side_effect=_boom_zip),
-        TestClient(app) as client,
-    ):
-        # 1) Public-only caller rejected before zip validation on dry_run=True
-        r1 = client.post(
-            "/api/v1/projects/import",
-            headers={"X-API-Key": "pk-pub-only"},
-            data={"dry_run": "true"},
-            files={"file": ("proj.xlsx", xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
-        )
-        assert r1.status_code == 403
-        assert r1.json()["error"]["code"] == "FORBIDDEN_SCOPE"
-        assert zip_called is False
-
-        # 2) project:alpha caller declaring project_code=beta rejected before zip validation
-        r2 = client.post(
-            "/api/v1/projects/import",
-            headers={"X-API-Key": "pk-alpha"},
-            data={"dry_run": "true", "project_code": "beta"},
-            files={"file": ("proj.xlsx", xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
-        )
-        assert r2.status_code == 403
-        assert r2.json()["error"]["code"] == "FORBIDDEN_SCOPE"
-        assert zip_called is False
-
-        # 3) project:alpha caller declaring caller_scope_filter=project:beta rejected before zip validation
-        r3 = client.post(
-            "/api/v1/projects/import",
-            headers={"X-API-Key": "pk-alpha"},
-            data={"dry_run": "true", "caller_scope_filter": "project:beta"},
-            files={"file": ("proj.xlsx", xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
-        )
-        assert r3.status_code == 403
-        assert r3.json()["error"]["code"] == "FORBIDDEN_SCOPE"
-        assert zip_called is False
 
 
 # ---------------------------------------------------------------------------
@@ -962,89 +633,8 @@ def test_concurrent_valid_burst_zero_false_429_and_bad_key_strict_guard(
 
 
 # ---------------------------------------------------------------------------
-# 8. DEV-FIX regressions: M3 feedback limit stacking, m3 mixed cache, m6 SSE
+# 8. DEV-FIX regressions: m3 mixed cache, m6 SSE
 # ---------------------------------------------------------------------------
-
-
-def test_feedback_rate_limiter_not_bypassed_by_global_llm_limiter() -> None:
-    policy = AuthPolicy(
-        mode="api_key",
-        principals_by_key={
-            "pk-reader": AuthPrincipal(
-                caller_id="r1",
-                role="reader",
-                allowed_scopes=frozenset({"public"}),
-                authenticated=True,
-            )
-        },
-    )
-    conn = _FakeFeedbackConn()
-    app = FastAPI()
-    svc = _FakeService(conn)
-
-    def _require_auth() -> None:
-        p = get_current_principal()
-        if p is None or not p.authenticated:
-            raise GatewayAuthError(401, "UNAUTHORIZED", "Missing auth.")
-
-    def _enforce_scope(scope: str) -> str:
-        return enforce_current_scope(policy, scope)
-
-    app.include_router(
-        create_portal_extras_router(
-            svc,
-            policy_provider=policy,
-            require_authenticated=_require_auth,
-            enforce_scope=_enforce_scope,
-        )
-    )
-
-    @app.post("/api/v1/query")
-    def query_stub() -> dict[str, str]:
-        return {"ok": "yes"}
-
-    install_gateway_middleware(
-        app,
-        auth_policy=policy,
-        llm_rate_limit_per_min=600,
-        llm_rate_limit_burst=100,
-        feedback_rate_limit_per_min=6,  # burst = min(6, max(5, 2)) = 5
-        audit_log_enabled=False,
-    )
-    local_settings = types.SimpleNamespace(
-        gateway_deployment_profile="local_dev",
-        gateway_feedback_min_role="",
-        frozen_v1_db_names=("polymer_kb",),
-        pg_database="polymer_kb_test_w14c",
-        database_url="postgresql://u:p@127.0.0.1:5432/polymer_kb_test_w14c",
-    )
-
-    with (
-        patch("polymer_kb.api.portal_extras.get_settings", return_value=local_settings),
-        TestClient(app) as client,
-    ):
-        for _ in range(5):
-            resp = client.post(
-                "/api/v1/feedback",
-                headers={"X-API-Key": "pk-reader"},
-                json={"query": "PA66 Tg?", "rating": "up"},
-            )
-            assert resp.status_code == 201
-        blocked = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "pk-reader"},
-            json={"query": "PA66 Tg?", "rating": "up"},
-        )
-        assert blocked.status_code == 429
-        assert int(blocked.headers["retry-after"]) >= 1
-
-        # Other rate-limited routes still use the relaxed global limiter unaffected.
-        other = client.post(
-            "/api/v1/query",
-            headers={"X-API-Key": "pk-reader"},
-            json={"caller_scope_filter": "public"},
-        )
-        assert other.status_code == 200
 
 
 def test_mixed_plaintext_and_pbkdf2_caches_plaintext_key_no_false_429() -> None:

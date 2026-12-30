@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import sys
 import tomllib
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
@@ -23,25 +21,19 @@ import pytest
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from psycopg import ProgrammingError
-from psycopg.pq import TransactionStatus
 from pydantic import ValidationError
 
-import polymer_kb.api.portal_extras as portal_extras_mod
+import polymer_kb.api.evidence_api as evidence_api_mod
 import polymer_kb.api.service as service_mod
-import polymer_kb.api.workflows as workflows_mod
 from polymer_kb.api.app import create_app
-from polymer_kb.api.auth import AuthPolicy, AuthPrincipal
+from polymer_kb.api.auth import AuthPolicy
 from polymer_kb.api.metrics import (
     GatewayMetricsRegistry,
     attach_dashscope_usage_observer,
 )
 from polymer_kb.api.middleware import (
     _MAX_BODY_INSPECT_BYTES,
-    AUDIT_LOGGER_NAME,
     GatewayGovernanceMiddleware,
-    _is_post_scope_bearing_path,
-    is_heavy_llm_path,
 )
 from polymer_kb.api.schemas import (
     AnswerRequest,
@@ -422,12 +414,7 @@ def test_build_default_retriever_aligns_v2_default_models(
 # ---------------------------------------------------------------------------
 
 
-def test_middleware_feedback_not_in_llm_queue_and_none_mode_body_limit() -> None:
-    assert is_heavy_llm_path("/api/v1/feedback", "POST") is False
-    # /advise/stream performs dual project + optional public literature auth inside wave6d.py,
-    # so middleware must NOT force default "public" scope on project-only API keys.
-    assert _is_post_scope_bearing_path("/api/v1/projects/alpha/advise/stream") is False
-
+def test_middleware_none_mode_body_limit() -> None:
     app = FastAPI()
     gate = asyncio.Event()
 
@@ -436,9 +423,9 @@ def test_middleware_feedback_not_in_llm_queue_and_none_mode_body_limit() -> None
         await gate.wait()
         return {"ok": "answer"}
 
-    @app.post("/api/v1/feedback")
-    async def feedback() -> dict[str, str]:
-        return {"ok": "feedback"}
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"ok": "health"}
 
     app.add_middleware(
         GatewayGovernanceMiddleware,
@@ -453,9 +440,9 @@ def test_middleware_feedback_not_in_llm_queue_and_none_mode_body_limit() -> None
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             held = asyncio.create_task(client.post("/api/v1/answer", json={"query": "hold"}))
             await asyncio.sleep(0.03)
-            # Feedback must NOT be blocked by full LLM concurrency slot!
-            fb = await client.post("/api/v1/feedback", json={"query": "q", "rating": "up"})
-            assert fb.status_code == 200
+            # /healthz must NOT be blocked by full LLM concurrency slot!
+            hz = await client.get("/healthz")
+            assert hz.status_code == 200
             gate.set()
             assert (await held).status_code == 200
 
@@ -483,69 +470,8 @@ def test_middleware_reads_max_queue_depth_from_settings() -> None:
         assert mw._get_max_queue_depth(4) == 96
 
 
-def test_middleware_advise_stream_allows_project_only_key_and_audits_action(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    policy = AuthPolicy(
-        mode="api_key",
-        principals_by_key={
-            "prj-only": AuthPrincipal(
-                caller_id="prj_user",
-                role="reader",
-                allowed_scopes=frozenset({"project:pa66_fr_demo"}),
-                authenticated=True,
-            )
-        },
-    )
-    app = FastAPI()
-
-    @app.post("/api/v1/projects/{project_code}/advise/stream")
-    def advise_stream(project_code: str) -> dict[str, str]:
-        return {"project_code": project_code, "status": "ok"}
-
-    app.add_middleware(
-        GatewayGovernanceMiddleware,
-        auth_policy=policy,
-        audit_log_enabled=True,
-    )
-    fake_settings = SimpleNamespace(
-        gateway_audit_log_enabled=True,
-        gateway_audit_log_file=None,
-        gateway_max_concurrent_llm=4,
-        gateway_llm_queue_timeout_s=15.0,
-        gateway_max_queue_depth=64,
-        gateway_llm_rate_limit_per_min=0,
-        gateway_llm_rate_limit_burst=0,
-        gateway_trusted_proxies="",
-        gateway_redis_url="",
-        cors_origins_list=(),
-    )
-    with (
-        patch("polymer_kb.api.middleware.get_settings", return_value=fake_settings),
-        caplog.at_level(logging.INFO, logger=AUDIT_LOGGER_NAME),
-        TestClient(app) as client,
-    ):
-        resp = client.post(
-            "/api/v1/projects/pa66_fr_demo/advise/stream",
-            json={"include_literature": True},
-            headers={"X-API-Key": "prj-only"},
-        )
-        assert resp.status_code == 200
-        assert resp.json() == {"project_code": "pa66_fr_demo", "status": "ok"}
-
-    records = [
-        json.loads(r.getMessage())
-        for r in caplog.records
-        if r.name == AUDIT_LOGGER_NAME and r.getMessage().startswith("{")
-    ]
-    assert len(records) == 1
-    assert records[0]["action"] == "advise_stream"
-    assert records[0]["project_code"] == "pa66_fr_demo"
-    assert records[0]["caller_id"] == "prj_user"
-
-
 # ---------------------------------------------------------------------------
-# 5. portal_extras: page window 403, lazy DDL on feedback, citations validation & caller_id audit
+# 5. evidence_api: full-document paging window
 # ---------------------------------------------------------------------------
 
 
@@ -561,36 +487,9 @@ def _write_pdf(path: Path, num_pages: int = 6) -> None:
         pdf.close()
 
 
-class _FeedbackConn:
-    def __init__(self, *, table_exists: bool = True) -> None:
-        self.table_exists = table_exists
-        self.executed: list[str] = []
-        self.autocommit = False
-        self.info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
-
-    def rollback(self) -> None:
-        self.info.transaction_status = TransactionStatus.IDLE
-
-    def transaction(self) -> Any:
-        conn = self
-
-        class _Tx:
-            def __enter__(self) -> Self:
-                return self
-
-            def __exit__(self, exc_type: object, *_exc: object) -> None:
-                if exc_type is not None:
-                    conn.info.transaction_status = TransactionStatus.IDLE
-
-        return _Tx()
-
+class _EvidenceConn:
     def cursor(self, **_kw: Any) -> Any:
-        conn = self
-
         class _Cur:
-            def __init__(self) -> None:
-                self._rows: list[dict[str, Any]] = []
-
             def __enter__(self) -> Self:
                 return self
 
@@ -598,11 +497,7 @@ class _FeedbackConn:
                 return None
 
             def execute(self, sql: str, _params: Any = None) -> Self:
-                conn.executed.append(sql)
-                lower = sql.lower()
-                if "current_database" in lower:
-                    self._rows = [{"db_name": "polymer_kb_stress100"}]
-                elif "from parsed_blocks" in lower:
+                if "from parsed_blocks" in sql.lower():
                     self._rows = [
                         {
                             "block_id": "blk3",
@@ -616,17 +511,6 @@ class _FeedbackConn:
                             "scope_tag": "public",
                         }
                     ]
-                elif "create table if not exists answer_feedback" in lower:
-                    conn.table_exists = True
-                    self._rows = []
-                elif "create index if not exists idx_answer_feedback_scope_created" in lower:
-                    self._rows = []
-                elif "insert into answer_feedback" in lower:
-                    if not conn.table_exists:
-                        conn.info.transaction_status = TransactionStatus.INERROR
-                        err = ProgrammingError('relation "answer_feedback" does not exist')
-                        raise err
-                    self._rows = [{"feedback_id": 1, "created_at": datetime.now(UTC)}]
                 else:
                     self._rows = []
                 return self
@@ -638,19 +522,18 @@ class _FeedbackConn:
 
 
 class _FakePortalSvc(PolymerKBService):
-    def __init__(self, conn: _FeedbackConn) -> None:
+    def __init__(self, conn: _EvidenceConn) -> None:
         super().__init__(conn=conn, database_url="postgresql://polymer@127.0.0.1:5432/polymer_kb_stress100")
         self._c = conn
 
     @contextmanager
-    def _connection(self) -> Iterator[_FeedbackConn]:
+    def _connection(self) -> Iterator[_EvidenceConn]:
         yield self._c
 
 
-def test_page_image_window_guard_and_feedback_lazy_ddl_and_citations_validation(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_page_image_full_document_paging(tmp_path: Path) -> None:
+    from polymer_kb.api.auth import AuthPrincipal
+
     cache_dir = tmp_path / "parsed_cache"
     _write_pdf(cache_dir / _SHA_A / "vlm__1" / "sample_origin.pdf", num_pages=6)
     policy = AuthPolicy(
@@ -664,26 +547,18 @@ def test_page_image_window_guard_and_feedback_lazy_ddl_and_citations_validation(
             )
         },
     )
-    conn = _FeedbackConn(table_exists=True)
     app = create_app(
-        _FakePortalSvc(conn),
+        _FakePortalSvc(_EvidenceConn()),
         auth_policy=policy,
         enable_mcp_http=False,
         audit_log_enabled=False,
     )
-    fake_settings = SimpleNamespace(
-        parsed_cache_dir=cache_dir,
-        pg_database="polymer_kb",
-        database_url="postgresql://polymer@127.0.0.1:5432/polymer_kb",
-    )
+    fake_settings = SimpleNamespace(parsed_cache_dir=cache_dir)
 
     with (
-        patch.object(portal_extras_mod, "get_settings", return_value=fake_settings),
-        patch.object(workflows_mod, "get_settings", return_value=fake_settings),
-        caplog.at_level(logging.INFO, logger=AUDIT_LOGGER_NAME),
+        patch.object(evidence_api_mod, "get_settings", return_value=fake_settings),
         TestClient(app) as client,
     ):
-        # Authorized callers within effective_scope may page across the full document [1, page_count].
         for ok_page in (1, 2, 3, 4, 5, 6):
             r = client.get(
                 f"/api/v1/evidence/blk3/page-image?page_no={ok_page}",
@@ -697,61 +572,6 @@ def test_page_image_window_guard_and_feedback_lazy_ddl_and_citations_validation(
             )
             assert r.status_code == 400
             assert r.json() == {"detail": "page_out_of_range", "page_count": 6}
-
-        # Table exists -> ZERO DDL on hot path, caller_id audited
-        r_fb = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "k1"},
-            json={
-                "query": "test",
-                "rating": "up",
-                "citations": [{"doc_id": "d1", "block_id": "b1", "page_no": 3}],
-            },
-        )
-        assert r_fb.status_code == 201
-        assert not any("create table" in sql.lower() for sql in conn.executed)
-        assert not any("create index" in sql.lower() for sql in conn.executed)
-        assert any('"caller_id": "alice_ops"' in rec.getMessage() for rec in caplog.records)
-
-        # Nested citation bomb -> 422
-        r_nested = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "k1"},
-            json={"query": "test", "rating": "down", "citations": [{"nested": {"a": 1}}]},
-        )
-        assert r_nested.status_code == 422
-
-        # Oversized citations JSON (> 32 KiB) -> 422
-        big_citations = [{"k": "x" * 1000} for _ in range(30)]
-        r_list_too_big = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "k1"},
-            json={"query": "test", "rating": "down", "citations": [{"a": "x" * 900, "b": "y" * 900} for _ in range(20)]},
-        )
-        assert r_list_too_big.status_code == 422
-        assert len(json.dumps(big_citations)) < 32768
-
-    # Table missing -> creates table once lazily and retries INSERT successfully
-    conn_missing = _FeedbackConn(table_exists=False)
-    app_missing = create_app(
-        _FakePortalSvc(conn_missing),
-        auth_policy=AuthPolicy(mode="none"),
-        enable_mcp_http=False,
-        audit_log_enabled=False,
-    )
-    with (
-        patch.object(portal_extras_mod, "get_settings", return_value=fake_settings),
-        patch.object(workflows_mod, "get_settings", return_value=fake_settings),
-        TestClient(app_missing) as client,
-    ):
-        r_lazy = client.post(
-            "/api/v1/feedback",
-            json={"query": "first write", "rating": "flag"},
-        )
-        assert r_lazy.status_code == 201
-        assert conn_missing.table_exists is True
-        assert sum("create table" in sql.lower() for sql in conn_missing.executed) == 1
-        assert sum("insert into answer_feedback" in sql.lower() for sql in conn_missing.executed) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -868,17 +688,6 @@ def test_w115_review_fixes_cb_severity_gc_mixed_usage_nan_and_explicit_v3(
         in prom_mixed
     )
 
-    # [M6] Reject NaN / Infinity in feedback citations JSON (422)
-    from polymer_kb.api.portal_extras import AnswerFeedbackRequest
-
-    for bad_val in (float("nan"), float("inf"), float("-inf")):
-        with pytest.raises(ValidationError):
-            AnswerFeedbackRequest(
-                query="q",
-                rating="up",
-                citations=[{"score": bad_val}],
-            )
-
     # [m3] Explicit Settings(embedding_model="text-embedding-v3") on V2 collection is NOT overridden
     monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
     monkeypatch.delenv("DASHSCOPE_EMBEDDING_MODEL", raising=False)
@@ -888,85 +697,6 @@ def test_w115_review_fixes_cb_severity_gc_mixed_usage_nan_and_explicit_v3(
         "polymer_stress100_active",
     )
     assert emb == "text-embedding-v3"
-
-    # [m2] Concurrent DDL UniqueViolation race rolls back INERROR and retries INSERT cleanly
-    from psycopg.errors import UniqueViolation
-
-    class _RaceConn(_FeedbackConn):
-        def __init__(self) -> None:
-            super().__init__(table_exists=False)
-            self.ddl_failed_once = False
-
-        def cursor(self, **_kw: Any) -> Any:
-            conn = self
-
-            class _RaceCur:
-                def __init__(self) -> None:
-                    self._rows: list[dict[str, Any]] = []
-
-                def __enter__(self) -> Self:
-                    return self
-
-                def __exit__(self, *_exc: object) -> None:
-                    return None
-
-                def execute(self, sql: str, _params: Any = None) -> Self:
-                    conn.executed.append(sql)
-                    lower = sql.lower()
-                    if "current_database" in lower:
-                        self._rows = [{"db_name": "polymer_kb_stress100"}]
-                    elif "create table if not exists answer_feedback" in lower:
-                        if not conn.ddl_failed_once:
-                            conn.ddl_failed_once = True
-                            conn.table_exists = True
-                            conn.info.transaction_status = TransactionStatus.INERROR
-                            raise UniqueViolation("duplicate key value violates unique constraint \"pg_type_typname_nsp_index\"")
-                        self._rows = []
-                    elif "insert into answer_feedback" in lower:
-                        if not conn.table_exists:
-                            conn.info.transaction_status = TransactionStatus.INERROR
-                            raise ProgrammingError('relation "answer_feedback" does not exist')
-                        self._rows = [{"feedback_id": 9, "created_at": datetime.now(UTC)}]
-                    else:
-                        self._rows = []
-                    return self
-
-                def fetchone(self) -> dict[str, Any] | None:
-                    return self._rows[0] if self._rows else None
-
-            return _RaceCur()
-
-    race_conn = _RaceConn()
-    race_app = create_app(
-        _FakePortalSvc(race_conn),
-        auth_policy=AuthPolicy(mode="none"),
-        enable_mcp_http=False,
-        audit_log_enabled=False,
-    )
-    race_settings = SimpleNamespace(
-        parsed_cache_dir=Path("."),
-        pg_database="polymer_kb",
-        database_url="postgresql://polymer@127.0.0.1:5432/polymer_kb",
-    )
-    with (
-        patch.object(portal_extras_mod, "get_settings", return_value=race_settings),
-        patch.object(workflows_mod, "get_settings", return_value=race_settings),
-        TestClient(race_app) as client,
-    ):
-        r_race = client.post("/api/v1/feedback", json={"query": "race", "rating": "up"})
-        assert r_race.status_code == 201
-        assert r_race.json()["feedback_id"] == 9
-        # [M6] Raw JSON NaN/Infinity rejected with 422 via HTTP
-        for raw_json in (
-            '{"query":"q","rating":"up","citations":[{"score":NaN}]}',
-            '{"query":"q","rating":"up","citations":[{"score":Infinity}]}',
-        ):
-            r_nan = client.post(
-                "/api/v1/feedback",
-                content=raw_json,
-                headers={"Content-Type": "application/json"},
-            )
-            assert r_nan.status_code == 422
 
     # [M1] service.py passes share_circuit_breaker=True to DashScopeClient
     captured_client_kwargs: list[dict[str, Any]] = []

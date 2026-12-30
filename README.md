@@ -21,8 +21,8 @@
 > | 维度 | 当前 v1.0 实测基线 |
 > | :--- | :--- |
 > | **本体与词表真源** | **34 个标准高分子家族**（`POLYMER_FAMILIES`）· **33 项商采 + 科研标准物性**（`PROPERTY_VOCABULARY` + 5 项 `condition_direction`）· **55 节点加性助剂/改性小 DAG 本体**（`contracts/taxonomy.py`） |
-> | **四模式路由与零依赖契约** | **Mode A**（SQL 硬门控查表/筛选 + Near-Miss 类比建议）· **Mode B**（跨语种 DBSF + Max-Dominant 检索）· **Mode C**（前缀隔离 + 并行双轨复合）· **Mode D**（L5 实验分析 + DoE + 双语文献桥接）；新增零外部依赖 `src/polymer_kb/contracts/`（`scope` / `authority` / `egress` / `taxonomy`） |
-> | **单端口统一网关与并发治理** | `polymer-kb serve` 托管：**15 条公开 OpenAPI REST** + **Streamable HTTP `/mcp`（严格 4 原子工具，`create_mcp_http_app()` 强制共享鉴权中间件）** + **可选 OpenAI `/v1` 兼容层**（独立召回/精排线程池 + 截止超时、DashScope 流式 `32` / 一元 `64` 非阻塞信号量、生产默认禁用低保真 PyPDF 回退） |
+> | **三模式路由与零依赖契约** | **Mode A**（SQL 硬门控查表/筛选 + Near-Miss 类比建议）· **Mode B**（跨语种 DBSF + Max-Dominant 检索）· **Mode C**（前缀隔离 + 并行双轨复合）；原 Mode D / L5 实验分析与 DoE 已随 M2-B 迁往 **`polymer-studio`**；零外部依赖 `src/polymer_kb/contracts/`（`scope` / `authority` / `egress` / `taxonomy`） |
+> | **单端口统一网关与并发治理** | `polymer-kb serve`（**v2.0 Pure Headless RAG**）托管：**12 条公开 OpenAPI REST**（`/openapi-full.json` 含 OpenAI 兼容层共 **25 条完整路径** / **27 条显式路由**）+ **Streamable HTTP `/mcp`（严格 4 原子工具，`create_mcp_http_app()` 强制共享鉴权中间件）** + **可选 OpenAI `/v1` 兼容层**（原 `/api/v1/projects*` 与 `/api/v1/feedback` 已随 M2-B 迁往 `polymer-studio`） |
 > | **PostgreSQL 16 真源** | **`sql/001`–`sql/011`** 幂等迁移（`005` pg_trgm、`006` 反馈、`007` 34 族、`008` PDF 上传队列、`009` 条件/租户加固、`010` 33 物性与 5 方向、`011` **`corpus_generations` 24 个 PG16 语句级触发器**，语料版本探测 `52.09 ms →` **`0.079 ms`（659× 加速）**） |
 > | **Milvus 2.5.4 索引** | **`v2` / `commercial_v2`** 生产集合升级为 **`qwen3.7-text-embedding`（2048 维稠密向量）+ `qwen3.7-text-rerank`** + **DBSF + Max-Dominant** 融合与三路混合召回（历史冻结 `v1` 仍保留 `text-embedding-v3` 1024 维只读基线） |
 > | **156 题严格冷启动评估** | `commercial_v2`（`--isolate-profile-cache`，`full_verified` `cache_hit_rate=3.3%`）：总体通过率 **`93.0% (145/156)`** · 路由准确率 **`98.7%`** · Doc Hit@5 **`100.0%`** · 引用核验 **`100.0%`** · 注入防御 **`100.0%`** · Near-Miss **`87.5%`** · Mode D **`90.0%`** · P50 `11.8 s` / P95 `30.4 s` / 单题约 `¥0.00775` |
@@ -102,7 +102,7 @@
 | 分类维度 | 数据库字段 | 允许枚举值 | 工程定义与用途 |
 | :--- | :--- | :--- | :--- |
 | **文档类型** | `doc_type` | `TDS`、`PAPER`、`PATENT`、`LAB_EXPERIMENT`、`PROJECT_REPORT` | [`sql/001`](sql/001_init_schema.sql) 含前三类；[`sql/003`](sql/003_project_experiment_schema.sql) 扩展后两类用于课题实验台账与非标周报暂存。`PAPER` 自动开启 `allow_sample_codes=True` 与 `scope_generic_samples_by_doc=True`，并可按开关启用 `sql/004` `mean ± sd` 安全闭区间 |
-| **高分子大类** | `polymer_family` | `ABS`、`EPOXY`、`LCP`、`MULTI`、`PA10T`、`PA11`、`PA12`、`PA46`、`PA6`、`PA612`、`PA66`、`PA9T`、`PBAT`、`PBT`、`PC`、`PDMS`、`PE`、`PEEK`、`PEI`、`PES`、`PET`、`PI`、`PLA`、`PMMA`、`POM`、`PP`、`PPA`、`PPS`、`PPSU`、`PSU`、`PTFE`、`PU`、`PVDF`、`TPU` | **34 个标准高分子家族**。由 [`sql/007_expand_commercial_ontology.sql`](sql/007_expand_commercial_ontology.sql) 从早期 `sql/002` 的 17 族扩充为 34 族闭集，与 `POLYMER_FAMILIES`（[`src/polymer_kb/domain/families.py`](src/polymer_kb/domain/families.py)）、`research_projects` 及 Milvus 标量共用。`infer_polymer_family` 优先匹配更具体子族（如 `PA612`/`PA66`/`PA46`/`PA12`/`PA11`/`PA9T`/`PA10T` 先于 `PA6`，`PPSU`/`PES` 独立于 `PSU`，`TPU` 先于 `PU`，`PEI` 先于 `PI`，`PE` 排除 `EK/S/T`），双树脂合金归 `MULTI` |
+| **高分子大类** | `polymer_family` | `ABS`、`EPOXY`、`LCP`、`MULTI`、`PA10T`、`PA11`、`PA12`、`PA46`、`PA6`、`PA612`、`PA66`、`PA9T`、`PBAT`、`PBT`、`PC`、`PDMS`、`PE`、`PEEK`、`PEI`、`PES`、`PET`、`PI`、`PLA`、`PMMA`、`POM`、`PP`、`PPA`、`PPS`、`PPSU`、`PSU`、`PTFE`、`PU`、`PVDF`、`TPU` | **34 个标准高分子家族**。由 [`sql/007_expand_commercial_ontology.sql`](sql/007_expand_commercial_ontology.sql) 从早期 `sql/002` 的 17 族扩充为 34 族闭集，与 `POLYMER_FAMILIES`（[`src/polymer_kb/domain/families.py`](src/polymer_kb/domain/families.py)）及 Milvus 标量共用。`infer_polymer_family` 优先匹配更具体子族（如 `PA612`/`PA66`/`PA46`/`PA12`/`PA11`/`PA9T`/`PA10T` 先于 `PA6`，`PPSU`/`PES` 独立于 `PSU`，`TPU` 先于 `PU`，`PEI` 先于 `PI`，`PE` 排除 `EK/S/T`），双树脂合金归 `MULTI` |
 | **可见域隔离** | `scope_tag` | 默认 `public`；课题为 `project:<code>`（`VARCHAR(64)`） | [`sql/003`](sql/003_project_experiment_schema.sql) 将 `raw_documents.scope_tag` 从 32 字节安全扩为 64 字节；[`sql/009`](sql/009_condition_and_tenant_hardening.sql) 补齐 `entity_aliases` 租户隔离。所有 SQL、Milvus、LLM 缓存与审核队列均强制隔离 |
 | **数据可信等级** | `trust_level` | `expert_verified` > `model_extracted` > `raw_fact` | 原文块与导入实验行默认为 `raw_fact`；模型抽取消歧并通过确定性校验为 `model_extracted`；人工专家审核批准为 `expert_verified` |
 
@@ -747,8 +747,7 @@ polymer-kb/
 │   ├── ingestion/                         # 解析、tds_layout_adapters.py、校验、冲突闭环、审核 CLI
 │   ├── sync/                              # 双轨属性卡、Milvus 2.5.4 (V1/V2)、pg_fallback、worker、reconcile
 │   ├── query/                             # models/sql_builder/pg_gate/router/multiturn/reranker/retriever/answerer
-│   ├── experiments/                       # Mode D: models, spreadsheet, importer, analytics, doe, advisor, clone_and_draft
-│   ├── api/                               # app, auth, lifecycle, middleware, schemas, service, streaming, workflows, wave6d, openai_compat
+│   ├── api/                               # _helpers, app, auth, document_lifecycle, document_upload, evidence_api, middleware, openai_compat, review_api, schemas, service, streaming
 │   └── mcp/server.py                      # FastMCP 4 个原子工具（create_mcp_http_app 强制共享鉴权）
 ├── eval/                                  # 评测框架（blind_eval, stress100, eval_v2_suite 等）
 ├── data/eval/                             # 受版本控制锁文件与盲测归档（PDF/缓存/traces 均 gitignore）
@@ -802,7 +801,7 @@ python -m venv .venv
 
 ### 11.3 FastAPI 单端口 REST 端点一览
 
-#### A. 15 条公开 OpenAPI 契约端点（`/docs` / `/openapi.json`）
+#### A. 12 条公开 OpenAPI 契约端点（v2.0 · `/docs` / `/openapi.json`）
 
 | 方法与路径 | 功能 | 关键契约与安全规则 |
 | :--- | :--- | :--- |
@@ -815,21 +814,18 @@ python -m venv .venv
 | `POST /api/v1/search/literature` | 显式 Mode B 检索 | 显式 `evidence_role` 与 `can_promote_numbers_as_verified_fact` |
 | `GET /api/v1/evidence/{block_id}` | 原文块与单元格溯源 | 完整原文/HTML/LaTeX/`table_grid_json`/脚注（`W8-05` 含同域 `adjacent_blocks`）；放行返 `property_fact`，未放行返 `property_audit` |
 | `GET /api/v1/documents/{doc_id}/revisions` | 历史版次审计 | 同 `revision_group_key` 同域版次与状态计数 |
-| `GET /api/v1/projects` | 授权课题列表 | 按调用方作用域或 `?discover=true` 发现课题 |
-| `GET /api/v1/projects/{project_code}/snapshot` | 课题分析快照 | 帕累托联合达标、Gap/Delta/Redline 汇总（跨课题返 `404`） |
-| `POST /api/v1/projects/{project_code}/advise` | Mode D 双源建议 | 融合 L5 分析 + DoE + 双语文献桥接 + 4 道零 LLM 护栏 |
 | `GET /api/v1/catalog/overview` | 目录总览 | **34 族**分布、**33 项物性**词表与网关能力声明 |
 | `GET /api/v1/catalog/documents` | 文档分页目录 | 支持按家族/类型/关键词/最新版过滤 |
 | `GET /api/v1/catalog/grades` | 牌号分页目录 | 安全转义 `ILIKE` 厂商搜索 + `has_manufacturer` 区分商业 TDS 与论文试样 |
 
-#### B. 隐藏扩展端点（`include_in_schema=False`，不改变 15 路径公开 OpenAPI）
+#### B. 隐藏扩展端点（`include_in_schema=False`，不改变 12 路径公开 OpenAPI）
 
-- **流式 SSE（`api/streaming.py` & `api/wave6d.py`）**：`POST /api/v1/answer/stream`（增量 `stage`/`structured`/`evidence`/`token`/`done`/`error` + 断连取消）、`POST /api/v1/projects/{project_code}/advise/stream`。
-- **工作流（`api/workflows.py`）**：`GET /api/v1/projects/template.xlsx`、`POST /api/v1/projects/import`（10 MiB 分块限流 + Zip-Bomb/XXE 防护 + 冻结 `v1` 写保护 `409`）、`GET /api/v1/review/queue`、`POST /api/v1/review/{review_id}/decision`（`reviewer`/`admin` + Defense B）。
-- **Wave 6D（`api/wave6d.py`）**：`GET /api/v1/projects/{project_code}/doe`、`POST /api/v1/projects/{project_code}/runs/clone`、`POST /api/v1/projects/{project_code}/report-drafts/extract`、`POST /api/v1/projects/{project_code}/report-drafts/{review_id}/confirm`。
+- **流式 SSE（`api/streaming.py`）**：`POST /api/v1/answer/stream`（增量 `stage`/`structured`/`evidence`/`token`/`done`/`error` + 断连取消）。
+- **审核台（`api/review_api.py`）**：`GET /api/v1/review/queue`、`POST /api/v1/review/{review_id}/decision`、`POST /api/v1/review-queue/batch-decide`（`reviewer`/`admin` + Defense B）。
+- **原文页图与文档上传/生命周期（`api/evidence_api.py`、`api/document_upload.py`、`api/document_lifecycle.py`）**：`GET /api/v1/evidence/{block_id}/page-image`、`POST /api/v1/documents/upload`、`GET /api/v1/documents/jobs*`、`DELETE /api/v1/documents/{doc_id}`。
 - **可选 OpenAI 兼容层（`api/openai_compat.py`，默认关闭）**：`GET /v1/models`、`POST /v1/chat/completions`（`stream=false/true` 真流式，暴露模型 ID `polymer-kb`）。
 
-> 本仓为 Headless 纯粹 RAG 服务，不再内置任何 SPA 静态页面或 OIDC 浏览器发现端点；交互式 Web 工作台由独立仓库 **`polymer-studio`**（`apps/portal`）承载。
+> 原 `/api/v1/projects*` 与 `/api/v1/feedback` 端点已随 M2-B 迁移至 **`polymer-studio`**。本仓为 Headless 纯粹 RAG 服务（公开 **12 路径** / `/openapi-full.json` 含 OpenAI 兼容层共 **25 路径** / **27 条显式路由**），不再内置任何 SPA 静态页面或 OIDC 浏览器发现端点；交互式 Web 工作台由独立仓库 **`polymer-studio`**（`apps/portal`）承载。
 
 ### 11.4 FastMCP 4 个原子工具与网关安全护栏
 

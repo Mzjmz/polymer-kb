@@ -65,8 +65,6 @@ gateway:
   outboxBgSyncIntervalS: "5.0"
   uploadReapIntervalS: "60.0"
   uploadShutdownTimeoutS: "15.0"
-  feedbackMinRole: ""
-  feedbackRateLimitPerMin: 30
   authFailRateLimitRpm: 30
   authConcurrencyLimit: 8
   authNegCacheTtlS: "15.0"

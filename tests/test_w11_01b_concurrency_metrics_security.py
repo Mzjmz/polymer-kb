@@ -54,9 +54,6 @@ _EXPECTED_OPENAPI_PATHS = frozenset(
         "/api/v1/search/literature",
         "/api/v1/evidence/{block_id}",
         "/api/v1/documents/{doc_id}/revisions",
-        "/api/v1/projects",
-        "/api/v1/projects/{project_code}/snapshot",
-        "/api/v1/projects/{project_code}/advise",
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
@@ -233,17 +230,11 @@ def test_bounded_concurrency_queue_overflow_returns_429_rate_limited() -> None:
     [
         "/mcp",
         "/mcp/",
-        "/api/v1/projects/import",
-        "/api/v1/projects/alpha/runs/clone",
-        "/api/v1/projects/alpha/report-drafts/extract",
-        "/api/v1/projects/alpha/report-drafts/rev-123/confirm",
         "/api/v1/review/rev-456/decision",
         "/api/v1/query/properties",
         "/api/v1/query/routed",
         "/api/v1/answer",
         "/api/v1/answer/stream",
-        "/api/v1/projects/alpha/advise",
-        "/api/v1/projects/alpha/advise/stream",
         "/v1/chat/completions",
     ],
 )
@@ -252,7 +243,7 @@ def test_is_heavy_llm_path_covers_all_required_post_routes(path: str) -> None:
     assert is_heavy_llm_path(path, "GET") is False
 
 
-def test_mcp_and_project_import_are_rate_limited_and_concurrency_governed() -> None:
+def test_mcp_and_documents_upload_are_rate_limited_and_concurrency_governed() -> None:
     metrics = GatewayMetricsRegistry()
     app = FastAPI()
 
@@ -260,30 +251,40 @@ def test_mcp_and_project_import_are_rate_limited_and_concurrency_governed() -> N
     async def mcp_post() -> dict[str, str]:
         return {"ok": "mcp"}
 
-    @app.post("/api/v1/projects/import")
-    async def import_post() -> dict[str, str]:
-        return {"ok": "import"}
+    @app.post("/api/v1/documents/upload")
+    async def upload_post() -> dict[str, str]:
+        return {"ok": "upload"}
+
+    @app.post("/api/v1/review/rev-1/decision")
+    async def review_post() -> dict[str, str]:
+        return {"ok": "review"}
 
     app.add_middleware(
         GatewayGovernanceMiddleware,
         auth_policy=AuthPolicy(mode="none"),
         max_concurrent_llm=4,
         llm_rate_limit_per_min=60,
-        llm_rate_limit_burst=2,
+        llm_rate_limit_burst=3,
         metrics_registry=metrics,
         audit_log_enabled=False,
     )
 
     with TestClient(app) as client:
         assert client.post("/mcp", json={}).status_code == 200
-        assert client.post("/api/v1/projects/import", json={}).status_code == 200
-        r3 = client.post("/mcp", json={})
-        assert r3.status_code == 429
-        assert r3.json()["error"]["code"] == "TOO_MANY_REQUESTS"
-        assert int(r3.headers["Retry-After"]) >= 1
+        assert client.post("/api/v1/documents/upload", json={}).status_code == 200
+        assert client.post("/api/v1/review/rev-1/decision", json={}).status_code == 200
+        r4 = client.post("/mcp", json={})
+        assert r4.status_code == 429
+        assert r4.json()["error"]["code"] == "TOO_MANY_REQUESTS"
+        assert int(r4.headers["Retry-After"]) >= 1
+        r5 = client.post("/api/v1/documents/upload", json={})
+        assert r5.status_code == 429
+        assert r5.json()["error"]["code"] == "TOO_MANY_REQUESTS"
+        assert int(r5.headers["Retry-After"]) >= 1
 
     prom = metrics.render_prometheus()
     assert 'polymer_kb_rate_limited_total{path_group="/mcp"} 1' in prom
+    assert 'polymer_kb_rate_limited_total{path_group="/api/v1/documents/upload"} 1' in prom
 
 
 # ---------------------------------------------------------------------------
@@ -369,14 +370,11 @@ def test_redis_rate_limiter_fallback_when_missing_or_unreachable(monkeypatch: py
 
 
 def test_path_normalization_collapses_dynamic_ids() -> None:
-    assert _normalize_path_group("/api/v1/projects/alpha/advise") == "/api/v1/projects/{code}/advise"
-    assert _normalize_path_group("/api/v1/projects/beta/report-drafts/r99/confirm") == (
-        "/api/v1/projects/{code}/report-drafts/{id}/confirm"
-    )
-    assert _normalize_path_group("/api/v1/projects/import") == "/api/v1/projects/import"
     assert _normalize_path_group("/api/v1/review/42/decision") == "/api/v1/review/{id}/decision"
     assert _normalize_path_group("/api/v1/evidence/blk-xyz-123") == "/api/v1/evidence/{id}"
     assert _normalize_path_group("/api/v1/documents/doc-7/revisions") == "/api/v1/documents/{id}/revisions"
+    assert _normalize_path_group("/api/v1/documents/upload") == "/api/v1/documents/upload"
+    assert _normalize_path_group("/api/v1/projects/alpha/advise") == "/other"
     assert _normalize_path_group("/mcp/sse") == "/mcp"
     assert _normalize_path_group("/totally/unknown/id/12345") == "/other"
 
@@ -406,9 +404,10 @@ def test_metrics_endpoint_hidden_from_openapi_and_auth_protected() -> None:
         # Unauthenticated /metrics -> 401
         assert client.get("/metrics").status_code == 401
 
-        # Authenticated /openapi.json stays EXACT 15 paths (no /metrics!)
+        # Authenticated /openapi.json stays EXACT 12 paths (v2.0.0, no /metrics!)
         schema = client.get("/openapi.json", headers={"X-API-Key": "pk-admin"})
         assert schema.status_code == 200
+        assert schema.json()["info"]["version"] == "2.0.0"
         paths = set(schema.json()["paths"])
         assert paths == _EXPECTED_OPENAPI_PATHS
         assert "/metrics" not in paths
@@ -537,9 +536,9 @@ def test_rich_audit_record_includes_client_ip_ua_project_scope_and_action(
     )
     app = FastAPI()
 
-    @app.post("/api/v1/projects/{project_code}/advise")
-    def advise(project_code: str) -> dict[str, str]:
-        return {"project_code": project_code}
+    @app.post("/api/v1/answer")
+    def answer() -> dict[str, str]:
+        return {"ok": "true"}
 
     app.add_middleware(
         GatewayGovernanceMiddleware,
@@ -564,8 +563,8 @@ def test_rich_audit_record_includes_client_ip_ua_project_scope_and_action(
         TestClient(app) as client,
     ):
         resp = client.post(
-            "/api/v1/projects/alpha/advise",
-            json={"caller_scope_filter": "project:alpha"},
+            "/api/v1/answer",
+            json={"query": "PA66", "caller_scope_filter": "project:alpha"},
             headers={"X-API-Key": "pk-rev", "User-Agent": long_ua},
         )
         assert resp.status_code == 200
@@ -578,8 +577,7 @@ def test_rich_audit_record_includes_client_ip_ua_project_scope_and_action(
     assert len(records) == 1
     rec = records[0]
     assert rec["caller_id"] == "bob"
-    assert rec["action"] == "advise"
-    assert rec["project_code"] == "alpha"
+    assert rec["action"] == "answer"
     assert rec["scope_tag"] == "project:alpha"
     assert rec["client_ip"] is not None
     assert "\r" not in rec["user_agent"] and "\n" not in rec["user_agent"]

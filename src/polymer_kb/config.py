@@ -130,8 +130,6 @@ class Settings(BaseSettings):
     gateway_probe_token: str = Field(default="", repr=False)
     gateway_probe_allow_cidrs: str = ""
     gateway_metrics_token: str = Field(default="", repr=False)
-    gateway_feedback_rate_limit_per_min: int = Field(default=30, ge=0, le=100_000)
-    gateway_feedback_min_role: Literal["", "reader", "reviewer", "admin"] = ""
     gateway_upload_reap_interval_s: float = Field(default=60.0, ge=0.0, le=3600.0)
     gateway_upload_shutdown_timeout_s: float = Field(default=15.0, ge=0.0, le=300.0)
     gateway_reject_pypdf_fallback: bool | None = None
@@ -264,17 +262,7 @@ class Settings(BaseSettings):
             return 60
         return value
 
-    @field_validator("gateway_feedback_min_role", mode="before")
-    @classmethod
-    def _blank_feedback_min_role(cls, value: Any) -> Any:
-        if value is None or (isinstance(value, str) and not value.strip()):
-            return ""
-        if isinstance(value, str):
-            return value.strip().lower()
-        return value
-
     @field_validator(
-        "gateway_feedback_rate_limit_per_min",
         "gateway_auth_neg_cache_max_size",
         "gateway_limit_concurrency",
         mode="before",
@@ -283,7 +271,6 @@ class Settings(BaseSettings):
     def _blank_w14c_int_defaults(cls, value: Any, info: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
             defaults = {
-                "gateway_feedback_rate_limit_per_min": 30,
                 "gateway_auth_neg_cache_max_size": 2048,
                 "gateway_limit_concurrency": 0,
             }

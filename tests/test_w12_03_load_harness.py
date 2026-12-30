@@ -30,7 +30,6 @@ def test_load_harness_quick_all_scenarios_pass() -> None:
     scenarios = result["scenarios"]
     assert set(scenarios.keys()) == {
         "queue_saturation",
-        "feedback_isolation",
         "circuit_breaker",
         "pdfium_render",
     }
@@ -43,12 +42,6 @@ def test_load_harness_quick_all_scenarios_pass() -> None:
     assert s1["count_200"] >= 1
     assert s1["count_429"] >= 1
     assert s1["queue_rejected_total"] >= 1
-
-    s2 = scenarios["feedback_isolation"]
-    assert s2["feedback_201_count"] == s2["config"]["feedback_concurrency"]
-    assert s2["feedback_all_201"] is True
-    assert s2["rate_limit_429"] >= 1
-    assert s2["rate_limit_metric_count"] >= 1
 
     s3 = scenarios["circuit_breaker"]
     assert s3["upstream_http_calls"] == 3

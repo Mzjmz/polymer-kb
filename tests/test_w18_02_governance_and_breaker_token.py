@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from polymer_kb.api import workflows as workflows_mod
+from polymer_kb.api import review_api as review_api_mod
 from polymer_kb.api.app import create_app
 from polymer_kb.api.auth import AuthPolicy, AuthPrincipal
 from polymer_kb.clients.dashscope import CancelableSettlement, UpstreamCircuitBreaker
@@ -270,7 +270,7 @@ def test_delete_document_real_expert_protection_end_to_end(
     caplog.clear()
     with (
         caplog.at_level(logging.WARNING, logger="polymer_kb.gateway.audit"),
-        patch("polymer_kb.api.lifecycle.retire_document_for_deletion", side_effect=ValueError("db_boom")),
+        patch("polymer_kb.api.document_lifecycle.retire_document_for_deletion", side_effect=ValueError("db_boom")),
     ):
         r_err = client.delete(
             "/api/v1/documents/doc_exp_real?caller_scope_filter=public&force=true",
@@ -496,8 +496,8 @@ def test_batch_decide_blocks_high_risk_reason_codes_on_approve_only() -> None:
         return SimpleNamespace(summary=SimpleNamespace(touched_cards=()))
 
     with (
-        patch.object(workflows_mod, "approve_property", side_effect=_fake_approve),
-        patch.object(workflows_mod, "reject_property", side_effect=_fake_reject),
+        patch.object(review_api_mod, "approve_property", side_effect=_fake_approve),
+        patch.object(review_api_mod, "reject_property", side_effect=_fake_reject),
     ):
         resp_app = client.post(
             "/api/v1/review-queue/batch-decide",
@@ -612,12 +612,15 @@ def test_eval_v2_report_section_5_uses_actual_db_and_collection() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_usage_guide_route_count_synced_to_36() -> None:
+def test_usage_guide_route_count_synced_to_v2() -> None:
     text = (_REPO_ROOT / "docs" / "USAGE_GUIDE.md").read_text(encoding="utf-8")
     assert "30+" not in text
-    assert "#11-公开-15-核心路径完整-36-路由--四个-mcp-工具" in text
-    assert "### 1.1 公开 15 核心路径、完整 36 路由 ↔ 四个 MCP 工具" in text
-    assert "默认 **36 路径（38 操作）**" in text
+    assert "15 核心路径" not in text
+    assert "完整 36 路由" not in text
+    assert "#11-公开-12-核心路径v2025-完整路径27-显式路由--四个-mcp-工具" in text
+    assert "### 1.1 公开 12 核心路径（v2.0）、25 完整路径（27 显式路由）↔ 四个 MCP 工具" in text
+    assert "**25 条完整路径**" in text
+    assert "**27 条显式路由**" in text
     assert "POST /api/v1/review-queue/batch-decide" in text
     assert "GET /api/v1/auth/oidc-config" not in text
-    assert "汇总的 36 路由" in text
+    assert "汇总的 25 完整路径 / 27 显式路由" in text

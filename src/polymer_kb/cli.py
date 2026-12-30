@@ -3,12 +3,10 @@
 Query commands: ``ask``, ``chat``, ``serve``, ``status``, ``mcp``.
 Lifecycle commands: ``db migrate``, ``ingest``, ``review``, ``sync worker``,
 ``sync reconcile``.
-Experiment commands: ``exp-template``, ``exp-import``, ``exp-advise``.
 
 Profiles select a PostgreSQL database and a vector index collection. Read
 commands never write rows, never touch ``data/eval``, and redact configured
-secrets before anything is printed. ``exp-import`` refuses non-dry-run writes
-to the frozen ``v1`` database unless ``--allow-v1-write`` is passed explicitly.
+secrets before anything is printed.
 """
 
 from __future__ import annotations
@@ -215,7 +213,6 @@ def create_app(
     probe_token: str | None = None,
     probe_allow_cidrs: str | Sequence[str] | None = None,
     metrics_token: str | None = None,
-    feedback_rate_limit_per_min: int | None = None,
     upload_reap_interval_s: float | None = None,
     upload_shutdown_timeout_s: float | None = None,
     outbox_bg_sync_enabled: bool | None = None,
@@ -248,7 +245,6 @@ def create_app(
         probe_token=probe_token,
         probe_allow_cidrs=probe_allow_cidrs,
         metrics_token=metrics_token,
-        feedback_rate_limit_per_min=feedback_rate_limit_per_min,
         upload_reap_interval_s=upload_reap_interval_s,
         upload_shutdown_timeout_s=upload_shutdown_timeout_s,
         outbox_bg_sync_enabled=outbox_bg_sync_enabled,
@@ -434,6 +430,14 @@ def _build_parser() -> argparse.ArgumentParser:
     db_migrate.add_argument("--profile", choices=PROFILES, default="v1")
     db_migrate.add_argument("--db-name", default=None)
     db_migrate.add_argument("--database-url", default=None)
+    db_migrate.add_argument(
+        "--apply-archive-012",
+        action="store_true",
+        help=(
+            "Opt in to running 012_archive_legacy_studio_tables.sql "
+            "(NEVER run on frozen v1 database polymer_kb)."
+        ),
+    )
     db_migrate.set_defaults(handler=_cmd_db_migrate)
     db_cmd.set_defaults(handler=lambda _args: _print_subparser_help(db_cmd))
 
@@ -459,73 +463,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "reconcile",
         help="Compare PostgreSQL with the hybrid index and optionally repair it.",
     )
-
-    exp_tpl = subparsers.add_parser(
-        "exp-template",
-        help="Generate a 7-sheet experiment workbook template (.xlsx).",
-    )
-    exp_tpl.add_argument("output_path", help="Destination .xlsx file path.")
-    exp_tpl.add_argument(
-        "--blank",
-        action="store_true",
-        help="Write headers only without sample PA66-GF30 demo rows.",
-    )
-    exp_tpl.set_defaults(handler=_cmd_exp_template)
-
-    exp_imp = subparsers.add_parser(
-        "exp-import",
-        help="Validate and import a project experiment workbook (.xlsx/.json/CSV dir).",
-    )
-    exp_imp.add_argument("input_path", help="Path to .xlsx, .json, or CSV directory.")
-    exp_imp.add_argument("--profile", choices=PROFILES, default="v1")
-    exp_imp.add_argument("--db-name", default=None)
-    exp_imp.add_argument("--collection", default=None)
-    exp_imp.add_argument(
-        "--direct",
-        action="store_true",
-        help="Ignore HTTP(S)_PROXY (trust_env=False) for domestic endpoints when syncing.",
-    )
-    exp_imp.add_argument(
-        "--sync",
-        action="store_true",
-        help="Drain pending milvus_sync_outbox items after import.",
-    )
-    exp_imp.add_argument("--dry-run", action="store_true", help="Validate without writing to DB.")
-    exp_imp.add_argument(
-        "--no-outbox",
-        action="store_true",
-        help="Skip enqueueing synthetic experiment blocks into milvus_sync_outbox.",
-    )
-    exp_imp.add_argument(
-        "--allow-v1-write",
-        action="store_true",
-        help="Allow non-dry-run import into the frozen v1 database.",
-    )
-    exp_imp.add_argument("--json", action="store_true", help="Print ImportResult JSON.")
-    exp_imp.set_defaults(handler=_cmd_exp_import)
-
-    exp_adv = subparsers.add_parser(
-        "exp-advise",
-        help="Analyze a project's experiment history and propose the next run (Mode D).",
-    )
-    exp_adv.add_argument("project_code", help="Project code (isolated scope project:<code>).")
-    exp_adv.add_argument("query", nargs="+", help="Question or optimization goal.")
-    exp_adv.add_argument("--profile", choices=PROFILES, default="v1")
-    exp_adv.add_argument("--db-name", default=None)
-    exp_adv.add_argument("--collection", default=None)
-    exp_adv.add_argument(
-        "--direct",
-        action="store_true",
-        help="Ignore HTTP(S)_PROXY (trust_env=False) for domestic endpoints.",
-    )
-    exp_adv.add_argument(
-        "--no-literature",
-        action="store_true",
-        help="Skip public literature evidence retrieval.",
-    )
-    exp_adv.add_argument("--top-k", type=int, default=5)
-    exp_adv.add_argument("--json", action="store_true", help="Print ExperimentAdviseResult JSON.")
-    exp_adv.set_defaults(handler=_cmd_exp_advise)
 
     cache_gc = subparsers.add_parser(
         "cache-gc",
@@ -731,9 +668,6 @@ def _build_serve_app_kwargs(
         "probe_token": getattr(settings, "gateway_probe_token", None),
         "probe_allow_cidrs": getattr(settings, "gateway_probe_allow_cidrs", None),
         "metrics_token": getattr(settings, "gateway_metrics_token", None),
-        "feedback_rate_limit_per_min": getattr(
-            settings, "gateway_feedback_rate_limit_per_min", None
-        ),
         "upload_reap_interval_s": getattr(settings, "gateway_upload_reap_interval_s", None),
         "upload_shutdown_timeout_s": getattr(
             settings, "gateway_upload_shutdown_timeout_s", None
@@ -1221,7 +1155,10 @@ def _cmd_db_migrate(args: argparse.Namespace) -> int:
     else:
         target = resolve_profile_target(profile=args.profile, db_name=args.db_name)
         url = target.database_url
-    return _call_module_main(migrate_mod.main, ["--database-url", url])
+    argv = ["--database-url", url]
+    if bool(getattr(args, "apply_archive_012", False)):
+        argv.append("--apply-archive-012")
+    return _call_module_main(migrate_mod.main, argv)
 
 
 def _dispatch_ingest(rest: Sequence[str]) -> int:
@@ -1381,92 +1318,6 @@ def _print_subparser_help(parser: argparse.ArgumentParser) -> int:
     return 2
 
 
-def format_advise_text(result: Any) -> str:
-    """Render one Mode D ExperimentAdviseResult for the terminal."""
-
-    snapshot = result.snapshot
-    status = "abstained" if result.abstained else "advised"
-    lines = [
-        (
-            f"[Mode D] {status} | project={result.project_code} "
-            f"scope={snapshot.scope_tag} runs={snapshot.run_count}"
-        ),
-    ]
-    if result.abstained and result.abstention_reason:
-        lines.append(f"[ABSTAINED] reason={result.abstention_reason}")
-
-    if snapshot.target_gaps:
-        lines.append("Target Gaps:")
-        for gap in snapshot.target_gaps:
-            state = "MET" if gap.met else "UNMET"
-            best = (
-                f"{gap.best_run_code}={gap.best_value_display}"
-                if gap.best_run_code or gap.best_value_display
-                else "-"
-            )
-            note = f" ({gap.status_note})" if gap.status_note else ""
-            lines.append(
-                f"  - [{state}] {gap.property_name_std} {gap.op} {gap.target_display} "
-                f"| best={best}{note}"
-            )
-
-    if snapshot.redlines:
-        lines.append("Redlines:")
-        for redline in snapshot.redlines:
-            cat = f"[{redline.failure_category}] " if redline.failure_category else ""
-            hint = f" | hint={redline.formulation_hint}" if redline.formulation_hint else ""
-            lines.append(
-                f"  - ({redline.severity}) {redline.run_code}: {cat}{redline.summary_text}{hint}"
-            )
-
-    if result.guardrail_warnings:
-        lines.append("Guardrail Warnings:")
-        for warning in result.guardrail_warnings:
-            lines.append(f"  - ({warning.severity}) {warning.code}: {warning.message}")
-
-    lines.append("Proposal:")
-    lines.append(result.proposal_text)
-
-    if result.literature_refs:
-        lines.append("External Literature Refs:")
-        for ref in result.literature_refs:
-            label = f"{ref.file_name} " if ref.file_name else ""
-            lines.append(f"  - {label}[{ref.doc_id}|{ref.block_id}|p.{ref.page_no}]")
-    return "\n".join(lines)
-
-
-def _cmd_exp_template(args: argparse.Namespace) -> int:
-    from polymer_kb.experiments.spreadsheet import STANDARD_SHEETS, write_experiment_template_xlsx
-
-    out = write_experiment_template_xlsx(Path(args.output_path), include_sample=not args.blank)
-    mode_label = "blank" if args.blank else "sample"
-    print(f"Generated {mode_label} experiment template: {out}")
-    print(f"Sheets ({len(STANDARD_SHEETS)}): {', '.join(STANDARD_SHEETS)}")
-    return 0
-
-
-def _load_project_exp_doc_ids(database_url: str, scope_tag: str) -> list[str]:
-    """Return all ``LAB_EXPERIMENT`` document IDs belonging to ``scope_tag``."""
-
-    if not isinstance(scope_tag, str) or not scope_tag.startswith("project:"):
-        return []
-
-    from polymer_kb.db import connect
-
-    with connect(database_url) as conn:
-        rows = conn.execute(
-            """
-            SELECT doc_id
-            FROM raw_documents
-            WHERE scope_tag = %(scope_tag)s
-              AND doc_type = 'LAB_EXPERIMENT'
-            ORDER BY doc_id
-            """,
-            {"scope_tag": scope_tag},
-        ).fetchall()
-    return [str(row["doc_id"] if isinstance(row, dict) else row[0]) for row in rows]
-
-
 def _sync_outbox_for_target(
     target: ProfileTarget,
     *,
@@ -1518,171 +1369,6 @@ def _sync_outbox_for_target(
                 closer()
         finally:
             client.close()
-
-
-def _cmd_exp_import(args: argparse.Namespace) -> int:
-    try:
-        target = resolve_profile_target(
-            profile=args.profile,
-            db_name=args.db_name,
-            collection=getattr(args, "collection", None),
-        )
-    except ValueError as exc:
-        print(redact_secrets(str(exc)), file=sys.stderr)
-        return 2
-
-    frozen_db = get_settings().pg_database
-    if not args.dry_run and target.db_name == frozen_db and not args.allow_v1_write:
-        print(
-            f"Refusing non-dry-run write to frozen v1 database '{frozen_db}'. "
-            "Use --dry-run to validate, --profile stress100 or --db-name <isolated_db> "
-            "for an isolated target, or pass --allow-v1-write to override.",
-            file=sys.stderr,
-        )
-        return 2
-
-    from polymer_kb.experiments.importer import import_experiment_file
-
-    result = import_experiment_file(
-        Path(args.input_path),
-        database_url=target.database_url,
-        dry_run=bool(args.dry_run),
-        enqueue_outbox=not args.no_outbox,
-    )
-    should_sync = (
-        bool(result.valid)
-        and bool(getattr(args, "sync", False))
-        and not args.dry_run
-        and not args.no_outbox
-    )
-    sync_summary: Any = None
-    if should_sync and int(getattr(result, "outbox_enqueued", 0) or 0) > 0:
-        sync_sig = inspect.signature(_sync_outbox_for_target)
-        if "doc_ids" in sync_sig.parameters:
-            project_doc_ids = _load_project_exp_doc_ids(
-                target.database_url,
-                result.scope_tag,
-            )
-            if project_doc_ids:
-                sync_summary = _sync_outbox_for_target(
-                    target,
-                    direct=bool(getattr(args, "direct", False)),
-                    doc_ids=project_doc_ids,
-                )
-        else:
-            sync_summary = _sync_outbox_for_target(
-                target,
-                direct=bool(getattr(args, "direct", False)),
-            )
-    if args.json:
-        if sync_summary is not None:
-            payload = result.model_dump(mode="json")
-            payload["sync_summary"] = (
-                sync_summary.as_dict()
-                if hasattr(sync_summary, "as_dict")
-                else sync_summary
-            )
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
-        else:
-            print(result.model_dump_json(indent=2))
-    else:
-        print(f"project_code: {result.project_code}")
-        print(f"scope_tag: {result.scope_tag}")
-        print(f"valid: {result.valid}")
-        print(f"runs_imported: {result.runs_imported}")
-        print(f"properties_imported: {result.properties_imported}")
-        print(f"outcomes_imported: {result.outcomes_imported}")
-        print(f"outbox_enqueued: {result.outbox_enqueued}")
-        issues = getattr(result, "issues", None)
-        if issues is None:
-            issues = getattr(result, "validation_issues", [])
-        if issues:
-            print(f"issues ({len(issues)}):")
-            for issue in issues:
-                sev = getattr(issue, "severity", "info")
-                run_code = getattr(issue, "run_code", None)
-                field = getattr(issue, "field", "")
-                msg = getattr(issue, "message", str(issue))
-                prefix = f"[{sev}]" + (f" {run_code}" if run_code else "")
-                loc = f" {field}:" if field else ""
-                print(f"  - {prefix}{loc} {msg}")
-        if sync_summary is not None:
-            summary_data = (
-                sync_summary.as_dict()
-                if hasattr(sync_summary, "as_dict")
-                else sync_summary
-            )
-            print(f"sync_summary: {json.dumps(summary_data, ensure_ascii=False)}")
-        elif (
-            result.valid
-            and not args.dry_run
-            and not args.no_outbox
-            and result.outbox_enqueued > 0
-        ):
-            print(
-                f"Tip: {result.outbox_enqueued} outbox item(s) pending; "
-                "pass --sync or run 'python -m polymer_kb.sync.worker' to index them."
-            )
-    sync_failed = False
-    if sync_summary is not None:
-        if isinstance(sync_summary, dict):
-            sync_failed = int(sync_summary.get("failed_chunks", 0) or 0) > 0
-        else:
-            sync_failed = int(getattr(sync_summary, "failed_chunks", 0) or 0) > 0
-    return 0 if (result.valid and not sync_failed) else 1
-
-
-def _cmd_exp_advise(args: argparse.Namespace) -> int:
-    from polymer_kb.experiments.models import project_scope_tag
-
-    query = " ".join(args.query).strip()
-    if not query:
-        print("query is required", file=sys.stderr)
-        return 2
-    if args.top_k < 1 or args.top_k > 20:
-        print("top-k must be between 1 and 20", file=sys.stderr)
-        return 2
-    try:
-        scope = project_scope_tag(args.project_code)
-        target = resolve_profile_target(
-            profile=args.profile,
-            db_name=args.db_name,
-            collection=args.collection,
-        )
-    except ValueError as exc:
-        print(redact_secrets(str(exc)), file=sys.stderr)
-        return 2
-
-    from polymer_kb.api.schemas import ExperimentAdviseRequest
-
-    close_all: Callable[[], None] | None = None
-    try:
-        service, close_all = build_cli_service(target, direct=bool(args.direct))
-        result = service.advise_next_experiment(
-            args.project_code,
-            ExperimentAdviseRequest(
-                query=query,
-                caller_scope_filter=scope,
-                include_literature=not args.no_literature,
-                top_k=args.top_k,
-            ),
-        )
-        if result is None:
-            print(
-                f"Project '{args.project_code}' not found or out of scope ({scope}).",
-                file=sys.stderr,
-            )
-            return 1
-        if args.json:
-            print(result.model_dump_json(indent=2))
-        else:
-            print(format_advise_text(result))
-        return 0
-    except Exception as exc:  # noqa: BLE001 - CLI boundary: redact and return 1
-        _print_error(exc)
-        return 1
-    finally:
-        _close_quietly(close_all)
 
 
 def _chat_loop(args: argparse.Namespace, target: ProfileTarget, service: PolymerKBService) -> None:

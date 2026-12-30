@@ -371,69 +371,11 @@ def test_service_fast_path_intrans_42p01_preserves_outer_tx() -> None:
     assert ("pg:localhost:5432:db_dropped_intrans", "public") not in svc_mod._CORPUS_GEN_CAP_CACHE
 
 
-def test_service_monotonic_egress_scope_in_mode_d_and_literature() -> None:
-    """[B1] Private Mode D literature search must never downgrade egress scope to 'public'."""
+def test_service_monotonic_egress_scope_never_downgrades() -> None:
+    """[B1] _monotonic_egress_scope must never downgrade non-public egress scope to 'public'."""
 
-    from polymer_kb.api.schemas import ExperimentAdviseRequest
     from polymer_kb.contracts.egress import ACTIVE_EGRESS_SCOPE, egress_scope_context
-    from polymer_kb.experiments.models import ProjectAnalysisSnapshot, RunSummary
 
-    seen_scopes: list[str | None] = []
-    seen_caller_filters: list[str] = []
-
-    class _SpyRetriever:
-        def search_literature(
-            self,
-            _query: str,
-            *,
-            caller_scope_filter: str,
-            **_kwargs: Any,
-        ) -> Any:
-            seen_scopes.append(ACTIVE_EGRESS_SCOPE.get())
-            seen_caller_filters.append(caller_scope_filter)
-
-            class _Res:
-                def __init__(self) -> None:
-                    self.items: list[Any] = []
-                    self.abstained = True
-                    self.abstention_reason = "no_hits"
-
-            return _Res()
-
-    svc = PolymerKBService(
-        retriever=_SpyRetriever(),  # type: ignore[arg-type]
-        experiment_advisor_fn=lambda _sys, _usr: "{}",
-    )
-    snap = ProjectAnalysisSnapshot(
-        project_id="proj-secret-01",
-        project_code="secret_01",
-        scope_tag="project:secret_01",
-        title="Confidential Epoxy Formulation",
-        polymer_family="EPOXY",
-        status="active",
-        run_count=1,
-        runs=[
-            RunSummary(
-                run_id="run-1",
-                run_code="R1",
-                overall_status="completed",
-            )
-        ],
-    )
-    svc.get_project_snapshot = lambda *_a, **_k: snap  # type: ignore[method-assign]
-    svc._lookup_doc_file_names = lambda *_a, **_k: {}  # type: ignore[method-assign]
-
-    req = ExperimentAdviseRequest(
-        query="提高耐热温度",
-        caller_scope_filter="project:secret_01",
-        include_literature=True,
-    )
-    svc.advise_next_experiment("secret_01", req)
-    assert seen_caller_filters
-    assert all(f == "public" for f in seen_caller_filters)
-    assert all(s == "project:secret_01" for s in seen_scopes)
-
-    # Also verify _monotonic_egress_scope itself never downgrades non-public -> public.
     with egress_scope_context("project:alpha"), svc_mod._monotonic_egress_scope("public"):
         assert ACTIVE_EGRESS_SCOPE.get() == "project:alpha"
     with egress_scope_context("public"), svc_mod._monotonic_egress_scope("project:beta"):

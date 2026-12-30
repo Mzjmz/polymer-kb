@@ -1,4 +1,4 @@
-"""Wave 19 Slice 2 tests: governance audit/blocking, breaker hardening, and Mode D recall."""
+"""Wave 19 Slice 2 tests: governance audit/blocking & breaker hardening."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from polymer_kb.api import workflows as workflows_mod
+from polymer_kb.api import review_api as review_api_mod
 from polymer_kb.api.app import create_app
 from polymer_kb.api.auth import AuthPolicy, AuthPrincipal
 from polymer_kb.clients.dashscope import (
@@ -26,23 +26,6 @@ from polymer_kb.clients.dashscope import (
 from polymer_kb.domain.bilingual import (
     dashscope_bilingual_query_rewriter,
     dashscope_query_planner,
-)
-from polymer_kb.experiments.advisor import (
-    _ROLE_SEARCH_HINTS,
-    _build_broadened_fallback_query,
-    _build_mechanism_topic_query,
-    _clean_literature_query_text,
-    advise_next_experiment,
-    build_external_literature_queries,
-)
-from polymer_kb.experiments.models import (
-    ExternalLiteratureRef,
-    FormulationComponentInput,
-    ProjectAnalysisSnapshot,
-    RedlineItem,
-    RunSummary,
-    TargetGapItem,
-    TargetSpecItem,
 )
 
 
@@ -163,9 +146,9 @@ def test_batch_approve_blocklist_replaces_dead_code_and_covers_all_codes() -> No
         "no_break_qualitative",
         "notched_impact_mismatch",
     }
-    assert "unit_inconsistent" not in workflows_mod._BATCH_APPROVE_BLOCKED_REASONS
+    assert "unit_inconsistent" not in review_api_mod._BATCH_APPROVE_BLOCKED_REASONS
     assert len(expected) == 27
-    assert expected.issubset(workflows_mod._BATCH_APPROVE_BLOCKED_REASONS)
+    assert expected.issubset(review_api_mod._BATCH_APPROVE_BLOCKED_REASONS)
 
 
 def test_batch_decide_blocks_new_codes_and_emits_audit_event(
@@ -233,7 +216,7 @@ def test_batch_decide_blocks_new_codes_and_emits_audit_event(
 
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
-        patch.object(workflows_mod, "approve_property", side_effect=_fake_approve),
+        patch.object(review_api_mod, "approve_property", side_effect=_fake_approve),
     ):
         resp = client.post(
             "/api/v1/review-queue/batch-decide",
@@ -308,7 +291,7 @@ def test_batch_decide_default_note_when_unauthenticated_and_no_audit_on_rollback
 
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
-        patch.object(workflows_mod, "approve_property", side_effect=_fake_approve),
+        patch.object(review_api_mod, "approve_property", side_effect=_fake_approve),
     ):
         resp = client.post(
             "/api/v1/review-queue/batch-decide",
@@ -321,7 +304,7 @@ def test_batch_decide_default_note_when_unauthenticated_and_no_audit_on_rollback
     caplog.clear()
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
-        patch.object(workflows_mod, "approve_property", side_effect=RuntimeError("db_boom")),
+        patch.object(review_api_mod, "approve_property", side_effect=RuntimeError("db_boom")),
     ):
         resp_err = client.post(
             "/api/v1/review-queue/batch-decide",
@@ -358,7 +341,7 @@ def test_document_force_retire_log_level_and_superseded_ids_truncation(
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
         patch(
-            "polymer_kb.api.lifecycle.retire_document_for_deletion",
+            "polymer_kb.api.document_lifecycle.retire_document_for_deletion",
             return_value={"already_retired": True, "retired_blocks": 0, "superseded_properties": 0},
         ),
     ):
@@ -376,7 +359,7 @@ def test_document_force_retire_log_level_and_superseded_ids_truncation(
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
         patch(
-            "polymer_kb.api.lifecycle.retire_document_for_deletion",
+            "polymer_kb.api.document_lifecycle.retire_document_for_deletion",
             return_value={"already_retired": False, "retired_blocks": 2, "superseded_properties": 0},
         ),
     ):
@@ -395,7 +378,7 @@ def test_document_force_retire_log_level_and_superseded_ids_truncation(
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
         patch(
-            "polymer_kb.api.lifecycle.retire_document_for_deletion",
+            "polymer_kb.api.document_lifecycle.retire_document_for_deletion",
             return_value={
                 "already_retired": False,
                 "retired_blocks": 1,
@@ -620,212 +603,3 @@ def test_bilingual_duck_wrapper_hang_timeout_without_bind_opens_breaker() -> Non
     rewriter("环氧树脂湿热老化机理")
     assert br_r.state == "open"
     assert br_r.consecutive_failures == 1
-
-
-# ---------------------------------------------------------------------------
-# 4. advisor.py: Mode D literature query hygiene & broadened Q3 fallback
-# ---------------------------------------------------------------------------
-
-
-def _epoxy_aging_snapshot() -> ProjectAnalysisSnapshot:
-    return ProjectAnalysisSnapshot(
-        project_id="prj_epoxy",
-        project_code="nist_epoxy_aging",
-        scope_tag="project:nist_epoxy_aging",
-        title="NIST Epoxy Al2O3 Hygrothermal Aging",
-        polymer_family="EPOXY",
-        status="active",
-        target_spec=[
-            TargetSpecItem(
-                property_name_std="glass_transition_temp",
-                op=">=",
-                target_value=165.0,
-                unit="°C",
-                priority="must",
-            )
-        ],
-        run_count=2,
-        runs=[
-            RunSummary(
-                run_id="r1",
-                run_code="Run-01",
-                overall_status="completed",
-                formulation=[
-                    FormulationComponentInput(
-                        component_role="matrix",
-                        material_name="epoxy resin",
-                        amount_value=80.0,
-                        amount_unit="wt%",
-                    ),
-                    FormulationComponentInput(
-                        component_role="filler",
-                        material_name="Al2O3",
-                        amount_value=20.0,
-                        amount_unit="wt%",
-                    ),
-                ],
-            )
-        ],
-        target_gaps=[
-            TargetGapItem(
-                property_name_std="glass_transition_temp",
-                op=">=",
-                target_display=">= 165 °C",
-                priority="must",
-                met=False,
-            )
-        ],
-        redlines=[
-            RedlineItem(
-                run_code="Run-02",
-                severity="warning",
-                failure_category="thermal_degradation",
-                summary_text="湿热老化后 Tg 下降",
-            )
-        ],
-    )
-
-
-def test_advisor_filler_hint_and_epoxy_aging_query_hygiene() -> None:
-    assert "纤维增强" not in _ROLE_SEARCH_HINTS["filler"]
-    assert "composite filler" in _ROLE_SEARCH_HINTS["filler"]
-
-    raw_q = "结合已有湿热与高温老化的实验数据，如何优化配方或固化工艺，以将玻璃化转变温度 Tg 稳定维持在 165 °C 以上（当前下降至 152 °C）？"
-    cleaned, _ = _clean_literature_query_text(raw_q)
-    for boilerplate in ("结合已有", "的实验数据", "如何优化", "稳定维持在", "下降至", "以上"):
-        assert boilerplate not in cleaned
-    assert "湿热" in cleaned
-    assert "Tg" in cleaned
-
-    # [m3] Preserves unique "湿热" and "Tg" inside Chinese boilerplate phrasing.
-    m3_cleaned, _ = _clean_literature_query_text(
-        "结合湿热与热氧老化，如何优化固化工艺以将Tg稳定维持在160℃以上"
-    )
-    assert "湿热" in m3_cleaned
-    assert "Tg" in m3_cleaned
-    assert "结合" not in m3_cleaned
-    assert "如何优化固化工艺" not in m3_cleaned
-    assert "以将" not in m3_cleaned
-    assert "稳定维持在" not in m3_cleaned
-    assert "以上" not in m3_cleaned
-
-    snap = _epoxy_aging_snapshot()
-    topic_q = _build_mechanism_topic_query(snap, cleaned, ["glass_transition_temp"])
-    topic_lower = topic_q.lower()
-    assert "hygrothermal aging" in topic_lower
-    assert "thermal aging" in topic_lower
-    assert not topic_lower.endswith(" thermal")
-
-    queries = build_external_literature_queries(snap, raw_q)
-    assert len(queries) == 2
-    assert "纤维增强" not in queries[0]
-    assert "hygrothermal aging" in queries[1].lower()
-    assert "湿热老化" in queries[1]
-
-    # Pure melt-processing thermal_degradation must NOT emit a bogus hygrothermal aging Q2.
-    melt_snap = ProjectAnalysisSnapshot(
-        project_id="prj_pa",
-        project_code="pa_melt",
-        scope_tag="project:pa_melt",
-        title="PA66 Processing",
-        polymer_family="PA66",
-        status="active",
-        target_spec=[
-            TargetSpecItem(
-                property_name_std="tensile_strength",
-                op=">=",
-                target_value=100.0,
-                unit="MPa",
-                priority="must",
-            )
-        ],
-        run_count=1,
-        runs=[
-            RunSummary(
-                run_id="r1",
-                run_code="Run-01",
-                overall_status="failed",
-                formulation=[
-                    FormulationComponentInput(
-                        component_role="matrix",
-                        material_name="PA66",
-                        amount_value=100.0,
-                        amount_unit="wt%",
-                    )
-                ],
-            )
-        ],
-        target_gaps=[
-            TargetGapItem(
-                property_name_std="tensile_strength",
-                op=">=",
-                target_display=">= 100 MPa",
-                priority="must",
-                met=False,
-            )
-        ],
-        redlines=[
-            RedlineItem(
-                run_code="Run-01",
-                severity="blocker",
-                failure_category="thermal_degradation",
-                summary_text="熔体温度过高导致降解",
-            )
-        ],
-    )
-    melt_queries = build_external_literature_queries(melt_snap, "如何避免熔体降解？")
-    assert len(melt_queries) == 1
-    assert "hygrothermal" not in melt_queries[0].lower()
-
-
-def test_advise_next_experiment_triggers_broadened_q3_when_primary_hits_zero() -> None:
-    snap = _epoxy_aging_snapshot()
-    user_q = "结合已有湿热与高温老化的实验数据，如何优化配方以维持 Tg？"
-    seen_queries: list[str] = []
-
-    def _search(q: str) -> list[ExternalLiteratureRef]:
-        seen_queries.append(q)
-        # Fail primary Q1/Q2; return hit only for broadened Q3.
-        if len(seen_queries) <= 2:
-            return []
-        return [
-            ExternalLiteratureRef(
-                doc_id="ext_doc_1",
-                block_id="blk_1",
-                page_no=3,
-                excerpt="Epoxy hygrothermal aging affects glass transition temperature Tg retention.",
-            )
-        ]
-
-    res = advise_next_experiment(
-        snap,
-        user_q,
-        literature_search_fn=_search,
-        synthesize_fn=None,
-    )
-    assert len(seen_queries) == 3
-    q3 = seen_queries[2]
-    assert q3 == _build_broadened_fallback_query(snap, user_q)
-    assert "epoxy" in q3.lower()
-    assert "glass transition temperature" in q3.lower()
-    assert "aging" in q3.lower()
-    assert len(res.literature_refs) == 1
-    assert res.literature_refs[0].doc_id == "ext_doc_1"
-
-    # When primary query already hits refs, broadened Q3 must NOT run.
-    calls_hit: list[str] = []
-
-    def _search_hit(q: str) -> list[ExternalLiteratureRef]:
-        calls_hit.append(q)
-        return [
-            ExternalLiteratureRef(doc_id="ext_hit", block_id="b1", page_no=1, excerpt="ok")
-        ]
-
-    res_hit = advise_next_experiment(
-        snap,
-        user_q,
-        literature_search_fn=_search_hit,
-        synthesize_fn=None,
-    )
-    assert len(calls_hit) == 2
-    assert len(res_hit.literature_refs) == 1

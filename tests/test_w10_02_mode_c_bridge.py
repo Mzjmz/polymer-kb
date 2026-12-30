@@ -1,4 +1,4 @@
-"""Tests for Wave 10 W10-02 Part A: Mode C read-only bridge, non-killing empty gate, near-miss rendering, and Mode D adjacent context."""
+"""Tests for Wave 10 W10-02 Part A: Mode C read-only bridge, non-killing empty gate, and near-miss rendering."""
 
 from __future__ import annotations
 
@@ -7,24 +7,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
-from polymer_kb.api.app import create_app
-from polymer_kb.api.auth import AuthPolicy, AuthPrincipal
-from polymer_kb.api.schemas import AnswerRequest, ExperimentAdviseRequest
-from polymer_kb.api.service import (
-    PolymerKBService,
-    _answer_cache_key,
-    build_mode_d_literature_retrieval_config,
-)
-from polymer_kb.experiments.analytics import compute_project_analysis
-from polymer_kb.experiments.models import (
-    FormulationComponentInput,
-    ProjectSpecInput,
-    RunPropertySummary,
-    RunSummary,
-    TargetSpecItem,
-)
+from polymer_kb.api.schemas import AnswerRequest
+from polymer_kb.api.service import _answer_cache_key
 from polymer_kb.query.answerer import (
     _MODE_A_EMPTY_GATE_LITERATURE_WARNING,
     _READONLY_BRIDGE_CLOSE_TAG,
@@ -60,7 +45,6 @@ from polymer_kb.query.models import (
 from polymer_kb.query.retriever import (
     EvidenceItem,
     HybridRetriever,
-    LiteratureSearchResult,
     QueryResponse,
     RetrievalConfig,
 )
@@ -518,249 +502,9 @@ def test_render_gated_facts_answer_separates_near_miss_from_verified_facts() -> 
     assert warnings == []
 
 
-def test_mode_d_service_preserves_full_paragraph_and_surrounding_context() -> None:
-    project = ProjectSpecInput(
-        project_code="pa66_w10",
-        title="PA66 W10 Mode D",
-        polymer_family="PA66",
-        status="active",
-        target_spec=[
-            TargetSpecItem(
-                property_name_std="notched_impact_kj_m2",
-                op=">=",
-                target_value=14.0,
-                unit="kJ/m2",
-                priority="must",
-            )
-        ],
-    )
-    snap = compute_project_analysis(
-        project,
-        [
-            RunSummary(
-                run_id="r1",
-                run_code="Run-01",
-                overall_status="completed",
-                formulation=[
-                    FormulationComponentInput(
-                        component_role="matrix",
-                        material_name="PA66",
-                        amount_value=100.0,
-                        amount_unit="wt%",
-                    )
-                ],
-                properties=[
-                    RunPropertySummary(
-                        prop_id="p1",
-                        property_name_std="notched_impact_kj_m2",
-                        si_lower=10.0,
-                        si_upper=10.0,
-                        si_unit="kJ/m2",
-                    )
-                ],
-                outcomes=[],
-            )
-        ],
-        project_id="prj_w10",
-        scope_tag="project:pa66_w10",
-    )
-    long_prose = (
-        "Maleic anhydride grafted POE compatibilizer forms reactive bonds with PA66 amine end groups. "
-        * 6
-        + "At 12 wt% loading the notched impact strength reaches 16.5 kJ/m2 without severe warpage."
-    )
-    assert len(long_prose) > 400
-    neighbor_ctx = "Prev: Specimens were conditioned at 23 °C for 24 h.\nNext: Excess loading above 18 wt% reduced tensile modulus."
-    seen_configs: list[RetrievalConfig] = []
-
-    class _FakeRetriever:
-        config = RetrievalConfig(enable_adjacent_context=True, min_relevance_score=0.35)
-
-        def search_literature(self, query_text: str, **kwargs: Any) -> LiteratureSearchResult:
-            cfg = kwargs.get("config")
-            if isinstance(cfg, RetrievalConfig):
-                seen_configs.append(cfg)
-            return LiteratureSearchResult(
-                items=[
-                    _lit_item(
-                        doc_id="doc_pub_w10",
-                        block_id="blk_pub_w10",
-                        page_no=5,
-                        body_text=long_prose,
-                        surrounding_context=neighbor_ctx,
-                    )
-                ],
-                abstained=False,
-                abstention_reason=None,
-            )
-
-    class _FakeService(PolymerKBService):
-        def get_project_snapshot(
-            self,
-            project_code: str,
-            *,
-            caller_scope_filter: str = "public",
-        ) -> Any:
-            return snap if caller_scope_filter == "project:pa66_w10" else None
-
-        def _lookup_doc_file_names(
-            self,
-            doc_ids: Any,
-            *,
-            caller_scope_filter: str = "public",
-        ) -> dict[str, str]:
-            return {d: f"{d}.pdf" for d in doc_ids}
-
-    svc = _FakeService(
-        retriever=_FakeRetriever(),  # type: ignore[arg-type]
-        experiment_advisor_fn=lambda _s, _u: "Try 12 wt% POE-g-MAH [外部文献|doc_pub_w10|blk_pub_w10|p.5] based on [Run-01].",
-    )
-    res = svc.advise_next_experiment(
-        "pa66_w10",
-        ExperimentAdviseRequest(
-            query="How to improve notched impact strength?",
-            caller_scope_filter="project:pa66_w10",
-            include_literature=True,
-            top_k=2,
-        ),
-    )
-    assert res is not None
-    assert len(res.literature_refs) == 1
-    excerpt = res.literature_refs[0].excerpt
-    assert len(excerpt) > 400
-    assert "reaches 16.5 kJ/m2 without severe warpage." in excerpt
-    assert "[Adjacent context]" in excerpt
-    assert "Specimens were conditioned at 23 °C for 24 h." in excerpt
-    assert "Excess loading above 18 wt% reduced tensile modulus." in excerpt
-    assert seen_configs and seen_configs[0].enable_adjacent_context is True
-    assert seen_configs[0].min_relevance_score == pytest.approx(0.35)
-
-
 # ---------------------------------------------------------------------------
-# Adversarial Regression Tests (F5, F6, F7, M1, M2, M8, M9)
+# Adversarial Regression Tests (F6, F7, M1, M2, M8)
 # ---------------------------------------------------------------------------
-
-
-def test_f5_sync_advise_downgrades_public_literature_without_public_scope() -> None:
-    project = ProjectSpecInput(
-        project_code="pa66_f5",
-        title="PA66 F5",
-        polymer_family="PA66",
-        status="active",
-        target_spec=[
-            TargetSpecItem(
-                property_name_std="tensile_strength",
-                op=">=",
-                target_value=150.0,
-                unit="MPa",
-                priority="must",
-            )
-        ],
-    )
-    snap = compute_project_analysis(
-        project,
-        [
-            RunSummary(
-                run_id="r1",
-                run_code="Run-01",
-                overall_status="completed",
-                formulation=[
-                    FormulationComponentInput(
-                        component_role="matrix",
-                        material_name="PA66",
-                        amount_value=100.0,
-                        amount_unit="wt%",
-                    )
-                ],
-                properties=[
-                    RunPropertySummary(
-                        prop_id="p1",
-                        property_name_std="tensile_strength",
-                        si_lower=140.0,
-                        si_upper=140.0,
-                        si_unit="MPa",
-                    )
-                ],
-                outcomes=[],
-            )
-        ],
-        project_id="prj_f5",
-        scope_tag="project:pa66_f5",
-    )
-    lit_calls: list[str] = []
-
-    class _FakeRetriever:
-        config = RetrievalConfig()
-
-        def search_literature(self, query_text: str, **_kwargs: Any) -> LiteratureSearchResult:
-            lit_calls.append(query_text)
-            return LiteratureSearchResult(items=[_lit_item()], abstained=False, abstention_reason=None)
-
-    class _FakeService(PolymerKBService):
-        def get_project_snapshot(
-            self,
-            project_code: str,
-            *,
-            caller_scope_filter: str = "public",
-        ) -> Any:
-            return snap if caller_scope_filter == "project:pa66_f5" else None
-
-        def _lookup_doc_file_names(
-            self,
-            doc_ids: Any,
-            *,
-            caller_scope_filter: str = "public",
-        ) -> dict[str, str]:
-            return {d: f"{d}.pdf" for d in doc_ids}
-
-    auth = AuthPolicy(
-        mode="api_key",
-        principals_by_key={
-            "key-proj-only": AuthPrincipal(
-                caller_id="proj_only",
-                role="reader",
-                allowed_scopes=frozenset({"project:pa66_f5"}),
-                authenticated=True,
-            ),
-            "key-both": AuthPrincipal(
-                caller_id="both",
-                role="reader",
-                allowed_scopes=frozenset({"public", "project:pa66_f5"}),
-                authenticated=True,
-            ),
-        },
-    )
-    svc = _FakeService(
-        retriever=_FakeRetriever(),  # type: ignore[arg-type]
-        experiment_advisor_fn=lambda _s, _u: "Keep testing based on [Run-01].",
-    )
-    app = create_app(service=svc, enable_mcp_http=False, auth_policy=auth)
-    with TestClient(app) as client:
-        r_proj = client.post(
-            "/api/v1/projects/pa66_f5/advise",
-            headers={"X-API-Key": "key-proj-only"},
-            json={
-                "query": "How to raise tensile strength?",
-                "caller_scope_filter": "project:pa66_f5",
-                "include_literature": True,
-            },
-        )
-        assert r_proj.status_code == 200
-        assert r_proj.json()["literature_refs"] == []
-        assert lit_calls == []
-
-        r_both = client.post(
-            "/api/v1/projects/pa66_f5/advise",
-            headers={"X-API-Key": "key-both"},
-            json={
-                "query": "How to raise tensile strength?",
-                "caller_scope_filter": "project:pa66_f5",
-                "include_literature": True,
-            },
-        )
-        assert r_both.status_code == 200
-        assert len(r_both.json()["literature_refs"]) >= 1
-        assert len(lit_calls) >= 1
 
 
 def test_f6_bridge_sanitization_and_scoped_lint_isolation() -> None:
@@ -1016,28 +760,3 @@ def test_m1_m2_m9_cache_key_live_on_structured_and_mode_d_config_helper(
     assert emitted[0][1].abstained is True
     assert emitted[0][1].rows == []
     assert len(emitted[0][1].near_miss_candidates) == 1
-
-    # M9: Shared Mode D helper preserves W9-06/W10 tuning knobs while clearing empty-gate Mode C flag.
-    base = RetrievalConfig(
-        min_relevance_score=0.33,
-        crag_high_threshold=0.72,
-        per_item_min_score_floor=0.22,
-        per_item_min_ratio=0.51,
-        enforce_per_item_floor=True,
-        enable_crag_retry=True,
-        mmr_jaccard_threshold=0.66,
-        enable_adjacent_context=True,
-        soft_family_boost=0.12,
-        cross_lingual_secondary_weight=0.21,
-        mode_c_preserve_literature_on_empty_gate=True,
-    )
-    mode_d_cfg = build_mode_d_literature_retrieval_config(base, top_k=7)
-    assert mode_d_cfg.top_k == 7
-    assert mode_d_cfg.experiment_id == "E4b"
-    assert mode_d_cfg.enable_mode_a_routing is False
-    assert mode_d_cfg.mode_c_preserve_literature_on_empty_gate is False
-    assert mode_d_cfg.per_item_min_ratio == pytest.approx(0.51)
-    assert mode_d_cfg.mmr_jaccard_threshold == pytest.approx(0.66)
-    assert mode_d_cfg.soft_family_boost == pytest.approx(0.12)
-    assert mode_d_cfg.cross_lingual_secondary_weight == pytest.approx(0.21)
-    assert mode_d_cfg.enable_adjacent_context is True

@@ -124,7 +124,6 @@ def test_cli_create_app_forwards_all_kwargs(monkeypatch: pytest.MonkeyPatch) -> 
         "probe_token": "probe-tok",
         "probe_allow_cidrs": "127.0.0.1/32",
         "metrics_token": "metrics-tok",
-        "feedback_rate_limit_per_min": 15,
         "upload_reap_interval_s": 30.0,
         "upload_shutdown_timeout_s": 10.0,
         "outbox_bg_sync_enabled": True,
@@ -143,7 +142,6 @@ def test_build_serve_app_kwargs_includes_w16_and_w14_ops_params() -> None:
         gateway_probe_token="probe-secret",
         gateway_probe_allow_cidrs="10.0.0.0/8",
         gateway_metrics_token="metrics-secret",
-        gateway_feedback_rate_limit_per_min=12,
         gateway_upload_reap_interval_s=45.0,
         gateway_upload_shutdown_timeout_s=20.0,
         gateway_outbox_bg_sync_enabled=True,
@@ -166,7 +164,6 @@ def test_build_serve_app_kwargs_includes_w16_and_w14_ops_params() -> None:
     assert built["probe_token"] == "probe-secret"
     assert built["probe_allow_cidrs"] == "10.0.0.0/8"
     assert built["metrics_token"] == "metrics-secret"
-    assert built["feedback_rate_limit_per_min"] == 12
     assert built["upload_reap_interval_s"] == 45.0
     assert built["upload_shutdown_timeout_s"] == 20.0
     assert built["outbox_bg_sync_enabled"] is True

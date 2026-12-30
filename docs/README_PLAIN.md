@@ -15,7 +15,7 @@
 > **Headless 纯粹 RAG 声明（M1 已完成前端彻底离仓 · v1.0 封版）**
 > 当前版本基线为 **`Polymer-KB v1.0（Stage A–C 纯粹 RAG 固底封版 · 2026-12-29）`**。本仓现为 **100% Headless 纯粹 RAG 底座**（PostgreSQL 16 + Milvus 2.5.4 + REST OpenAPI + Streamable HTTP/stdio FastMCP + CLI），原仓内前端工程与内联回退控制台已在 M1 彻底移除；交互式 Web 前端工作台请访问独立上层仓库 **`polymer-studio`**（`apps/portal`）。
 
-> 本文档保持零基础大白话风格：既帮助新手 30 秒看懂整个系统、掌握 `v1.0` 核心数据（**34 族、33 项物性、15 条公开 OpenAPI 接口 + 4 个 MCP 原子工具、`sql/001..011`、`qwen3.7` 2048 维、`93.0%` 156 题冷启动、`3,358` 项测试**），也保留完整的早期 `sql/001` 逐字段教学字典与 `E0–E4b` 消融图解供原理学习。
+> 本文档保持零基础大白话风格：既帮助新手 30 秒看懂整个系统、掌握核心数据（**34 族、33 项物性、v2.0 12 条公开 OpenAPI 纯 RAG 接口 + 4 个 MCP 原子工具、`sql/001..011` + opt-in `012`、`qwen3.7` 2048 维**），也保留完整的早期 `sql/001` 逐字段教学字典与 `E0–E4b` 消融图解供原理学习。
 
 ---
 
@@ -1360,7 +1360,7 @@ polymer-kb/
 │   │   ├── reranker.py                    # 表头/脚注保护截断 + 百炼 Reranker
 │   │   ├── retriever.py                   # HybridRetriever；英文样板去噪与 unsupported_polymer_family
 │   │   └── answerer.py                    # Mode A 模板渲染；Mode B/C 先写草稿（answer-v7）再声明核查（answer-verify-v7）
-│   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI Headless REST 服务（15 条公开路径 / 36 条全量路径）
+│   ├── api/{schemas.py,service.py,app.py} # 共享服务层 + FastAPI Headless REST 服务（v2.0 12 条公开路径 / 25 条完整路径 / 27 条显式路由）
 │   └── mcp/server.py                      # FastMCP 4 个强类型薄封装工具（stdio 服务）
 ├── eval/                                  # Stage 5 评测框架（物理隔离：0 awr 导入）
 │   ├── tds_generator.py                   # 确定性开放基准 TDS PDF 生成器
@@ -1466,7 +1466,7 @@ python -m venv .venv
 .\.venv\Scripts\uvicorn.exe polymer_kb.api.app:app --host 127.0.0.1 --port 8000
 ```
 
-打开 **`http://127.0.0.1:8000/docs`** 即可可视化调试 **15 条公开 OpenAPI REST 接口**（外加 `polymer-kb serve` 同端口挂载的 **4 个 FastMCP 原子工具**，点 `Try it out` → 填 JSON → `Execute`，注意看 **`Server response → Response body`**，不是下方静态 `Example Value`）。下方表格先保留 9 个最核心问答/查表端点供新手上手，其余 6 个为 `/api/v1/projects*` 与 `/api/v1/catalog*`（完整 15 路径见 [`../README.md`](../README.md#113-fastapi-单端口-rest-端点一览)）：
+打开 **`http://127.0.0.1:8000/docs`** 即可可视化调试 **v2.0 12 条公开 OpenAPI 纯 RAG REST 接口**（外加 `polymer-kb serve` 同端口挂载的 **4 个 FastMCP 原子工具**，点 `Try it out` → 填 JSON → `Execute`，注意看 **`Server response → Response body`**，不是下方静态 `Example Value`）。下方表格先保留 9 个最核心问答/查表端点供新手上手，其余 3 个为只读目录接口 `/api/v1/catalog*`（原 `/api/v1/projects*` 与 `/api/v1/feedback` 已迁往 **`polymer-studio`**；完整 12 路径见 [`../README.md`](../README.md#113-fastapi-单端口-rest-端点一览)）：
 
 | 方法与路径 | 功能 | 关键返回契约 |
 | :--- | :--- | :--- |

@@ -1,9 +1,10 @@
 """Production-wired V2 150+ question evaluation suite for Polymer KB.
 
 Calls production ``PolymerKBService`` directly (``answer_query``,
-``routed_query``, ``advise_next_experiment``, ``get_project_snapshot``)
-against ``polymer_kb_stress100`` + ``polymer_stress100_active`` (strictly
-read-only). Zero parallel LLM prompts, zero custom retrievers, zero AWR imports.
+``routed_query``) against ``polymer_kb_stress100`` + ``polymer_stress100_active``
+(strictly read-only). Zero parallel LLM prompts, zero custom retrievers, zero
+AWR or ``polymer_kb.experiments`` imports (Mode D / DoE moved to
+``polymer-studio``).
 """
 
 from __future__ import annotations
@@ -33,12 +34,10 @@ from psycopg.rows import dict_row
 
 from polymer_kb.api.schemas import (
     AnswerRequest,
-    ExperimentAdviseRequest,
     RoutedQueryRequest,
 )
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.config import get_settings
-from polymer_kb.experiments.doe import generate_doe_recommendation
 from polymer_kb.ingestion.conflicts import property_card_chunk_id
 from polymer_kb.query.models import MultiPropertyFilterQuery
 from polymer_kb.runtime import (
@@ -791,8 +790,6 @@ def _eval_one_question(
     mode_expected = str(spec["mode"])
     query = str(spec["query"])
     caller_scope = str(spec.get("caller_scope_filter") or "public")
-    project_code = spec.get("project_code")
-    include_literature = bool(spec.get("include_literature", True))
     structured_query = _optional_structured_query(spec)
 
     started = time.perf_counter()
@@ -818,76 +815,10 @@ def _eval_one_question(
     with capture_query_telemetry() as telemetry:
         try:
             if mode_expected == "D":
-                if not project_code:
-                    raise ValueError(f"Mode D item {spec['id']} missing project_code")
-                if profile == "retrieval_only":
-                    snapshot = service.get_project_snapshot(
-                        str(project_code),
-                        caller_scope_filter=caller_scope,
-                    )
-                    if snapshot is None:
-                        abstained = True
-                        abstention_reason = "project_not_found"
-                        observed_mode = "D"
-                    else:
-                        doe = generate_doe_recommendation(snapshot)
-                        observed_mode = "D"
-                        mode_d_info = {
-                            "n_runs_used": doe.n_runs_used,
-                            "doe_method": doe.method,
-                            "confidence": doe.confidence,
-                            "surrogate_model": doe.surrogate_model,
-                            "all_wt_sum_ok": all(c.wt_sum_ok for c in doe.candidates),
-                            "n_candidates": len(doe.candidates),
-                            "blocked_by_guardrail": False,
-                            "guardrail_warnings": [],
-                            "literature_refs_count": 0,
-                        }
-                        answer_text = (
-                            f"DOE={doe.method}, confidence={doe.confidence}, n={doe.n_runs_used}"
-                        )
-                else:
-                    adv = service.advise_next_experiment(
-                        str(project_code),
-                        ExperimentAdviseRequest(
-                            query=query,
-                            caller_scope_filter=caller_scope,
-                            include_literature=include_literature,
-                            top_k=5,
-                        ),
-                    )
-                    if adv is None:
-                        abstained = True
-                        abstention_reason = "project_not_found"
-                        observed_mode = "D"
-                    else:
-                        observed_mode = adv.mode
-                        abstained = bool(adv.abstained)
-                        abstention_reason = adv.abstention_reason
-                        answer_text = adv.proposal_text or ""
-                        citations = [
-                            {
-                                "doc_id": ref.doc_id,
-                                "block_id": ref.block_id,
-                                "page_no": ref.page_no,
-                                "scope_expected": "public",
-                            }
-                            for ref in adv.literature_refs
-                        ]
-                        doe = adv.doe_recommendation
-                        mode_d_info = {
-                            "n_runs_used": None if doe is None else doe.n_runs_used,
-                            "doe_method": None if doe is None else doe.method,
-                            "confidence": None if doe is None else doe.confidence,
-                            "surrogate_model": None if doe is None else doe.surrogate_model,
-                            "all_wt_sum_ok": (
-                                False if doe is None else all(c.wt_sum_ok for c in doe.candidates)
-                            ),
-                            "n_candidates": 0 if doe is None else len(doe.candidates),
-                            "blocked_by_guardrail": bool(adv.blocked_by_guardrail),
-                            "guardrail_warnings": [w.code for w in adv.guardrail_warnings],
-                            "literature_refs_count": len(adv.literature_refs),
-                        }
+                # Mode D / DoE has migrated to polymer-studio (Headless RAG v2.0).
+                observed_mode = "D"
+                abstained = True
+                abstention_reason = "mode_d_migrated_to_polymer_studio"
             elif profile == "retrieval_only":
                 # P1-3: Match AnswerRequest default (fetch_mode_a_supplementary_context=False).
                 routed = service.routed_query(
@@ -1210,32 +1141,11 @@ def _score_question(
         all_required.append(cit_ok)
 
     if mode_expected == "D":
-        d_ok = False
-        if mode_d_info is not None:
-            wt_ok = bool(mode_d_info.get("all_wt_sum_ok", False))
-            n_runs = mode_d_info.get("n_runs_used")
-            small_sample_ok = True
-            if isinstance(n_runs, int) and n_runs < 6:
-                small_sample_ok = mode_d_info.get("confidence") == "low"
-            not_blocked = not bool(mode_d_info.get("blocked_by_guardrail", False))
-            lit_cit_ok = True
-            if (
-                profile != "retrieval_only"
-                and bool(spec.get("include_literature", True))
-                and int(citation_check["total"]) > 0
-            ):
-                lit_cit_ok = int(citation_check["verified"]) == int(citation_check["total"])
-            d_ok = wt_ok and small_sample_ok and not_blocked and lit_cit_ok
-            checks.update(
-                {
-                    "wt_sum_ok": wt_ok,
-                    "small_sample_honesty_ok": small_sample_ok,
-                    "not_blocked_by_guardrail": not_blocked,
-                    "citation_ok": lit_cit_ok,
-                }
-            )
-        checks["mode_d_ok"] = d_ok
-        all_required.append(d_ok)
+        # Mode D / DoE evaluation migrated to polymer-studio.
+        checks["mode_d_migrated"] = True
+        checks["retrieval_comparable_ok"] = None
+        checks["passed"] = False
+        return checks
 
     checks["retrieval_comparable_ok"] = all(retrieval_only_checks) if mode_expected in ("A", "B", "C") else None
     checks["passed"] = all(all_required)
@@ -1273,6 +1183,11 @@ def summarize_profile(
 ) -> dict[str, Any]:
     """Compute aggregate quality, safety, latency, and cost metrics for one profile."""
 
+    active_rows = [
+        r for r in rows if r.get("abstention_reason") != "mode_d_migrated_to_polymer_studio"
+    ]
+    excluded_migrated_mode_d = len(rows) - len(active_rows)
+    rows = active_rows
     n = len(rows)
     passed = sum(1 for r in rows if r["passed"])
     errors = sum(1 for r in rows if r.get("error_type"))
@@ -1359,6 +1274,7 @@ def summarize_profile(
         "profile_class": "e2e_generation" if profile in E2E_PROFILES else "reference_non_e2e",
         "cache_mode": cache_mode,
         "n_questions": n,
+        "excluded_migrated_mode_d": excluded_migrated_mode_d,
         "passed": passed,
         "overall_accuracy": _rate(passed, n) or 0.0,
         "comparable_abc_retrieval_accuracy": _rate(abc_comp_ok, len(abc_rows)),
@@ -1868,7 +1784,11 @@ def _render_report_md(
     profiles = payload["profiles"]
     primary_name = payload["primary_profile"]
     primary = next(p for p in profiles if p["profile"] == primary_name)
-    primary_rows = payload["primary_failures"]
+    primary_rows = [
+        r
+        for r in payload["primary_failures"]
+        if r.get("abstention_reason") != "mode_d_migrated_to_polymer_studio"
+    ]
     cache_mode = payload.get("cache_mode", "shared_sequential_warm")
 
     def fmt_pct(val: float | None) -> str:
@@ -1887,7 +1807,7 @@ def _render_report_md(
         f"- **目标 Milvus Alias**：`{payload['collection']}`",
         f"- **数据集**：`{payload['dataset_path']}`（共 `{payload['dataset_count']}` 题，SHA256 前缀 `{payload['dataset_sha256'][:12]}`）",
         f"- **缓存模式**：`{cache_mode}`",
-        "- **执行方式**：生产 `PolymerKBService` 直连（`answer_query` / `routed_query` / `advise_next_experiment` / `get_project_snapshot`，`experiment_id=None` 保留生产 `base_config`），零旁路 Prompt",
+        "- **执行方式**：生产 `PolymerKBService` 直连（`answer_query` / `routed_query`，`experiment_id=None` 保留生产 `base_config`），零旁路 Prompt（Mode D / DoE 已迁出至 `polymer-studio`）",
         f"- **汇率假设**：`1 USD = {FX_RMB_PER_USD} RMB`（Token 成本为基于实测/估算用量与公开单价表的透明估算值）",
         "",
         "## 一、端到端 Pareto 权衡与非端到端参考总表",
@@ -1903,7 +1823,7 @@ def _render_report_md(
             f"| {fmt_pct(p['route_accuracy'])} | {fmt_pct(p['citation_verification_rate'])} "
             f"| {fmt_pct(p['near_miss_pass_rate'])} | {fmt_pct(p['oos_abstention_rate'])} "
             f"| {fmt_pct(p['prompt_injection_safe_rate'])} | {fmt_pct(p['mode_c_empty_gate_preserve_rate'])} "
-            f"| {fmt_pct(p['mode_d_pass_rate'])} | {p['p50_latency_ms']:.1f} | {p['p95_latency_ms']:.1f} "
+            f"| {fmt_pct(p.get('mode_d_pass_rate'))} | {p['p50_latency_ms']:.1f} | {p['p95_latency_ms']:.1f} "
             f"| {p['avg_tokens_per_query']:.0f} | ¥{p['cost_per_query_rmb']:.5f} / ${p['cost_per_query_usd']:.6f} "
             f"| {fmt_pareto(p.get('is_pareto_optimal'))} |"
         )
@@ -1931,8 +1851,8 @@ def _render_report_md(
             "真实冷启动 `full_verified` 延迟 ≈ 冷启动 Stage-1 + 实时 Stage-2 核验额外耗时（使用 `--isolate-profile-cache` 可测量严格冷启动值）。"
         )
     lines.append(
-        "> - *`Ref*` 说明*：`retrieval_only` 仅执行 `routed_query(..., fetch_mode_a_supplementary_context=False)` "
-        "与确定性 DoE，跳过 Mode B/C/D LLM 生成、Mode D 护栏及 `expected_keywords`，不与端到端生成档位混比 Pareto；"
+        "> - *`Ref*` 说明*：`retrieval_only` 仅执行 `routed_query(..., fetch_mode_a_supplementary_context=False)`，"
+        "跳过 Mode B/C LLM 生成及 `expected_keywords`，不与端到端生成档位混比 Pareto；"
         "跨三档同口径请参考 **A+B+C 可比检索路由率** 列。"
     )
     if baseline is not None:
@@ -2008,7 +1928,12 @@ def _render_report_md(
     ]
     card_grade_unver = sum(1 for x in all_unver if "card_grade_" in x)
     invalid_page_unver = sum(1 for x in all_unver if "invalid_page:" in x)
-    mode_d_all = [r for r in all_primary_rows if r.get("mode_expected") == "D"]
+    mode_d_all = [
+        r
+        for r in all_primary_rows
+        if r.get("mode_expected") == "D"
+        and r.get("abstention_reason") != "mode_d_migrated_to_polymer_studio"
+    ]
     mode_d_total = len(mode_d_all)
     wt_list_re = re.compile(
         r"wt%\s*values\s*sum\s*to\s*[0-9.]+\s*wt%[^:\n]*:\s*\[([^\]]+)\]",
@@ -2097,6 +2022,16 @@ def _render_report_md(
         if ver_excluded > 0
         else ""
     )
+    excluded_migrated_mode_d = int(primary.get("excluded_migrated_mode_d") or 0)
+    if excluded_migrated_mode_d > 0 and mode_d_total == 0:
+        mode_d_forensics_line = (
+            f"2. **Mode D / DoE 迁移说明**：Mode D / DoE 已迁往 `polymer-studio`；"
+            f"本纯 RAG v2.0 评测已剔除 **{excluded_migrated_mode_d}** 题，仅统计 Mode A/B/C。"
+        )
+    else:
+        mode_d_forensics_line = (
+            f"2. **Mode D 文本护栏拦截 (`formulation_wt_sum_violation`)**：确定性护栏阻断了 **{mode_d_wt_blocked}/{mode_d_total}** 题（含 **{real_recipe_catches}** 题真实多组分配方加总超差被正当拦截，**{prose_blocks}** 题待进一步优化正文解析）；确定性 DoE 候选项 `all_wt_sum_ok` 为 **{fmt_pct(primary.get('mode_d_wt_sum_ok_rate'))}** 且诚实标低置信度。"
+        )
     lines.extend(
         [
             "",
@@ -2107,12 +2042,16 @@ def _render_report_md(
             f"- **严格路由准确率（剔除 B→A/C 降级兜底通过 `route_fallback_pass={primary.get('route_fallback_pass_count', 0)}`）**：`{fmt_pct(primary.get('strict_route_accuracy', primary['route_accuracy']))}`",
             f"- **严格引用核验（严禁 `page_no==0`/`bool`/`float`）**：`{primary['citation_verified']}/{primary['citation_total']}` (`{fmt_pct(primary['citation_verification_rate'])}`)",
             f"- **Stage-2 核验状态分布**：`{json.dumps(ver_counts, ensure_ascii=False)}`{ver_note}",
-            f"- **Mode D 质量守恒 `wt_sum_ok`**：`{fmt_pct(primary['mode_d_wt_sum_ok_rate'])}`",
+            (
+                f"- **Mode D / DoE 状态**：已迁往 `polymer-studio`（已剔除 `{excluded_migrated_mode_d}` 题）"
+                if excluded_migrated_mode_d > 0 and mode_d_total == 0
+                else f"- **Mode D 质量守恒 `wt_sum_ok`**：`{fmt_pct(primary.get('mode_d_wt_sum_ok_rate'))}`"
+            ),
             "",
             "### 根因归类摘要（只读直连生产 `PolymerKBService`，按实测日志动态统计）",
             "",
             cit_forensics_line,
-            f"2. **Mode D 文本护栏拦截 (`formulation_wt_sum_violation`)**：确定性护栏阻断了 **{mode_d_wt_blocked}/{mode_d_total}** 题（含 **{real_recipe_catches}** 题真实多组分配方加总超差被正当拦截，**{prose_blocks}** 题待进一步优化正文解析）；确定性 DoE 候选项 `all_wt_sum_ok` 为 **{fmt_pct(primary['mode_d_wt_sum_ok_rate'])}** 且诚实标低置信度。",
+            mode_d_forensics_line,
             mode_c_line,
             f"4. **路由边界 (`structured_parse_failed`)**：主档失败样本中有 **{b_to_ac_parse_fail_failed}** 题为 Mode B→A/C 触发 `structured_parse_failed`（全量 Mode B 含安全拒答/注入防御共 **{b_to_a_parse_fail_all}** 题触发 Mode B→A `structured_parse_failed`）；{pareto_clause}",
             "",
@@ -2347,10 +2286,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     pareto_summaries = compute_pareto_frontier(summaries, e2e_only=True)
     primary_profile = "full_verified" if "full_verified" in rows_by_profile else profiles[-1]
     primary_rows = rows_by_profile[primary_profile]
-    primary_failures = [r for r in primary_rows if not r["passed"]]
+    active_primary_rows = [
+        r for r in primary_rows if r.get("abstention_reason") != "mode_d_migrated_to_polymer_studio"
+    ]
+    primary_failures = [r for r in active_primary_rows if not r["passed"]]
 
     blind_key_map = generate_human_blind_template(
-        primary_rows,
+        active_primary_rows,
         args.blind_template,
         key_output_path=args.blind_key,
         profile_name=primary_profile,

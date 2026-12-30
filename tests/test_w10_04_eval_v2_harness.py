@@ -343,10 +343,12 @@ def test_eval_v2_production_wiring_calls_service_directly() -> None:
         profile="fast_no_verify",
         block_index_cache=idx,
     )
-    assert called == ["answer:True", "routed", "advise:pa66_fr_demo"]
+    assert called == ["answer:True", "routed"]
     assert r_b["passed"] is True
     assert r_a["passed"] is True
-    assert r_d["passed"] is True
+    assert r_d["abstained"] is True
+    assert r_d["abstention_reason"] == "mode_d_migrated_to_polymer_studio"
+    assert r_d["passed"] is False
 
 
 def test_compute_pareto_frontier() -> None:
@@ -685,3 +687,90 @@ def test_render_report_md_dynamic_forensics_and_baseline_diff() -> None:
     assert "comparison_dual_target_rate" in md
     assert "### Profile: `fast_no_verify`" in md
     assert "-20.0 pp" in md
+
+
+def test_summarize_profile_excludes_migrated_mode_d_from_denominators_and_report() -> None:
+    empty_tel: dict[str, Any] = {
+        "total_tokens": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "cost_rmb": 0.0,
+        "live_api_calls": 0,
+        "cache_hits": 0,
+        "api_usage_calls": 0,
+        "estimated_from_cache_calls": 0,
+        "by_kind": {},
+        "by_model": {},
+    }
+    rows = [
+        {
+            "id": "v2_a_1",
+            "category": "mode_a_exact_single",
+            "mode_expected": "A",
+            "mode_observed": "A",
+            "abstained": False,
+            "abstention_reason": None,
+            "passed": True,
+            "elapsed_ms": 12.0,
+            "checks": {"route_ok": True, "strict_route_ok": True, "passed": True},
+            "citations_summary": {"verified": 1, "total": 1, "unverified_reasons": []},
+            "telemetry": dict(empty_tel),
+        },
+        {
+            "id": "v2_b_1",
+            "category": "mode_b_zh_to_en",
+            "mode_expected": "B",
+            "mode_observed": "B",
+            "abstained": False,
+            "abstention_reason": None,
+            "passed": True,
+            "elapsed_ms": 20.0,
+            "checks": {"route_ok": True, "strict_route_ok": True, "passed": True},
+            "citations_summary": {"verified": 1, "total": 1, "unverified_reasons": []},
+            "telemetry": dict(empty_tel),
+        },
+        {
+            "id": "v2_d_migrated_1",
+            "category": "mode_d_experiment_guidance",
+            "mode_expected": "D",
+            "mode_observed": None,
+            "abstained": True,
+            "abstention_reason": "mode_d_migrated_to_polymer_studio",
+            "passed": False,
+            "elapsed_ms": 1.0,
+            "checks": {"route_ok": False, "strict_route_ok": False, "passed": False},
+            "citations_summary": {"verified": 0, "total": 0, "unverified_reasons": []},
+            "telemetry": dict(empty_tel),
+        },
+    ]
+
+    summary = eval_v2_suite.summarize_profile("full_verified", rows)
+    assert summary["n_questions"] == 2
+    assert summary["excluded_migrated_mode_d"] == 1
+    assert summary["overall_accuracy"] == 1.0
+    assert summary["route_accuracy"] == 1.0
+    assert summary["strict_route_accuracy"] == 1.0
+    assert summary["mode_d_pass_rate"] is None
+
+    payload: dict[str, Any] = {
+        "generated_at": "2026-12-30T04:00:00Z",
+        "db_name": "polymer_kb_v2",
+        "collection": "polymer_knowledge_chunks_v2",
+        "cache_mode": "shared_sequential_warm",
+        "dataset_path": "data/eval/v2/v2_dataset_150.jsonl",
+        "dataset_count": 3,
+        "dataset_sha256": "b" * 64,
+        "primary_profile": "full_verified",
+        "profiles": [summary],
+        "primary_failures": [rows[2]],
+        "results_by_profile": {"full_verified": rows},
+    }
+    md = eval_v2_suite._render_report_md(payload)
+    assert "v2_d_migrated_1" not in md
+    assert "无失败题目。" in md
+    assert "formulation_wt_sum_violation" not in md
+    assert "Mode D / DoE 迁移说明" in md
+    assert "Mode D / DoE 状态" in md
+    assert "0/1" not in md
+    assert "0/10" not in md
+    assert "polymer-studio" in md

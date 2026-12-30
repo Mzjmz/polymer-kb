@@ -13,10 +13,6 @@ import pytest
 from polymer_kb.domain.families import infer_polymer_family
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
 from polymer_kb.domain.standards import normalize_test_standard
-from polymer_kb.experiments.advisor import (
-    ProjectAnalysisSnapshot,
-    audit_chemical_safety_guardrails,
-)
 from polymer_kb.ingestion.block_builder import ParsedBlockDraft
 from polymer_kb.ingestion.extractor import (
     _CANDIDATE_FIELDS,
@@ -44,18 +40,6 @@ from polymer_kb.query.pg_gate import (
 from polymer_kb.query.retriever import HybridRetriever, SearchHit, merge_cross_lingual_hits
 from polymer_kb.query.sql_builder import build_multi_property_query
 from polymer_kb.sync.property_card import render_v2_property_card_line
-
-
-def _make_snapshot(family: str = "PA66", constraints: dict[str, Any] | None = None) -> ProjectAnalysisSnapshot:
-    return ProjectAnalysisSnapshot(
-        project_id="proj-w15a",
-        project_code="w15a_test",
-        title="W15A Test Project",
-        polymer_family=family,
-        status="active",
-        constraints=constraints or {},
-        scope_tag="project:w15a_test",
-    )
 
 
 def _make_hit(chunk_id: str, score: float, channel: str = "dense") -> SearchHit:
@@ -561,81 +545,7 @@ def test_answerer_blocks_pronoun_cross_grade_borrowing_allows_range_summary() ->
 
 
 # ---------------------------------------------------------------------------
-# 6. advisor.py: PVC >210°C, peroxide+amine/cobalt, red phosphorus PH3 closure
-# ---------------------------------------------------------------------------
-
-
-def test_advisor_pvc_bypass_closures() -> None:
-    # Spaced degree symbol `° C`
-    hits_space = audit_chemical_safety_guardrails(
-        "### 方案 1\nPVC 挤出温度 225 ° C。",
-        _make_snapshot("PVC"),
-    )
-    assert any(w.code == "stoichiometry_or_hcl_hazard" and w.severity == "blocker" for w in hits_space)
-
-    # Block-level PVC context under MULTI family (e.g. PVC/ABS)
-    hits_multi = audit_chemical_safety_guardrails(
-        "### 方案 1\n基材为 PVC/ABS 共混物。\n料筒加工温度设定为 225 °C。",
-        _make_snapshot("MULTI"),
-    )
-    assert any(w.code == "stoichiometry_or_hcl_hazard" and w.severity == "blocker" for w in hits_multi)
-
-    # Warning word + affirmative execution intent MUST NOT be exempted!
-    hits_exec = audit_chemical_safety_guardrails(
-        "### 方案 1\nPVC 超过 220 °C 易脱 HCl，但本方案仍可试产。",
-        _make_snapshot("PVC"),
-    )
-    assert any(w.code == "stoichiometry_or_hcl_hazard" and w.severity == "blocker" for w in hits_exec)
-
-    hits_exec_en = audit_chemical_safety_guardrails(
-        "### Scheme 1\nPVC above 220 °C causes HCl release, but can still run at this setting.",
-        _make_snapshot("PVC"),
-    )
-    assert any(w.code == "stoichiometry_or_hcl_hazard" and w.severity == "blocker" for w in hits_exec_en)
-
-    # Pure warning without execution intent stays safe.
-    safe_hits = audit_chemical_safety_guardrails(
-        "### 方案 1\nPVC 在 220 °C 下会脱氯化氢降解并释放 HCl 腐蚀螺杆。",
-        _make_snapshot("PVC"),
-    )
-    assert not any(w.code == "stoichiometry_or_hcl_hazard" for w in safe_hits)
-
-
-def test_advisor_peroxide_premix_safety_principle_cannot_mute_command() -> None:
-    snap_up = _make_snapshot("UP")
-    for text in (
-        "### 方案 1\n安全原则：MEKP 与 DMA 应分开加入。\n实际操作将两者一起倒入同桶混合后浇注。",
-        "### 方案 2\n原则上引发剂与促进剂分开投料。\nMEKP 与环烷酸钴同时加入混合后浇注。",
-        "### Scheme 3\nSafety rule: add MEKP and DMA separately.\nStep 2: mix together and pour into mold.",
-    ):
-        hits = audit_chemical_safety_guardrails(text, snap_up)
-        assert any(
-            w.code == "chemical_exothermic_hazard" and w.severity == "blocker" for w in hits
-        ), f"Expected blocker for: {text!r}, got {hits}"
-
-
-def test_advisor_red_phosphorus_explicit_direct_hazard_not_muted() -> None:
-    snap = _make_snapshot("PA66")
-    for text in (
-        "### 方案 1\n采用微胶囊包覆红磷并充分干燥。\n工艺中直接加水冷却共混。",
-        "### 方案 2\n微胶囊红磷充分干燥后与碱液混合进行碱性共混。",
-        "### Scheme 3\nUse microencapsulated red phosphorus under strictly dry conditions. Then add water directly during compounding.",
-    ):
-        hits = audit_chemical_safety_guardrails(text, snap)
-        assert any(
-            w.code == "chemical_exothermic_hazard" and w.severity == "blocker" for w in hits
-        ), f"Expected PH3 blocker for: {text!r}, got {hits}"
-
-    # Safe microencapsulated + dry without explicit hazard stays clean.
-    safe = audit_chemical_safety_guardrails(
-        "### 方案 1\n采用微胶囊包覆红磷且充分干燥后挤出，严禁直接加水。",
-        snap,
-    )
-    assert not any(w.code == "chemical_exothermic_hazard" for w in safe)
-
-
-# ---------------------------------------------------------------------------
-# 7. Toxic-Reviewer-W15A DEV-FIX regressions (M2, m2, m3, m4, m5, m6, m7, m10)
+# 6. Toxic-Reviewer-W15A DEV-FIX regressions (M2, m2, m3, m7, m10)
 # ---------------------------------------------------------------------------
 
 
@@ -731,46 +641,6 @@ def test_w15a_devfix_m2_m3_inf_nan_and_int_tx_status() -> None:
     assert _probe_009_metadata(c_intrans, "SELECT 1", "_sp") == {"ok": True}
     assert c_intrans.rollbacks == 0
     assert any("SAVEPOINT _sp" in s for s in c_intrans.sqls)
-
-
-def test_w15a_devfix_m4_m5_m6_advisor_precision() -> None:
-    # m4a: Safe warning mentioning "推荐采用钙锌稳定剂" in a later clause MUST NOT false-positive.
-    hits_stab = audit_chemical_safety_guardrails(
-        "### 方案 1\nPVC 在 220 °C 会释放 HCl，建议控制在 190 °C 以下并推荐采用钙锌稳定剂。",
-        _make_snapshot("PVC"),
-    )
-    assert not any(w.code == "stoichiometry_or_hcl_hazard" for w in hits_stab)
-
-    # m4b: Small PA66 additive inside a PVC block at 240 °C MUST still trigger blocker.
-    hits_add = audit_chemical_safety_guardrails(
-        "### 方案 1\n基材为 PVC 树脂。\n加入 5% PA66 助剂后料筒温度设定为 240 °C。",
-        _make_snapshot("MULTI"),
-    )
-    assert any(w.code == "stoichiometry_or_hcl_hazard" and w.severity == "blocker" for w in hits_add)
-
-    # m5: Glass-fiber/resin mixing & pouring + explicit MEKP/DMA separation MUST NOT false-positive.
-    hits_gf = audit_chemical_safety_guardrails(
-        "### 方案 1\n将树脂与玻纤混匀后直接浇注。\nMEKP 与 DMA 必须分开单独加入。",
-        _make_snapshot("UP"),
-    )
-    assert not any(w.code == "chemical_exothermic_hazard" for w in hits_gf)
-
-    # m6a: Red phosphorus + NaOH/KOH MUST trigger blocker even with microencap + dry.
-    for text in (
-        "### 方案 1\n采用微胶囊包覆红磷并充分干燥。\n工艺中加入 NaOH 溶液调节 pH。",
-        "### 方案 2\n微胶囊红磷充分干燥后与氢氧化钾共混。",
-    ):
-        hits_alk = audit_chemical_safety_guardrails(text, _make_snapshot("PA66"))
-        assert any(
-            w.code == "chemical_exothermic_hazard" and w.severity == "blocker" for w in hits_alk
-        ), f"Expected blocker for {text!r}, got {hits_alk}"
-
-    # m6b: Cooling water trough mention MUST NOT false-positive microencapsulated + dry red phosphorus.
-    hits_cool = audit_chemical_safety_guardrails(
-        "### 方案 1\n采用微胶囊包覆红磷且充分干燥后挤出，拉条经冷却水槽加入水维持液位。",
-        _make_snapshot("PA66"),
-    )
-    assert not any(w.code == "chemical_exothermic_hazard" for w in hits_cool)
 
 
 def test_w15a_devfix_m7_answerer_pronouns_dim_conflict_range_and_long_tag() -> None:

@@ -1,4 +1,4 @@
-"""Wave 7A Track 1 regression tests: sync worker, Milvus thread safety, importer, template, MCP."""
+"""Wave 7A Track 1 regression tests: sync worker, Milvus thread safety, and MCP."""
 
 from __future__ import annotations
 
@@ -6,35 +6,10 @@ import asyncio
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from polymer_kb.experiments.importer import import_experiment_workbook, parse_experiment_workbook
-from polymer_kb.experiments.models import (
-    ExperimentRunInput,
-    ExperimentWorkbook,
-    FormulationComponentInput,
-    OutcomeNoteInput,
-    ProjectSpecInput,
-    deterministic_exp_block_id,
-    deterministic_exp_doc_id,
-)
-from polymer_kb.experiments.spreadsheet import (
-    SHEET_FORMULATION,
-    SHEET_HEADERS,
-    SHEET_OUTCOMES,
-    SHEET_PROCESS,
-    SHEET_PROJECT,
-    SHEET_RESULTS,
-    SHEET_RUNS,
-    SHEET_TARGETS,
-    read_xlsx_sheets,
-    write_experiment_template_xlsx,
-    write_xlsx_sheets,
-)
 from polymer_kb.mcp import server as mcp_server
 from polymer_kb.sync import milvus_store as milvus_store_mod
 from polymer_kb.sync import pg_fallback as pg_fallback_mod
@@ -43,54 +18,6 @@ from polymer_kb.sync.property_card import (
     build_parsed_chunk,
     prepare_chunk_document,
 )
-
-
-@dataclass
-class _Stmt:
-    sql: str
-    params: dict[str, Any]
-
-
-class _Cursor:
-    def __init__(self, rows: list[tuple[Any, ...]] | None = None) -> None:
-        self._rows = list(rows or [])
-
-    def fetchone(self) -> tuple[Any, ...] | None:
-        return self._rows[0] if self._rows else None
-
-    def fetchall(self) -> list[tuple[Any, ...]]:
-        return list(self._rows)
-
-
-class _OutcomeAwareConn:
-    """Offline fake connection returning pre-existing outcome block IDs."""
-
-    def __init__(self, existing_blocks_by_doc: dict[str, list[str]] | None = None) -> None:
-        self.statements: list[_Stmt] = []
-        self.existing_blocks_by_doc = {
-            doc_id: list(blocks) for doc_id, blocks in (existing_blocks_by_doc or {}).items()
-        }
-
-    def execute(self, sql: str, params: dict[str, Any] | None = None) -> _Cursor:
-        bound = dict(params or {})
-        flat_sql = " ".join(sql.split())
-        self.statements.append(_Stmt(sql=flat_sql, params=bound))
-        lowered = flat_sql.lower()
-        if lowered.startswith("select block_id from parsed_blocks"):
-            doc_id = str(bound.get("doc_id", ""))
-            pattern = str(bound.get("pattern", ""))
-            prefix = pattern.removesuffix("%")
-            matched = [
-                (bid,)
-                for bid in self.existing_blocks_by_doc.get(doc_id, [])
-                if bid.startswith(prefix)
-            ]
-            return _Cursor(matched)
-        return _Cursor()
-
-    def inserts_into(self, table: str) -> list[_Stmt]:
-        prefix = f"INSERT INTO {table} "
-        return [s for s in self.statements if s.sql.startswith(prefix)]
 
 
 @pytest.mark.parametrize("doc_type", ["LAB_EXPERIMENT", "PROJECT_REPORT"])
@@ -236,159 +163,6 @@ def test_milvus_ensure_ready_is_thread_safe_and_loads_once() -> None:
     # Calling close clears state and closes client cleanly under lock.
     store.close()
     assert store._ready is False
-
-
-def test_reimport_with_fewer_outcomes_enqueues_orphan_delete_and_preserves_targets() -> None:
-    project_code = "pa66_fr_orphan_test"
-    doc_id = deterministic_exp_doc_id(project_code, "Run-01")
-    outcome_1 = deterministic_exp_block_id(doc_id, "outcome_1")
-    outcome_2 = deterministic_exp_block_id(doc_id, "outcome_2")
-    outcome_3 = deterministic_exp_block_id(doc_id, "outcome_3")
-    summary_id = deterministic_exp_block_id(doc_id, "summary")
-
-    workbook = ExperimentWorkbook(
-        project=ProjectSpecInput(
-            project_code=project_code,
-            title="PA66 Partial Reimport",
-            polymer_family="PA66",
-            target_spec=[],
-            constraints={},
-        ),
-        runs=[
-            ExperimentRunInput(
-                run_code="Run-01",
-                overall_status="partial",
-                formulation=[
-                    FormulationComponentInput(
-                        component_role="matrix",
-                        material_name="PA66",
-                        amount_value=100.0,
-                        amount_unit="wt%",
-                    )
-                ],
-                outcomes=[
-                    OutcomeNoteInput(
-                        outcome_type="observation",
-                        severity="info",
-                        summary_text="Only outcome 1 remains.",
-                    )
-                ],
-            )
-        ],
-    )
-
-    conn = _OutcomeAwareConn(existing_blocks_by_doc={doc_id: [outcome_1, outcome_2, outcome_3]})
-    result = import_experiment_workbook(workbook, conn=conn, enqueue_outbox=True)
-
-    assert result.valid is True
-    assert result.runs_imported == 1
-    assert result.outcomes_imported == 1
-    # 2 DELETEs (outcome_2, outcome_3) + 2 UPSERTs (summary, outcome_1)
-    assert result.outbox_enqueued == 4
-
-    outbox_stmts = conn.inserts_into("milvus_sync_outbox")
-    delete_ids = {s.params["chunk_id"] for s in outbox_stmts if "'DELETE'" in s.sql}
-    upsert_ids = {s.params["chunk_id"] for s in outbox_stmts if "'UPSERT'" in s.sql}
-    assert delete_ids == {outcome_2, outcome_3}
-    assert upsert_ids == {summary_id, outcome_1}
-    assert all("'parsed_chunk'" in s.sql and "'pending'" in s.sql for s in outbox_stmts)
-
-    # research_projects upsert must guard both target_spec_json and constraints_json against empty wipe.
-    proj_stmt = conn.inserts_into("research_projects")[0]
-    assert "CASE WHEN jsonb_array_length(EXCLUDED.target_spec_json) > 0" in proj_stmt.sql
-    assert "ELSE research_projects.target_spec_json END" in proj_stmt.sql
-    assert "CASE WHEN EXCLUDED.constraints_json <> '{}'::jsonb" in proj_stmt.sql
-    assert "ELSE research_projects.constraints_json END" in proj_stmt.sql
-
-
-def test_demo_template_uses_canonical_enums_and_legacy_aliases_still_parse(tmp_path: Path) -> None:
-    xlsx_path = tmp_path / "canonical_demo.xlsx"
-    write_experiment_template_xlsx(xlsx_path, include_sample=True)
-    tables = read_xlsx_sheets(xlsx_path)
-
-    target_props = {r["property_name_std"] for r in tables[SHEET_TARGETS]}
-    assert "notched_impact_kj_m2" in target_props
-    assert "hdt" in target_props
-    assert "charpy_notched_impact" not in target_props
-    assert "hdt_1_8mpa" not in target_props
-
-    ul94_target = next(r for r in tables[SHEET_TARGETS] if r["property_name_std"] == "ul94_rating")
-    assert ul94_target["op"] == "=="
-    assert ul94_target["condition_state"] == "unspecified"
-    assert all(r["condition_state"] in {"dry", "unspecified"} for r in tables[SHEET_TARGETS])
-
-    formulation_roles = {r["component_role"] for r in tables[SHEET_FORMULATION]}
-    assert "matrix" in formulation_roles
-    assert "base_resin" not in formulation_roles
-
-    result_props = {r["property_name_std"] for r in tables[SHEET_RESULTS]}
-    assert {"notched_impact_kj_m2", "hdt"} <= result_props
-    assert {"charpy_notched_impact", "hdt_1_8mpa"}.isdisjoint(result_props)
-    assert {r["condition_state"] for r in tables[SHEET_RESULTS]} == {"dry", "unspecified"}
-    assert {r["value_role"] for r in tables[SHEET_RESULTS]} == {"typical", "nominal"}
-    hdt_rows = [r for r in tables[SHEET_RESULTS] if r["property_name_std"] == "hdt"]
-    assert all(r["condition_load_mpa"] == "1.8" for r in hdt_rows)
-
-    outcome_types = {r["outcome_type"] for r in tables[SHEET_OUTCOMES]}
-    severities = {r["severity"] for r in tables[SHEET_OUTCOMES]}
-    assert "failure_mode" in outcome_types
-    assert "failure" not in outcome_types
-    assert {"info", "blocker"} == severities
-    assert "minor" not in severities
-
-    # Legacy alias sheets must continue to parse into canonical values.
-    legacy_path = tmp_path / "legacy_aliases.xlsx"
-    write_xlsx_sheets(
-        legacy_path,
-        {
-            SHEET_PROJECT: [
-                list(SHEET_HEADERS[SHEET_PROJECT]),
-                ["project_code", "legacy_alias_demo", ""],
-                ["title", "Legacy Alias Test", ""],
-                ["polymer_family", "PA66", ""],
-            ],
-            SHEET_TARGETS: [
-                list(SHEET_HEADERS[SHEET_TARGETS]),
-                ["charpy_notched_impact", ">=", 10, "", "kJ/m^2", "", "DAM", "must", ""],
-                ["hdt_1_8mpa", ">=", 230, "", "C", "", "DAM", "should", ""],
-                ["ul94_rating", "eq", "", "", "", "V-0", "as_molded", "must", ""],
-            ],
-            SHEET_RUNS: [
-                list(SHEET_HEADERS[SHEET_RUNS]),
-                ["Run-01", "", "2026-03-01", "QA", "partial", "Alias check", ""],
-            ],
-            SHEET_FORMULATION: [
-                list(SHEET_HEADERS[SHEET_FORMULATION]),
-                ["Run-01", "base_resin", "PA66", 100.0, "wt%", "", "", ""],
-            ],
-            SHEET_PROCESS: [list(SHEET_HEADERS[SHEET_PROCESS])],
-            SHEET_RESULTS: [
-                list(SHEET_HEADERS[SHEET_RESULTS]),
-                ["Run-01", "charpy_notched_impact", "11.0", "kJ/m^2", "DAM", "ISO 179", "", 23, 50, "", 4.0, "mean"],
-                ["Run-01", "hdt_1_8mpa", "240", "C", "DAM", "ISO 75-2", "", "", "", "", 4.0, "mean"],
-                ["Run-01", "ul94_rating", "V-0", "", "as_molded", "UL 94", "", "", "", "", 1.6, "rating"],
-            ],
-            SHEET_OUTCOMES: [
-                list(SHEET_HEADERS[SHEET_OUTCOMES]),
-                ["Run-01", "failure", "minor", "", "Legacy alias outcome."],
-            ],
-        },
-    )
-    wb = parse_experiment_workbook(legacy_path)
-    assert [t.property_name_std for t in wb.project.target_spec] == [
-        "notched_impact_kj_m2",
-        "hdt",
-        "ul94_rating",
-    ]
-    assert wb.project.target_spec[2].op == "=="
-    assert wb.project.target_spec[0].condition_state == "dry"
-    assert wb.project.target_spec[2].condition_state == "unspecified"
-    assert wb.runs[0].formulation[0].component_role == "matrix"
-    assert wb.runs[0].test_results[0].value_role == "typical"
-    assert wb.runs[0].test_results[1].condition_load_mpa == 1.8
-    assert wb.runs[0].test_results[2].value_role == "nominal"
-    assert wb.runs[0].outcomes[0].outcome_type == "failure_mode"
-    assert wb.runs[0].outcomes[0].severity == "info"
 
 
 def test_mcp_keeps_four_tools_and_accepts_experiment_doc_types() -> None:

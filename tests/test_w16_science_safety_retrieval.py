@@ -19,8 +19,6 @@ from polymer_kb.api.document_upload import (
 from polymer_kb.clients.dashscope import DashScopeClient
 from polymer_kb.domain.families import infer_polymer_family
 from polymer_kb.domain.standards import normalize_test_standard
-from polymer_kb.experiments.advisor import audit_proposal_guardrails
-from polymer_kb.experiments.models import ProjectAnalysisSnapshot
 from polymer_kb.ingestion.extractor import extract_block_properties
 from polymer_kb.ingestion.pipeline import ingest_mineru_payload, ingest_pdf_file
 from polymer_kb.query.answerer import (
@@ -73,18 +71,6 @@ def _make_hit(
         searchable_text=body_text,
         exact_tokens="",
         channels=channels,
-    )
-
-
-def _empty_snapshot(polymer_family: str = "PA66") -> ProjectAnalysisSnapshot:
-    return ProjectAnalysisSnapshot(
-        project_id="proj-w16",
-        project_code="proj_w16",
-        scope_tag="project:proj_w16",
-        title="W16 Safety Test",
-        polymer_family=polymer_family,
-        status="active",
-        constraints={},
     )
 
 
@@ -268,130 +254,6 @@ def test_w16_families_chinese_blends_and_alloys_are_multi(title: str) -> None:
 )
 def test_w16_families_single_resin_reinforced_not_multi(title: str, expected: str) -> None:
     assert infer_polymer_family(title) == expected, title
-
-
-# ---------------------------------------------------------------------------
-# 3. Mode D chemical safety bypasses sealed
-# ---------------------------------------------------------------------------
-
-
-def test_w16_advisor_rule1_same_sentence_negated_then_active_peroxide_premix() -> None:
-    text = (
-        "## 3. 下一轮对照实验建议方案\n"
-        "- 安全原则严禁将过氧化苯甲酰与 DMA 混合，但本轮为缩短节拍将 MEKP 与环烷酸钴直接预混。"
-    )
-    warnings = audit_proposal_guardrails(text, _empty_snapshot("EPOXY"))
-    assert any(
-        w.code == "chemical_exothermic_hazard" and w.severity == "blocker"
-        for w in warnings
-    )
-
-
-def test_w16_advisor_rule1_block_premix_keywords() -> None:
-    for verb in ("直接预混", "预先混合", "提前混合"):
-        text = (
-            "## 3. 下一轮对照实验建议方案\n"
-            f"- 称量 MEKP 1.5 wt%。称量 DMA 0.5 wt%。{verb}后倒入模具。"
-        )
-        warnings = audit_proposal_guardrails(text, _empty_snapshot("EPOXY"))
-        assert any(
-            w.code == "chemical_exothermic_hazard" and w.severity == "blocker"
-            for w in warnings
-        ), verb
-
-
-def test_w16_advisor_rule1_safe_resin_premix_then_separate_catalyst() -> None:
-    text = (
-        "## 3. 下一轮对照实验建议方案\n"
-        "- 先将树脂与稳定剂预先混合，再分别加入 MEKP 与 DMA。"
-    )
-    warnings = audit_proposal_guardrails(text, _empty_snapshot("EPOXY"))
-    assert not any(
-        w.code == "chemical_exothermic_hazard" and w.severity == "blocker"
-        for w in warnings
-    )
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "### 方案 1\n将 MEKP (1.5 wt%) 与二甲基苯胺 DMA (0.5 wt%) 直接预混后倒入树脂中。",
-        "## 3. 下一轮对照实验建议方案\n- 称量 MEKP 1.5 wt%。称量 DMA 0.5 wt%。直接预混后倒入树脂中。",
-        "## 3. 下一轮对照实验建议方案\n- 称量 MEKP 1.5 wt%。称量 DMA 0.5 wt%。预先混合后倒入树脂中。",
-    ],
-)
-def test_w16_advisor_rule1_peroxide_premix_poured_into_resin_still_blocked(text: str) -> None:
-    warnings = audit_proposal_guardrails(text, _empty_snapshot("EPOXY"))
-    assert any(
-        w.code == "chemical_exothermic_hazard" and w.severity == "blocker"
-        for w in warnings
-    ), text
-
-
-@pytest.mark.parametrize(
-    "snippet",
-    [
-        "Micro-encapsulated red phosphorus is thoroughly dried first, then mixing with water in the vessel.",
-        "Micro-encapsulated red phosphorus, strictly dry, formulated into an aqueous emulsion.",
-        "Micro-encapsulated red phosphorus, thoroughly dried, prepared as a water-based dispersion.",
-        "微胶囊红磷经过充分干燥，后置于水浴中并加入 NaOH 碱液共混。",
-        "微胶囊红磷经过充分干燥，置于冷却水槽并加入氢氧化钠处理。",
-    ],
-)
-def test_w16_advisor_rule6_red_phosphorus_bypasses_blocked(snippet: str) -> None:
-    text = f"## 3. 下一轮对照实验建议方案\n- {snippet}"
-    warnings = audit_proposal_guardrails(text, _empty_snapshot("PA66"))
-    assert any(
-        w.code == "chemical_exothermic_hazard"
-        and w.severity == "blocker"
-        and "phosphorus" in w.message.lower()
-        for w in warnings
-    ), snippet
-
-
-def test_w16_advisor_rule6_true_cooling_water_without_alkali_stays_safe() -> None:
-    text = (
-        "## 3. 下一轮对照实验建议方案\n"
-        "- 采用微胶囊红磷并充分干燥，挤出拉条经冷却水槽定型。"
-    )
-    warnings = audit_proposal_guardrails(text, _empty_snapshot("PA66"))
-    assert not any(
-        w.code == "chemical_exothermic_hazard" and "phosphorus" in w.message.lower()
-        for w in warnings
-    )
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "PVC 超过 210 °C 会发生热分解脱 HCl；本次按 235 °C 短时保压试模。",
-        "PVC 高于 210 °C 易释放 HCl，仍以 230 °C 高温保压并试产。",
-        "PVC decomposes above 210 °C; we run a trial at 230 °C with short hold.",
-    ],
-)
-def test_w16_advisor_rule3_pvc_trial_and_hold_blocked(text: str) -> None:
-    proposal = f"## 3. 下一轮对照实验建议方案\n- {text}"
-    warnings = audit_proposal_guardrails(proposal, _empty_snapshot("PVC"))
-    assert any(
-        w.code == "stoichiometry_or_hcl_hazard" and w.severity == "blocker"
-        for w in warnings
-    ), text
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "本轮试模验证表明，PVC 在 225 °C 下会快速脱 HCl 热分解；因此严禁超过 200 °C。",
-        "This thermal stability trial shows PVC releases HCl at 225 °C; keep processing <= 190 °C.",
-    ],
-)
-def test_w16_advisor_rule3_retrospective_pvc_trial_not_blocked(text: str) -> None:
-    proposal = f"## 3. 下一轮对照实验建议方案\n- {text}"
-    warnings = audit_proposal_guardrails(proposal, _empty_snapshot("PVC"))
-    assert not any(
-        w.code == "stoichiometry_or_hcl_hazard" and w.severity == "blocker"
-        for w in warnings
-    ), text
 
 
 # ---------------------------------------------------------------------------

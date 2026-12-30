@@ -1,4 +1,4 @@
-"""Offline unit tests for Wave 7C Track 1 (W7C-01): auth hardening & project discovery."""
+"""Offline unit tests for Wave 7C Track 1 (W7C-01): auth hardening & MCP/healthz invariants."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Self
 from unittest.mock import patch
 
 import pytest
@@ -21,7 +20,6 @@ from polymer_kb.api.auth import (
     enforce_project_code_scope,
     validate_public_bind_policy,
 )
-from polymer_kb.experiments.analytics import list_projects_for_scopes
 from polymer_kb.mcp.server import create_mcp_server
 
 
@@ -37,66 +35,6 @@ def _settings(**overrides: object) -> SimpleNamespace:
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
-
-
-class _FakeCursor:
-    def __init__(self, rows: list[dict[str, Any]], executed: list[tuple[str, dict[str, Any]]]) -> None:
-        self._rows = rows
-        self._executed = executed
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *_args: object) -> None:
-        return None
-
-    def execute(self, sql: str, params: dict[str, Any]) -> None:
-        self._executed.append((sql, params))
-
-    def fetchall(self) -> list[dict[str, Any]]:
-        return list(self._rows)
-
-
-class _FakeConn:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self._rows = rows
-        self.executed: list[tuple[str, dict[str, Any]]] = []
-
-    def cursor(self, row_factory: Any = None) -> _FakeCursor:
-        _ = row_factory
-        return _FakeCursor(self._rows, self.executed)
-
-
-def _sample_project_rows() -> list[dict[str, Any]]:
-    return [
-        {
-            "project_id": "prj_alpha",
-            "project_code": "alpha",
-            "scope_tag": "project:alpha",
-            "title": "Alpha FR PA66",
-            "polymer_family": "PA66",
-            "status": "active",
-            "run_count": 3,
-        },
-        {
-            "project_id": "prj_beta",
-            "project_code": "beta",
-            "scope_tag": "project:beta",
-            "title": "Beta PBT GF30",
-            "polymer_family": "PBT",
-            "status": "completed",
-            "run_count": 5,
-        },
-        {
-            "project_id": "prj_secret",
-            "project_code": "secret",
-            "scope_tag": "project:secret",
-            "title": "Secret Next-Gen Polymer",
-            "polymer_family": "PEEK",
-            "status": "active",
-            "run_count": 2,
-        },
-    ]
 
 
 class TestAuthPrincipalHelpers:
@@ -331,63 +269,6 @@ class TestPolicyFailClosedAndConfigValidation:
         validate_public_bind_policy(host="127.0.0.1", auth_mode="none")
 
 
-class TestListProjectsForScopes:
-    def test_filters_strictly_by_principal_authorization(self) -> None:
-        rows = [
-            *_sample_project_rows(),
-            {
-                "project_id": "prj_non_project",
-                "project_code": "public_leak",
-                "scope_tag": "public",
-                "title": "Should never appear",
-                "polymer_family": "PA6",
-                "status": "active",
-                "run_count": 1,
-            },
-        ]
-        conn = _FakeConn(rows)
-
-        pub = AuthPrincipal(caller_id="pub", allowed_scopes=frozenset({"public"}))
-        assert list_projects_for_scopes(conn, allows_scope=pub.allows_scope) == []
-
-        alpha = AuthPrincipal(caller_id="alpha", allowed_scopes=frozenset({"project:alpha"}))
-        alpha_projects = list_projects_for_scopes(conn, allows_scope=alpha.allows_scope)
-        assert [p["project_code"] for p in alpha_projects] == ["alpha"]
-        assert alpha_projects[0] == {
-            "project_id": "prj_alpha",
-            "project_code": "alpha",
-            "scope_tag": "project:alpha",
-            "title": "Alpha FR PA66",
-            "polymer_family": "PA66",
-            "status": "active",
-            "run_count": 3,
-        }
-
-        ab = AuthPrincipal(
-            caller_id="ab",
-            allowed_scopes=frozenset({"public", "project:alpha", "project:beta"}),
-        )
-        ab_projects = list_projects_for_scopes(conn, allows_scope=ab.allows_scope)
-        assert [p["project_code"] for p in ab_projects] == ["alpha", "beta"]
-
-        proj_wc = AuthPrincipal(caller_id="pw", allowed_scopes=frozenset({"project:*"}))
-        assert [
-            p["project_code"]
-            for p in list_projects_for_scopes(conn, allows_scope=proj_wc.allows_scope)
-        ] == ["alpha", "beta", "secret"]
-
-        star = AuthPrincipal(caller_id="admin", allowed_scopes=frozenset({"*"}))
-        assert [
-            p["project_code"]
-            for p in list_projects_for_scopes(conn, allows_scope=star.allows_scope)
-        ] == ["alpha", "beta", "secret"]
-
-        assert conn.executed
-        for sql, params in conn.executed:
-            assert "ORDER BY rp.project_code ASC" in sql
-            assert params == {}
-
-
 class TestZeroIOHealthzAndMcpInvariants:
     def test_healthz_is_zero_io(self) -> None:
         class _NoIoService:
@@ -423,129 +304,3 @@ class TestZeroIOHealthzAndMcpInvariants:
             "resolve_material_entity",
             "search_literature_evidence",
         ]
-
-
-class TestAuthorizedProjectsAndEndpointGuardrails:
-    def test_authorized_project_discovery_across_api_key_and_local_modes(self) -> None:
-        from polymer_kb.api.service import PolymerKBService
-
-        conn = _FakeConn(_sample_project_rows())
-        service = PolymerKBService(conn=conn)
-        policy = AuthPolicy(
-            mode="api_key",
-            principals_by_key={
-                "pk-public": AuthPrincipal(
-                    caller_id="pub",
-                    allowed_scopes=frozenset({"public"}),
-                    authenticated=True,
-                ),
-                "pk-team": AuthPrincipal(
-                    caller_id="team",
-                    allowed_scopes=frozenset({"public", "project:alpha", "project:beta"}),
-                    authenticated=True,
-                ),
-                "pk-proj-only": AuthPrincipal(
-                    caller_id="proj-only",
-                    allowed_scopes=frozenset({"project:beta"}),
-                    authenticated=True,
-                ),
-                "pk-admin": AuthPrincipal(
-                    caller_id="admin",
-                    allowed_scopes=frozenset({"*"}),
-                    authenticated=True,
-                ),
-            },
-        )
-        app = create_app(service, auth_policy=policy, enable_mcp_http=False)
-        with TestClient(app) as client:
-            # 1) Unauthenticated -> 401
-            assert client.get("/api/v1/projects").status_code == 401
-            assert client.get("/api/v1/projects?discover=true").status_code == 401
-
-            # 2) Public-only key -> empty list with ZERO DB queries
-            before_q = len(conn.executed)
-            r_pub = client.get("/api/v1/projects", headers={"X-API-Key": "pk-public"})
-            assert r_pub.status_code == 200
-            assert r_pub.json()["projects"] == []
-            assert len(conn.executed) == before_q
-
-            # 3) Team key (public + alpha + beta) automatically discovers [alpha, beta] (not secret)
-            r_team = client.get("/api/v1/projects", headers={"X-API-Key": "pk-team"})
-            assert r_team.status_code == 200
-            assert r_team.json()["caller_scope_filter"] == "authorized"
-            assert [p["project_code"] for p in r_team.json()["projects"]] == ["alpha", "beta"]
-
-            # 4) Explicit caller_scope_filter narrows strictly to that single scope
-            r_team_pub = client.get(
-                "/api/v1/projects?caller_scope_filter=public",
-                headers={"X-API-Key": "pk-team"},
-            )
-            assert r_team_pub.status_code == 200
-            assert r_team_pub.json()["projects"] == []
-
-            # 5) Project-only key without discover -> 403 (middleware implicit public check)
-            r_po_default = client.get("/api/v1/projects", headers={"X-API-Key": "pk-proj-only"})
-            assert r_po_default.status_code == 403
-            #    With discover=true -> returns authorized [beta]
-            r_po_disc = client.get(
-                "/api/v1/projects?discover=true",
-                headers={"X-API-Key": "pk-proj-only"},
-            )
-            assert r_po_disc.status_code == 200
-            assert [p["project_code"] for p in r_po_disc.json()["projects"]] == ["beta"]
-
-            # 6) Wildcard smuggling rejected even for admin key
-            r_smuggle = client.get(
-                "/api/v1/projects?caller_scope_filter=project:*",
-                headers={"X-API-Key": "pk-admin"},
-            )
-            assert r_smuggle.status_code == 403
-            assert r_smuggle.json()["error"]["code"] == "FORBIDDEN_SCOPE"
-
-            # 7) Admin key without caller_scope_filter discovers all 3 projects
-            r_admin = client.get("/api/v1/projects", headers={"X-API-Key": "pk-admin"})
-            assert r_admin.status_code == 200
-            assert [p["project_code"] for p in r_admin.json()["projects"]] == [
-                "alpha",
-                "beta",
-                "secret",
-            ]
-
-            # 8) Cross-project snapshot/advise blocked with 403 even with default caller_scope_filter=public
-            r_snap_forbid = client.get(
-                "/api/v1/projects/secret/snapshot",
-                headers={"X-API-Key": "pk-public"},
-            )
-            assert r_snap_forbid.status_code == 403
-            assert r_snap_forbid.json()["error"]["code"] == "FORBIDDEN_SCOPE"
-
-            r_adv_forbid = client.post(
-                "/api/v1/projects/secret/advise",
-                headers={"X-API-Key": "pk-team"},
-                json={"query": "next run?", "caller_scope_filter": "public"},
-            )
-            assert r_adv_forbid.status_code == 403
-            assert r_adv_forbid.json()["error"]["code"] == "FORBIDDEN_SCOPE"
-
-            # 9) Invalid project_code still returns 404 (not 500)
-            r_bad_code = client.get(
-                "/api/v1/projects/bad!code/snapshot",
-                headers={"X-API-Key": "pk-admin"},
-            )
-            assert r_bad_code.status_code == 404
-
-        # 10) Local auth_mode=none: default stays empty (strict public isolation); ?discover=true lists all
-        local_app = create_app(
-            service,
-            auth_policy=AuthPolicy(mode="none"),
-            enable_mcp_http=False,
-        )
-        with TestClient(local_app) as client:
-            assert client.get("/api/v1/projects").json()["projects"] == []
-            disc_local = client.get("/api/v1/projects?discover=true")
-            assert disc_local.status_code == 200
-            assert [p["project_code"] for p in disc_local.json()["projects"]] == [
-                "alpha",
-                "beta",
-                "secret",
-            ]

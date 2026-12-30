@@ -893,7 +893,7 @@ def test_w1201_minor_fixes_regressions() -> None:
                 return None
             raise RuntimeError("boom")
 
-    assert _has_exact_scoped_grade(_BoomConn(), "Zytel 70G33L", scope_tag="public", has_experiment_runs=False) is False
+    assert _has_exact_scoped_grade(_BoomConn(), "Zytel 70G33L", scope_tag="public") is False
     assert any("ROLLBACK TO SAVEPOINT" in s for s in sp_log)
     assert any("RELEASE SAVEPOINT" in s for s in sp_log)
 

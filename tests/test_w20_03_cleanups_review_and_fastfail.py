@@ -1,4 +1,4 @@
-"""Wave 20 Slice 3 tests: Mode D cross-group wt%, single-review 26-code parity & audit,
+"""Wave 20 Slice 3 tests: single-review 27-code parity & audit,
 DashScope account-error fast-fail, and idempotent legacy cleanup CLI.
 """
 
@@ -16,11 +16,10 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from polymer_kb.api import workflows as workflows_mod
+from polymer_kb.api import review_api as review_api_mod
 from polymer_kb.api.app import create_app
 from polymer_kb.api.auth import AuthPolicy, AuthPrincipal
 from polymer_kb.clients.dashscope import _RETRYABLE_STATUS, DashScopeHTTPError
-from polymer_kb.experiments.advisor import _audit_wt_sum
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
@@ -126,112 +125,12 @@ class _FakeService:
 
 
 # ---------------------------------------------------------------------------
-# 1. advisor.py: Mode D cross-group wt% precision fix (no blind blank flush)
-# ---------------------------------------------------------------------------
-
-
-def test_advisor_wt_sum_flushes_across_explicit_group_headers_no_false_positive() -> None:
-    text = (
-        "## 3. 下一轮对照实验建议方案（3组）\n"
-        "- **第1组（基准对照）**：\n"
-        "  - PA66 基体：54.0 wt%\n"
-        "\n"
-        "- **第2组（增韧优化）**：\n"
-        "  - PA66 基体：54.0 wt%\n"
-        "\n"
-        "- **第3组（降阻燃微调）**：\n"
-        "  - PA66 基体：54.0 wt%\n"
-    )
-    warnings = _audit_wt_sum(text, {"pa66", "pa"})
-    assert [w for w in warnings if w.code == "formulation_wt_sum_violation"] == []
-
-
-def test_advisor_wt_sum_flushes_on_repeated_primary_label_across_blank_line() -> None:
-    text = (
-        "## 3. 下一轮对照实验建议方案（3组）\n"
-        "- 基体 PA66：54.0 wt%\n"
-        "\n"
-        "- 基体 PA66：54.0 wt%\n"
-        "\n"
-        "- 基体 PA66：54.0 wt%\n"
-    )
-    warnings = _audit_wt_sum(text, {"pa66", "pa"})
-    assert [w for w in warnings if w.code == "formulation_wt_sum_violation"] == []
-
-
-def test_advisor_wt_sum_flushes_on_numbered_bold_group_headers() -> None:
-    text = (
-        "## 3. 下一轮对照实验建议方案（3组）\n"
-        "1. **基准实验**：PA66 54.0 wt%\n"
-        "\n"
-        "2. **对照实验**：PA66 54.0 wt%\n"
-        "\n"
-        "3. **优化方案**：PA66 54.0 wt%\n"
-    )
-    warnings = _audit_wt_sum(text, {"pa66", "pa"})
-    assert [w for w in warnings if w.code == "formulation_wt_sum_violation"] == []
-
-
-def test_advisor_wt_sum_still_catches_loose_blank_line_single_recipe() -> None:
-    loose_recipe = (
-        "## 3. 推荐候选方案\n"
-        "- PA66 40 wt%\n"
-        "\n"
-        "- GF 40 wt%\n"
-    )
-    warnings = _audit_wt_sum(loose_recipe, {"pa66", "gf"})
-    wt_warnings = [w for w in warnings if w.code == "formulation_wt_sum_violation"]
-    assert len(wt_warnings) == 1
-    assert "80" in wt_warnings[0].message
-
-    # Bold component-noun labels ("A组分" / "B组分") must NOT trigger a false flush.
-    bold_components = (
-        "## 3. 推荐候选方案\n"
-        "- **PA66组分**：40 wt%\n"
-        "\n"
-        "- **GF组分**：40 wt%\n"
-    )
-    warnings2 = _audit_wt_sum(bold_components, {"pa66", "gf"})
-    wt_warnings2 = [w for w in warnings2 if w.code == "formulation_wt_sum_violation"]
-    assert len(wt_warnings2) == 1
-    assert "80" in wt_warnings2[0].message
-
-
-def test_advisor_wt_sum_catches_single_note_120_and_shared_prefix_110() -> None:
-    single_note_120 = (
-        "## 3. 推荐候选方案\n"
-        "- 环氧树脂 60 wt%\n"
-        "\n"
-        "- **总配方说明**: 固化温度 120°C\n"
-        "\n"
-        "- 固化剂 60 wt%\n"
-    )
-    warnings1 = _audit_wt_sum(single_note_120, {"环氧树脂", "epoxy"})
-    wt1 = [w for w in warnings1 if w.code == "formulation_wt_sum_violation"]
-    assert len(wt1) == 1
-    assert "120" in wt1[0].message
-
-    shared_prefix_110 = (
-        "## 3. 推荐候选方案\n"
-        "- PA66: 70 wt%\n"
-        "\n"
-        "- Filler: SiO2 20 wt%\n"
-        "\n"
-        "- Filler: Al2O3 20 wt%\n"
-    )
-    warnings2 = _audit_wt_sum(shared_prefix_110, {"pa66"})
-    wt2 = [w for w in warnings2 if w.code == "formulation_wt_sum_violation"]
-    assert len(wt2) == 1
-    assert "110" in wt2[0].message
-
-
-# ---------------------------------------------------------------------------
-# 2. workflows.py: 26 blocked codes + single-review parity & audit logging
+# 2. review_api.py: 27 blocked codes + single-review parity & audit logging
 # ---------------------------------------------------------------------------
 
 
 def test_blocklist_has_exact_27_codes_including_new_w20_codes() -> None:
-    codes = workflows_mod._BATCH_APPROVE_BLOCKED_REASONS
+    codes = review_api_mod._BATCH_APPROVE_BLOCKED_REASONS
     assert len(codes) == 27
     assert "reverse_notched_impact_mismatch" in codes
     assert "no_break_qualitative" in codes
@@ -300,7 +199,7 @@ def test_single_review_blocks_high_risk_approve_and_allows_edit_or_reject(
 
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
-        patch.object(workflows_mod, "approve_property") as mock_approve,
+        patch.object(review_api_mod, "approve_property") as mock_approve,
     ):
         resp_block = client.post(
             "/api/v1/review/7/decision",
@@ -327,7 +226,7 @@ def test_single_review_blocks_high_risk_approve_and_allows_edit_or_reject(
 
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
-        patch.object(workflows_mod, "reject_property", side_effect=_fake_reject),
+        patch.object(review_api_mod, "reject_property", side_effect=_fake_reject),
     ):
         resp_rej = client.post(
             "/api/v1/review/7/decision",
@@ -367,7 +266,7 @@ def test_single_review_blocks_high_risk_approve_and_allows_edit_or_reject(
 
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
-        patch.object(workflows_mod, "edit_approve_property", side_effect=_fake_edit_approve),
+        patch.object(review_api_mod, "edit_approve_property", side_effect=_fake_edit_approve),
     ):
         resp_ea = client.post(
             "/api/v1/review/7/decision",
@@ -386,7 +285,7 @@ def test_single_review_blocks_high_risk_approve_and_allows_edit_or_reject(
     assert ea_events[0]["actor"] == "reviewer-w20"
 
 
-def test_single_review_rollback_emits_no_audit_and_openapi_stays_15_paths(
+def test_single_review_rollback_emits_no_audit_and_openapi_stays_12_paths(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     row = {
@@ -409,12 +308,12 @@ def test_single_review_rollback_emits_no_audit_and_openapi_stays_15_paths(
         return []
 
     app = create_app(_FakeService(_FakeConn(_handler)), auth_policy=_api_key_policy(), enable_mcp_http=False)  # type: ignore[arg-type]
-    assert len(app.openapi()["paths"]) == 15
+    assert len(app.openapi()["paths"]) == 12
 
     client = TestClient(app, raise_server_exceptions=False)
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
-        patch.object(workflows_mod, "approve_property", side_effect=RuntimeError("db_boom")),
+        patch.object(review_api_mod, "approve_property", side_effect=RuntimeError("db_boom")),
     ):
         resp = client.post(
             "/api/v1/review/9/decision",
@@ -472,7 +371,7 @@ def test_review_queue_exposes_precomputed_blocked_high_risk_reason_without_raw_r
         return []
 
     app = create_app(_FakeService(_FakeConn(_handler)), auth_policy=_api_key_policy(), enable_mcp_http=False)  # type: ignore[arg-type]
-    assert len(app.openapi()["paths"]) == 15
+    assert len(app.openapi()["paths"]) == 12
     client = TestClient(app)
     resp = client.get("/api/v1/review/queue", headers={"X-API-Key": "key-reviewer"})
     assert resp.status_code == 200

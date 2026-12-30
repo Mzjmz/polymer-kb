@@ -8,7 +8,6 @@ import hmac
 import json
 import time
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import Any, Self
 from unittest.mock import MagicMock, patch
 
@@ -16,8 +15,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from polymer_kb.api import lifecycle as lifecycle_mod
-from polymer_kb.api import workflows as workflows_mod
+from polymer_kb.api import document_lifecycle as document_lifecycle_mod
+from polymer_kb.api import review_api as review_api_mod
 from polymer_kb.api.app import create_app
 from polymer_kb.api.auth import AuthPolicy, AuthPrincipal, OIDCConfig
 from polymer_kb.api.metrics import _normalize_path_group
@@ -41,9 +40,6 @@ _EXPECTED_PUBLIC_PATHS = frozenset(
         "/api/v1/search/literature",
         "/api/v1/evidence/{block_id}",
         "/api/v1/documents/{doc_id}/revisions",
-        "/api/v1/projects",
-        "/api/v1/projects/{project_code}/snapshot",
-        "/api/v1/projects/{project_code}/advise",
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
@@ -224,11 +220,11 @@ def _sample_snapshot(**overrides: Any) -> PropertyRowSnapshot:
 
 
 # ---------------------------------------------------------------------------
-# 1. /openapi.json (15 paths) & /openapi-full.json (auth + 30+ paths)
+# 1. /openapi.json (12 paths, v2.0.0) & /openapi-full.json (auth + 25 paths)
 # ---------------------------------------------------------------------------
 
 
-def test_openapi_public_remains_15_and_full_requires_auth() -> None:
+def test_openapi_public_remains_12_and_full_requires_auth() -> None:
     app = create_app(
         _FakeService(_FakeConn()),  # type: ignore[arg-type]
         auth_policy=_api_key_policy(),
@@ -239,46 +235,46 @@ def test_openapi_public_remains_15_and_full_requires_auth() -> None:
 
     pub_resp = client.get("/openapi.json", headers={"X-API-Key": "key-reader"})
     assert pub_resp.status_code == 200
-    pub_paths = set(pub_resp.json()["paths"].keys())
-    assert len(pub_paths) == 15
+    pub_spec = pub_resp.json()
+    assert pub_spec["info"]["version"] == "2.0.0"
+    pub_paths = set(pub_spec["paths"].keys())
+    assert len(pub_paths) == 12
     assert pub_paths == _EXPECTED_PUBLIC_PATHS
 
     # Unauthenticated /openapi-full.json -> 401
     unauth = client.get("/openapi-full.json")
     assert unauth.status_code == 401
 
-    # Authenticated /openapi-full.json -> complete 30+ API paths
+    # Authenticated /openapi-full.json -> complete 25 pure-RAG API paths
     full_resp = client.get("/openapi-full.json", headers={"X-API-Key": "key-reader"})
     assert full_resp.status_code == 200
     full_spec = full_resp.json()
     assert full_spec["openapi"].startswith("3.1")
+    assert full_spec["info"]["version"] == "2.0.0"
     full_paths = full_spec["paths"]
-    assert len(full_paths) >= 35
+    assert len(full_paths) == 25
     for expected in (
         "/api/v1/auth/me",
         "/api/v1/answer/stream",
         "/api/v1/documents/upload",
         "/api/v1/documents/{doc_id}",
-        "/api/v1/projects",
-        "/api/v1/projects/{project_code}",
-        "/api/v1/projects/import",
-        "/api/v1/projects/{project_code}/doe",
         "/api/v1/review/queue",
         "/api/v1/review/{review_id}/decision",
-        "/api/v1/feedback",
+        "/api/v1/review-queue/batch-decide",
         "/api/v1/evidence/{block_id}/page-image",
         "/v1/models",
         "/v1/chat/completions",
     ):
         assert expected in full_paths, f"missing {expected} in /openapi-full.json"
 
-    assert "post" in full_paths["/api/v1/projects"]
-    assert "get" in full_paths["/api/v1/projects"]
-    assert "patch" in full_paths["/api/v1/projects/{project_code}"]
     assert "delete" in full_paths["/api/v1/documents/{doc_id}"]
 
     for excluded in (
         "/openapi-full.json",
+        "/api/v1/projects",
+        "/api/v1/projects/{project_code}",
+        "/api/v1/projects/import",
+        "/api/v1/feedback",
         "/",
         "/explorer",
         "/catalog",
@@ -289,7 +285,7 @@ def test_openapi_public_remains_15_and_full_requires_auth() -> None:
     ):
         assert excluded not in full_paths
 
-    # Cached response & public /openapi.json still strictly 15 paths
+    # Cached response & public /openapi.json still strictly 12 paths
     full_resp2 = client.get("/openapi-full.json", headers={"X-API-Key": "key-admin"})
     assert full_resp2.status_code == 200
     assert full_resp2.json()["paths"].keys() == full_paths.keys()
@@ -389,207 +385,6 @@ def test_auth_me_api_key_roles_and_oidc() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. POST /api/v1/projects & PATCH /api/v1/projects/{project_code}
-# ---------------------------------------------------------------------------
-
-
-def test_project_create_update_conflict_rbac_and_frozen_guard() -> None:
-    store: dict[str, dict[str, Any]] = {}
-    now_dt = datetime(2026, 12, 25, tzinfo=UTC)
-
-    def _handler(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "SELECT current_database()" in sql:
-            return [{"db_name": "polymer_kb_v2"}]
-        if "FROM research_projects" in sql and "FOR UPDATE" in sql and "INSERT" not in sql:
-            code = params.get("project_code") or params.get("code")
-            row = store.get(str(code))
-            if row is None:
-                return []
-            if "scope_tag = %(scope)s" in sql and row["scope_tag"] != params["scope"]:
-                return []
-            return [dict(row)]
-        if sql.lstrip().startswith("INSERT INTO research_projects"):
-            row = {
-                "project_id": params["project_id"],
-                "project_code": params["project_code"],
-                "scope_tag": params["scope_tag"],
-                "title": params["title"],
-                "polymer_family": params["polymer_family"],
-                "status": params["status"],
-                "target_spec_json": json.loads(params["target_spec_json"]),
-                "constraints_json": json.loads(params["constraints_json"]),
-                "notes": params["notes"],
-                "created_at": now_dt,
-                "updated_at": now_dt,
-            }
-            store[row["project_code"]] = row
-            return [dict(row)]
-        if sql.lstrip().startswith("UPDATE research_projects"):
-            row = store.get(str(params["code"]))
-            if row is None or row["scope_tag"] != params["scope"]:
-                return []
-            for col in ("title", "polymer_family", "status", "notes"):
-                if col in params:
-                    row[col] = params[col]
-            if "target_spec_json" in params:
-                row["target_spec_json"] = json.loads(params["target_spec_json"])
-            if "constraints_json" in params:
-                row["constraints_json"] = json.loads(params["constraints_json"])
-            row["updated_at"] = now_dt
-            return [dict(row)]
-        return []
-
-    conn = _FakeConn(handler=_handler)
-    app = create_app(
-        _FakeService(conn),  # type: ignore[arg-type]
-        auth_policy=_api_key_policy(),
-        enable_mcp_http=False,
-    )
-    client = TestClient(app)
-
-    # Create project (201)
-    r_create = client.post(
-        "/api/v1/projects",
-        headers={"X-API-Key": "key-reviewer"},
-        json={
-            "project_code": "Alpha",
-            "title": "PA66 High-Flow Program",
-            "polymer_family": "PA66",
-            "target_spec": [
-                {
-                    "property_name_std": "tensile_strength",
-                    "op": ">=",
-                    "target_value": 150.0,
-                    "unit": "MPa",
-                }
-            ],
-            "constraints": {"max_cost": 4.5},
-            "notes": "Initial charter",
-        },
-    )
-    assert r_create.status_code == 201
-    created = r_create.json()
-    assert created["project_code"] == "alpha"
-    assert created["scope_tag"] == "project:alpha"
-    assert created["status"] == "active"
-    assert created["polymer_family"] == "PA66"
-    assert created["constraints"] == {"max_cost": 4.5}
-
-    # Duplicate -> 409 PROJECT_ALREADY_EXISTS (even from another tenant, no leakage)
-    r_dup = client.post(
-        "/api/v1/projects",
-        headers={"X-API-Key": "key-admin"},
-        json={
-            "project_code": "alpha",
-            "title": "Overwrite attempt",
-            "polymer_family": "PC",
-        },
-    )
-    assert r_dup.status_code == 409
-    assert r_dup.json()["error"]["code"] == "PROJECT_ALREADY_EXISTS"
-    assert store["alpha"]["title"] == "PA66 High-Flow Program"
-
-    # Cross-scope -> 403
-    r_scope = client.post(
-        "/api/v1/projects",
-        headers={"X-API-Key": "key-proj-only"},
-        json={"project_code": "alpha", "title": "Cross", "polymer_family": "PA66"},
-    )
-    assert r_scope.status_code == 403
-
-    # Reader role -> 403
-    r_reader = client.post(
-        "/api/v1/projects",
-        headers={"X-API-Key": "key-reader"},
-        json={"project_code": "alpha", "title": "ReadOnly", "polymer_family": "PA66"},
-    )
-    assert r_reader.status_code == 403
-
-    # Validation errors: invalid family, empty update, null non-nullable, NUL byte
-    assert (
-        client.post(
-            "/api/v1/projects",
-            headers={"X-API-Key": "key-reviewer"},
-            json={"project_code": "alpha", "title": "Bad", "polymer_family": "UNKNOWN_RESIN"},
-        ).status_code
-        == 422
-    )
-    assert (
-        client.post(
-            "/api/v1/projects",
-            headers={"X-API-Key": "key-reviewer"},
-            json={"project_code": "alpha", "title": "Bad\x00Title", "polymer_family": "PA66"},
-        ).status_code
-        == 422
-    )
-    assert (
-        client.patch(
-            "/api/v1/projects/alpha",
-            headers={"X-API-Key": "key-reviewer"},
-            json={},
-        ).status_code
-        == 422
-    )
-    assert (
-        client.patch(
-            "/api/v1/projects/alpha",
-            headers={"X-API-Key": "key-reviewer"},
-            json={"title": None},
-        ).status_code
-        == 422
-    )
-
-    # Invalid project_code on PATCH -> 404
-    assert (
-        client.patch(
-            "/api/v1/projects/INVALID!CODE",
-            headers={"X-API-Key": "key-admin"},
-            json={"status": "archived"},
-        ).status_code
-        == 404
-    )
-
-    # Update & archive (200)
-    r_patch = client.patch(
-        "/api/v1/projects/alpha",
-        headers={"X-API-Key": "key-reviewer"},
-        json={"status": "archived", "notes": None, "title": "PA66 Archived"},
-    )
-    assert r_patch.status_code == 200
-    assert r_patch.json()["status"] == "archived"
-    assert r_patch.json()["title"] == "PA66 Archived"
-    assert r_patch.json()["notes"] is None
-
-    # Frozen v1 DB write protection -> 409; non-admin override -> 403
-    def _frozen_handler(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "SELECT current_database()" in sql:
-            return [{"db_name": "polymer_kb"}]
-        return _handler(sql, params)
-
-    frozen_conn = _FakeConn(handler=_frozen_handler)
-    frozen_app = create_app(
-        _FakeService(frozen_conn),  # type: ignore[arg-type]
-        auth_policy=_api_key_policy(),
-        enable_mcp_http=False,
-    )
-    frozen_client = TestClient(frozen_app)
-    r_frozen = frozen_client.post(
-        "/api/v1/projects",
-        headers={"X-API-Key": "key-reviewer"},
-        json={"project_code": "alpha", "title": "Frozen", "polymer_family": "PA66"},
-    )
-    assert r_frozen.status_code == 409
-    assert r_frozen.json()["error"]["code"] == "FROZEN_V1_WRITE_BLOCKED"
-
-    r_non_admin_override = frozen_client.patch(
-        "/api/v1/projects/alpha",
-        headers={"X-API-Key": "key-reviewer"},
-        json={"status": "completed", "allow_v1_write": True},
-    )
-    assert r_non_admin_override.status_code == 403
-
-
-# ---------------------------------------------------------------------------
 # 4. DELETE /api/v1/documents/{doc_id}
 # ---------------------------------------------------------------------------
 
@@ -675,7 +470,7 @@ def test_delete_document_soft_retire_scope_rbac_and_sync() -> None:
     fake_worker.drain.return_value = fake_summary
 
     with (
-        patch.object(lifecycle_mod, "retire_document_for_deletion", return_value=retire_result) as m_retire,
+        patch.object(document_lifecycle_mod, "retire_document_for_deletion", return_value=retire_result) as m_retire,
         patch("polymer_kb.sync.worker.MilvusSyncWorker", return_value=fake_worker) as m_worker_cls,
     ):
         r_ok = client.delete(
@@ -703,7 +498,7 @@ def test_delete_document_soft_retire_scope_rbac_and_sync() -> None:
     failing_worker = MagicMock()
     failing_worker.drain.side_effect = RuntimeError("milvus unavailable")
     with (
-        patch.object(lifecycle_mod, "retire_document_for_deletion", return_value=retire_result),
+        patch.object(document_lifecycle_mod, "retire_document_for_deletion", return_value=retire_result),
         patch("polymer_kb.sync.worker.MilvusSyncWorker", return_value=failing_worker),
     ):
         r_warn = client.delete(
@@ -867,7 +662,7 @@ def test_review_clear_fields_schema_edit_dual_db_and_mandatory_gate() -> None:
         enable_mcp_http=False,
     )
     client = TestClient(app)
-    with patch.object(workflows_mod, "edit_approve_property", side_effect=_fake_edit):
+    with patch.object(review_api_mod, "edit_approve_property", side_effect=_fake_edit):
         r_ok = client.post(
             "/api/v1/review/9/decision",
             json={
@@ -913,24 +708,15 @@ def test_middleware_cors_rate_limit_actions_and_metrics_groups() -> None:
     assert preflight.status_code == 204
     assert "DELETE" in preflight.headers.get("access-control-allow-methods", "")
 
-    assert _is_rate_limited_path("/api/v1/projects", "POST") is True
-    assert _is_rate_limited_path("/api/v1/projects/alpha", "PATCH") is True
-    assert _is_rate_limited_path("/api/v1/projects/import", "PATCH") is False
     assert _is_rate_limited_path("/api/v1/documents/doc_123", "DELETE") is True
     assert _is_rate_limited_path("/api/v1/documents/upload", "DELETE") is False
 
     assert _classify_action("GET", "/api/v1/auth/me") == "auth_me"
     assert _classify_action("GET", "/openapi-full.json") == "openapi_full"
-    assert _classify_action("POST", "/api/v1/projects") == "create_project"
-    assert _classify_action("GET", "/api/v1/projects") == "list_projects"
-    assert _classify_action("PATCH", "/api/v1/projects/alpha") == "update_project"
     assert _classify_action("DELETE", "/api/v1/documents/doc_123") == "retire_document"
 
     assert _normalize_path_group("/api/v1/auth/me") == "/api/v1/auth/me"
     assert _normalize_path_group("/openapi-full.json") == "/openapi-full.json"
-    assert _normalize_path_group("/api/v1/projects/import") == "/api/v1/projects/import"
-    assert _normalize_path_group("/api/v1/projects/template.xlsx") == "/api/v1/projects/template.xlsx"
-    assert _normalize_path_group("/api/v1/projects/proj_alpha_42") == "/api/v1/projects/{code}"
     assert _normalize_path_group("/api/v1/documents/upload") == "/api/v1/documents/upload"
     assert _normalize_path_group("/api/v1/documents/jobs") == "/api/v1/documents/jobs"
     assert _normalize_path_group("/api/v1/documents/doc_abc_99") == "/api/v1/documents/{id}"
@@ -1018,88 +804,6 @@ def test_retire_document_only_selects_and_updates_active_parsed_blocks() -> None
     assert not any("INSERT INTO milvus_sync_outbox" in sql for sql in executed_sql)
 
 
-def test_audit_log_records_scope_tag_for_project_create_and_patch(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    import logging
-
-    now_dt = datetime(2026, 12, 26, tzinfo=UTC)
-    store: dict[str, dict[str, Any]] = {}
-
-    def _handler(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "SELECT current_database()" in sql:
-            return [{"db_name": "polymer_kb_v2"}]
-        if "FROM research_projects" in sql and "FOR UPDATE" in sql and "INSERT" not in sql:
-            code = params.get("project_code") or params.get("code")
-            row = store.get(str(code))
-            return [dict(row)] if row is not None else []
-        if sql.lstrip().startswith("INSERT INTO research_projects"):
-            row = {
-                "project_id": params["project_id"],
-                "project_code": params["project_code"],
-                "scope_tag": params["scope_tag"],
-                "title": params["title"],
-                "polymer_family": params["polymer_family"],
-                "status": params["status"],
-                "target_spec_json": json.loads(params["target_spec_json"]),
-                "constraints_json": json.loads(params["constraints_json"]),
-                "notes": params["notes"],
-                "created_at": now_dt,
-                "updated_at": now_dt,
-            }
-            store[row["project_code"]] = row
-            return [dict(row)]
-        if sql.lstrip().startswith("UPDATE research_projects"):
-            row = store.get(str(params["code"]))
-            if row is None:
-                return []
-            if "notes" in params:
-                row["notes"] = params["notes"]
-            if "status" in params:
-                row["status"] = params["status"]
-            row["updated_at"] = now_dt
-            return [dict(row)]
-        return []
-
-    app = create_app(
-        _FakeService(_FakeConn(handler=_handler)),  # type: ignore[arg-type]
-        auth_policy=_api_key_policy(),
-        audit_log_enabled=True,
-        enable_mcp_http=False,
-    )
-    client = TestClient(app)
-
-    with caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"):
-        r_post = client.post(
-            "/api/v1/projects",
-            headers={"X-API-Key": "key-reviewer"},
-            json={
-                "project_code": "Alpha",
-                "title": "Audit Scope Test",
-                "polymer_family": "PA66",
-                "notes": "keep note",
-            },
-        )
-        assert r_post.status_code == 201
-        r_patch = client.patch(
-            "/api/v1/projects/alpha",
-            headers={"X-API-Key": "key-reviewer"},
-            json={"notes": ""},
-        )
-        assert r_patch.status_code == 200
-        assert r_patch.json()["notes"] is None
-
-    events = [
-        json.loads(rec.getMessage())
-        for rec in caplog.records
-        if rec.getMessage().startswith("{")
-    ]
-    post_ev = next(e for e in events if e["action"] == "create_project")
-    patch_ev = next(e for e in events if e["action"] == "update_project")
-    assert post_ev["scope_tag"] == "project:alpha"
-    assert patch_ev["scope_tag"] == "project:alpha"
-
-
 def test_review_cli_parser_supports_repeatable_clear_field() -> None:
     from polymer_kb.ingestion import review_cli
 
@@ -1142,76 +846,4 @@ def test_review_cli_parser_supports_repeatable_clear_field() -> None:
         out = review_cli._dispatch(_FakeConn(), args)  # type: ignore[arg-type]
     assert out["ok"] is True
     assert captured["clear_fields"] == ("test_standard_raw", "condition_direction")
-
-
-def test_list_projects_populates_notes_via_scope_filtered_lookup() -> None:
-    from polymer_kb.api.service import PolymerKBService
-
-    def _handler(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "SELECT project_id, scope_tag, notes" in sql:
-            return [
-                {
-                    "project_id": "prj_1",
-                    "scope_tag": "project:alpha",
-                    "notes": "alpha remark",
-                },
-                {
-                    # Cross-tenant mismatch must be ignored
-                    "project_id": "prj_2",
-                    "scope_tag": "project:other",
-                    "notes": "LEAKED",
-                },
-            ]
-        return []
-
-    conn = _FakeConn(handler=_handler)
-    service = PolymerKBService(conn=conn)  # type: ignore[arg-type]
-
-    fake_rows = [
-        {
-            "project_id": "prj_1",
-            "project_code": "alpha",
-            "scope_tag": "project:alpha",
-            "title": "Alpha",
-            "polymer_family": "PA66",
-            "status": "active",
-            "run_count": 2,
-        },
-        {
-            "project_id": "prj_2",
-            "project_code": "beta",
-            "scope_tag": "project:beta",
-            "title": "Beta",
-            "polymer_family": "PC",
-            "status": "active",
-            "run_count": 0,
-        },
-    ]
-
-    with (
-        patch("polymer_kb.experiments.analytics.list_projects_in_scope", return_value=[fake_rows[0]]),
-        patch("polymer_kb.experiments.analytics.list_projects_for_scopes", return_value=fake_rows),
-        patch("polymer_kb.api.service.psycopg.Connection", _FakeConn),
-    ):
-        scoped = service.list_projects(caller_scope_filter="project:alpha")
-        assert len(scoped.projects) == 1
-        assert scoped.projects[0].notes == "alpha remark"
-
-        principal = AuthPrincipal(
-            caller_id="admin-1",
-            role="admin",
-            allowed_scopes=frozenset({"*"}),
-            authenticated=True,
-            auth_method="api_key",
-        )
-        authed = service.list_authorized_projects(principal)
-        assert [p.notes for p in authed.projects] == ["alpha remark", None]
-
-    # When rows already carry "notes", no extra DB lookup is needed even for non-psycopg stubs
-    with patch(
-        "polymer_kb.experiments.analytics.list_projects_in_scope",
-        return_value=[{**fake_rows[0], "notes": "inline note"}],
-    ):
-        inline_res = service.list_projects(caller_scope_filter="project:alpha")
-        assert inline_res.projects[0].notes == "inline note"
 

@@ -11,8 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from polymer_kb.api import lifecycle as lifecycle_mod
-from polymer_kb.api import workflows as workflows_mod
+from polymer_kb.api import document_lifecycle as document_lifecycle_mod
+from polymer_kb.api import review_api as review_api_mod
 from polymer_kb.api.app import create_app
 from polymer_kb.api.auth import AuthPolicy, AuthPrincipal
 from polymer_kb.api.metrics import _normalize_path_group
@@ -32,9 +32,6 @@ _EXPECTED_PUBLIC_PATHS = frozenset(
         "/api/v1/search/literature",
         "/api/v1/evidence/{block_id}",
         "/api/v1/documents/{doc_id}/revisions",
-        "/api/v1/projects",
-        "/api/v1/projects/{project_code}/snapshot",
-        "/api/v1/projects/{project_code}/advise",
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
@@ -168,7 +165,7 @@ class _LazyRetrieverService:
 # ---------------------------------------------------------------------------
 
 
-def test_openapi_public_15_and_docs_full_auth_and_schema() -> None:
+def test_openapi_public_12_and_docs_full_auth_and_schema() -> None:
     app = create_app(
         _LazyRetrieverService(_FakeConn()),  # type: ignore[arg-type]
         auth_policy=_api_key_policy(),
@@ -178,8 +175,10 @@ def test_openapi_public_15_and_docs_full_auth_and_schema() -> None:
 
     pub_resp = client.get("/openapi.json", headers={"X-API-Key": "key-reader"})
     assert pub_resp.status_code == 200
-    pub_paths = set(pub_resp.json()["paths"].keys())
-    assert len(pub_paths) == 15
+    pub_spec = pub_resp.json()
+    assert pub_spec["info"]["version"] == "2.0.0"
+    pub_paths = set(pub_spec["paths"].keys())
+    assert len(pub_paths) == 12
     assert pub_paths == _EXPECTED_PUBLIC_PATHS
     assert "/api/v1/review-queue/batch-decide" not in pub_paths
     assert "/docs-full" not in pub_paths
@@ -338,7 +337,7 @@ def test_delete_document_sync_true_lazy_initializes_retriever() -> None:
         "touched_peer_cards": [],
     }
     with (
-        patch.object(lifecycle_mod, "retire_document_for_deletion", return_value=retire_result),
+        patch.object(document_lifecycle_mod, "retire_document_for_deletion", return_value=retire_result),
         patch("polymer_kb.sync.worker.MilvusSyncWorker", return_value=fake_worker),
     ):
         resp = client.delete(
@@ -466,7 +465,7 @@ def test_batch_decide_rbac_frozen_v1_scope_isolation_and_sync(
 
     with (
         caplog.at_level(logging.INFO, logger="polymer_kb.gateway.audit"),
-        patch.object(workflows_mod, "approve_property", side_effect=_fake_approve),
+        patch.object(review_api_mod, "approve_property", side_effect=_fake_approve),
         patch("polymer_kb.sync.worker.MilvusSyncWorker", return_value=fake_worker),
     ):
         resp = client.post(
@@ -535,7 +534,7 @@ def test_batch_decide_rbac_frozen_v1_scope_isolation_and_sync(
     fake_worker.drain.side_effect = None
     fake_worker.drain.return_value = SimpleNamespace(failed_chunks=0, errors=[])
     with (
-        patch.object(workflows_mod, "reject_property", side_effect=_fake_reject),
+        patch.object(review_api_mod, "reject_property", side_effect=_fake_reject),
         patch("polymer_kb.sync.worker.MilvusSyncWorker", return_value=fake_worker),
     ):
         resp_r = client.post(

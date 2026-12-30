@@ -51,8 +51,6 @@ data:
   GATEWAY_OUTBOX_BG_SYNC_INTERVAL_S: {{ .Values.gateway.outboxBgSyncIntervalS | quote }}
   GATEWAY_UPLOAD_REAP_INTERVAL_S: {{ .Values.gateway.uploadReapIntervalS | quote }}
   GATEWAY_UPLOAD_SHUTDOWN_TIMEOUT_S: {{ .Values.gateway.uploadShutdownTimeoutS | quote }}
-  GATEWAY_FEEDBACK_MIN_ROLE: {{ .Values.gateway.feedbackMinRole | quote }}
-  GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN: {{ .Values.gateway.feedbackRateLimitPerMin | quote }}
   GATEWAY_AUTH_FAIL_RATE_LIMIT_RPM: {{ .Values.gateway.authFailRateLimitRpm | quote }}
   GATEWAY_AUTH_CONCURRENCY_LIMIT: {{ .Values.gateway.authConcurrencyLimit | quote }}
   GATEWAY_AUTH_NEG_CACHE_TTL_S: {{ .Values.gateway.authNegCacheTtlS | quote }}

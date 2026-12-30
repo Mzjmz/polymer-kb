@@ -63,11 +63,11 @@ flowchart LR
 
 | 协议面 | 路径 | 默认状态 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/docs-full`（完整版 Swagger UI）、`/redoc`、`/openapi.json`、`/openapi-full.json`（Wave 15-B 完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json` **锁定 15 条核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次、课题列表/快照/建议、3 个只读目录发现端点 `/api/v1/catalog/*`）。其余业务路由共 **36 路径（38 操作）**，以 `include_in_schema=False` 挂载，由 `/openapi-full.json` 与 `/docs-full` 汇总暴露：含 SSE 流式（`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream`）、工作台与审核（`api/workflows.py`、`api/wave6d.py`：导入/模板/克隆/PATCH/审核队列/`POST /api/v1/review/{review_id}/decision` 单条与 `POST /api/v1/review-queue/batch-decide` 批量审核，**共享 27 码高风险阻断清单**，含 `notched_impact_mismatch`、`reverse_notched_impact_mismatch` 与 `no_break_qualitative`、报告草稿/DoE）、溯源与反馈扩展（`api/portal_extras.py`：PDF 单页渲染 `/api/v1/evidence/{block_id}/page-image`、反馈 `/api/v1/feedback`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`），以及身份自检与生命周期端点（`GET /api/v1/auth/me`、`POST/PATCH /api/v1/projects`、`DELETE /api/v1/documents/{doc_id}`）。Wave 20 在不增加公开路径数的前提下，将商业物性词表由 **26 项基础词表向前扩容至 33 项商业物性**（并扩展 `condition_direction` 支持 `IN_PLANE`/`THROUGH_PLANE`，冻结 `v1` 保持向后兼容）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
+| **REST OpenAPI** | `/api/v1/*`、`/docs`、`/docs-full`（完整版 Swagger UI）、`/redoc`、`/openapi.json`、`/openapi-full.json`（完整契约）、`/healthz`、`/readyz`、`/metrics` | 开启 | 公开 `/openapi.json`（**v2.0，`version="2.0.0"`**）**锁定 12 条纯 RAG 核心路径**（健康/就绪探针、实体消歧、硬门控、智能路由、回答、文献检索、原文溯源、版次与 3 个只读目录发现端点 `/api/v1/catalog/*`）。完整路由面（含 `include_in_schema=False` 挂载的扩展端点）共 **25 条完整路径**（含 OpenAI 兼容层 `/v1/*`；默认关闭 OpenAI 兼容时为 23 条）与 **27 条显式路由**：含 SSE 流式（`api/streaming.py`：`/api/v1/answer/stream`）、审核台（`api/review_api.py`：`GET /api/v1/review/queue`、`POST /api/v1/review/{review_id}/decision` 单条与 `POST /api/v1/review-queue/batch-decide` 批量审核，**共享 27 码高风险阻断清单**，含 `notched_impact_mismatch`、`reverse_notched_impact_mismatch` 与 `no_break_qualitative`）、原页图渲染（`api/evidence_api.py`：`/api/v1/evidence/{block_id}/page-image`）、在线 PDF 上传（`api/document_upload.py`：`/api/v1/documents/upload`、`/api/v1/documents/jobs*`）、文档生命周期（`api/document_lifecycle.py`：`DELETE /api/v1/documents/{doc_id}`）以及身份自检（`GET /api/v1/auth/me`）。课题/实验/反馈接口（原 `/api/v1/projects*`、`/api/v1/feedback`）已迁往独立仓库 **`polymer-studio`**。商业物性词表维持 **33 项标准物性** 与 5 项测试方向 `condition_direction`（`MD`/`TD`/`ISO`/`IN_PLANE`/`THROUGH_PLANE`）。另有 `GET /healthz`（零 IO 存活探针）、`GET /readyz`（实查 PG 与索引就绪，降级返回 `503`）与 `GET /metrics`（Prometheus 0.0.4 指标）。 |
 | **Streamable HTTP MCP** | `/mcp`（内部通过 `_McpPathNormalizeMiddleware` 将精确 `/mcp` 规范化为 `/mcp/`，避免 `307` 重定向） | 开启（可用 `--no-mcp` 或 `GATEWAY_ENABLE_MCP_HTTP=false` 关闭） | **严格保持 4 个原子工具**（与 `stdio` 共用同一份 `create_mcp_server()`）：`resolve_material_entity`、`query_structured_properties`、`search_literature_evidence`、`get_evidence_source`。不暴露智能路由或自然语言合成工具，防止 Agent 将文献段落数字误当成已审核物性。 |
 | **OpenAI 兼容适配器** | `GET /v1/models`、`POST /v1/chat/completions`（`stream=false/true`） | **默认关闭**（需 `--enable-openai-compat` 或 `GATEWAY_ENABLE_OPENAI_COMPAT=true` 开启） | `include_in_schema=False` 注册，不污染 `/openapi.json`。对外暴露模型 ID `polymer-kb`，支持纯文本与多模态 `content` 数组中的 `type: "text"` 片段提取（上限 `4000` 字符）。响应 Markdown 显式保留 `[Mode X]`、`[Abstained: ...]`、`### Structured Facts`、`### Mechanism & Literature Context`（注明文献数字未核验）、`### Warnings` 与 `### Citations`；`usage` 字段固定为 `0` 占位。 |
 
-> **关键说明**：关于 15 条公开核心 REST 路径、36 路径完整业务路由（38 操作）与 4 个 MCP 工具的详细字段字典及真实响应抓包，请继续参阅 [`USAGE_GUIDE.md`](./USAGE_GUIDE.md)。
+> **关键说明**：关于 v2.0 的 12 条公开纯 RAG REST 路径、25 条完整路径（含 OpenAI 兼容层）/ 27 条显式路由与 4 个 MCP 工具的详细字段字典及真实响应抓包，请继续参阅 [`USAGE_GUIDE.md`](./USAGE_GUIDE.md)。
 
 ---
 
@@ -109,9 +109,8 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 | **审核** | `polymer-kb review ...` | 透传至 `polymer_kb.ingestion.review_cli`，额外支持 `--profile` / `--db-name` | 查询或裁决人工审核队列条目 |
 | **同步** | `polymer-kb sync worker` | 透传至 `polymer_kb.sync.worker`，额外支持 `--profile` / `--db-name` / `--collection` | 消费 `milvus_sync_outbox` 并写入混合向量索引 |
 | **同步** | `polymer-kb sync reconcile` | 透传至 `polymer_kb.sync.reconcile`，额外支持 `--profile` / `--db-name` / `--collection` | 对账 PostgreSQL 与混合向量索引差异并按需修复 |
-| **实验** | `polymer-kb exp-template <out.xlsx>` | `--blank` | 生成 7-Sheet 课题实验工作簿模板（默认含 PA66-GF30 示例行） |
-| **实验** | `polymer-kb exp-import <input>` | `--profile`、`--db-name`、`--collection`、`--direct`、`--sync`、`--dry-run`、`--no-outbox`、`--allow-v1-write`、`--json` | 校验并导入 `.xlsx` / `.json` / CSV 目录实验数据（默认拒绝写入冻结 `v1` 库） |
-| **实验** | `polymer-kb exp-advise <project_code> "<目标>"` | `--profile`、`--db-name`、`--collection`、`--direct`、`--no-literature`、`--top-k`（`1..20`）、`--json` | 运行 Mode D 双源实验方案建议（严格隔离在 `project:<code>` 作用域） |
+
+> 实验模板/导入/建议命令（原 `exp-template` / `exp-import` / `exp-advise`）已随 M2-B 迁移至 **`polymer-studio`**（`services/lab-tools`）。
 
 > **国内网络代理提示**：调用百炼（DashScope）国内接口时，如环境设置了 `HTTP_PROXY` / `HTTPS_PROXY`，可加 `--direct`（设置 `trust_env=False`）直连国内端点。  
 > **profile 含义**：`v1` 指向 `.env` 中 `PG_DATABASE`（默认 `polymer_kb`）与 `polymer_knowledge_chunks`；`stress100` 指向隔离库 `polymer_kb_stress100` 与 `polymer_knowledge_chunks_stress100`。
@@ -150,7 +149,6 @@ polymer-kb serve --profile v1 --host 127.0.0.1 --port 8000
 | `GATEWAY_MAX_CONCURRENT_LLM` | `12` | 重量级 LLM 端点单 Worker 并发信号量上限（`ge=0`；设为 `0` 关闭限制） |
 | `GATEWAY_LLM_QUEUE_TIMEOUT_S` / `GATEWAY_MAX_QUEUE_DEPTH` | `15.0` / `64` | LLM 并发队列等待超时与最大排队深度 |
 | `GATEWAY_LLM_RATE_LIMIT_PER_MIN` / `GATEWAY_LLM_RATE_LIMIT_BURST` | `0` / `0` | 按调用方（已鉴权为 `caller:<caller_id>`，匿名按 `ip:<host>`）令牌桶每分钟限流与突发容量 |
-| `GATEWAY_FEEDBACK_MIN_ROLE` / `GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN` | `""` / `30` | 反馈提交最小角色与每分钟限流 |
 | `GATEWAY_UPLOAD_REAP_INTERVAL_S` / `GATEWAY_UPLOAD_SHUTDOWN_TIMEOUT_S` | `60.0` / `15.0` | 上传队列僵尸任务回收周期与优雅停机等待 |
 | `GATEWAY_REJECT_PYPDF_FALLBACK` | `false` | 严格模式开关：设为 `true` 时在 MinerU 不可用场景下拒绝自动降级为 `pypdf` 文本抽取（Fail-Closed，防止无表格结构 PDF 静默入库） |
 | `GATEWAY_OUTBOX_BG_SYNC_ENABLED` / `GATEWAY_OUTBOX_BG_SYNC_INTERVAL_S` | `false` / `5.0` | 非冻结库后台自动排水 `milvus_sync_outbox` 开关与轮询间隔 |
@@ -294,10 +292,9 @@ keys:
 - **CORS**：由 `GATEWAY_CORS_ORIGINS` 控制，允许方法 `GET, POST, PATCH, DELETE, OPTIONS`，允许请求头 `Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id`，暴露响应头 `X-Request-ID, Mcp-Session-Id`。
 - **分层请求体与上传上限（超限统一返回 `413 PAYLOAD_TOO_LARGE`）**：
   - **JSON 前置作用域检（中间件 `_MAX_BODY_INSPECT_BYTES`）**：**`2 MiB`**（`/api/` 与 `/v1/` 下 JSON `POST`）；
-  - **Excel 课题导入 / 周报报告草稿（`MAX_IMPORT_BYTES` / `MAX_REPORT_BYTES`）**：**`10 MiB`**（`/api/v1/projects/import`、`/api/v1/projects/{project_code}/report-drafts/extract`）；
   - **在线 PDF 上传（`MAX_PDF_UPLOAD_BYTES`）**：**`30 MiB`**（`/api/v1/documents/upload`）；
   - **反向代理层上限**：Caddy `max_size 35MB` / Nginx `client_max_body_size 35m`（为 30 MiB PDF 预留 multipart 封装开销）。
-- **重型 LLM 路径并发与限流保护**：对 `POST /api/v1/answer`、`/api/v1/answer/stream`、`/api/v1/query`、`/api/v1/search/literature`、`/v1/chat/completions`、`/api/v1/projects/*/advise`、`/api/v1/projects/*/report-drafts/extract` 施加 `TokenBucketRateLimiter`（触发返回 `429` + `Retry-After`）与每事件循环 `asyncio.Semaphore`（`GATEWAY_MAX_CONCURRENT_LLM`，获取超时返回 `429 TOO_MANY_REQUESTS`）。
+- **重型 LLM 路径并发与限流保护**：对 `POST /api/v1/answer`、`/api/v1/answer/stream`、`/api/v1/query`、`/api/v1/search/literature`、`/v1/chat/completions` 施加 `TokenBucketRateLimiter`（触发返回 `429` + `Retry-After`）与每事件循环 `asyncio.Semaphore`（`GATEWAY_MAX_CONCURRENT_LLM`，获取超时返回 `429 TOO_MANY_REQUESTS`）。
 - **结构化 JSON 审计日志**：记录器名称 `polymer_kb.gateway.audit`，每条记录包含 `timestamp`、`request_id`、`caller_id`、`role`、`protocol`（`rest`/`mcp`/`openai`/`probe`/`web`，其中 `web` 对应 `/docs`、`/openapi*`、`/metrics` 及未匹配默认 HTTP 路径）、`method`、`path`、`status_code`、`latency_ms`，并在落日志前执行密钥脱敏。
 - **客户端凭证传递策略**：外部应用与独立工作台（如 `polymer-studio`）统一通过 HTTPS 请求头 `Authorization: Bearer <JWT/API_KEY>` 或 `X-API-Key: <API_KEY>` 调用本网关，**绝不将凭证写入 URL 查询参数**。权限与作用域裁决 100% 由服务端执行。
 
@@ -499,10 +496,10 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml --profile red
 
 ### 5.2 反向代理模板要点（Caddy 与 Nginx）
 
-仓库内置反向代理模板 [`deploy/Caddyfile`](../deploy/Caddyfile) 与 [`deploy/nginx.conf`](../deploy/nginx.conf)（部署时替换为实际域名与 TLS 证书）。部署任意反代时，**必须关闭响应缓冲**，否则 SSE（`/api/v1/answer/stream`、`/api/v1/projects/*/advise/stream`、`/v1/chat/completions` 流式）与 Streamable HTTP MCP（`/mcp`）会出现首包延迟甚至断流：
+仓库内置反向代理模板 [`deploy/Caddyfile`](../deploy/Caddyfile) 与 [`deploy/nginx.conf`](../deploy/nginx.conf)（部署时替换为实际域名与 TLS 证书）。部署任意反代时，**必须关闭响应缓冲**，否则 SSE（`/api/v1/answer/stream`、`/v1/chat/completions` 流式）与 Streamable HTTP MCP（`/mcp`）会出现首包延迟甚至断流：
 
 - **Caddy（`deploy/Caddyfile`）**：在 `reverse_proxy` 中配置 `flush_interval -1`（并将流式路由独立于 `encode zstd gzip`），确保 SSE/MCP 逐帧透传；同时通过 `request_body { max_size 35MB }` 与网关 30 MiB PDF 上传上限及 multipart 封装开销对齐，并在公网阻断 `/metrics`（仅允许 `private_ranges`）。
-- **Nginx（`deploy/nginx.conf`）**：配置 `client_max_body_size 35m;`，针对 `/mcp`、`/mcp/`、`/api/v1/answer/stream`、`/api/v1/projects/{project_code}/advise/stream` 与 `/v1/chat/completions` 关闭缓冲：
+- **Nginx（`deploy/nginx.conf`）**：配置 `client_max_body_size 35m;`，针对 `/mcp`、`/mcp/`、`/api/v1/answer/stream` 与 `/v1/chat/completions` 关闭缓冲：
   ```nginx
   proxy_http_version 1.1;
   proxy_set_header Connection "";

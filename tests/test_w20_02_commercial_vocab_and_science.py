@@ -434,7 +434,7 @@ def test_surface_resistivity_bare_ohm_context_gate() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. IN_PLANE / THROUGH_PLANE anisotropy & OpenAPI 15-path red line
+# 4. IN_PLANE / THROUGH_PLANE anisotropy & OpenAPI 12-path (v2.0) red line
 # ---------------------------------------------------------------------------
 
 
@@ -473,12 +473,14 @@ def test_five_directions_across_contracts() -> None:
     assert _extract_direction(ConditionEcho(condition_direction="THROUGH_PLANE")) == "THROUGH_PLANE"
 
 
-def test_openapi_remains_strictly_15_paths() -> None:
+def test_openapi_remains_strictly_12_paths() -> None:
     with TestClient(create_app()) as client:
         resp = client.get("/openapi.json")
         assert resp.status_code == 200
-        paths = resp.json()["paths"]
-        assert len(paths) == 15, f"Expected 15 OpenAPI paths, got {len(paths)}: {sorted(paths)}"
+        spec = resp.json()
+        assert spec["info"]["version"] == "2.0.0"
+        paths = spec["paths"]
+        assert len(paths) == 12, f"Expected 12 OpenAPI paths, got {len(paths)}: {sorted(paths)}"
 
 
 # ---------------------------------------------------------------------------

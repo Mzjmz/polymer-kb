@@ -36,14 +36,7 @@ from psycopg.errors import UndefinedTable
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-from polymer_kb.api.auth import (
-    AuthPolicy,
-    GatewayAuthError,
-    LazyAuthPolicy,
-    get_current_request_id,
-)
-from polymer_kb.api.middleware import error_envelope
-from polymer_kb.api.workflows import (
+from polymer_kb.api._helpers import (
     _check_conn_frozen_v1_write,
     _extract_dbname_from_dsn,
     _frozen_db_names,
@@ -56,6 +49,13 @@ from polymer_kb.api.workflows import (
     _safe_redact,
     _service_connection,
 )
+from polymer_kb.api.auth import (
+    AuthPolicy,
+    GatewayAuthError,
+    LazyAuthPolicy,
+    get_current_request_id,
+)
+from polymer_kb.api.middleware import error_envelope
 from polymer_kb.clients.mineru import MinerUClient, fingerprint_cache_dirname
 from polymer_kb.config import get_settings
 from polymer_kb.contracts.egress import PrivateEgressBlockedError, egress_scope_context
@@ -337,7 +337,7 @@ def _validate_custom_job_id(job_id: str | None) -> str:
 def _frozen_job_store_db_names() -> frozenset[str] | None:
     """Return explicit frozen v1 baseline database names for the upload job ledger.
 
-    Aligned with ``workflows._frozen_db_names`` and ``config.Settings.frozen_v1_db_names``:
+    Aligned with ``_helpers._frozen_db_names`` and ``config.Settings.frozen_v1_db_names``:
     never adds an active non-``polymer_kb`` ``settings.pg_database`` (e.g.
     ``polymer_kb_stress100`` or ``polymer_kb_v2``) so real multi-worker deployments
     keep PG job persistence enabled.

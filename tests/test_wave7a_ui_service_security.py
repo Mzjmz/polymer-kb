@@ -2,32 +2,21 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import threading
 import time
-import types
-from pathlib import Path
 from typing import Any, Self
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, Field
 
 import polymer_kb.cli as cli_mod
 from polymer_kb.api.app import create_app
 from polymer_kb.api.schemas import (
-    ExperimentAdviseRequest,
     LiteratureSearchRequest,
     RoutedQueryRequest,
 )
 from polymer_kb.api.service import PolymerKBService
-from polymer_kb.experiments.models import (
-    ExperimentAdviseResult,
-    ExternalLiteratureRef,
-    ProjectAnalysisSnapshot,
-)
-from polymer_kb.query.retriever import EvidenceItem, LiteratureSearchResult
 
 
 def test_service_require_retriever_is_thread_safe() -> None:
@@ -76,10 +65,6 @@ def test_default_verify_answer_security_headers_and_query_max_length() -> None:
         r_lit = client.post("/api/v1/search/literature", json={"query": too_long})
         r_q = client.post("/api/v1/query", json={"query": too_long})
         r_ans = client.post("/api/v1/answer", json={"query": too_long})
-        r_adv = client.post(
-            "/api/v1/projects/pa66_demo/advise",
-            json={"query": too_long, "caller_scope_filter": "project:pa66_demo"},
-        )
 
     assert me.status_code == 200
     for resp in (me, health, r_lit):
@@ -90,13 +75,12 @@ def test_default_verify_answer_security_headers_and_query_max_length() -> None:
     assert health.status_code == 200
     assert health.json() == {"status": "ok", "service": "polymer-kb"}
 
-    for resp in (r_lit, r_q, r_ans, r_adv):
+    for resp in (r_lit, r_q, r_ans):
         assert resp.status_code == 422
 
     # Direct schema sanity checks.
     assert LiteratureSearchRequest(query="x").query == "x"
     assert RoutedQueryRequest(query="x").query == "x"
-    assert ExperimentAdviseRequest(query="x").query == "x"
 
     # Default True remains set on service.
     svc_default = PolymerKBService(enable_answer_verification=True)
@@ -174,122 +158,13 @@ class _CardLookupConn:
         return _CardLookupCursor(self)
 
 
-def test_property_card_external_ref_and_evidence_source_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_property_card_evidence_source_resolves_backing_block() -> None:
     card_id = "card_grd1_doc_1"
 
-    class _CardLitRetriever:
-        database_url = "postgresql://u:p@127.0.0.1:5432/custom_retriever_db"
-
-        def search_literature(self, *_args: Any, **_kwargs: Any) -> LiteratureSearchResult:
-            return LiteratureSearchResult(
-                abstained=False,
-                abstention_reason=None,
-                items=[
-                    EvidenceItem(
-                        chunk_id=card_id,
-                        chunk_kind="property_card",
-                        block_type="property_card",
-                        evidence_role="verified_property_card",
-                        can_promote_numbers_as_verified_fact=True,
-                        doc_id="doc_1",
-                        block_id="",
-                        doc_type="TDS",
-                        polymer_family="PA66",
-                        canonical_grade="Zytel 70G33L",
-                        page_no=3,
-                        bbox_json="[]",
-                        trust_level="expert_verified",
-                        scope_tag="public",
-                        header_context="",
-                        body_text="Tensile strength 196 MPa",
-                        footnote_text="",
-                        searchable_text="Tensile strength 196 MPa",
-                        retrieval_score=0.9,
-                        rerank_score=0.9,
-                        channels=("bm25",),
-                    )
-                ],
-            )
-
-    seen_refs: list[ExternalLiteratureRef] = []
-    seen_db_urls: list[str | None] = []
-
-    analytics_mod = types.ModuleType("polymer_kb.experiments.analytics")
-    analytics_mod.load_project_snapshot = lambda *_a, **_k: ProjectAnalysisSnapshot(  # type: ignore[attr-defined]
-        project_id="prj_1",
-        project_code="pa66_demo",
-        scope_tag="project:pa66_demo",
-        title="Demo",
-        polymer_family="PA66",
-        status="active",
-    )
-
-    advisor_mod = types.ModuleType("polymer_kb.experiments.advisor")
-
-    def fake_advise(
-        snapshot: ProjectAnalysisSnapshot,
-        query: str,
-        *,
-        literature_search_fn: Any = None,
-        synthesize_fn: Any = None,
-    ) -> ExperimentAdviseResult:
-        refs = literature_search_fn(query) if literature_search_fn else []
-        seen_refs.extend(refs)
-        return ExperimentAdviseResult(
-            project_code=snapshot.project_code,
-            query=query,
-            proposal_text="ok",
-            snapshot=snapshot,
-            literature_refs=refs,
-        )
-
-    advisor_mod.advise_next_experiment = fake_advise  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "polymer_kb.experiments.analytics", analytics_mod)
-    monkeypatch.setitem(sys.modules, "polymer_kb.experiments.advisor", advisor_mod)
-
-    class _UrlSpyCtx:
-        def __enter__(self) -> _CardLookupConn:
-            return _CardLookupConn()
-
-        def __exit__(self, *_args: object) -> None:
-            return None
-
-    def fake_connect(database_url: str | None = None) -> _UrlSpyCtx:
-        seen_db_urls.append(database_url)
-        return _UrlSpyCtx()
-
-    monkeypatch.setattr("polymer_kb.api.service.connect", fake_connect)
-
-    # Verify _lookup_doc_file_names uses retriever.database_url when service._database_url is None.
-    svc_lit = PolymerKBService(
-        retriever=_CardLitRetriever(),  # type: ignore[arg-type]
-        experiment_advisor_fn=lambda _s, _u: "ok",
-    )
-    svc_lit._lookup_doc_file_names(["doc_1"], caller_scope_filter="public")
-    assert seen_db_urls == ["postgresql://u:p@127.0.0.1:5432/custom_retriever_db"]
-
-    # Verify ExternalLiteratureRef falls back to item.chunk_id when item.block_id == "".
-    svc_adv = PolymerKBService(
-        conn=_CardLookupConn(),
-        retriever=_CardLitRetriever(),  # type: ignore[arg-type]
-        experiment_advisor_fn=lambda _s, _u: "ok",
-    )
-    res = svc_adv.advise_next_experiment(
-        "pa66_demo",
-        ExperimentAdviseRequest(
-            query="improve tensile",
-            caller_scope_filter="project:pa66_demo",
-            include_literature=True,
-        ),
-    )
-    assert res is not None
-    assert len(seen_refs) == 1
-    assert seen_refs[0].block_id == card_id
+    svc = PolymerKBService(conn=_CardLookupConn())
 
     # Verify get_evidence_source("card_...") resolves backing parsed_blocks row.
-    ev = svc_adv.get_evidence_source(card_id, caller_scope_filter="public")
+    ev = svc.get_evidence_source(card_id, caller_scope_filter="public")
     assert ev.found is True
     assert ev.block_id == card_id
     assert ev.doc_id == "doc_1"
@@ -299,13 +174,12 @@ def test_property_card_external_ref_and_evidence_source_fallback(
     assert ev.property_audit["backing_block_id"] == "blk_real_1"
 
     # Foreign scope must still return not_found_or_out_of_scope.
-    ev_foreign = svc_adv.get_evidence_source(card_id, caller_scope_filter="internal")
+    ev_foreign = svc.get_evidence_source(card_id, caller_scope_filter="internal")
     assert ev_foreign.found is False
     assert ev_foreign.reason == "not_found_or_out_of_scope"
 
 
-def test_cli_utf8_topk_bounds_and_exp_import_sync(
-    tmp_path: Path,
+def test_cli_utf8_and_topk_bounds(
     monkeypatch: pytest.MonkeyPatch,
     capsys: Any,
 ) -> None:
@@ -328,73 +202,12 @@ def test_cli_utf8_topk_bounds_and_exp_import_sync(
     assert "between 1 and 50" in capsys.readouterr().err
     assert cli_mod.main(["chat", "--top-k", "51"]) == 2
     assert "between 1 and 50" in capsys.readouterr().err
-    assert cli_mod.main(["exp-advise", "pa66_demo", "next", "--top-k", "21"]) == 2
-    assert "between 1 and 20" in capsys.readouterr().err
-
-    # exp-import --sync invokes _sync_outbox_for_target; without --sync prints tip.
-    xlsx_path = tmp_path / "exp.xlsx"
-    xlsx_path.write_bytes(b"placeholder")
-
-    class _FakeImportResult(BaseModel):
-        project_code: str = "pa66_demo"
-        scope_tag: str = "project:pa66_demo"
-        valid: bool = True
-        runs_imported: int = 2
-        properties_imported: int = 4
-        outcomes_imported: int = 1
-        outbox_enqueued: int = 2
-        issues: list[Any] = Field(default_factory=list)
-
-    importer_mod = types.ModuleType("polymer_kb.experiments.importer")
-    importer_mod.import_experiment_file = lambda *_a, **_k: _FakeImportResult()  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "polymer_kb.experiments.importer", importer_mod)
-
-    sync_calls: list[tuple[str, str, bool]] = []
-
-    class _FakeSummary:
-        def as_dict(self) -> dict[str, Any]:
-            return {"claimed_chunks": 2, "upserted_parsed_chunks": 2}
-
-    def fake_sync(target: Any, *, direct: bool = False) -> _FakeSummary:
-        sync_calls.append((target.db_name, target.collection_name, direct))
-        return _FakeSummary()
-
-    monkeypatch.setattr("polymer_kb.cli._sync_outbox_for_target", fake_sync)
-
-    # Without --sync: prints helpful tip, does not invoke sync.
-    assert cli_mod.main(["exp-import", "--profile", "stress100", str(xlsx_path)]) == 0
-    out_tip = capsys.readouterr().out
-    assert sync_calls == []
-    assert "--sync" in out_tip
-
-    # With --sync --direct: drains outbox via helper.
-    assert (
-        cli_mod.main(
-            ["exp-import", "--profile", "stress100", "--sync", "--direct", str(xlsx_path)]
-        )
-        == 0
-    )
-    out_sync = capsys.readouterr().out
-    assert sync_calls == [("polymer_kb_stress100", "polymer_knowledge_chunks_stress100", True)]
-    assert "sync_summary:" in out_sync
-
-    # With --sync --json: returns valid JSON including sync_summary.
-    assert (
-        cli_mod.main(
-            ["exp-import", "--profile", "stress100", "--sync", "--json", str(xlsx_path)]
-        )
-        == 0
-    )
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["sync_summary"]["claimed_chunks"] == 2
 
 
-def test_cli_exp_import_sync_uses_create_index_store_and_fails_on_failed_chunks(
-    tmp_path: Path,
+def test_cli_sync_outbox_for_target_uses_create_index_store(
     monkeypatch: pytest.MonkeyPatch,
-    capsys: Any,
 ) -> None:
-    # 1) _sync_outbox_for_target must use create_index_store with collection & database_url.
+    # _sync_outbox_for_target must use create_index_store with collection & database_url.
     seen_store: dict[str, Any] = {}
     closed: list[str] = []
 
@@ -443,45 +256,6 @@ def test_cli_exp_import_sync_uses_create_index_store_and_fails_on_failed_chunks(
     assert seen_store["worker_db"] == target.database_url
     assert seen_store["trust_env"] is False
     assert closed == ["store", "client"]
-
-    # 2) exp-import --sync must exit 1 when failed_chunks > 0.
-    xlsx_path = tmp_path / "exp_fail.xlsx"
-    xlsx_path.write_bytes(b"placeholder")
-
-    class _FakeImportResult(BaseModel):
-        project_code: str = "pa66_demo"
-        scope_tag: str = "project:pa66_demo"
-        valid: bool = True
-        runs_imported: int = 1
-        properties_imported: int = 1
-        outcomes_imported: int = 0
-        outbox_enqueued: int = 1
-        issues: list[Any] = Field(default_factory=list)
-
-    importer_mod = types.ModuleType("polymer_kb.experiments.importer")
-    importer_mod.import_experiment_file = lambda *_a, **_k: _FakeImportResult()  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "polymer_kb.experiments.importer", importer_mod)
-
-    class _FailedSummary:
-        failed_chunks = 1
-
-        def as_dict(self) -> dict[str, Any]:
-            return {"claimed_chunks": 1, "failed_chunks": 1}
-
-    monkeypatch.setattr(
-        "polymer_kb.cli._sync_outbox_for_target",
-        lambda *_a, **_k: _FailedSummary(),
-    )
-
-    assert cli_mod.main(["exp-import", "--profile", "stress100", "--sync", str(xlsx_path)]) == 1
-    assert "failed_chunks" in capsys.readouterr().out
-    assert (
-        cli_mod.main(
-            ["exp-import", "--profile", "stress100", "--sync", "--json", str(xlsx_path)]
-        )
-        == 1
-    )
-    assert json.loads(capsys.readouterr().out)["sync_summary"]["failed_chunks"] == 1
 
 
 def test_card_evidence_source_gates_and_honors_multiblock_prop_id() -> None:

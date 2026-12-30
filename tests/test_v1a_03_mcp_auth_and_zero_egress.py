@@ -23,7 +23,6 @@ from polymer_kb.api.auth import AuthPolicy
 from polymer_kb.api.middleware import GatewayGovernanceMiddleware
 from polymer_kb.api.schemas import (
     AnswerRequest,
-    ExperimentAdviseRequest,
     HealthResponse,
     LiteratureSearchRequest,
     RoutedQueryRequest,
@@ -36,8 +35,6 @@ from polymer_kb.contracts.egress import (
     PrivateEgressBlockedError,
     egress_scope_context,
 )
-from polymer_kb.experiments.advisor import advise_next_experiment as run_advisor
-from polymer_kb.experiments.models import ProjectAnalysisSnapshot
 from polymer_kb.ingestion.pipeline import DocumentMetadata, ingest_mineru_payload, ingest_pdf_file
 
 
@@ -199,11 +196,12 @@ def test_mcp_shared_factory_and_no_double_mount(monkeypatch: pytest.MonkeyPatch)
         "get_evidence_source",
     }
 
-    # Public /openapi.json strictly 15 paths & /healthz zero-IO
+    # Public /openapi.json strictly 12 paths (v2.0.0) & /healthz zero-IO
     with TestClient(full_app) as client:
         assert client.get("/healthz").status_code == 200
         schema = client.get("/openapi.json").json()
-        assert len(schema["paths"]) == 15
+        assert schema["info"]["version"] == "2.0.0"
+        assert len(schema["paths"]) == 12
 
 
 def test_mcp_main_reuses_create_mcp_http_app_and_validates_bind(
@@ -749,84 +747,6 @@ def test_mcp_auth_policy_passed_to_middleware_in_standalone_app() -> None:
     mw = next(m for m in app.user_middleware if m.cls is GatewayGovernanceMiddleware)
     assert mw.kwargs["auth_policy"] is policy
     assert mw.kwargs["audit_log_enabled"] is False
-
-
-def test_b1_advisor_propagates_private_egress_blocked_without_retry_or_egress(
-    tmp_path: Path,
-) -> None:
-    snap = ProjectAnalysisSnapshot(
-        project_id="p_secret",
-        project_code="secret_01",
-        scope_tag="project:secret_01",
-        title="Proprietary PA66 Flame Retardant",
-        polymer_family="PA66",
-        status="active",
-        run_count=1,
-    )
-
-    # 1) Direct advisor must not swallow PrivateEgressBlockedError or retry broad_q3
-    lit_calls: list[str] = []
-
-    def _blocking_lit(q: str) -> list[Any]:
-        lit_calls.append(q)
-        raise PrivateEgressBlockedError(
-            provider="dashscope",
-            scope_tag="project:secret_01",
-            target_host="dashscope.aliyuncs.com",
-            policy="block",
-        )
-
-    with pytest.raises(PrivateEgressBlockedError):
-        run_advisor(
-            snap,
-            "How to improve secret compound UL94?",
-            literature_search_fn=_blocking_lit,
-            synthesize_fn=lambda _sys, _usr: "should not run",
-        )
-    assert len(lit_calls) == 1
-
-    # 2) Full service.advise_next_experiment with block & empty allowlist -> 0 bytes sent
-    for policy in ("block", "allowlist"):
-        calls: list[httpx.Request] = []
-        ds_client = DashScopeClient(
-            tmp_path / f"advise_cache_{policy}",
-            api_key="sk-test",
-            http_client=_make_dashscope_spy(calls=calls),
-            private_egress_policy=policy,
-            private_egress_allowlist_hosts=(),
-            deployment_profile="production",
-        )
-
-        class _FakeRetriever:
-            config = None
-
-            def __init__(self, client: DashScopeClient) -> None:
-                self._client = client
-
-            def search_literature(self, query: str, **kwargs: Any) -> Any:
-                _ = kwargs
-                self._client.embed_texts([query], dimensions=4)
-                raise AssertionError("must be blocked before HTTP")
-
-        svc = PolymerKBService(
-            retriever=_FakeRetriever(ds_client),  # type: ignore[arg-type]
-            experiment_advisor_fn=lambda _sys, _usr: "should not run",
-        )
-        svc.get_project_snapshot = lambda *_a, **_kw: snap  # type: ignore[method-assign]
-        try:
-            with pytest.raises(PrivateEgressBlockedError) as exc_info:
-                svc.advise_next_experiment(
-                    "secret_01",
-                    ExperimentAdviseRequest(
-                        query="Improve UL94 for secret resin",
-                        caller_scope_filter="project:secret_01",
-                        include_literature=True,
-                    ),
-                )
-            assert exc_info.value.scope_tag == "project:secret_01"
-            assert len(calls) == 0
-        finally:
-            ds_client.close()
 
 
 def test_m1_settings_error_fails_closed_for_dashscope_and_mineru(

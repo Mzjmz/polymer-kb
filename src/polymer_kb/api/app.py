@@ -24,23 +24,23 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 
+from polymer_kb.api._helpers import _extract_dbname_from_dsn
 from polymer_kb.api.auth import (
-    ANONYMOUS_PRINCIPAL,
     AuthPolicy,
     GatewayAuthError,
     LazyAuthPolicy,
     enforce_current_scope,
-    enforce_project_code_scope,
     get_current_principal,
     get_current_request_id,
 )
+from polymer_kb.api.document_lifecycle import create_document_lifecycle_router
 from polymer_kb.api.document_upload import (
     _is_frozen_v1_target_db,
     cleanup_orphan_upload_dirs,
     create_document_upload_router,
     create_upload_job_manager_for_service,
 )
-from polymer_kb.api.lifecycle import create_lifecycle_router
+from polymer_kb.api.evidence_api import create_evidence_router
 from polymer_kb.api.metrics import (
     PROMETHEUS_CONTENT_TYPE,
     GatewayMetricsRegistry,
@@ -49,7 +49,7 @@ from polymer_kb.api.metrics import (
     get_metrics_registry,
 )
 from polymer_kb.api.middleware import error_envelope, install_gateway_middleware
-from polymer_kb.api.portal_extras import create_portal_extras_router
+from polymer_kb.api.review_api import create_review_router
 from polymer_kb.api.schemas import (
     AnswerRequest,
     AnswerResponse,
@@ -60,13 +60,9 @@ from polymer_kb.api.schemas import (
     CatalogOverviewResponse,
     DocumentRevisionsResponse,
     EvidenceSourceResponse,
-    ExperimentAdviseRequest,
-    ExperimentAdviseResult,
     HealthResponse,
     LiteratureSearchRequest,
     LiteratureSearchResponse,
-    ProjectAnalysisSnapshot,
-    ProjectListResponse,
     ReadinessResponse,
     ResolveEntityResponse,
     RoutedQueryRequest,
@@ -74,8 +70,6 @@ from polymer_kb.api.schemas import (
 )
 from polymer_kb.api.service import PolymerKBService
 from polymer_kb.api.streaming import create_streaming_router
-from polymer_kb.api.wave6d import create_wave6d_router
-from polymer_kb.api.workflows import _extract_dbname_from_dsn, create_workflows_router
 from polymer_kb.query.models import GatedQueryResult, MultiPropertyFilterQuery
 
 _OPENAPI_FULL_EXCLUDED_PATHS: frozenset[str] = frozenset(
@@ -248,7 +242,6 @@ def create_app(
     probe_token: str | None = None,
     probe_allow_cidrs: str | Sequence[str] | None = None,
     metrics_token: str | None = None,
-    feedback_rate_limit_per_min: int | None = None,
     upload_reap_interval_s: float | None = None,
     upload_shutdown_timeout_s: float | None = None,
     outbox_bg_sync_enabled: bool | None = None,
@@ -445,7 +438,7 @@ def create_app(
                 if owns_service:
                     resolved.close()
 
-    app = FastAPI(title="polymer-kb", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="polymer-kb", version="2.0.0", lifespan=lifespan)
     app.state.service = resolved
     app.state.document_upload_manager = upload_manager
     app.state.auth_policy_provider = policy_provider
@@ -534,7 +527,6 @@ def create_app(
         ("probe_token", probe_token),
         ("probe_allow_cidrs", probe_allow_cidrs),
         ("metrics_token", metrics_token),
-        ("feedback_rate_limit_per_min", feedback_rate_limit_per_min),
         ("audit_log_per_worker", audit_log_per_worker),
     ):
         if _accepts_kwarg(install_gateway_middleware, opt_name):
@@ -758,89 +750,6 @@ def create_app(
             )
         return found
 
-    @app.get("/api/v1/projects", response_model=ProjectListResponse)
-    def list_projects(
-        caller_scope_filter: str | None = None,
-        discover: bool = False,
-    ) -> ProjectListResponse:
-        if caller_scope_filter is not None:
-            effective_scope = _enforce_scope(caller_scope_filter)
-            return resolved.list_projects(caller_scope_filter=effective_scope)
-        policy = policy_provider.get()
-        if policy.mode == "api_key":
-            _require_authenticated()
-            principal = get_current_principal()
-            assert principal is not None
-            if hasattr(resolved, "list_authorized_projects"):
-                return resolved.list_authorized_projects(principal)
-            effective_scope = _enforce_scope("public")
-            return resolved.list_projects(caller_scope_filter=effective_scope)
-        if discover and hasattr(resolved, "list_authorized_projects"):
-            return resolved.list_authorized_projects(ANONYMOUS_PRINCIPAL)
-        return resolved.list_projects(caller_scope_filter="public")
-
-    @app.get(
-        "/api/v1/projects/{project_code}/snapshot",
-        response_model=ProjectAnalysisSnapshot,
-    )
-    def project_snapshot(
-        project_code: str,
-        caller_scope_filter: str = "public",
-    ) -> ProjectAnalysisSnapshot | JSONResponse:
-        effective_scope = _enforce_scope(caller_scope_filter)
-        policy = policy_provider.get()
-        if policy.mode == "api_key":
-            try:
-                enforce_project_code_scope(policy, get_current_principal(), project_code)
-            except ValueError:
-                return JSONResponse(
-                    status_code=404,
-                    content={"detail": "not_found_or_out_of_scope"},
-                )
-        found = resolved.get_project_snapshot(
-            project_code,
-            caller_scope_filter=effective_scope,
-        )
-        if found is None:
-            return JSONResponse(
-                status_code=404,
-                content={"detail": "not_found_or_out_of_scope"},
-            )
-        return found
-
-    @app.post(
-        "/api/v1/projects/{project_code}/advise",
-        response_model=ExperimentAdviseResult,
-    )
-    def project_advise(
-        project_code: str,
-        body: ExperimentAdviseRequest,
-    ) -> ExperimentAdviseResult | JSONResponse:
-        effective_scope = _enforce_scope(body.caller_scope_filter)
-        policy = policy_provider.get()
-        if policy.mode == "api_key":
-            try:
-                enforce_project_code_scope(policy, get_current_principal(), project_code)
-            except ValueError:
-                return JSONResponse(
-                    status_code=404,
-                    content={"detail": "not_found_or_out_of_scope"},
-                )
-        if effective_scope != body.caller_scope_filter:
-            body = body.model_copy(update={"caller_scope_filter": effective_scope})
-        if body.include_literature and policy.mode == "api_key":
-            try:
-                _enforce_scope("public")
-            except GatewayAuthError:
-                body = body.model_copy(update={"include_literature": False})
-        found = resolved.advise_next_experiment(project_code, body)
-        if found is None:
-            return JSONResponse(
-                status_code=404,
-                content={"detail": "not_found_or_out_of_scope"},
-            )
-        return found
-
     @app.get("/api/v1/catalog/overview", response_model=CatalogOverviewResponse)
     def catalog_overview(
         caller_scope_filter: str = Query(default="public", max_length=100),
@@ -940,7 +849,7 @@ def create_app(
         )
     )
     app.include_router(
-        create_workflows_router(
+        create_review_router(
             resolved,
             policy_provider=policy_provider,
             require_authenticated=_require_authenticated,
@@ -949,7 +858,7 @@ def create_app(
         )
     )
     app.include_router(
-        create_lifecycle_router(
+        create_document_lifecycle_router(
             resolved,
             policy_provider=policy_provider,
             require_authenticated=_require_authenticated,
@@ -958,15 +867,7 @@ def create_app(
         )
     )
     app.include_router(
-        create_wave6d_router(
-            resolved,
-            policy_provider=policy_provider,
-            require_authenticated=_require_authenticated,
-            enforce_scope=_enforce_scope,
-        )
-    )
-    app.include_router(
-        create_portal_extras_router(
+        create_evidence_router(
             resolved,
             policy_provider=policy_provider,
             require_authenticated=_require_authenticated,

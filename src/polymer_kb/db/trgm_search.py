@@ -2,8 +2,7 @@
 
 Matches ``material_grades.canonical_grade`` and approved
 ``entity_aliases.alias_text`` while strictly enforcing ``scope_tag`` tenant
-isolation via accessible ``raw_documents`` links in ``material_properties``
-(and ``experiment_runs`` when present).
+isolation via accessible ``raw_documents`` links in ``material_properties``.
 """
 
 from __future__ import annotations
@@ -18,8 +17,6 @@ SELECT EXISTS (
 )
 """
 
-_HAS_EXPERIMENT_RUNS_SQL = "SELECT to_regclass('experiment_runs') IS NOT NULL"
-
 _HAS_EA_SCOPE_COL_SQL = """
 SELECT EXISTS (
     SELECT 1
@@ -31,24 +28,14 @@ SELECT EXISTS (
 """
 
 
-def _scope_exists_clause(has_experiment_runs: bool) -> str:
-    mp_exists = (
+def _scope_exists_clause() -> str:
+    return (
         "EXISTS ("
         "SELECT 1 FROM material_properties mp "
         "JOIN raw_documents rd ON rd.doc_id = mp.doc_id "
         "WHERE mp.grade_id = mg.grade_id AND rd.scope_tag = %(scope_tag)s"
         ")"
     )
-    if not has_experiment_runs:
-        return mp_exists
-    er_exists = (
-        "EXISTS ("
-        "SELECT 1 FROM experiment_runs er "
-        "JOIN raw_documents rd ON rd.doc_id = er.doc_id "
-        "WHERE er.grade_id = mg.grade_id AND rd.scope_tag = %(scope_tag)s"
-        ")"
-    )
-    return f"({mp_exists} OR {er_exists})"
 
 
 def _trgm_similarity_py(left: str, right: str) -> float:
@@ -77,9 +64,8 @@ def _build_filter_clauses(
     scope_tag: str,
     polymer_family: str | None,
     manufacturer: str | None,
-    has_experiment_runs: bool,
 ) -> tuple[str, dict[str, Any]]:
-    clauses = [_scope_exists_clause(has_experiment_runs)]
+    clauses = [_scope_exists_clause()]
     params: dict[str, Any] = {"scope_tag": scope_tag}
     if polymer_family is not None:
         clauses.append("UPPER(mg.polymer_family) = UPPER(%(polymer_family)s)")
@@ -93,51 +79,6 @@ def _build_filter_clauses(
 def _has_extension_pg_trgm(conn: Any) -> bool:
     row = conn.execute(_HAS_PG_TRGM_SQL).fetchone()
     return bool(row and row[0])
-
-
-def _has_table_experiment_runs(conn: Any) -> bool:
-    """Safely detect ``experiment_runs`` without leaving IDLE connections open."""
-
-    if not callable(getattr(conn, "execute", None)):
-        return False
-    info = getattr(conn, "info", None)
-    tx_status = getattr(info, "transaction_status", None)
-    autocommit = bool(getattr(conn, "autocommit", False))
-    status_name = (
-        str(getattr(tx_status, "name", tx_status)).upper()
-        if tx_status is not None
-        else ""
-    )
-    was_idle = status_name == "IDLE"
-    use_sp = status_name == "INTRANS"
-    sp_name = "_polymer_kb_trgm_has_er_sp"
-    try:
-        if use_sp:
-            conn.execute(f"SAVEPOINT {sp_name}")
-        cur = conn.execute(_HAS_EXPERIMENT_RUNS_SQL)
-        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
-        raw: Any = None
-        if isinstance(row, Mapping):
-            raw = next(iter(row.values()), None)
-        elif isinstance(row, (tuple, list)) and row:
-            raw = row[0]
-        exists = bool(raw)
-        if use_sp:
-            with suppress(Exception):
-                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
-        elif was_idle and not autocommit:
-            with suppress(Exception):
-                conn.rollback()
-        return exists
-    except Exception:  # noqa: BLE001 - safe fallback when metadata probe fails
-        if use_sp:
-            with suppress(Exception):
-                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
-                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
-        elif was_idle and not autocommit:
-            with suppress(Exception):
-                conn.rollback()
-        return False
 
 
 def _has_entity_alias_scope_column(conn: Any) -> bool:
@@ -222,13 +163,11 @@ def fuzzy_search_grades_trgm(
     if not cleaned_query:
         return []
 
-    has_experiment_runs = _has_table_experiment_runs(conn)
     has_alias_scope = _has_entity_alias_scope_column(conn)
     where_sql, params = _build_filter_clauses(
         scope_tag=scope_tag,
         polymer_family=polymer_family,
         manufacturer=manufacturer,
-        has_experiment_runs=has_experiment_runs,
     )
     params["query"] = cleaned_query
     params["min_similarity"] = float(min_similarity)

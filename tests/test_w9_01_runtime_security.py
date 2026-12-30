@@ -58,9 +58,6 @@ _EXPECTED_OPENAPI_PATHS = frozenset(
         "/api/v1/search/literature",
         "/api/v1/evidence/{block_id}",
         "/api/v1/documents/{doc_id}/revisions",
-        "/api/v1/projects",
-        "/api/v1/projects/{project_code}/snapshot",
-        "/api/v1/projects/{project_code}/advise",
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
@@ -675,42 +672,18 @@ def test_verifier_client_does_not_exfiltrate_dashscope_key_to_other_origin(
     svc2.close()
 
 
-def test_has_experiment_runs_table_fails_closed_on_pg_error() -> None:
-    import psycopg
-
-    from polymer_kb.api.service import _has_experiment_runs_table
-
-    class _ErrCursor:
-        def __enter__(self) -> Self:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-        def execute(self, _sql: str, _params: Any = None) -> None:
-            raise psycopg.OperationalError("connection lost")
-
-    class _ErrConn:
-        def cursor(self, **_kwargs: Any) -> _ErrCursor:
-            return _ErrCursor()
-
-    with pytest.raises(psycopg.OperationalError):
-        _has_experiment_runs_table(_ErrConn())
-
-
 # ---------------------------------------------------------------------------
 # 4. P0-11: resolve_material_entity scope isolation (service, REST, MCP)
 # ---------------------------------------------------------------------------
 
 
 def test_resolve_material_entity_scope_sql_isolation() -> None:
-    public_clause = _grade_scope_clause("mg", scope="public", include_experiment_runs=True)
+    public_clause = _grade_scope_clause("mg", scope="public")
     assert "rd_s.scope_tag = %(scope)s" in public_clause
     assert "rd_f.scope_tag <> %(scope)s" in public_clause
     assert "rd_rf.scope_tag <> %(scope)s" in public_clause
-    assert "rd_ef.scope_tag <> %(scope)s" in public_clause
 
-    project_clause = _grade_scope_clause("mg", scope="project:alpha", include_experiment_runs=True)
+    project_clause = _grade_scope_clause("mg", scope="project:alpha")
     assert "NOT EXISTS" not in project_clause
     assert "rd_s.scope_tag = %(scope)s" in project_clause
 
@@ -728,9 +701,7 @@ def test_resolve_material_entity_scope_sql_isolation() -> None:
 
         def execute(self, sql: str, params: dict[str, Any]) -> None:
             recorded_queries.append((sql, dict(params)))
-            if "to_regclass('experiment_runs')" in sql:
-                self._rows = [{"tbl": "experiment_runs"}]
-            elif "FROM material_grades mg" in sql:
+            if "FROM material_grades mg" in sql:
                 assert params["scope"] == "project:alpha"
                 self._rows = [
                     {
@@ -821,9 +792,10 @@ def test_rest_and_mcp_resolve_entity_scope_and_contracts() -> None:
     )
 
     with TestClient(app) as client:
-        # Exact 15-path public OpenAPI contract preserved (authenticated under api_key mode).
+        # Exact 12-path public OpenAPI contract preserved (authenticated under api_key mode).
         schema = client.get("/openapi.json", headers={"X-API-Key": "pk-public"})
         assert schema.status_code == 200
+        assert schema.json()["info"]["version"] == "2.0.0"
         assert set(schema.json()["paths"]) == _EXPECTED_OPENAPI_PATHS
 
         # Public key defaults to public scope and cannot query project:alpha.
@@ -997,7 +969,8 @@ def test_review_decision_blocks_frozen_v1_write_and_requires_admin_override() ->
         audit_log_enabled=False,
     )
     with (
-        patch("polymer_kb.api.workflows.get_settings", return_value=frozen_settings),
+        patch("polymer_kb.api.review_api.get_settings", return_value=frozen_settings),
+        patch("polymer_kb.api._helpers.get_settings", return_value=frozen_settings),
         TestClient(app) as client,
     ):
         # Reviewer blocked from writing to frozen v1 DB.
@@ -1062,7 +1035,8 @@ def test_review_decision_blocks_frozen_v1_write_and_requires_admin_override() ->
         audit_log_enabled=False,
     )
     with (
-        patch("polymer_kb.api.workflows.get_settings", return_value=isolated_settings),
+        patch("polymer_kb.api.review_api.get_settings", return_value=isolated_settings),
+        patch("polymer_kb.api._helpers.get_settings", return_value=isolated_settings),
         TestClient(app_injected) as client,
     ):
         r_injected_blocked = client.post(

@@ -25,7 +25,6 @@ from polymer_kb.contracts import (
     validate_scope_tag,
 )
 from polymer_kb.contracts import egress as egress_mod
-from polymer_kb.experiments import models as exp_models
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS_DIR = ROOT / "src" / "polymer_kb" / "contracts"
@@ -64,7 +63,7 @@ def test_contracts_zero_reverse_dependencies_ast() -> None:
     assert not violations, f"Disallowed imports in contracts/: {violations}"
 
 
-def test_scope_matches_experiments_models_and_validates() -> None:
+def test_scope_normalization_and_validation() -> None:
     assert MAX_SCOPE_TAG_LEN == 64
 
     valid_codes = [
@@ -75,9 +74,9 @@ def test_scope_matches_experiments_models_and_validates() -> None:
         "a" * 48,
     ]
     for raw in valid_codes:
-        assert normalize_project_code(raw) == exp_models.normalize_project_code(raw)
-        assert project_scope_tag(raw) == exp_models.project_scope_tag(raw)
+        norm = normalize_project_code(raw)
         tag = project_scope_tag(raw)
+        assert tag == f"project:{norm}"
         assert len(tag) <= MAX_SCOPE_TAG_LEN
         assert validate_scope_tag(tag) == tag
 
@@ -94,8 +93,6 @@ def test_scope_matches_experiments_models_and_validates() -> None:
     for raw in invalid_codes:
         with pytest.raises(ValueError):
             normalize_project_code(raw)
-        with pytest.raises(ValueError):
-            exp_models.normalize_project_code(raw)
         with pytest.raises(ValueError):
             project_scope_tag(raw)
 
@@ -141,7 +138,8 @@ def test_authority_tier_ranking_and_derivation() -> None:
     assert derive_authority_tier("TDS", "model_extracted", "public") == "tds_standard"
     assert derive_authority_tier("PAPER", "model_extracted", "public") == "peer_reviewed_paper"
     assert derive_authority_tier("PATENT", "model_extracted", "public") == "patent_disclosure"
-    assert derive_authority_tier("PROJECT_REPORT", "model_extracted", "project:pa66") == "unverified_other"
+    assert derive_authority_tier("PROJECT_REPORT", "model_extracted", "project:pa66") == "lab_internal_project"
+    assert derive_authority_tier("PROJECT_REPORT", "model_extracted", "public") == "unverified_other"
     assert derive_authority_tier(None, None, None) == "unverified_other"
 
 
@@ -338,7 +336,8 @@ def test_auth_module_decoupled_from_experiments() -> None:
 
     ci_text = CI_PATH.read_text(encoding="utf-8")
     assert "len(PROPERTY_VOCABULARY) == 33" in ci_text
-    assert "awr|scipy|sklearn|cryptography" in ci_text
+    for pkg in ("awr", "scipy", "sklearn", "cryptography", "torch", "botorch", "polymer_kb.experiments"):
+        assert f'"{pkg}"' in ci_text
     assert "src/polymer_kb/contracts" in ci_text
 
 

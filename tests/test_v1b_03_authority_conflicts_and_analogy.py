@@ -706,10 +706,11 @@ def test_service_propagates_analogy_and_conflict_flags() -> None:
     assert routed_resp.analogy_suggestions
 
 
-def test_openapi_15_paths_and_mcp_4_tools_and_signatures() -> None:
+def test_openapi_12_paths_and_mcp_4_tools_and_signatures() -> None:
     app = create_app(PolymerKBService())
     schema = app.openapi()
-    assert len(schema["paths"]) == 15
+    assert schema["info"]["version"] == "2.0.0"
+    assert len(schema["paths"]) == 12
 
     server = create_mcp_server()
     tools = asyncio.run(server.list_tools())

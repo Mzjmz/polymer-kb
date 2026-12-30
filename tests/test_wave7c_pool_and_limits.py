@@ -548,10 +548,6 @@ def _make_middleware_app(
         audit_log_enabled=False,
     )
 
-    @app.get("/api/v1/projects")
-    async def list_projects(discover: bool = False) -> dict[str, Any]:
-        return {"projects": ["alpha"], "discover": discover}
-
     @app.post("/api/v1/answer")
     async def answer(request: Request) -> dict[str, Any]:
         return {"ok": True, "body": await request.json()}
@@ -559,10 +555,6 @@ def _make_middleware_app(
     @app.post("/api/v1/answer/stream")
     async def answer_stream(request: Request) -> dict[str, Any]:
         return {"ok": True, "stream": True, "body": await request.json()}
-
-    @app.post("/api/v1/projects/{code}/advise")
-    async def advise(code: str, request: Request) -> dict[str, Any]:
-        return {"ok": True, "code": code, "body": await request.json()}
 
     return app
 
@@ -589,7 +581,7 @@ def _make_policy() -> AuthPolicy:
 
 def test_middleware_rate_limit_enforcement_isolation_and_routes() -> None:
     assert is_heavy_llm_path("/api/v1/answer/stream", "POST") is True
-    assert is_heavy_llm_path("/api/v1/projects/alpha/advise", "POST") is True
+    assert is_heavy_llm_path("/api/v1/answer", "POST") is True
 
     app = _make_middleware_app(
         auth_policy=_make_policy(),
@@ -604,7 +596,7 @@ def test_middleware_rate_limit_enforcement_isolation_and_routes() -> None:
             json={"query": "q1"},
         )
         r2 = client.post(
-            "/api/v1/projects/alpha/advise",
+            "/api/v1/answer",
             headers={"X-API-Key": "pk-public"},
             json={"query": "q2"},
         )
@@ -726,46 +718,6 @@ def test_middleware_rate_limit_precedes_concurrency_semaphore_and_uses_ip_when_a
     assert "Rate limit exceeded" in out[1][1]["error"]["message"]
     assert int(out[1][2]["retry-after"]) >= 1
     assert out[2][0] == 200
-
-
-def test_middleware_projects_discover_query_param() -> None:
-    app = _make_middleware_app(auth_policy=_make_policy())
-    with TestClient(app) as client:
-        # Without discover -> 403 FORBIDDEN_SCOPE for project-only key
-        r_default = client.get("/api/v1/projects", headers={"X-API-Key": "pk-proj-only"})
-        assert r_default.status_code == 403
-        assert r_default.json()["error"]["code"] == "FORBIDDEN_SCOPE"
-
-        # With discover=false -> still 403 FORBIDDEN_SCOPE
-        r_false = client.get(
-            "/api/v1/projects?discover=false", headers={"X-API-Key": "pk-proj-only"}
-        )
-        assert r_false.status_code == 403
-
-        # With discover=true / 1 / yes / on -> 200 (still authenticated)
-        for val in ("true", "1", "yes", "on"):
-            r_ok = client.get(
-                f"/api/v1/projects?discover={val}", headers={"X-API-Key": "pk-proj-only"}
-            )
-            assert r_ok.status_code == 200, val
-
-        # Last query param wins, matching FastAPI bool binding
-        r_override_false = client.get(
-            "/api/v1/projects?discover=true&discover=false",
-            headers={"X-API-Key": "pk-proj-only"},
-        )
-        assert r_override_false.status_code == 403
-        assert r_override_false.json()["error"]["code"] == "FORBIDDEN_SCOPE"
-
-        r_override_true = client.get(
-            "/api/v1/projects?discover=false&discover=on",
-            headers={"X-API-Key": "pk-proj-only"},
-        )
-        assert r_override_true.status_code == 200
-
-        # Unauthenticated discover=true -> still 401
-        r_unauth = client.get("/api/v1/projects?discover=true")
-        assert r_unauth.status_code == 401
 
 
 def _assert_cache_lock_free_from_other_thread() -> bool:

@@ -43,7 +43,7 @@ kb.example.com {
 
 	# Streaming and long-running endpoints (SSE, Streamable HTTP MCP, chat completions).
 	# Kept outside `encode` and flushed immediately so responses are never buffered.
-	@streaming path /mcp /mcp/* /v1/chat/completions /api/v1/answer/stream /api/v1/projects/*/advise/stream
+	@streaming path /mcp /mcp/* /v1/chat/completions /api/v1/answer/stream
 	handle @streaming {
 		reverse_proxy 127.0.0.1:8000 {
 			flush_interval -1

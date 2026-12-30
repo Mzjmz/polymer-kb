@@ -19,7 +19,6 @@ from pydantic import (
     model_validator,
 )
 
-from polymer_kb.experiments.models import ExperimentAdviseResult, ProjectAnalysisSnapshot
 from polymer_kb.query.models import GatedPropertyFact, GatedQueryResult, MultiPropertyFilterQuery
 from polymer_kb.query.retriever import EvidenceRole, ExperimentId
 from polymer_kb.query.router import RouteMode
@@ -331,35 +330,6 @@ class AnswerResponse(BaseModel):
     analogy_suggestions: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class ProjectListEntry(BaseModel):
-    """Summary row for one in-scope experiment project."""
-
-    project_id: str
-    project_code: str
-    scope_tag: str
-    title: str
-    polymer_family: str
-    status: str
-    run_count: int = 0
-    notes: str | None = None
-
-
-class ProjectListResponse(BaseModel):
-    """Projects visible under ``caller_scope_filter``."""
-
-    caller_scope_filter: str
-    projects: list[ProjectListEntry] = Field(default_factory=list)
-
-
-class ExperimentAdviseRequest(BaseModel):
-    """Mode D request asking for the next experiment proposal."""
-
-    query: QueryText
-    caller_scope_filter: str = "public"
-    include_literature: bool = True
-    top_k: int = Field(default=5, ge=1, le=20)
-
-
 class CatalogCapabilities(BaseModel):
     """Server feature flags exposed to catalog/portal consumers."""
 
@@ -470,33 +440,6 @@ class CatalogGradesResponse(BaseModel):
     limit: int = 20
     offset: int = 0
     items: list[CatalogGradeItem] = Field(default_factory=list)
-
-
-class ImportIssuePayload(BaseModel):
-    """One validation issue produced during experiment workbook import."""
-
-    severity: str
-    sheet: str | None = None
-    run_code: str | None = None
-    field: str | None = None
-    message: str
-
-
-class ProjectImportResponse(BaseModel):
-    """Result payload for ``POST /api/v1/projects/import``."""
-
-    project_code: str
-    project_id: str
-    scope_tag: str
-    dry_run: bool
-    valid: bool
-    runs_imported: int = 0
-    properties_imported: int = 0
-    outcomes_imported: int = 0
-    outbox_enqueued: int = 0
-    issues: list[ImportIssuePayload] = Field(default_factory=list)
-    sync_summary: dict[str, Any] | None = None
-    warnings: list[str] = Field(default_factory=list)
 
 
 class ReviewQueueItemPayload(BaseModel):
@@ -690,17 +633,10 @@ __all__ = [
     "EntityRelationSummary",
     "EvidenceItemPayload",
     "EvidenceSourceResponse",
-    "ExperimentAdviseRequest",
-    "ExperimentAdviseResult",
     "HealthResponse",
-    "ImportIssuePayload",
     "LiteratureSearchRequest",
     "LiteratureSearchResponse",
     "MaterialEntityMatch",
-    "ProjectAnalysisSnapshot",
-    "ProjectImportResponse",
-    "ProjectListEntry",
-    "ProjectListResponse",
     "ReadinessResponse",
     "ResolveEntityResponse",
     "ReviewBatchDecideRequest",

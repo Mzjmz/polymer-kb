@@ -348,13 +348,10 @@ WHERE (
     LOWER(BTRIM(mg.canonical_grade)) = LOWER(BTRIM(%(cand)s))
     OR LOWER(BTRIM(COALESCE(ea.alias_text, ''))) = LOWER(BTRIM(%(cand)s))
 )
-AND (
-    EXISTS (
-        SELECT 1 FROM material_properties mp
-        JOIN raw_documents rd ON rd.doc_id = mp.doc_id
-        WHERE mp.grade_id = mg.grade_id AND rd.scope_tag = %(scope_tag)s
-    )
-    {er_clause}
+AND EXISTS (
+    SELECT 1 FROM material_properties mp
+    JOIN raw_documents rd ON rd.doc_id = mp.doc_id
+    WHERE mp.grade_id = mg.grade_id AND rd.scope_tag = %(scope_tag)s
 )
 LIMIT 1
 """
@@ -720,25 +717,12 @@ def _has_exact_scoped_grade(
     candidate: str,
     *,
     scope_tag: str,
-    has_experiment_runs: bool,
     has_alias_scope: bool = False,
 ) -> bool:
     """Return True iff ``candidate`` exactly matches an in-scope grade or approved alias."""
 
     alias_scope_clause = " AND ea.scope_tag = %(scope_tag)s" if has_alias_scope else ""
-    er_clause = ""
-    if has_experiment_runs:
-        er_clause = (
-            "OR EXISTS ("
-            "SELECT 1 FROM experiment_runs er "
-            "JOIN raw_documents rd ON rd.doc_id = er.doc_id "
-            "WHERE er.grade_id = mg.grade_id AND rd.scope_tag = %(scope_tag)s"
-            ")"
-        )
-    sql = _EXACT_GRADE_SQL.format(
-        alias_scope_clause=alias_scope_clause,
-        er_clause=er_clause,
-    )
+    sql = _EXACT_GRADE_SQL.format(alias_scope_clause=alias_scope_clause)
     use_sp = False
     try:
         conn.execute(f"SAVEPOINT {_EXACT_SAVEPOINT}")
@@ -761,51 +745,6 @@ def _has_exact_scoped_grade(
     return found
 
 
-def _has_experiment_runs_table(conn: Any) -> bool:
-    """Safely detect ``experiment_runs`` without leaving IDLE connections open."""
-
-    if not callable(getattr(conn, "execute", None)):
-        return False
-    info = getattr(conn, "info", None)
-    tx_status = getattr(info, "transaction_status", None)
-    autocommit = bool(getattr(conn, "autocommit", False))
-    status_name = (
-        str(getattr(tx_status, "name", tx_status)).upper()
-        if tx_status is not None
-        else ""
-    )
-    was_idle = status_name == "IDLE"
-    use_sp = status_name == "INTRANS"
-    savepoint = "_polymer_kb_has_er_sp"
-    try:
-        if use_sp:
-            conn.execute(f"SAVEPOINT {savepoint}")
-        cur = conn.execute("SELECT to_regclass('experiment_runs') IS NOT NULL")
-        row = cur.fetchone() if cur is not None and callable(getattr(cur, "fetchone", None)) else None
-        raw: Any = None
-        if isinstance(row, Mapping):
-            raw = next(iter(row.values()), None)
-        elif isinstance(row, (tuple, list)) and row:
-            raw = row[0]
-        exists = bool(raw)
-        if use_sp:
-            with suppress(Exception):
-                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-        elif was_idle and not autocommit:
-            with suppress(Exception):
-                conn.rollback()
-        return exists
-    except Exception:  # noqa: BLE001 - treat missing metadata as False
-        if use_sp:
-            with suppress(Exception):
-                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
-                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-        elif was_idle and not autocommit:
-            with suppress(Exception):
-                conn.rollback()
-        return False
-
-
 def _resolve_on_conn(
     conn: Any,
     query_text: str,
@@ -815,7 +754,6 @@ def _resolve_on_conn(
     limit: int,
     min_similarity: float,
 ) -> list[dict[str, Any]]:
-    has_exp_runs = _has_experiment_runs_table(conn)
     has_alias_scope = _has_entity_alias_scope_column(conn)
     best_by_id: dict[str, dict[str, Any]] = {}
     for span in candidates:
@@ -823,7 +761,6 @@ def _resolve_on_conn(
             conn,
             span,
             scope_tag=scope_tag,
-            has_experiment_runs=has_exp_runs,
             has_alias_scope=has_alias_scope,
         ):
             continue

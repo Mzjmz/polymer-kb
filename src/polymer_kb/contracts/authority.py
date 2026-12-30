@@ -37,7 +37,7 @@ def derive_authority_tier(
     norm_doc = (doc_type or "").strip().upper()
     norm_scope = (scope_tag or "").strip().lower()
 
-    if norm_doc == "LAB_EXPERIMENT" and norm_scope.startswith("project:"):
+    if norm_doc in {"LAB_EXPERIMENT", "PROJECT_REPORT"} and norm_scope.startswith("project:"):
         return "lab_internal_project"
     if norm_doc == "TDS":
         return "tds_standard"

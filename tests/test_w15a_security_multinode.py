@@ -8,7 +8,7 @@ import os
 import time
 import types
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Self
 from unittest.mock import patch
@@ -18,7 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from polymer_kb.api.auth import AuthPolicy, AuthPrincipal, validate_public_bind_policy
+from polymer_kb.api.auth import AuthPolicy, validate_public_bind_policy
 from polymer_kb.api.document_upload import (
     DocumentUploadJobManager,
     _run_upload_pipeline,
@@ -32,8 +32,6 @@ from polymer_kb.api.middleware import (
     get_redis_fallback_status,
     install_gateway_middleware,
 )
-from polymer_kb.api.portal_extras import create_portal_extras_router
-from polymer_kb.api.wave6d import create_wave6d_router
 from polymer_kb.clients.dashscope import get_active_cache_scope, scoped_llm_cache
 from polymer_kb.clients.mineru import MinerUClient, MinerUExtractionError
 from polymer_kb.config import Settings
@@ -41,9 +39,6 @@ from polymer_kb.domain.bilingual import (
     dashscope_bilingual_query_rewriter,
     dashscope_query_planner,
 )
-from polymer_kb.experiments.clone_and_draft import stage_report_draft_for_review
-from polymer_kb.experiments.importer import CrossTenantOverwriteError
-from polymer_kb.experiments.models import ProjectAnalysisSnapshot
 from polymer_kb.ingestion.pipeline import IngestionResult
 from polymer_kb.sync import worker as worker_mod
 from polymer_kb.sync.worker import MilvusSyncWorker, load_approved_alias_registry
@@ -502,94 +497,8 @@ def test_pypdf_fallback_enqueues_review_queue_reminder(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. clone_and_draft cross-tenant guard, wave6d cache scope, bilingual LRU scope
+# 3. bilingual in-memory LRU cache scope isolation
 # ---------------------------------------------------------------------------
-
-
-def test_stage_report_draft_blocks_cross_tenant_raw_document_overwrite() -> None:
-    class _ConflictCur:
-        def __init__(self, rows: list[dict[str, Any]]) -> None:
-            self._rows = rows
-
-        def fetchall(self) -> list[dict[str, Any]]:
-            return list(self._rows)
-
-        def fetchone(self) -> dict[str, Any] | None:
-            return self._rows[0] if self._rows else None
-
-    class _ConflictConn:
-        def execute(self, sql: str, _params: Any = None) -> _ConflictCur:
-            low = " ".join(sql.lower().split())
-            if "from raw_documents" in low and "for update" in low:
-                return _ConflictCur([{"doc_id": "doc_rpt_x", "scope_tag": "project:other"}])
-            raise AssertionError(f"Unexpected SQL after cross-tenant conflict: {sql}")
-
-    fake_snapshot = ProjectAnalysisSnapshot(
-        project_id="p_alpha",
-        project_code="ALPHA",
-        scope_tag="project:alpha",
-        title="Alpha",
-        polymer_family="PA66",
-        status="active",
-        target_spec=[],
-        constraints={},
-        runs=[],
-    )
-    with (
-        patch(
-            "polymer_kb.experiments.clone_and_draft.load_project_snapshot",
-            return_value=fake_snapshot,
-        ),
-        pytest.raises(CrossTenantOverwriteError),
-    ):
-        stage_report_draft_for_review(
-            _ConflictConn(),
-            project_code="ALPHA",
-            caller_scope_filter="project:alpha",
-            raw_bytes=b"Run ALPHA-R99 PA66 80 wt% tensile 120 MPa\n",
-            filename="report.txt",
-        )
-
-
-def test_wave6d_stage_report_sets_scoped_llm_cache() -> None:
-    observed_scopes: list[str | None] = []
-
-    def _fake_stage(*_args: Any, **_kwargs: Any) -> None:
-        observed_scopes.append(get_active_cache_scope())
-
-    class _Svc:
-        @contextmanager
-        def _connection(self) -> Iterator[Any]:
-            yield types.SimpleNamespace(info=types.SimpleNamespace(dbname="polymer_kb_dev"))
-
-    app = FastAPI()
-    app.include_router(
-        create_wave6d_router(
-            _Svc(),
-            policy_provider=lambda: AuthPolicy(mode="none"),
-            require_authenticated=lambda: None,
-            enforce_scope=lambda s: s,
-        )
-    )
-    with (
-        patch("polymer_kb.api.wave6d.stage_report_draft_for_review", side_effect=_fake_stage),
-        patch(
-            "polymer_kb.api.wave6d._check_conn_frozen_v1_write",
-            return_value=None,
-        ),
-        patch(
-            "polymer_kb.api.wave6d._resolve_target_db_name",
-            return_value="polymer_kb_dev",
-        ),
-        TestClient(app) as client,
-    ):
-        resp = client.post(
-            "/api/v1/projects/alpha/report-drafts/extract",
-            files={"file": ("report.txt", b"hello report", "text/plain")},
-            data={"use_llm": "false"},
-        )
-    assert resp.status_code == 404
-    assert observed_scopes == ["project:alpha"]
 
 
 def test_bilingual_in_memory_lru_caches_are_scope_isolated() -> None:
@@ -653,98 +562,8 @@ def test_bilingual_in_memory_lru_caches_are_scope_isolated() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. portal_extras forced fb_ request_id & mineru._upload_pdf SSRF validation
+# 4. mineru._upload_pdf SSRF validation
 # ---------------------------------------------------------------------------
-
-
-def test_feedback_forces_server_fb_request_id_ignoring_headers_and_body(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    inserted_rows: list[dict[str, Any]] = []
-
-    class _FbCur:
-        def __enter__(self) -> Self:
-            return self
-
-        def __exit__(self, *_args: object) -> None:
-            return None
-
-        def execute(self, sql: str, params: dict[str, Any]) -> None:
-            if "insert into answer_feedback" in sql.lower():
-                inserted_rows.append(dict(params))
-
-        def fetchone(self) -> dict[str, Any]:
-            return {"feedback_id": 1, "created_at": "2026-12-25T00:00:00+00:00"}
-
-    class _FbConn:
-        info = types.SimpleNamespace(dbname="polymer_kb_dev", transaction_status=0)
-        autocommit = False
-
-        def cursor(self, **_kwargs: Any) -> _FbCur:
-            return _FbCur()
-
-        def transaction(self) -> Any:
-            return nullcontext()
-
-    class _FbSvc:
-        _conn = _FbConn()
-
-    policy = AuthPolicy(
-        mode="api_key",
-        principals_by_key={
-            "k-reader": AuthPrincipal(
-                caller_id="r1",
-                role="reader",
-                allowed_scopes=frozenset({"public"}),
-                authenticated=True,
-            )
-        },
-    )
-    app = FastAPI()
-    app.include_router(
-        create_portal_extras_router(
-            _FbSvc(),
-            policy_provider=policy,
-            require_authenticated=lambda: None,
-            enforce_scope=lambda s: s,
-        )
-    )
-    install_gateway_middleware(app, auth_policy=policy, audit_log_enabled=False)
-
-    local_settings = types.SimpleNamespace(
-        gateway_deployment_profile="local_dev",
-        gateway_feedback_min_role="",
-        frozen_v1_db_names=("polymer_kb",),
-        pg_database="polymer_kb_dev",
-        database_url="postgresql://u:p@127.0.0.1:5432/polymer_kb_dev",
-    )
-    with (
-        patch("polymer_kb.api.portal_extras.get_settings", return_value=local_settings),
-        caplog.at_level(logging.INFO, logger=AUDIT_LOGGER_NAME),
-        TestClient(app) as client,
-    ):
-        resp = client.post(
-            "/api/v1/feedback",
-            headers={"X-API-Key": "k-reader", "X-Request-ID": "spoofed_hdr_123"},
-            json={
-                "query": "PA66 Tg?",
-                "rating": "up",
-                "request_id": "spoofed_body_999",
-            },
-        )
-    assert resp.status_code == 201
-    data = resp.json()
-    assert data["request_id"].startswith("fb_")
-    assert data["request_id"] not in {"spoofed_hdr_123", "spoofed_body_999"}
-    assert inserted_rows[0]["request_id"] == data["request_id"]
-    audit = [
-        json.loads(rec.getMessage())
-        for rec in caplog.records
-        if "answer_feedback_submitted" in rec.getMessage()
-    ][-1]
-    assert audit["request_id"] == data["request_id"]
-    assert audit["http_request_id"] == "spoofed_hdr_123"
-    assert audit["client_correlation_id"] == "spoofed_body_999"
 
 
 @pytest.mark.parametrize(

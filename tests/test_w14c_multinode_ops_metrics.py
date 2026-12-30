@@ -422,7 +422,6 @@ def test_metrics_per_route_excludes_sse_and_exports_pg_milvus_upload_outbox(
     reg = GatewayMetricsRegistry()
     reg.record_http_request("GET", "/api/v1/catalog/overview", 200, 0.05)
     reg.record_http_request("POST", "/api/v1/answer/stream", 200, 12.5)
-    reg.record_http_request("POST", "/api/v1/projects/alpha/advise/stream", 200, 9.0)
 
     # Milvus observer
     assert attach_milvus_metrics_observer(reg) is True
@@ -466,7 +465,6 @@ def test_metrics_per_route_excludes_sse_and_exports_pg_milvus_upload_outbox(
         "# HELP polymer_kb_sse_stream_duration_seconds"
     )[0].split("# HELP polymer_kb_http_request_duration_seconds")[1]
     assert 'polymer_kb_sse_stream_duration_seconds_count{method="POST",path_group="/api/v1/answer/stream"} 1' in prom
-    assert 'polymer_kb_sse_stream_duration_seconds_count{method="POST",path_group="/api/v1/projects/{code}/advise/stream"} 1' in prom
 
     # Milvus metrics
     assert 'polymer_kb_milvus_search_duration_seconds_count{operation="hybrid_search"} 1' in prom
@@ -571,15 +569,10 @@ def test_docker_compose_2g_and_redis_password_contract() -> None:
         "GATEWAY_PROBE_ALLOW_CIDRS",
         "GATEWAY_METRICS_TOKEN",
         "GATEWAY_OUTBOX_BG_SYNC_ENABLED",
-        "GATEWAY_FEEDBACK_MIN_ROLE",
-        "GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN",
     ):
         assert key in gw["environment"], f"missing {key} in gateway environment"
-    # M3(2)(3): safe defaults in compose & .env.example
-    assert gw["environment"]["GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN"] == (
-        "${GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN:-30}"
-    )
-    assert gw["environment"]["GATEWAY_FEEDBACK_MIN_ROLE"] == "${GATEWAY_FEEDBACK_MIN_ROLE:-}"
+    assert "GATEWAY_FEEDBACK_MIN_ROLE" not in gw["environment"]
+    assert "GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN" not in gw["environment"]
 
     raw_env = (ROOT / ".env.example").read_text(encoding="utf-8")
     parsed_env: dict[str, str] = {}
@@ -589,8 +582,8 @@ def test_docker_compose_2g_and_redis_password_contract() -> None:
             continue
         k, _, v = stripped.partition("=")
         parsed_env[k.strip()] = v.strip()
-    assert parsed_env["GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN"] == "30"
-    assert parsed_env["GATEWAY_FEEDBACK_MIN_ROLE"] == ""
+    assert "GATEWAY_FEEDBACK_RATE_LIMIT_PER_MIN" not in parsed_env
+    assert "GATEWAY_FEEDBACK_MIN_ROLE" not in parsed_env
 
     redis_svc = doc["services"]["redis"]
     assert redis_svc["environment"]["REDIS_PASSWORD"] == "${REDIS_PASSWORD:-}"

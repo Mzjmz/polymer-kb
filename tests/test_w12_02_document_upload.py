@@ -49,9 +49,6 @@ _EXPECTED_OPENAPI_PATHS = frozenset(
         "/api/v1/search/literature",
         "/api/v1/evidence/{block_id}",
         "/api/v1/documents/{doc_id}/revisions",
-        "/api/v1/projects",
-        "/api/v1/projects/{project_code}/snapshot",
-        "/api/v1/projects/{project_code}/advise",
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
@@ -320,7 +317,7 @@ def test_import_document_upload_zero_io_and_openapi_locked() -> None:
         capture_output=True,
         text=True,
     )
-    assert proc.stdout.strip() == "15"
+    assert proc.stdout.strip() == "12"
 
     app = create_app(enable_mcp_http=False, auth_policy=AuthPolicy(mode="none"))
     assert frozenset(app.openapi()["paths"].keys()) == _EXPECTED_OPENAPI_PATHS
@@ -783,23 +780,13 @@ def test_metrics_and_middleware_governance_for_upload_and_patch_run(
     assert _normalize_path_group("/api/v1/documents/jobs/job_abc123") == (
         "/api/v1/documents/jobs/{job_id}"
     )
-    assert _normalize_path_group("/api/v1/projects/alpha/runs/R01") == (
-        "/api/v1/projects/{project_code}/runs/{run_code}"
-    )
-    assert _normalize_path_group("/api/v1/projects/alpha/runs/clone") == (
-        "/api/v1/projects/{code}/runs/clone"
-    )
 
     assert _classify_action("POST", "/api/v1/documents/upload") == "upload_document"
     assert _classify_action("GET", "/api/v1/documents/jobs") == "list_document_jobs"
     assert _classify_action("GET", "/api/v1/documents/jobs/job_1") == "get_document_job"
-    assert _classify_action("PATCH", "/api/v1/projects/alpha/runs/R01") == "patch_run"
-    assert _classify_action("POST", "/api/v1/projects/alpha/runs/clone") == "clone_run"
 
     assert _is_rate_limited_path("/api/v1/documents/upload", "POST") is True
-    assert _is_rate_limited_path("/api/v1/projects/alpha/runs/R01", "PATCH") is True
     assert is_heavy_llm_path("/api/v1/documents/upload", "POST") is False
-    assert is_heavy_llm_path("/api/v1/projects/alpha/runs/R01", "PATCH") is False
 
     settings = _build_settings(tmp_path)
     app, mgr = _make_test_app(

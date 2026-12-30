@@ -38,8 +38,10 @@ jobs:
       - name: Architecture red-line checks
         run: |
           python - <<'PY'
+          import ast
           import re
           from pathlib import Path
+          from fastapi.routing import APIRoute, iter_route_contexts
           from fastapi.testclient import TestClient
           from polymer_kb.api.app import create_app
           from polymer_kb.domain.properties import PROPERTY_VOCABULARY
@@ -47,16 +49,63 @@ jobs:
           assert len(PROPERTY_VOCABULARY) == 33, f"Expected 33 properties, got {len(PROPERTY_VOCABULARY)}"
           assert not Path("web").exists(), "Headless Pure-RAG red-line: web/ directory must not exist"
           assert not Path("src/polymer_kb/api/ui.py").exists(), "Headless Pure-RAG red-line: src/polymer_kb/api/ui.py must not exist"
+          assert not Path("src/polymer_kb/experiments").exists(), "M2-B red-line: src/polymer_kb/experiments must not exist"
+          assert not Path("src/polymer_kb/api/wave6d.py").exists(), "M2-B red-line: src/polymer_kb/api/wave6d.py must not exist"
+          assert not Path("src/polymer_kb/api/lifecycle.py").exists(), "M2-B red-line: src/polymer_kb/api/lifecycle.py must not exist"
+          assert not Path("src/polymer_kb/api/workflows.py").exists(), "M2-B red-line: src/polymer_kb/api/workflows.py must not exist"
+          assert not Path("src/polymer_kb/api/portal_extras.py").exists(), "M2-B red-line: src/polymer_kb/api/portal_extras.py must not exist"
 
-          forbidden = re.compile(r"^\s*(?:from|import)\s+(?:awr|scipy|sklearn|cryptography)\b", re.M)
+          forbidden_roots = {"awr", "scipy", "sklearn", "cryptography", "torch", "botorch"}
+          legacy_tables_re = re.compile(r"\b(?:experiment_runs|research_projects|answer_feedback)\b")
           hits = []
-          for path in Path("src").rglob("*.py"):
+          legacy_table_hits = []
+          for path in sorted(Path("src").rglob("*.py")):
               text = path.read_text(encoding="utf-8")
-              for match in forbidden.finditer(text):
-                  hits.append((str(path), match.group(0).strip()))
+              for match in legacy_tables_re.finditer(text):
+                  legacy_table_hits.append((str(path), match.group(0)))
+              tree = ast.parse(text, filename=str(path))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.Import):
+                      for alias in node.names:
+                          root = alias.name.split(".", 1)[0]
+                          if root in forbidden_roots or alias.name == "polymer_kb.experiments" or alias.name.startswith("polymer_kb.experiments."):
+                              hits.append((str(path), node.lineno, f"import {alias.name}"))
+                  elif isinstance(node, ast.ImportFrom):
+                      mod = node.module or ""
+                      root = mod.split(".", 1)[0] if mod else ""
+                      if node.level == 0 and (
+                          root in forbidden_roots
+                          or mod == "polymer_kb.experiments"
+                          or mod.startswith("polymer_kb.experiments.")
+                      ):
+                          hits.append((str(path), node.lineno, f"from {mod} import ..."))
+                      elif node.level == 0 and mod == "polymer_kb":
+                          for alias in node.names:
+                              if alias.name == "experiments":
+                                  hits.append((str(path), node.lineno, "from polymer_kb import experiments"))
+                      elif node.level >= 1:
+                          if mod == "experiments" or mod.startswith("experiments."):
+                              hits.append((str(path), node.lineno, f"from {'.' * node.level}{mod} import ..."))
+                          for alias in node.names:
+                              if alias.name == "experiments":
+                                  hits.append((str(path), node.lineno, f"from {'.' * node.level}{mod} import experiments"))
+                  elif isinstance(node, ast.Call):
+                      fn = node.func
+                      is_import_module = (
+                          (isinstance(fn, ast.Attribute) and fn.attr == "import_module")
+                          or (isinstance(fn, ast.Name) and fn.id in {"import_module", "__import__"})
+                      )
+                      if is_import_module and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                          target_mod = node.args[0].value
+                          if (
+                              target_mod == "polymer_kb.experiments"
+                              or target_mod.startswith("polymer_kb.experiments.")
+                              or target_mod.split(".", 1)[0] in forbidden_roots
+                          ):
+                              hits.append((str(path), node.lineno, f"dynamic import {target_mod!r}"))
           assert not hits, f"Forbidden imports in src/: {hits}"
+          assert not legacy_table_hits, f"Legacy studio table refs in src/: {legacy_table_hits}"
 
-          import ast
           contracts_dir = Path("src/polymer_kb/contracts")
           contract_violations = []
           for path in sorted(contracts_dir.rglob("*.py")):
@@ -86,9 +135,30 @@ jobs:
                           contract_violations.append((str(path), node.lineno, mod))
           assert not contract_violations, f"Reverse deps in contracts/: {contract_violations}"
 
-          with TestClient(create_app()) as client:
+          app = create_app(enable_openai_compat=True)
+          explicit_routes = [
+              (sorted(ctx.route.methods - {"HEAD", "OPTIONS"}), ctx.route.path)
+              for ctx in iter_route_contexts(app.routes)
+              if isinstance(ctx.route, APIRoute)
+          ]
+          assert len(explicit_routes) == 27, (
+              f"M2-B red-line: expected 27 explicit APIRoute entries, got {len(explicit_routes)}: {explicit_routes}"
+          )
+          with TestClient(app) as client:
               resp = client.get("/healthz")
               assert resp.status_code == 200, f"GET /healthz failed: {resp.status_code} {resp.text}"
+              openapi = client.get("/openapi.json").json()
+              assert openapi.get("info", {}).get("version") == "2.0.0", (
+                  f"M2-B red-line: expected OpenAPI info.version == '2.0.0', got {openapi.get('info', {}).get('version')!r}"
+              )
+              openapi_paths = openapi["paths"]
+              assert len(openapi_paths) == 12, (
+                  f"M2-B red-line: expected 12 OpenAPI paths, got {len(openapi_paths)}: {sorted(openapi_paths)}"
+              )
+              legacy_paths = [
+                  p for p in openapi_paths if p.startswith(("/api/v1/projects", "/api/v1/feedback"))
+              ]
+              assert not legacy_paths, f"M2-B red-line: forbidden legacy paths in OpenAPI: {legacy_paths}"
           print("Architecture red-lines passed.")
           PY
 

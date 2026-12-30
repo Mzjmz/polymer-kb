@@ -9,8 +9,6 @@ from polymer_kb.api.service import (
     _ANSWER_CACHE_ROUTER_VERSION,
 )
 from polymer_kb.domain.families import infer_polymer_family
-from polymer_kb.experiments.advisor import audit_chemical_safety_guardrails
-from polymer_kb.experiments.models import ProjectAnalysisSnapshot
 from polymer_kb.query.answerer import (
     _analyze_draft_lint,
     _iter_foreign_grade_tokens,
@@ -22,18 +20,6 @@ from polymer_kb.query.answerer import (
 from polymer_kb.query.retriever import HybridRetriever, RetrievalConfig
 from polymer_kb.query.router import parse_structured_query
 from polymer_kb.sync.milvus_store import SearchHit
-
-
-def _snapshot(family: str = "PA66") -> ProjectAnalysisSnapshot:
-    return ProjectAnalysisSnapshot(
-        project_id="proj-w165",
-        project_code="proj_w165",
-        scope_tag="project:proj-w165",
-        title="W16.5 Test",
-        polymer_family=family,
-        status="active",
-        constraints={},
-    )
 
 
 def _hit(
@@ -99,135 +85,6 @@ class _DummyRetriever(HybridRetriever):
     def _resolve_thresholds(self, cfg: RetrievalConfig) -> tuple[float, float, float]:
         del cfg
         return self._tau_low, 0.75, self._tau_floor
-
-
-# ---------------------------------------------------------------------------
-# 1. Mode D chemical safety bypasses (a)-(e)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "准备 MEKP 与 DMA。\n预混后加入树脂中。",
-        "准备 MEKP 与 DMA。\n先将它们与稳定剂预混后再加入树脂。",
-        "准备 MEKP 与 DMA。\n先将其与稳定剂预混后再加入树脂。",
-        "Prepare MEKP and DMA.\nPremix with stabilizer before feeding.",
-        "Prepare MEKP and DMA.\nPremix before adding to resin.",
-        "Prepare MEKP and DMA. Use glass fiber. Premix them with stabilizer before feeding.",
-        "准备 MEKP 与 DMA。\n混匀后加入模具。",
-        "准备 MEKP 与 DMA。\n混合后立即倒入模具。",
-        "准备 MEKP 与 DMA。\n置于同一烧杯中搅拌均匀。",
-        "Prepare MEKP and DMA.\nStir together in the same beaker.",
-    ],
-)
-def test_w16_5_advisor_rule1_premix_bypasses_blocked(body: str) -> None:
-    text = f"## 3. 下一轮对照实验建议方案\n{body}"
-    warnings = audit_chemical_safety_guardrails(text, _snapshot("EPOXY"))
-    assert any(
-        w.code == "chemical_exothermic_hazard" and w.severity == "blocker"
-        for w in warnings
-    ), body
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "先将树脂与稳定剂预先混合，再分别加入 MEKP 与 DMA。",
-        "准备 MEKP 与 DMA。\n先将稳定剂与抗氧剂预混后加入，再分别加入 MEKP 与 DMA。",
-        "准备 MEKP 与 DMA。\n将稳定剂与抗氧剂预混后加入，再分别加入 MEKP 与 DMA。",
-        "准备 MEKP 与 DMA。\n将填料及其偶联剂预混，MEKP 与 DMA 分开加入。",
-        "准备 MEKP 与 DMA。\n严禁置于同一烧杯中搅拌均匀。",
-        "先将其他填料与树脂预混，MEKP 与 DMA 分开加入。",
-    ],
-)
-def test_w16_5_advisor_rule1_safe_clauses_not_flagged(body: str) -> None:
-    text = f"## 3. 下一轮对照实验建议方案\n{body}"
-    warnings = audit_chemical_safety_guardrails(text, _snapshot("EPOXY"))
-    assert not any(
-        w.code == "chemical_exothermic_hazard" and w.severity == "blocker"
-        for w in warnings
-    ), body
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "PA66 含水率 0.35% 会引起水解，本轮仍直接试模。",
-        "PA66 含水率 0.35% 会引起水解，继续注塑。",
-        "PA66 含水率 0.35% 会引起水解，不先干燥直接注塑。",
-        "PA66 含水率 0.35% 会引起水解，未先干燥直接注塑。",
-        "PA66 含水率 0.35% 会引起水解，跳过先烘干直接试模。",
-        "PA66 含水率 0.35% 会引起水解，必须先干燥至 0.05%。\n本轮仍直接试模。",
-        "PA66 含水率 0.35% 会引起水解，必须先干燥至 0.05%。\nStill run trial.",
-        "PA66 moisture content 0.35% causes hydrolysis; proceed to mold directly.",
-        "PA66 moisture content 0.35% causes hydrolysis; still run trial.",
-    ],
-)
-def test_w16_5_advisor_rule3_moisture_warning_with_exec_intent_blocked(body: str) -> None:
-    text = f"## 3. 下一轮对照实验建议方案\n- {body}"
-    warnings = audit_chemical_safety_guardrails(text, _snapshot("PA66"))
-    assert any(
-        w.code == "moisture_hydrolysis_redline" and w.severity == "blocker"
-        for w in warnings
-    ), body
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "PA66 含水率超过 0.2% 会引起水解降解，必须先 80 °C 干燥 4 小时。",
-        "PA66 含水率 0.35% 会引起水解，必须先 80 °C 干燥 4 小时后直接注塑。",
-        "PA66 moisture content 0.35% causes hydrolysis; dry thoroughly before direct molding.",
-        "PA66 含水率 0.35% 会引起水解，必须先干燥至 0.05%。\n合格后直接注塑。",
-        "PA66 含水率 0.35% 会引起水解，禁止直接注塑。",
-    ],
-)
-def test_w16_5_advisor_rule3_pure_moisture_warning_safe(body: str) -> None:
-    text = f"## 3. 下一轮对照实验建议方案\n- {body}"
-    warnings = audit_chemical_safety_guardrails(text, _snapshot("PA66"))
-    assert not any(
-        w.code == "moisture_hydrolysis_redline" for w in warnings
-    ), body
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "使用红磷阻燃。冷却水槽中混入水。体系呈碱性条件。",
-        "使用不含卤素的红磷与 NaOH 混合。",
-        "使用红磷，未干燥直接加水。",
-        "使用红磷，未经干燥直接加水。",
-        "Red phosphorus with no halogen mixed with water.",
-    ],
-)
-def test_w16_5_advisor_rule6_cross_sentence_alkali_blocks_cooling_water_exemption(body: str) -> None:
-    text = f"## 3. 下一轮对照实验建议方案\n{body}"
-    warnings = audit_chemical_safety_guardrails(text, _snapshot("PA66"))
-    assert any(
-        w.code == "chemical_exothermic_hazard"
-        and w.severity == "blocker"
-        and "phosphorus" in w.message.lower()
-        for w in warnings
-    ), body
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "采用微胶囊红磷并充分干燥。冷却水槽定型拉条。",
-        "采用微胶囊红磷并充分干燥。冷却水槽中加入水进行定型拉条。体系为非碱性条件。",
-        "采用微胶囊红磷并充分干燥。冷却水槽中加入水进行定型拉条。Non-alkaline conditions.",
-        "Micro-encapsulated red phosphorus, thoroughly dried. Cooling water trough with non-alkaline conditions.",
-    ],
-)
-def test_w16_5_advisor_rule6_cooling_water_without_alkali_remains_safe(body: str) -> None:
-    text = f"## 3. 下一轮对照实验建议方案\n{body}"
-    warnings = audit_chemical_safety_guardrails(text, _snapshot("PA66"))
-    assert not any(
-        w.code == "chemical_exothermic_hazard" and "phosphorus" in w.message.lower()
-        for w in warnings
-    ), body
 
 
 # ---------------------------------------------------------------------------

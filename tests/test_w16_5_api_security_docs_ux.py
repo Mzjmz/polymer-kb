@@ -14,8 +14,8 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from polymer_kb.api import lifecycle as lifecycle_mod
-from polymer_kb.api import workflows as workflows_mod
+from polymer_kb.api import document_lifecycle as document_lifecycle_mod
+from polymer_kb.api import review_api as review_api_mod
 from polymer_kb.api.app import create_app
 from polymer_kb.api.auth import (
     _AUTH_EXEMPT_GET_PATHS,
@@ -117,7 +117,7 @@ def test_review_queue_limit_200_allowed_and_201_rejected() -> None:
     app = create_app(service, auth_policy=_make_api_key_policy())
     client = TestClient(app)
 
-    with patch.object(workflows_mod, "_service_connection", lambda _svc: conn):
+    with patch.object(review_api_mod, "_service_connection", lambda _svc: conn):
         ok_resp = client.get(
             "/api/v1/review/queue?caller_scope_filter=public&limit=200",
             headers={"X-API-Key": "key-reviewer-pub"},
@@ -152,9 +152,9 @@ def test_delete_document_reraises_unexpected_value_error_and_records_sync_warnin
 
     # 1) Non-protected ValueError must NOT be misclassified as 409 EXPERT_PROPERTY_PROTECTED.
     with (
-        patch.object(lifecycle_mod, "_service_connection", lambda _svc: conn),
+        patch.object(document_lifecycle_mod, "_service_connection", lambda _svc: conn),
         patch.object(
-            lifecycle_mod,
+            document_lifecycle_mod,
             "retire_document_for_deletion",
             side_effect=ValueError("unexpected internal parsing invariant error"),
         ),
@@ -180,9 +180,9 @@ def test_delete_document_reraises_unexpected_value_error_and_records_sync_warnin
             )
 
     with (
-        patch.object(lifecycle_mod, "_service_connection", lambda _svc: conn),
+        patch.object(document_lifecycle_mod, "_service_connection", lambda _svc: conn),
         patch.object(
-            lifecycle_mod,
+            document_lifecycle_mod,
             "retire_document_for_deletion",
             return_value={
                 "already_retired": False,
@@ -251,9 +251,9 @@ def test_delete_document_maps_protected_expert_value_error_to_409_envelope() -> 
     client = TestClient(app, raise_server_exceptions=False)
 
     with (
-        patch.object(lifecycle_mod, "_service_connection", lambda _svc: conn),
+        patch.object(document_lifecycle_mod, "_service_connection", lambda _svc: conn),
         patch.object(
-            lifecycle_mod,
+            document_lifecycle_mod,
             "retire_document_for_deletion",
             side_effect=ValueError(
                 "cannot retire doc_id='doc_exp' with active expert_verified/approved "
@@ -395,8 +395,8 @@ def test_batch_decide_binds_authenticated_reviewer_and_blocks_spoofing() -> None
     client = TestClient(app)
 
     with (
-        patch.object(workflows_mod, "_service_connection", lambda _svc: conn),
-        patch.object(workflows_mod, "approve_property", side_effect=fake_approve),
+        patch.object(review_api_mod, "_service_connection", lambda _svc: conn),
+        patch.object(review_api_mod, "approve_property", side_effect=fake_approve),
     ):
         resp = client.post(
             "/api/v1/review-queue/batch-decide",
@@ -444,8 +444,8 @@ def test_batch_decide_allows_body_reviewer_id_only_in_anonymous_none_mode() -> N
     client = TestClient(app)
 
     with (
-        patch.object(workflows_mod, "_service_connection", lambda _svc: conn),
-        patch.object(workflows_mod, "approve_property", side_effect=fake_approve),
+        patch.object(review_api_mod, "_service_connection", lambda _svc: conn),
+        patch.object(review_api_mod, "approve_property", side_effect=fake_approve),
     ):
         resp = client.post(
             "/api/v1/review-queue/batch-decide",
@@ -508,9 +508,9 @@ def test_batch_decide_sync_does_not_count_doc_when_worker_returns_errors() -> No
     client = TestClient(app)
 
     with (
-        patch.object(workflows_mod, "_service_connection", lambda _svc: conn),
+        patch.object(review_api_mod, "_service_connection", lambda _svc: conn),
         patch.object(
-            workflows_mod,
+            review_api_mod,
             "approve_property",
             return_value=SimpleNamespace(summary=SimpleNamespace(touched_cards=())),
         ),
@@ -681,22 +681,30 @@ function Copy-Item {{
 def test_docs_and_openapi_counts_aligned() -> None:
     app = create_app(SimpleNamespace(), auth_policy=AuthPolicy(mode="none"))
     client = TestClient(app)
-    pub_paths = client.get("/openapi.json").json()["paths"]
-    full_paths = client.get("/openapi-full.json").json()["paths"]
-    assert len(pub_paths) == 15
-    assert len(full_paths) == 36
+    pub_spec = client.get("/openapi.json").json()
+    full_spec = client.get("/openapi-full.json").json()
+    assert pub_spec["info"]["version"] == "2.0.0"
+    assert full_spec["info"]["version"] == "2.0.0"
+    pub_paths = pub_spec["paths"]
+    full_paths = full_spec["paths"]
+    assert len(pub_paths) == 12
+    assert len(full_paths) == 23
     op_count = sum(
         1
         for methods in full_paths.values()
         for m in methods
         if m.lower() in {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
     )
-    assert op_count == 38
+    assert op_count == 23
 
     gw = (ROOT / "docs" / "GATEWAY_GUIDE.md").read_text(encoding="utf-8")
     assert "30+ 条" not in gw
     assert "30+ 完整业务路由" not in gw
-    assert "36 路径" in gw
+    assert "36 路径" not in gw
+    assert "12 条纯 RAG 核心路径" in gw
+    assert "25 条完整路径" in gw
+    assert "27 条显式路由" in gw
+    assert "默认关闭 OpenAI 兼容时为 23 条" in gw
     for p in sorted(_AUTH_EXEMPT_GET_PATHS):
         assert f"`{p}`" in gw
     for doc_path in ("/docs", "/redoc", "/openapi.json", "/docs-full", "/openapi-full.json"):

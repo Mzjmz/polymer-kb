@@ -26,7 +26,6 @@ from urllib.parse import parse_qs, urlparse
 import psycopg
 from psycopg.rows import dict_row
 
-from polymer_kb.api.auth import AuthPrincipal
 from polymer_kb.api.schemas import (
     AdjacentBlockContext,
     AnswerCitationPayload,
@@ -47,13 +46,10 @@ from polymer_kb.api.schemas import (
     EntityRelationSummary,
     EvidenceItemPayload,
     EvidenceSourceResponse,
-    ExperimentAdviseRequest,
     HealthResponse,
     LiteratureSearchRequest,
     LiteratureSearchResponse,
     MaterialEntityMatch,
-    ProjectListEntry,
-    ProjectListResponse,
     ReadinessResponse,
     ResolveEntityResponse,
     RouteDecisionPayload,
@@ -76,20 +72,11 @@ from polymer_kb.domain.bilingual import (
 from polymer_kb.domain.families import POLYMER_FAMILIES
 from polymer_kb.domain.identity import extract_exact_tokens
 from polymer_kb.domain.properties import PROPERTY_VOCABULARY
-from polymer_kb.domain.text_clean import clean_mineru_text
-from polymer_kb.experiments.models import (
-    ExperimentAdviseResult,
-    ExternalLiteratureRef,
-    ProjectAnalysisSnapshot,
-    project_scope_tag,
-)
 from polymer_kb.ingestion.grade_resolver import alias_key
 from polymer_kb.query.answerer import (
     GroundedAnswer,
     SynthesizeFn,
     VerifyAnswerFn,
-    _is_highlight_metadata_sentence,
-    _split_highlight_sentences,
     dashscope_answer_stream_synthesizer,
     dashscope_answer_synthesizer,
     dashscope_answer_verifier,
@@ -664,7 +651,6 @@ class PolymerKBService:
         synthesize_fn: SynthesizeFn | None = None,
         answer_verifier: VerifyAnswerFn | None = None,
         enable_answer_verification: bool = True,
-        experiment_advisor_fn: Callable[[str, str], str] | None = None,
         enable_answer_cache: bool | None = None,
         answer_cache_max_size: int = 512,
     ) -> None:
@@ -681,7 +667,6 @@ class PolymerKBService:
         self._synthesize_fn = synthesize_fn
         self._answer_verifier = answer_verifier
         self._enable_answer_verification = enable_answer_verification
-        self._experiment_advisor_fn = experiment_advisor_fn
         self._enable_answer_cache = enable_answer_cache
         self._answer_cache_max_size = answer_cache_max_size
         self._answer_cache: OrderedDict[str, AnswerResponse] = OrderedDict()
@@ -691,7 +676,6 @@ class PolymerKBService:
         self._built_synthesize_fn: SynthesizeFn | None = None
         self._built_stream_synthesize_fn: Callable[..., str] | None = None
         self._built_answer_verifier: VerifyAnswerFn | None = None
-        self._built_experiment_advisor_fn: Callable[[str, str], str] | None = None
         self._answer_client: DashScopeClient | None = None
         self._verifier_client: DashScopeClient | None = None
         self._runtime_answer_model: str | None = None
@@ -736,7 +720,6 @@ class PolymerKBService:
             self._built_synthesize_fn = None
             self._built_stream_synthesize_fn = None
             self._built_answer_verifier = None
-            self._built_experiment_advisor_fn = None
             self._answer_client = None
             self._verifier_client = None
             retriever = self._owned_retriever
@@ -788,19 +771,13 @@ class PolymerKBService:
         if not text.strip():
             return response
         with self._connection() as conn:
-            has_exp_runs = False
             params: dict[str, Any] = {"polymer_family": family, "manufacturer": maker}
             grade_scope_sql = ""
             alias_scope_sql = ""
             if scope is not None:
-                has_exp_runs = _has_experiment_runs_table(conn)
                 has_alias_scope = _has_entity_alias_scope_column(conn)
                 params["scope"] = scope
-                grade_scope_sql = " AND " + _grade_scope_clause(
-                    "mg",
-                    scope=scope,
-                    include_experiment_runs=has_exp_runs,
-                )
+                grade_scope_sql = " AND " + _grade_scope_clause("mg", scope=scope)
                 if has_alias_scope:
                     alias_scope_sql = " AND ea.scope_tag = %(scope)s"
             grades = _fetchall(
@@ -906,7 +883,6 @@ class PolymerKBService:
                 conn,
                 [item.grade_id for item in chosen],
                 caller_scope_filter=scope,
-                include_experiment_runs=has_exp_runs,
             )
         for item in chosen:
             item.relations = [
@@ -2054,243 +2030,6 @@ class PolymerKBService:
             items=items,
         )
 
-    @staticmethod
-    def _load_project_notes(
-        conn: Any,
-        rows: Sequence[dict[str, Any]],
-    ) -> dict[str, str | None]:
-        """Fetch ``notes`` for projects whose summary rows omit the column."""
-
-        notes_by_id: dict[str, str | None] = {}
-        missing_scopes: dict[str, str] = {}
-        for row in rows:
-            pid = str(row["project_id"])
-            if "notes" in row:
-                raw_note = row.get("notes")
-                notes_by_id[pid] = None if raw_note is None else str(raw_note)
-            else:
-                missing_scopes[pid] = str(row["scope_tag"])
-        if not missing_scopes or not isinstance(conn, psycopg.Connection):
-            return notes_by_id
-        with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                """
-                SELECT project_id, scope_tag, notes
-                FROM research_projects
-                WHERE project_id = ANY(%(project_ids)s)
-                  AND scope_tag = ANY(%(scope_tags)s)
-                """,
-                {
-                    "project_ids": sorted(missing_scopes),
-                    "scope_tags": sorted(set(missing_scopes.values())),
-                },
-            )
-            for fetched in cur.fetchall() or ():
-                if not isinstance(fetched, dict):
-                    continue
-                pid = str(fetched.get("project_id") or "")
-                scope = str(fetched.get("scope_tag") or "")
-                if missing_scopes.get(pid) != scope:
-                    continue
-                raw_note = fetched.get("notes")
-                notes_by_id[pid] = None if raw_note is None else str(raw_note)
-        return notes_by_id
-
-    def list_projects(self, *, caller_scope_filter: str = "public") -> ProjectListResponse:
-        """List experiment projects visible under ``caller_scope_filter``.
-
-        Non-project scopes short-circuit to an empty list without opening DB.
-        """
-
-        if not caller_scope_filter.startswith("project:"):
-            return ProjectListResponse(caller_scope_filter=caller_scope_filter, projects=[])
-        from polymer_kb.experiments.analytics import list_projects_in_scope
-
-        with self._connection() as conn:
-            rows = list_projects_in_scope(conn, caller_scope_filter=caller_scope_filter)
-            notes_by_id = self._load_project_notes(conn, rows)
-        entries = [
-            ProjectListEntry(
-                project_id=str(row["project_id"]),
-                project_code=str(row["project_code"]),
-                scope_tag=str(row["scope_tag"]),
-                title=str(row["title"]),
-                polymer_family=str(row["polymer_family"]),
-                status=str(row["status"]),
-                run_count=int(row.get("run_count", 0)),
-                notes=notes_by_id.get(str(row["project_id"])),
-            )
-            for row in rows
-        ]
-        return ProjectListResponse(caller_scope_filter=caller_scope_filter, projects=entries)
-
-    def list_authorized_projects(
-        self,
-        principal: AuthPrincipal,
-        *,
-        requested_scope: str | None = None,
-    ) -> ProjectListResponse:
-        """List projects visible to ``principal`` across its authorized scopes.
-
-        When ``requested_scope`` is explicitly provided, strict single-scope
-        filtering is applied. Otherwise, principals without any ``project:*``
-        or ``*`` scope short-circuit to an empty list with zero DB queries.
-        """
-
-        if requested_scope is not None:
-            return self.list_projects(caller_scope_filter=requested_scope)
-        if not principal.has_project_scope_access():
-            return ProjectListResponse(caller_scope_filter="authorized", projects=[])
-        from polymer_kb.experiments.analytics import list_projects_for_scopes
-
-        with self._connection() as conn:
-            rows = list_projects_for_scopes(conn, allows_scope=principal.allows_scope)
-            notes_by_id = self._load_project_notes(conn, rows)
-        entries = [
-            ProjectListEntry(
-                project_id=str(row["project_id"]),
-                project_code=str(row["project_code"]),
-                scope_tag=str(row["scope_tag"]),
-                title=str(row["title"]),
-                polymer_family=str(row["polymer_family"]),
-                status=str(row["status"]),
-                run_count=int(row.get("run_count", 0)),
-                notes=notes_by_id.get(str(row["project_id"])),
-            )
-            for row in rows
-        ]
-        return ProjectListResponse(caller_scope_filter="authorized", projects=entries)
-
-    def get_project_snapshot(
-        self,
-        project_code: str,
-        *,
-        caller_scope_filter: str = "public",
-    ) -> ProjectAnalysisSnapshot | None:
-        """Return project analytics snapshot if ``caller_scope_filter`` matches scope."""
-
-        try:
-            expected_scope = project_scope_tag(project_code)
-        except ValueError:
-            return None
-        if caller_scope_filter != expected_scope:
-            return None
-        from polymer_kb.experiments.analytics import load_project_snapshot
-
-        with self._connection() as conn:
-            return load_project_snapshot(
-                conn,
-                project_code,
-                caller_scope_filter=caller_scope_filter,
-            )
-
-    def advise_next_experiment(
-        self,
-        project_code: str,
-        request: ExperimentAdviseRequest,
-    ) -> ExperimentAdviseResult | None:
-        """Run Mode D experiment analysis and next-run proposal generation."""
-
-        snapshot = self.get_project_snapshot(
-            project_code,
-            caller_scope_filter=request.caller_scope_filter,
-        )
-        if snapshot is None:
-            return None
-
-        literature_search_fn: Callable[[str], list[ExternalLiteratureRef]] | None = None
-        if request.include_literature:
-
-            def _search_public_literature(lit_q: str) -> list[ExternalLiteratureRef]:
-                items: Sequence[Any]
-                # Keep data-access/cache scope 'public', but NEVER downgrade an
-                # active private egress scope (lit_q may contain project:* text).
-                with (
-                    scoped_llm_cache("public"),
-                    _monotonic_egress_scope(request.caller_scope_filter),
-                ):
-                    if type(self).search_literature_evidence is PolymerKBService.search_literature_evidence:
-                        retriever = self._require_retriever()
-                        base_cfg = getattr(retriever, "config", None)
-                        config = build_mode_d_literature_retrieval_config(
-                            base_cfg if isinstance(base_cfg, RetrievalConfig) else None,
-                            top_k=request.top_k,
-                        )
-                        lit_result = retriever.search_literature(
-                            lit_q,
-                            caller_scope_filter="public",
-                            config=config,
-                        )
-                        items = lit_result.items
-                    else:
-                        lit_resp = self.search_literature_evidence(
-                            LiteratureSearchRequest(
-                                query=lit_q,
-                                caller_scope_filter="public",
-                                top_k=request.top_k,
-                                experiment_id="E4b",
-                            )
-                        )
-                        items = lit_resp.results
-                doc_ids = [item.doc_id for item in items if item.doc_id]
-                file_names = self._lookup_doc_file_names(doc_ids, caller_scope_filter="public")
-                refs: list[ExternalLiteratureRef] = []
-                for item in items:
-                    excerpt = _build_mode_d_literature_excerpt(item, lit_q)
-                    refs.append(
-                        ExternalLiteratureRef(
-                            doc_id=item.doc_id,
-                            block_id=item.block_id or item.chunk_id,
-                            page_no=item.page_no,
-                            file_name=file_names.get(item.doc_id),
-                            excerpt=excerpt,
-                        )
-                    )
-                return refs
-
-            literature_search_fn = _search_public_literature
-
-        synthesize_fn: Callable[[str, str], str] | None
-        if self._experiment_advisor_fn is not None:
-            synthesize_fn = self._experiment_advisor_fn
-        elif self._synthesize_fn is not None:
-            # Pure-offline stub safety: never open live DashScope when only synthesize_fn is set.
-            synthesize_fn = None
-        else:
-
-            def _lazy_advisor(system_prompt: str, user_prompt: str) -> str:
-                if self._closed:
-                    raise RuntimeError("PolymerKBService is closed")
-                built = self._built_experiment_advisor_fn
-                if built is None:
-                    with self._init_lock:
-                        if self._closed:
-                            raise RuntimeError("PolymerKBService is closed")
-                        built = self._built_experiment_advisor_fn
-                        if built is None:
-                            from polymer_kb.experiments.advisor import (
-                                dashscope_experiment_advisor,
-                            )
-
-                            built = dashscope_experiment_advisor(self._get_answer_client())
-                            self._built_experiment_advisor_fn = built
-                return built(system_prompt, user_prompt)
-
-            synthesize_fn = _lazy_advisor
-
-        from polymer_kb.experiments.advisor import advise_next_experiment as run_advisor
-
-        with (
-            scoped_llm_cache(request.caller_scope_filter),
-            egress_scope_context(request.caller_scope_filter),
-        ):
-            return run_advisor(
-                snapshot,
-                request.query,
-                literature_search_fn=literature_search_fn,
-                synthesize_fn=synthesize_fn,
-            )
-
     def _require_retriever(self) -> HybridRetriever:
         if self._closed:
             raise RuntimeError("PolymerKBService is closed")
@@ -2838,34 +2577,6 @@ class PolymerKBService:
             yield conn
 
 
-def build_mode_d_literature_retrieval_config(
-    base_cfg: RetrievalConfig | None,
-    *,
-    top_k: int,
-) -> RetrievalConfig:
-    """Build an E4b Mode D literature config preserving all W9-06/W10 tuning knobs."""
-
-    if isinstance(base_cfg, RetrievalConfig):
-        return replace(
-            base_cfg,
-            use_dense=True,
-            use_bm25=True,
-            use_exact=True,
-            use_rerank=True,
-            include_property_cards=True,
-            enable_mode_a_routing=False,
-            top_k=top_k,
-            experiment_id="E4b",
-            filter_literature_noise=True,
-            mode_c_preserve_literature_on_empty_gate=False,
-        )
-    return replace(
-        RetrievalConfig.for_experiment("E4b"),
-        enable_mode_a_routing=False,
-        top_k=top_k,
-    )
-
-
 def _retrieval_config(
     *,
     experiment_id: str | None,
@@ -3083,33 +2794,6 @@ def _routed_response(
     )
 
 
-def _build_mode_d_literature_excerpt(item: Any, lit_q: str) -> str:
-    """Build a Mode D literature excerpt preserving full prose and neighbor context."""
-
-    raw_body = (getattr(item, "body_text", "") or "").strip()
-    surrounding = (getattr(item, "surrounding_context", "") or "").strip()
-    cleaned_body = ""
-    if raw_body:
-        sentences = _split_highlight_sentences(raw_body)
-        non_meta = [s.strip() for s in sentences if s.strip() and not _is_highlight_metadata_sentence(s)]
-        if non_meta:
-            cleaned_body = clean_mineru_text(" ".join(non_meta), mode="storage").strip()
-    if not cleaned_body and raw_body:
-        highlights = extract_evidence_highlights([item], lit_q, max_items=1)
-        cleaned_body = (
-            str(highlights[0]["excerpt"]).strip()
-            if highlights and highlights[0].get("excerpt")
-            else clean_mineru_text(raw_body, mode="storage").strip()
-        )
-    if surrounding:
-        cleaned_surrounding = clean_mineru_text(surrounding, mode="storage").strip()
-        if cleaned_surrounding and cleaned_surrounding not in cleaned_body:
-            if cleaned_body:
-                return f"{cleaned_body}\n[Adjacent context]\n{cleaned_surrounding}"
-            return cleaned_surrounding
-    return cleaned_body
-
-
 def _evidence_payload(item: EvidenceItem) -> EvidenceItemPayload:
     return EvidenceItemPayload(
         chunk_id=item.chunk_id,
@@ -3297,26 +2981,7 @@ def _has_entity_alias_scope_column(conn: Any) -> bool:
         return False
 
 
-def _has_experiment_runs_table(conn: Any) -> bool:
-    try:
-        row = _fetchone(
-            conn,
-            "SELECT to_regclass('experiment_runs') AS tbl",
-            {},
-        )
-    except psycopg.Error:
-        raise
-    except (AttributeError, NotImplementedError, TypeError):
-        return False
-    return bool(row is not None and row.get("tbl") is not None)
-
-
-def _grade_scope_clause(
-    grade_alias: str,
-    *,
-    scope: str,
-    include_experiment_runs: bool = False,
-) -> str:
+def _grade_scope_clause(grade_alias: str, *, scope: str) -> str:
     mp_in_scope = (
         f"EXISTS ("
         f"SELECT 1 FROM material_properties mp_s "
@@ -3324,16 +2989,8 @@ def _grade_scope_clause(
         f"WHERE mp_s.grade_id = {grade_alias}.grade_id "
         f"AND rd_s.scope_tag = %(scope)s)"
     )
-    exp_in_scope = (
-        f"EXISTS ("
-        f"SELECT 1 FROM experiment_runs er_s "
-        f"JOIN raw_documents rd_es ON rd_es.doc_id = er_s.doc_id "
-        f"WHERE er_s.grade_id = {grade_alias}.grade_id "
-        f"AND rd_es.scope_tag = %(scope)s)"
-    )
-    in_scope_sql = f"({mp_in_scope} OR {exp_in_scope})" if include_experiment_runs else mp_in_scope
     if scope != "public":
-        return in_scope_sql
+        return mp_in_scope
     not_foreign_mp = (
         f"NOT EXISTS ("
         f"SELECT 1 FROM material_properties mp_f "
@@ -3349,17 +3006,8 @@ def _grade_scope_clause(
         f"OR rel_f.target_grade_id = {grade_alias}.grade_id) "
         f"AND rd_rf.scope_tag <> %(scope)s)"
     )
-    not_foreign_parts = [not_foreign_mp, not_foreign_er]
-    if include_experiment_runs:
-        not_foreign_parts.append(
-            f"NOT EXISTS ("
-            f"SELECT 1 FROM experiment_runs er_f "
-            f"JOIN raw_documents rd_ef ON rd_ef.doc_id = er_f.doc_id "
-            f"WHERE er_f.grade_id = {grade_alias}.grade_id "
-            f"AND rd_ef.scope_tag <> %(scope)s)"
-        )
-    orphan_public = "(" + " AND ".join(not_foreign_parts) + ")"
-    return f"({in_scope_sql} OR {orphan_public})"
+    orphan_public = f"({not_foreign_mp} AND {not_foreign_er})"
+    return f"({mp_in_scope} OR {orphan_public})"
 
 
 def _trgm_candidate_is_safe(
@@ -3398,22 +3046,13 @@ def _relations_for(
     grade_ids: list[str],
     *,
     caller_scope_filter: str | None = None,
-    include_experiment_runs: bool = False,
 ) -> list[EntityRelationSummary]:
     params: dict[str, Any] = {"ids": grade_ids}
     scope_sql = ""
     if caller_scope_filter is not None:
         params["scope"] = caller_scope_filter
-        src_clause = _grade_scope_clause(
-            "src",
-            scope=caller_scope_filter,
-            include_experiment_runs=include_experiment_runs,
-        )
-        tgt_clause = _grade_scope_clause(
-            "tgt",
-            scope=caller_scope_filter,
-            include_experiment_runs=include_experiment_runs,
-        )
+        src_clause = _grade_scope_clause("src", scope=caller_scope_filter)
+        tgt_clause = _grade_scope_clause("tgt", scope=caller_scope_filter)
         doc_scope_sql = (
             " AND (er.doc_id IS NULL OR EXISTS ("
             "SELECT 1 FROM raw_documents rd_er "

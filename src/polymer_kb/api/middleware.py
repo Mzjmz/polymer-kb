@@ -72,41 +72,21 @@ _HEAVY_EXACT_POST_PATHS: frozenset[str] = frozenset(
         "/api/v1/query/routed",
         "/api/v1/query/properties",
         "/api/v1/search/literature",
-        "/api/v1/projects/import",
         "/v1/chat/completions",
     }
 )
 _RATE_LIMITED_EXACT_POST_PATHS: frozenset[str] = frozenset(
     {
-        "/api/v1/feedback",
         "/api/v1/documents/upload",
         "/api/v1/review-queue/batch-decide",
     }
 )
-_HEAVY_PROJECT_SUFFIXES: tuple[str, ...] = (
-    "/advise",
-    "/advise/stream",
-    "/runs/clone",
-    "/report-drafts/extract",
-)
-_HEAVY_REPORT_CONFIRM_RE = re.compile(r"^/api/v1/projects/[^/]+/report-drafts/[^/]+/confirm$")
 _HEAVY_REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
-_PROJECT_CODE_RE = re.compile(r"^/api/v1/projects/([^/]+)(?:/|$)")
-_NORMALIZED_PROJECT_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
-_PROJECT_ITEM_RE = re.compile(r"^/api/v1/projects/([^/]+)$")
-_RESERVED_PROJECT_SEGMENTS: frozenset[str] = frozenset({"import", "template.xlsx"})
 _DOCUMENT_ITEM_RE = re.compile(r"^/api/v1/documents/([^/]+)$")
 _RESERVED_DOCUMENT_SEGMENTS: frozenset[str] = frozenset({"upload", "jobs"})
 _DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
 _DOCUMENT_JOB_RE = re.compile(r"^/api/v1/documents/jobs/[^/]+$")
 _EVIDENCE_PAGE_IMAGE_RE = re.compile(r"^/api/v1/evidence/[^/]+/page-image$")
-_PROJECT_SNAPSHOT_RE = re.compile(r"^/api/v1/projects/[^/]+/snapshot$")
-_PROJECT_DOE_RE = re.compile(r"^/api/v1/projects/[^/]+/doe$")
-_PROJECT_ADVISE_RE = re.compile(r"^/api/v1/projects/[^/]+/advise$")
-_PROJECT_ADVISE_STREAM_RE = re.compile(r"^/api/v1/projects/[^/]+/advise/stream$")
-_PROJECT_CLONE_RE = re.compile(r"^/api/v1/projects/[^/]+/runs/clone$")
-_PROJECT_RUN_RE = re.compile(r"^/api/v1/projects/[^/]+/runs/[^/]+$")
-_PROJECT_EXTRACT_RE = re.compile(r"^/api/v1/projects/[^/]+/report-drafts/extract$")
 
 _DOCS_PATHS: frozenset[str] = frozenset({"/docs", "/docs-full", "/docs/oauth2-redirect", "/redoc"})
 _DEFAULT_CSP = (
@@ -139,7 +119,6 @@ _DEFAULT_AUTH_CONCURRENCY_LIMIT = 8
 _DEFAULT_AUTH_FAIL_RATE_LIMIT_RPM = 30
 _DEFAULT_AUTH_FAIL_MAX_KEYS = 10_000
 _DEFAULT_AUTH_ACQUIRE_TIMEOUT_S = 1.0
-_DEFAULT_FEEDBACK_RATE_LIMIT_PER_MIN = 30
 
 
 def _extract_dedicated_token(headers: dict[str, str], header_name: str) -> str | None:
@@ -251,11 +230,9 @@ _POST_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
         "/api/v1/answer",
         "/api/v1/answer/stream",
         "/api/v1/search/literature",
-        "/api/v1/feedback",
         "/v1/chat/completions",
     }
 )
-_TRUTHY_QUERY_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _CORS_ALLOW_METHODS = "GET, POST, PATCH, DELETE, OPTIONS"
 _CORS_ALLOW_HEADERS = "Authorization, Content-Type, X-API-Key, X-Request-ID, Mcp-Session-Id"
 _CORS_BASE_EXPOSE_HEADERS = "X-Request-ID, Mcp-Session-Id"
@@ -427,16 +404,7 @@ def is_heavy_llm_path(path: str, method: str) -> bool:
         return False
     if path in _HEAVY_EXACT_POST_PATHS:
         return True
-    if path.startswith("/api/v1/projects/") and path.endswith(_HEAVY_PROJECT_SUFFIXES):
-        return True
-    if _HEAVY_REPORT_CONFIRM_RE.match(path):
-        return True
     return bool(_HEAVY_REVIEW_DECISION_RE.match(path))
-
-
-def _is_project_item_path(path: str) -> bool:
-    match = _PROJECT_ITEM_RE.match(path)
-    return bool(match and match.group(1) not in _RESERVED_PROJECT_SEGMENTS)
 
 
 def _is_document_item_path(path: str) -> bool:
@@ -444,27 +412,14 @@ def _is_document_item_path(path: str) -> bool:
     return bool(match and match.group(1) not in _RESERVED_DOCUMENT_SEGMENTS)
 
 
-def _derive_project_scope_from_code(raw_code: Any) -> str | None:
-    if not isinstance(raw_code, str) or "\x00" in raw_code:
-        return None
-    cleaned = re.sub(r"\s+", "_", raw_code.strip().lower())
-    if not _NORMALIZED_PROJECT_CODE_RE.fullmatch(cleaned):
-        return None
-    return f"project:{cleaned}"
-
-
 def _is_rate_limited_path(path: str, method: str) -> bool:
     """Return True for mutating endpoints guarded by the token-bucket rate limiter."""
 
     m = method.upper()
-    if m == "PATCH" and (_PROJECT_RUN_RE.match(path) or _is_project_item_path(path)):
-        return True
     if m == "DELETE" and _is_document_item_path(path):
         return True
     if m != "POST":
         return False
-    if path == "/api/v1/projects":
-        return True
     return path in _RATE_LIMITED_EXACT_POST_PATHS or is_heavy_llm_path(path, method)
 
 
@@ -545,16 +500,6 @@ def _sanitize_user_agent(raw: str | None) -> str | None:
     return cleaned[:_MAX_USER_AGENT_CHARS]
 
 
-def _extract_project_code(path: str) -> str | None:
-    match = _PROJECT_CODE_RE.match(path)
-    if not match:
-        return None
-    code = match.group(1)
-    if code in _RESERVED_PROJECT_SEGMENTS:
-        return None
-    return code
-
-
 def _classify_action(method: str, path: str) -> str:
     m = method.upper()
     if path == "/healthz":
@@ -591,8 +536,6 @@ def _classify_action(method: str, path: str) -> str:
         return "get_evidence_page_image"
     if path.startswith("/api/v1/evidence/"):
         return "get_evidence"
-    if path == "/api/v1/feedback":
-        return "submit_feedback" if m == "POST" else "list_feedback"
     if path == "/api/v1/documents/upload":
         return "upload_document"
     if path == "/api/v1/documents/jobs":
@@ -603,30 +546,6 @@ def _classify_action(method: str, path: str) -> str:
         return "document_revisions"
     if _is_document_item_path(path) and m == "DELETE":
         return "retire_document"
-    if path == "/api/v1/projects":
-        return "create_project" if m == "POST" else "list_projects"
-    if path == "/api/v1/projects/import":
-        return "import_project"
-    if path == "/api/v1/projects/template.xlsx":
-        return "download_template"
-    if _is_project_item_path(path) and m == "PATCH":
-        return "update_project"
-    if _PROJECT_SNAPSHOT_RE.match(path):
-        return "project_snapshot"
-    if _PROJECT_DOE_RE.match(path):
-        return "project_doe"
-    if _PROJECT_ADVISE_STREAM_RE.match(path):
-        return "advise_stream"
-    if _PROJECT_ADVISE_RE.match(path):
-        return "advise"
-    if _PROJECT_CLONE_RE.match(path):
-        return "clone_run"
-    if _PROJECT_RUN_RE.match(path):
-        return "patch_run" if m == "PATCH" else "get_run"
-    if _PROJECT_EXTRACT_RE.match(path):
-        return "extract_report_draft"
-    if _HEAVY_REPORT_CONFIRM_RE.match(path):
-        return "confirm_report_draft"
     if path == "/api/v1/review/queue":
         return "review_queue"
     if path == "/api/v1/review-queue/batch-decide":
@@ -645,12 +564,10 @@ def _classify_action(method: str, path: str) -> str:
 _GET_SCOPE_EXACT_PATHS: frozenset[str] = frozenset(
     {
         "/api/v1/entities/resolve",
-        "/api/v1/projects",
         "/api/v1/catalog/overview",
         "/api/v1/catalog/documents",
         "/api/v1/catalog/grades",
         "/api/v1/review/queue",
-        "/api/v1/feedback",
         "/api/v1/documents/jobs",
     }
 )
@@ -661,17 +578,11 @@ def _is_get_scope_bearing_path(path: str) -> bool:
         return True
     if path.startswith("/api/v1/evidence/"):
         return True
-    if path.startswith("/api/v1/documents/") and path.endswith("/revisions"):
-        return True
-    return path.startswith("/api/v1/projects/") and path.endswith(
-        ("/snapshot", "/doe")
-    )
+    return path.startswith("/api/v1/documents/") and path.endswith("/revisions")
 
 
 def _is_post_scope_bearing_path(path: str) -> bool:
     if path in _POST_SCOPE_EXACT_PATHS:
-        return True
-    if path.startswith("/api/v1/projects/") and path.endswith("/advise"):
         return True
     return path.startswith("/api/v1/review/") and path.endswith("/decision")
 
@@ -1240,7 +1151,6 @@ class GatewayGovernanceMiddleware:
         max_queue_depth: int | None = None,
         llm_rate_limit_per_min: int | None = None,
         llm_rate_limit_burst: int | None = None,
-        feedback_rate_limit_per_min: int | None = None,
         auth_fail_rate_limit_rpm: int | None = None,
         auth_concurrency_limit: int | None = None,
         auth_acquire_timeout_s: float | None = None,
@@ -1262,7 +1172,6 @@ class GatewayGovernanceMiddleware:
         self._explicit_max_queue_depth = max_queue_depth
         self._explicit_llm_rate_limit_per_min = llm_rate_limit_per_min
         self._explicit_llm_rate_limit_burst = llm_rate_limit_burst
-        self._explicit_feedback_rate_limit_per_min = feedback_rate_limit_per_min
         self._explicit_auth_fail_rate_limit_rpm = auth_fail_rate_limit_rpm
         self._explicit_auth_concurrency_limit = auth_concurrency_limit
         self._explicit_auth_acquire_timeout_s = auth_acquire_timeout_s
@@ -1304,10 +1213,6 @@ class GatewayGovernanceMiddleware:
         self._metrics_token_cache: str = metrics_token.strip() if metrics_token is not None else ""
         self._rate_limiter_loaded = False
         self._rate_limiter_cache: TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None = None
-        self._feedback_rate_limiter_loaded = False
-        self._feedback_rate_limiter_cache: (
-            TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None
-        ) = None
         self._auth_fail_limiter_loaded = False
         self._auth_fail_limiter_cache: (
             TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None
@@ -1422,45 +1327,6 @@ class GatewayGovernanceMiddleware:
             return str(self._explicit_redis_url).strip()
         active = settings if settings is not None else self._get_settings_lazy()
         return str(getattr(active, "gateway_redis_url", "") or "").strip()
-
-    def _get_feedback_rate_limiter(
-        self,
-    ) -> TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None:
-        with self._lock:
-            if self._feedback_rate_limiter_loaded:
-                return self._feedback_rate_limiter_cache
-            settings: Any = None
-            if self._explicit_feedback_rate_limit_per_min is not None:
-                rpm = int(self._explicit_feedback_rate_limit_per_min)
-            else:
-                settings = self._get_settings_lazy()
-                rpm = int(
-                    getattr(
-                        settings,
-                        "gateway_feedback_rate_limit_per_min",
-                        _DEFAULT_FEEDBACK_RATE_LIMIT_PER_MIN,
-                    )
-                )
-            if rpm <= 0:
-                self._feedback_rate_limiter_cache = None
-            else:
-                burst = min(rpm, max(5, rpm // 3))
-                redis_url = self._get_redis_url(settings)
-                if redis_url:
-                    self._feedback_rate_limiter_cache = RedisTokenBucketRateLimiter(
-                        rate_per_min=rpm,
-                        burst=burst,
-                        redis_url=redis_url,
-                        key_prefix="polymer_kb:fbrl:",
-                        limiter_name="feedback_rate_limiter",
-                    )
-                else:
-                    self._feedback_rate_limiter_cache = TokenBucketRateLimiter(
-                        rate_per_min=rpm,
-                        burst=burst,
-                    )
-            self._feedback_rate_limiter_loaded = True
-            return self._feedback_rate_limiter_cache
 
     def _get_rate_limiter(self) -> TokenBucketRateLimiter | RedisTokenBucketRateLimiter | None:
         with self._lock:
@@ -1723,7 +1589,6 @@ class GatewayGovernanceMiddleware:
             "role": principal.role if principal is not None else None,
             "protocol": _classify_protocol(path),
             "action": _classify_action(method, path),
-            "project_code": _extract_project_code(path),
             "scope_tag": scope_tag,
             "client_ip": client_ip,
             "user_agent": user_agent,
@@ -1781,15 +1646,7 @@ class GatewayGovernanceMiddleware:
                     parsed_body = json.loads(raw_body)
                 except (ValueError, UnicodeDecodeError):
                     parsed_body = None
-            if (
-                path == "/api/v1/projects"
-                and scope is not None
-                and isinstance(parsed_body, dict)
-            ):
-                derived_scope = _derive_project_scope_from_code(parsed_body.get("project_code"))
-                if derived_scope is not None:
-                    scope.setdefault("_polymer_kb_audit_scope_tag", derived_scope)
-            elif path == "/api/v1/review-queue/batch-decide" and scope is not None:
+            if path == "/api/v1/review-queue/batch-decide" and scope is not None:
                 scope.setdefault("_polymer_kb_audit_scope_tag", "multi_scope")
 
         if not disconnected and enforce_scope and policy is not None and principal is not None:
@@ -2118,23 +1975,14 @@ class GatewayGovernanceMiddleware:
                 qs_params = parse_qs(query_str, keep_blank_values=True)
                 if qs_params.get("caller_scope_filter"):
                     audit_scope_tag = qs_params["caller_scope_filter"][-1].strip() or None
-                if method == "PATCH" and _is_project_item_path(path) and not audit_scope_tag:
-                    audit_scope_tag = _derive_project_scope_from_code(_extract_project_code(path))
 
                 if policy.mode == "api_key":
                     if "caller_scope_filter" in qs_params:
                         for scope_value in qs_params["caller_scope_filter"]:
                             audit_scope_tag = policy.enforce_scope(principal, scope_value)
-                    elif method == "GET" and _is_get_scope_bearing_path(path):
-                        discover_vals = qs_params.get("discover")
-                        is_project_discover = (
-                            path == "/api/v1/projects"
-                            and bool(discover_vals)
-                            and discover_vals[-1].strip().lower() in _TRUTHY_QUERY_VALUES
-                        )
-                        if not is_project_discover:
-                            audit_scope_tag = policy.enforce_scope(principal, "public")
-                    elif method == "DELETE" and _is_document_item_path(path):
+                    elif (method == "GET" and _is_get_scope_bearing_path(path)) or (
+                        method == "DELETE" and _is_document_item_path(path)
+                    ):
                         audit_scope_tag = policy.enforce_scope(principal, "public")
 
                     is_mcp = path == "/mcp" or path.startswith("/mcp/")
@@ -2202,10 +2050,6 @@ class GatewayGovernanceMiddleware:
                     limiters_to_check: list[
                         TokenBucketRateLimiter | RedisTokenBucketRateLimiter
                     ] = []
-                    if method == "POST" and path == "/api/v1/feedback":
-                        fb_limiter = self._get_feedback_rate_limiter()
-                        if fb_limiter is not None:
-                            limiters_to_check.append(fb_limiter)
                     global_limiter = self._get_rate_limiter()
                     if global_limiter is not None:
                         limiters_to_check.append(global_limiter)
@@ -2415,7 +2259,6 @@ def install_gateway_middleware(
     max_queue_depth: int | None = None,
     llm_rate_limit_per_min: int | None = None,
     llm_rate_limit_burst: int | None = None,
-    feedback_rate_limit_per_min: int | None = None,
     auth_fail_rate_limit_rpm: int | None = None,
     auth_concurrency_limit: int | None = None,
     auth_acquire_timeout_s: float | None = None,
@@ -2445,7 +2288,6 @@ def install_gateway_middleware(
         max_queue_depth=max_queue_depth,
         llm_rate_limit_per_min=llm_rate_limit_per_min,
         llm_rate_limit_burst=llm_rate_limit_burst,
-        feedback_rate_limit_per_min=feedback_rate_limit_per_min,
         auth_fail_rate_limit_rpm=auth_fail_rate_limit_rpm,
         auth_concurrency_limit=auth_concurrency_limit,
         auth_acquire_timeout_s=validated_auth_timeout,

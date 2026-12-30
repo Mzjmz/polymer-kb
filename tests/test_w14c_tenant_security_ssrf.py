@@ -12,14 +12,12 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
-from unittest.mock import patch
 
 import httpx
 import pytest
 
 from polymer_kb.api.schemas import (
     AnswerRequest,
-    ExperimentAdviseRequest,
     LiteratureSearchRequest,
     RoutedQueryRequest,
 )
@@ -42,16 +40,6 @@ from polymer_kb.clients.mineru import (
     MinerUExtractionError,
 )
 from polymer_kb.db.trgm_search import fuzzy_search_grades_trgm
-from polymer_kb.experiments.importer import (
-    CrossTenantOverwriteError as ImportCrossTenantOverwriteError,
-)
-from polymer_kb.experiments.importer import _execute_import
-from polymer_kb.experiments.models import (
-    ExperimentRunInput,
-    ExperimentWorkbook,
-    ProjectSpecInput,
-    ValidationReport,
-)
 from polymer_kb.ingestion.grade_resolver import GradeStore
 from polymer_kb.ingestion.pipeline import (
     CrossTenantOverwriteError as IngestCrossTenantOverwriteError,
@@ -229,7 +217,6 @@ def test_query_grade_resolver_alias_scope_dual_compat() -> None:
         conn_post,
         "AliasX",
         scope_tag="project:alpha",
-        has_experiment_runs=False,
         has_alias_scope=True,
     ) is False
     sql_post, params_post = next(
@@ -243,7 +230,6 @@ def test_query_grade_resolver_alias_scope_dual_compat() -> None:
         conn_pre,
         "AliasX",
         scope_tag="project:alpha",
-        has_experiment_runs=False,
         has_alias_scope=False,
     )
     sql_pre, _ = next(
@@ -370,48 +356,6 @@ def test_pipeline_upsert_document_blocks_cross_tenant_overwrite() -> None:
     assert any("INSERT INTO raw_documents" in sql for sql, _ in conn.queries)
 
 
-def test_importer_blocks_cross_tenant_project_and_doc_overwrite() -> None:
-    wb = ExperimentWorkbook(
-        project=ProjectSpecInput(project_code="proj_a", title="A", polymer_family="PA66"),
-        runs=[ExperimentRunInput(run_code="R1")],
-    )
-    report = ValidationReport(valid=True, errors=[], warnings=[])
-
-    conn_proj = _RecordingConn(
-        has_alias_scope=True,
-        existing_projects=[{"project_id": "proj_1", "project_code": "proj_a", "scope_tag": "project:other"}],
-    )
-    with pytest.raises(ImportCrossTenantOverwriteError, match="project_code"):
-        _execute_import(
-            conn_proj,
-            wb,
-            project_code="proj_a",
-            project_id="proj_1",
-            scope_tag="project:proj_a",
-            source_name="a.xlsx",
-            enqueue_outbox=False,
-            validation=report,
-        )
-    assert not any("INSERT INTO research_projects" in sql for sql, _ in conn_proj.queries)
-
-    conn_doc = _RecordingConn(
-        has_alias_scope=True,
-        existing_docs=[{"doc_id": "doc_r1", "sha256": "c" * 64, "scope_tag": "project:other"}],
-    )
-    with pytest.raises(ImportCrossTenantOverwriteError, match="doc_id"):
-        _execute_import(
-            conn_doc,
-            wb,
-            project_code="proj_a",
-            project_id="proj_1",
-            scope_tag="project:proj_a",
-            source_name="a.xlsx",
-            enqueue_outbox=False,
-            validation=report,
-        )
-    assert not any("INSERT INTO raw_documents" in sql for sql, _ in conn_doc.queries)
-
-
 # ---------------------------------------------------------------------------
 # 3. DashScope scoped_llm_cache + pooled cooperative cancel
 # ---------------------------------------------------------------------------
@@ -521,26 +465,6 @@ def test_service_binds_scoped_llm_cache_across_entrypoints() -> None:
         AnswerRequest(query="q", caller_scope_filter="project:gamma", verify_answer=False)
     )
     assert seen_scopes == ["project:alpha", "project:beta", "project:gamma"]
-
-    advisor_scopes: list[str | None] = []
-    with (
-        patch.object(svc, "get_project_snapshot", return_value=SimpleNamespace(project_code="p1")),
-        patch("polymer_kb.experiments.advisor.advise_next_experiment") as mock_advise,
-    ):
-
-        def _capture_advise(_snap: Any, _q: str, *, literature_search_fn: Any, **_kw: Any) -> str:
-            advisor_scopes.append(get_active_cache_scope())
-            if literature_search_fn is not None:
-                literature_search_fn("flame retardant")
-            return "ok"
-
-        mock_advise.side_effect = _capture_advise
-        svc.advise_next_experiment(
-            "p1",
-            ExperimentAdviseRequest(query="next", caller_scope_filter="project:p1"),
-        )
-    assert advisor_scopes == ["project:p1"]
-    assert seen_scopes[-1] == "public"
 
 
 def test_dashscope_pooled_cooperative_cancel_stream_and_post(tmp_path: Path) -> None:
@@ -845,73 +769,6 @@ def test_b1_threadpool_and_bilingual_thread_propagate_cache_scope() -> None:
     assert get_active_cache_scope() is None
 
 
-def test_b2_wave6d_advise_stream_isolates_cache_scopes() -> None:
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from polymer_kb.api.auth import AuthPolicy
-    from polymer_kb.api.wave6d import create_wave6d_router
-
-    seen: dict[str, str | None] = {}
-
-    class _FakeService:
-        _experiment_advisor_fn = None
-
-        def get_project_snapshot(self, project_code: str, *, caller_scope_filter: str) -> Any:
-            return SimpleNamespace(
-                project_code=project_code,
-                scope_tag=caller_scope_filter,
-                model_dump=lambda mode="json": {"project_code": project_code},
-            )
-
-        def search_literature_evidence(self, req: Any) -> Any:
-            seen["lit"] = get_active_cache_scope()
-            return SimpleNamespace(results=[])
-
-    def _fake_advise(
-        snap: Any,
-        _q: str,
-        *,
-        literature_search_fn: Any = None,
-        on_token: Any = None,
-        **_kw: Any,
-    ) -> dict[str, Any]:
-        seen["advisor"] = get_active_cache_scope()
-        if literature_search_fn is not None:
-            literature_search_fn("flammability")
-        if on_token is not None:
-            on_token("done")
-        return SimpleNamespace(
-            proposal_text="done",
-            blocked_by_guardrail=False,
-            self_repair_attempted=False,
-            model_dump=lambda mode="json": {"proposal_text": "done"},
-        )
-
-    app = FastAPI()
-    app.include_router(
-        create_wave6d_router(
-            _FakeService(),
-            policy_provider=lambda: AuthPolicy(mode="none"),
-            require_authenticated=lambda: None,
-            enforce_scope=lambda scope: scope,
-        )
-    )
-    with patch("polymer_kb.api.wave6d.run_experiment_advisor", side_effect=_fake_advise):
-        client = TestClient(app)
-        resp = client.post(
-            "/api/v1/projects/p1/advise/stream",
-            json={
-                "query": "next step",
-                "caller_scope_filter": "project:p1",
-                "include_literature": True,
-            },
-        )
-    assert resp.status_code == 200
-    assert seen["advisor"] == "project:p1"
-    assert seen["lit"] == "public"
-
-
 def test_m1_sync_grade_store_writes_target_scope_for_unscoped_alias() -> None:
     store = GradeStore()
     grade = store.register_grade(canonical_grade="Zytel 99G30", polymer_family="PA66")
@@ -955,26 +812,6 @@ def test_m2_upsert_where_scope_guard_and_zero_rowcount_rejected() -> None:
         )
     pipe_sql = next(sql for sql, _ in conn_pipe.queries if "INSERT INTO raw_documents" in sql)
     assert "WHERE raw_documents.scope_tag = EXCLUDED.scope_tag" in pipe_sql
-
-    wb = ExperimentWorkbook(
-        project=ProjectSpecInput(project_code="proj_race", title="R", polymer_family="PA66"),
-        runs=[ExperimentRunInput(run_code="R1")],
-    )
-    report = ValidationReport(valid=True, errors=[], warnings=[])
-    conn_imp = _ZeroRowConn(has_alias_scope=True)
-    with pytest.raises(ImportCrossTenantOverwriteError):
-        _execute_import(
-            conn_imp,
-            wb,
-            project_code="proj_race",
-            project_id="proj_r",
-            scope_tag="project:proj_race",
-            source_name="r.xlsx",
-            enqueue_outbox=False,
-            validation=report,
-        )
-    imp_sql = next(sql for sql, _ in conn_imp.queries if "INSERT INTO research_projects" in sql)
-    assert "WHERE research_projects.scope_tag = EXCLUDED.scope_tag" in imp_sql
 
 
 def test_m4_cancel_wakes_blocked_loopback_tcp_socket_and_reuses_pool(tmp_path: Path) -> None:
@@ -1166,20 +1003,22 @@ def test_m2_mineru_rejects_oversized_single_chunk_before_extend(
 
 
 def test_m4_metadata_probes_restore_idle_without_savepoint() -> None:
-    from polymer_kb.db.trgm_search import _has_table_experiment_runs
-    from polymer_kb.query.grade_resolver import _has_experiment_runs_table
+    from polymer_kb.db.trgm_search import _has_entity_alias_scope_column as trgm_has_alias_scope
+    from polymer_kb.query.grade_resolver import (
+        _has_entity_alias_scope_column as resolver_has_alias_scope,
+    )
 
     conn1 = _RecordingConn(has_alias_scope=True, tx_status="IDLE", autocommit=False)
-    assert _has_experiment_runs_table(conn1) is False
+    assert resolver_has_alias_scope(conn1) is True
     assert conn1.rollbacks == 1
     assert not any("SAVEPOINT" in sql for sql, _ in conn1.queries)
 
     conn2 = _RecordingConn(has_alias_scope=True, tx_status="IDLE", autocommit=False)
-    assert _has_table_experiment_runs(conn2) is False
+    assert trgm_has_alias_scope(conn2) is True
     assert conn2.rollbacks == 1
     assert not any("SAVEPOINT" in sql for sql, _ in conn2.queries)
 
     conn3 = _RecordingConn(has_alias_scope=True, tx_status="INTRANS", autocommit=False)
-    assert _has_experiment_runs_table(conn3) is False
+    assert resolver_has_alias_scope(conn3) is True
     assert conn3.rollbacks == 0
     assert any("SAVEPOINT" in sql for sql, _ in conn3.queries)

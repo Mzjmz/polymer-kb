@@ -356,8 +356,8 @@ def test_openai_compat_live_token_streaming_mode_c_and_revision_and_slot_release
     assert res2.status_code == 200
     assert "Zytel 70G33L" in res2.json()["choices"][0]["message"]["content"]
 
-    # OpenAPI schema still strictly 15 paths
-    assert len(client.get("/openapi.json").json()["paths"]) == 15
+    # OpenAPI schema still strictly 12 paths (v2.0)
+    assert len(client.get("/openapi.json").json()["paths"]) == 12
 
 
 def test_openai_compat_mode_c_without_on_structured_preserves_label_and_facts() -> None:

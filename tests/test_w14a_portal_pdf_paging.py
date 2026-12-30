@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pypdfium2
 from fastapi.testclient import TestClient
 
-import polymer_kb.api.portal_extras as portal_extras_mod
+import polymer_kb.api.evidence_api as evidence_api_mod
 from polymer_kb.api.app import create_app
 from polymer_kb.api.auth import AuthPolicy, AuthPrincipal
 from polymer_kb.api.service import PolymerKBService
@@ -134,7 +134,7 @@ def test_authorized_full_document_pdf_paging_and_scope_isolation(tmp_path: Path)
     fake_settings = SimpleNamespace(parsed_cache_dir=cache_dir)
 
     with (
-        patch.object(portal_extras_mod, "get_settings", return_value=fake_settings),
+        patch.object(evidence_api_mod, "get_settings", return_value=fake_settings),
         TestClient(app) as client,
     ):
         # Every page in [1, 6] is reachable for an authorized reader (no +/-1 403 truncation)

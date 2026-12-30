@@ -10,13 +10,13 @@ from unittest.mock import patch
 
 import pytest
 
+from polymer_kb.api._helpers import _frozen_db_names
 from polymer_kb.api.auth import (
     AuthPolicy,
     AuthPrincipal,
     validate_public_bind_policy,
 )
 from polymer_kb.api.document_upload import _frozen_job_store_db_names
-from polymer_kb.api.workflows import _frozen_db_names
 from polymer_kb.config import Settings
 from polymer_kb.db import migrate as migrate_mod
 from polymer_kb.domain.conditions import TestCondition, cond_field_equal, conditions_equal

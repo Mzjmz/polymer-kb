@@ -2,11 +2,9 @@
 
 Exercises the real FastAPI gateway stack without external network calls or paid APIs:
 1. Bounded LLM concurrency queue & HTTP 429 backpressure saturation (``POST /api/v1/answer``).
-2. Write-endpoint queue isolation & independent token-bucket rate limiting
-   (``POST /api/v1/feedback`` vs saturated ``POST /api/v1/answer``).
-3. Upstream ``DashScopeClient`` circuit-breaker tripping, fast-fail latency, and
+2. Upstream ``DashScopeClient`` circuit-breaker tripping, fast-fail latency, and
    Prometheus ``/metrics`` export verification.
-4. Concurrent single-page PDFium rendering protected by ``_PDFIUM_LOCK``
+3. Concurrent single-page PDFium rendering protected by ``_PDFIUM_LOCK``
    (``GET /api/v1/evidence/{block_id}/page-image``).
 
 All measurements are taken in-process over ``httpx.ASGITransport`` with mocked upstream
@@ -193,13 +191,11 @@ def _write_minimal_pdf(path: Path, *, num_pages: int = 1, width: float = 200.0, 
 
 
 class _ThreadSafeBenchConn:
-    """Minimal thread-safe psycopg-compatible stub for feedback and evidence lookups."""
+    """Minimal thread-safe psycopg-compatible stub for evidence lookups."""
 
     def __init__(self, *, blocks: dict[tuple[str, str], dict[str, Any]] | None = None) -> None:
         self._lock = threading.Lock()
         self._blocks = blocks or {}
-        self._next_feedback_id = 1
-        self.feedback_rows: list[dict[str, Any]] = []
         self.autocommit = True
         self.info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
 
@@ -240,14 +236,6 @@ class _ThreadSafeBenchConn:
                         found = conn._blocks.get((str(block_id), str(scope_tag)))
                     self._rows = [dict(found)] if found is not None else []
                     return self
-                if "insert into answer_feedback" in lower:
-                    with conn._lock:
-                        fid = conn._next_feedback_id
-                        conn._next_feedback_id += 1
-                        now = datetime.now(UTC)
-                        conn.feedback_rows.append({"feedback_id": fid, "rating": params["rating"]})
-                    self._rows = [{"feedback_id": fid, "created_at": now}]
-                    return self
                 self._rows = []
                 return self
 
@@ -270,27 +258,17 @@ class _BenchService:
         *,
         llm_delay_s: float = 0.04,
         conn: _ThreadSafeBenchConn | None = None,
-        on_answer_enter: Any = None,
-        on_answer_exit: Any = None,
     ) -> None:
         self._llm_delay_s = float(llm_delay_s)
         self._conn = conn if conn is not None else _ThreadSafeBenchConn()
-        self._on_answer_enter = on_answer_enter
-        self._on_answer_exit = on_answer_exit
 
     def health(self) -> HealthResponse:
         return HealthResponse(status="ok", service="polymer-kb")
 
     def answer_query(self, req: Any, **_kwargs: Any) -> AnswerResponse:
-        if callable(self._on_answer_enter):
-            self._on_answer_enter()
-        try:
-            if self._llm_delay_s > 0:
-                time.sleep(self._llm_delay_s)
-            return _make_stub_answer(str(req.query))
-        finally:
-            if callable(self._on_answer_exit):
-                self._on_answer_exit()
+        if self._llm_delay_s > 0:
+            time.sleep(self._llm_delay_s)
+        return _make_stub_answer(str(req.query))
 
     def close(self) -> None:
         return None
@@ -438,159 +416,8 @@ async def _scenario_1_queue_saturation(*, quick: bool) -> dict[str, Any]:
     }
 
 
-async def _scenario_2_feedback_isolation(*, quick: bool) -> dict[str, Any]:
-    """Scenario 2: /api/v1/feedback queue isolation & independent token-bucket rate limit."""
-
-    slow_llm_delay_s = 0.12
-    llm_slots = 4
-    feedback_concurrency = 8
-    rl_burst = 2
-    rl_requests = 5
-
-    loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
-    entered_lock = threading.Lock()
-    entered_count = 0
-    all_llm_entered = asyncio.Event()
-
-    def _on_enter() -> None:
-        nonlocal entered_count
-        with entered_lock:
-            entered_count += 1
-            reached = entered_count >= llm_slots
-        if reached and "loop" in loop_holder:
-            loop_holder["loop"].call_soon_threadsafe(all_llm_entered.set)
-
-    fake_settings = SimpleNamespace(pg_database="polymer_kb", database_url=None)
-    metrics_iso = GatewayMetricsRegistry()
-    service_iso = _BenchService(llm_delay_s=slow_llm_delay_s, on_answer_enter=_on_enter)
-    app_iso = _build_bench_app(
-        service_iso,
-        metrics_iso,
-        max_concurrent_llm=llm_slots,
-        max_queue_depth=4,
-        llm_queue_timeout_s=0.5,
-        llm_rate_limit_per_min=0,
-    )
-
-    feedback_payload = {
-        "query": "PA66 GF30 Tg?",
-        "rating": "up",
-        "category": "accuracy",
-        "note": "queue isolation check",
-    }
-
-    with patch("polymer_kb.api.portal_extras.get_settings", return_value=fake_settings):
-        loop_holder["loop"] = asyncio.get_running_loop()
-        transport_iso = httpx.ASGITransport(app=app_iso)
-        async with httpx.AsyncClient(transport=transport_iso, base_url="http://bench") as client:
-            llm_tasks = [
-                asyncio.create_task(
-                    _timed_request(
-                        client,
-                        "POST",
-                        "/api/v1/answer",
-                        json={"query": f"slow-llm-{i}"},
-                    )
-                )
-                for i in range(llm_slots)
-            ]
-            await asyncio.wait_for(all_llm_entered.wait(), timeout=2.0)
-
-            fb_wall_t0 = time.perf_counter()
-            fb_results = await asyncio.gather(
-                *[
-                    _timed_request(client, "POST", "/api/v1/feedback", json=feedback_payload)
-                    for _ in range(feedback_concurrency)
-                ]
-            )
-            fb_wall_ms = (time.perf_counter() - fb_wall_t0) * 1000.0
-            llm_still_running_after_fb = sum(1 for task in llm_tasks if not task.done())
-            llm_results = await asyncio.gather(*llm_tasks)
-            iso_metrics_resp = await client.get("/metrics")
-
-    iso_samples = _parse_prometheus_samples(iso_metrics_resp.text)
-    fb_statuses = [r.status_code for r, _ in fb_results]
-    fb_latencies = [ms for _, ms in fb_results]
-    llm_statuses = [r.status_code for r, _ in llm_results]
-    llm_latencies = [ms for _, ms in llm_results]
-    fb_stats = _latency_stats_ms(fb_latencies)
-    llm_stats = _latency_stats_ms(llm_latencies)
-    iso_active_slots_after = int(iso_samples.get("polymer_kb_llm_active_slots", -1))
-
-    # Part B: independent rate limiting on /api/v1/feedback
-    metrics_rl = GatewayMetricsRegistry()
-    service_rl = _BenchService(llm_delay_s=0.01)
-    app_rl = _build_bench_app(
-        service_rl,
-        metrics_rl,
-        max_concurrent_llm=4,
-        llm_rate_limit_per_min=60,
-        llm_rate_limit_burst=rl_burst,
-    )
-
-    with patch("polymer_kb.api.portal_extras.get_settings", return_value=fake_settings):
-        transport_rl = httpx.ASGITransport(app=app_rl)
-        async with httpx.AsyncClient(transport=transport_rl, base_url="http://bench") as client:
-            rl_results = []
-            for idx in range(rl_requests):
-                payload = {**feedback_payload, "note": f"rl-{idx}"}
-                rl_results.append(await _timed_request(client, "POST", "/api/v1/feedback", json=payload))
-            rl_metrics_resp = await client.get("/metrics")
-
-    rl_samples = _parse_prometheus_samples(rl_metrics_resp.text)
-    rl_statuses = [r.status_code for r, _ in rl_results]
-    rl_201 = sum(1 for code in rl_statuses if code == 201)
-    rl_429 = sum(1 for code in rl_statuses if code == 429)
-    rl_retry_after_ok = all(
-        r.headers.get("retry-after", "").isdigit() and int(r.headers["retry-after"]) >= 1
-        for r, _ in rl_results
-        if r.status_code == 429
-    )
-    rl_metric_key = 'polymer_kb_rate_limited_total{path_group="/api/v1/feedback"}'
-    rl_metric_count = int(rl_samples.get(rl_metric_key, 0))
-
-    max_allowed_fb_ms = slow_llm_delay_s * 1000.0 * 0.85
-    checks = {
-        "all_llm_200": len(llm_statuses) == llm_slots and all(c == 200 for c in llm_statuses),
-        "all_feedback_201": len(fb_statuses) == feedback_concurrency and all(c == 201 for c in fb_statuses),
-        "feedback_faster_than_llm_block": fb_stats["max_ms"] < max_allowed_fb_ms,
-        "feedback_completed_during_llm_flight": llm_still_running_after_fb >= 1,
-        "zero_active_slots_leaked": iso_active_slots_after == 0,
-        "rate_limit_allowed_burst": rl_201 == rl_burst,
-        "rate_limit_rejected_excess_429": rl_429 == (rl_requests - rl_burst),
-        "rate_limit_retry_after_header": rl_retry_after_ok,
-        "rate_limit_metric_recorded": rl_metric_count >= rl_429 >= 1,
-    }
-
-    return {
-        "name": "Feedback Queue Isolation & Independent Rate Limiting",
-        "passed": all(checks.values()),
-        "quick": quick,
-        "config": {
-            "llm_slots": llm_slots,
-            "slow_llm_delay_ms": round(slow_llm_delay_s * 1000.0, 1),
-            "feedback_concurrency": feedback_concurrency,
-            "rate_limit_per_min": 60,
-            "rate_limit_burst": rl_burst,
-            "rate_limit_requests": rl_requests,
-        },
-        "feedback_201_count": sum(1 for c in fb_statuses if c == 201),
-        "feedback_all_201": all(c == 201 for c in fb_statuses),
-        "feedback_wall_time_ms": round(fb_wall_ms, 2),
-        "feedback_latency": fb_stats,
-        "llm_latency": llm_stats,
-        "llm_still_running_after_feedback": llm_still_running_after_fb,
-        "iso_active_slots_after": iso_active_slots_after,
-        "rate_limit_statuses": rl_statuses,
-        "rate_limit_201": rl_201,
-        "rate_limit_429": rl_429,
-        "rate_limit_metric_count": rl_metric_count,
-        "checks": checks,
-    }
-
-
-async def _scenario_3_circuit_breaker(*, quick: bool) -> dict[str, Any]:
-    """Scenario 3: Upstream DashScope circuit breaker trip, fast-fail, and /metrics export."""
+async def _scenario_2_circuit_breaker(*, quick: bool) -> dict[str, Any]:
+    """Scenario 2: Upstream DashScope circuit breaker trip, fast-fail, and /metrics export."""
 
     threshold = 3
     reset_s = 30.0
@@ -710,8 +537,8 @@ async def _scenario_3_circuit_breaker(*, quick: bool) -> dict[str, Any]:
     }
 
 
-async def _scenario_4_pdfium_render(*, quick: bool) -> dict[str, Any]:
-    """Scenario 4: Concurrent single-page PDFium rendering under _PDFIUM_LOCK."""
+async def _scenario_3_pdfium_render(*, quick: bool) -> dict[str, Any]:
+    """Scenario 3: Concurrent single-page PDFium rendering under _PDFIUM_LOCK."""
 
     concurrency = 4 if quick else 8
     metrics = GatewayMetricsRegistry()
@@ -744,7 +571,7 @@ async def _scenario_4_pdfium_render(*, quick: bool) -> dict[str, Any]:
             database_url=None,
         )
 
-        with patch("polymer_kb.api.portal_extras.get_settings", return_value=fake_settings):
+        with patch("polymer_kb.api.evidence_api.get_settings", return_value=fake_settings):
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://bench") as client:
                 wall_t0 = time.perf_counter()
@@ -808,19 +635,17 @@ async def _run_all_async(*, quick: bool) -> dict[str, Any]:
     t0 = time.perf_counter()
 
     s1 = await _scenario_1_queue_saturation(quick=quick)
-    s2 = await _scenario_2_feedback_isolation(quick=quick)
-    s3 = await _scenario_3_circuit_breaker(quick=quick)
-    s4 = await _scenario_4_pdfium_render(quick=quick)
+    s2 = await _scenario_2_circuit_breaker(quick=quick)
+    s3 = await _scenario_3_pdfium_render(quick=quick)
 
     total_ms = (time.perf_counter() - t0) * 1000.0
     scenarios = {
         "queue_saturation": s1,
-        "feedback_isolation": s2,
-        "circuit_breaker": s3,
-        "pdfium_render": s4,
+        "circuit_breaker": s2,
+        "pdfium_render": s3,
     }
     passed = all(bool(sc["passed"]) for sc in scenarios.values())
-    leaked_slots = max(0, int(s1["active_slots_after"])) + max(0, int(s2["iso_active_slots_after"]))
+    leaked_slots = max(0, int(s1["active_slots_after"]))
 
     return {
         "benchmark": "polymer-kb-gateway-load",
@@ -838,14 +663,14 @@ async def _run_all_async(*, quick: bool) -> dict[str, Any]:
         },
         "passed": passed,
         "leaked_slots": leaked_slots,
-        "circuit_breaker_open_in_metrics": bool(s3["circuit_breaker_open_in_metrics"]),
-        "pdfium_all_200": bool(s4["pdfium_all_200"]),
+        "circuit_breaker_open_in_metrics": bool(s2["circuit_breaker_open_in_metrics"]),
+        "pdfium_all_200": bool(s3["pdfium_all_200"]),
         "scenarios": scenarios,
     }
 
 
 def run_load_benchmark(*, quick: bool = False) -> dict[str, Any]:
-    """Run all 4 gateway load scenarios synchronously and return structured metrics."""
+    """Run all 3 pure Headless RAG gateway load scenarios synchronously and return structured metrics."""
 
     return asyncio.run(_run_all_async(quick=quick))
 
@@ -854,9 +679,8 @@ def render_markdown_report(result: dict[str, Any]) -> str:
     """Render a concise, factual Markdown benchmark report from structured results."""
 
     s1 = result["scenarios"]["queue_saturation"]
-    s2 = result["scenarios"]["feedback_isolation"]
-    s3 = result["scenarios"]["circuit_breaker"]
-    s4 = result["scenarios"]["pdfium_render"]
+    s2 = result["scenarios"]["circuit_breaker"]
+    s3 = result["scenarios"]["pdfium_render"]
     env = result["environment"]
     verdict = "PASS" if result["passed"] else "FAIL"
 
@@ -904,22 +728,16 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             f"`{s1['throughput_rps']} req/s` |"
         ),
         (
-            f"| 2 | Feedback Queue Isolation & Rate Limit | `{'PASS' if s2['passed'] else 'FAIL'}` | "
-            f"`fb_201={s2['feedback_201_count']}` (during LLM hold), `rl={s2['rate_limit_201']}x201/{s2['rate_limit_429']}x429` | "
-            f"`{s2['feedback_latency']['p50_ms']} / {s2['feedback_latency']['p95_ms']} / {s2['feedback_latency']['max_ms']}` | "
+            f"| 2 | Circuit Breaker Trip & `/metrics` | `{'PASS' if s2['passed'] else 'FAIL'}` | "
+            f"`upstream_calls={s2['upstream_http_calls']}`, `fast_fail={s2['post_trip_open_errors']}`, `open_metric={s2['circuit_breaker_open_in_metrics']}` | "
+            f"`{s2['post_trip_latency']['p50_ms']} / {s2['post_trip_latency']['p95_ms']} / {s2['post_trip_latency']['max_ms']}` | "
             f"`N/A` |"
         ),
         (
-            f"| 3 | Circuit Breaker Trip & `/metrics` | `{'PASS' if s3['passed'] else 'FAIL'}` | "
-            f"`upstream_calls={s3['upstream_http_calls']}`, `fast_fail={s3['post_trip_open_errors']}`, `open_metric={s3['circuit_breaker_open_in_metrics']}` | "
-            f"`{s3['post_trip_latency']['p50_ms']} / {s3['post_trip_latency']['p95_ms']} / {s3['post_trip_latency']['max_ms']}` | "
-            f"`N/A` |"
-        ),
-        (
-            f"| 4 | Concurrent PDFium Render (`_PDFIUM_LOCK`) | `{'PASS' if s4['passed'] else 'FAIL'}` | "
-            f"`all_200={s4['pdfium_all_200']}`, `png_bytes={s4['png_bytes']}`, `no_store={s4['all_private_no_store']}` | "
-            f"`{s4['latency']['p50_ms']} / {s4['latency']['p95_ms']} / {s4['latency']['max_ms']}` | "
-            f"`{s4['throughput_rps']} req/s` |"
+            f"| 3 | Concurrent PDFium Render (`_PDFIUM_LOCK`) | `{'PASS' if s3['passed'] else 'FAIL'}` | "
+            f"`all_200={s3['pdfium_all_200']}`, `png_bytes={s3['png_bytes']}`, `no_store={s3['all_private_no_store']}` | "
+            f"`{s3['latency']['p50_ms']} / {s3['latency']['p95_ms']} / {s3['latency']['max_ms']}` | "
+            f"`{s3['throughput_rps']} req/s` |"
         ),
         "",
         "## Detailed Results",
@@ -952,63 +770,39 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         ),
         f"- **Observability Note**: {s1['metrics_gap_note']}",
         "",
-        "### 2. Write-Endpoint Queue Isolation & Independent Rate Limiting",
+        "### 2. Upstream Circuit Breaker Trip & `/metrics` Observability",
         "",
         (
-            f"- **Config**: `{s2['config']['llm_slots']}` slow (`{s2['config']['slow_llm_delay_ms']} ms`) "
-            f"`POST /api/v1/answer` calls holding all LLM slots while "
-            f"`{s2['config']['feedback_concurrency']}` concurrent `POST /api/v1/feedback` requests execute."
+            f"- **Config**: `threshold={s2['config']['threshold']}`, "
+            f"`reset_timeout_s={s2['config']['reset_timeout_s']}`, "
+            f"failure sequence `{s2['config']['status_sequence']}`, "
+            f"`post_trip_calls={s2['config']['post_trip_calls']}`."
+        ),
+        f"- **Upstream HTTP Calls Executed**: `{s2['upstream_http_calls']}` (zero extra calls after trip)",
+        (
+            f"- **Pre-Trip Failure Latency (ms)**: P50 `{s2['pre_trip_latency']['p50_ms']}`, "
+            f"P95 `{s2['pre_trip_latency']['p95_ms']}`, Max `{s2['pre_trip_latency']['max_ms']}`"
         ),
         (
-            f"- **Feedback Latency (ms)**: P50 `{s2['feedback_latency']['p50_ms']}`, "
-            f"P95 `{s2['feedback_latency']['p95_ms']}`, Max `{s2['feedback_latency']['max_ms']}` "
-            f"(wall `{s2['feedback_wall_time_ms']} ms`; slow LLM requests still running after feedback finished: "
-            f"`{s2['llm_still_running_after_feedback']}/{s2['config']['llm_slots']}`)."
+            f"- **Post-Trip Fast-Fail Latency (ms)**: P50 `{s2['post_trip_latency']['p50_ms']}`, "
+            f"P95 `{s2['post_trip_latency']['p95_ms']}`, Max `{s2['post_trip_latency']['max_ms']}`"
         ),
-        (
-            f"- **Slow LLM Latency (ms)**: P50 `{s2['llm_latency']['p50_ms']}`, "
-            f"P95 `{s2['llm_latency']['p95_ms']}`, Max `{s2['llm_latency']['max_ms']}`"
-        ),
-        (
-            f"- **Independent Rate Limit**: `rate_per_min={s2['config']['rate_limit_per_min']}`, "
-            f"`burst={s2['config']['rate_limit_burst']}`, statuses `{s2['rate_limit_statuses']}`, "
-            f"`polymer_kb_rate_limited_total{{path_group=\"/api/v1/feedback\"}}={s2['rate_limit_metric_count']}`."
-        ),
-        f"- **Post-Run Leak Check**: `polymer_kb_llm_active_slots={s2['iso_active_slots_after']}`",
+        f"- **`/metrics` Sample**: `{s2['observed_metric_line']}`",
         "",
-        "### 3. Upstream Circuit Breaker Trip & `/metrics` Observability",
+        "### 3. Concurrent PDFium Single-Page Render (`_PDFIUM_LOCK`)",
         "",
         (
-            f"- **Config**: `threshold={s3['config']['threshold']}`, "
-            f"`reset_timeout_s={s3['config']['reset_timeout_s']}`, "
-            f"failure sequence `{s3['config']['status_sequence']}`, "
-            f"`post_trip_calls={s3['config']['post_trip_calls']}`."
-        ),
-        f"- **Upstream HTTP Calls Executed**: `{s3['upstream_http_calls']}` (zero extra calls after trip)",
-        (
-            f"- **Pre-Trip Failure Latency (ms)**: P50 `{s3['pre_trip_latency']['p50_ms']}`, "
-            f"P95 `{s3['pre_trip_latency']['p95_ms']}`, Max `{s3['pre_trip_latency']['max_ms']}`"
+            f"- **Config**: `concurrency={s3['config']['concurrency']}`, "
+            f"`scale={s3['config']['scale']}`, `page_size_pt={s3['config']['page_size_pt']}`."
         ),
         (
-            f"- **Post-Trip Fast-Fail Latency (ms)**: P50 `{s3['post_trip_latency']['p50_ms']}`, "
-            f"P95 `{s3['post_trip_latency']['p95_ms']}`, Max `{s3['post_trip_latency']['max_ms']}`"
-        ),
-        f"- **`/metrics` Sample**: `{s3['observed_metric_line']}`",
-        "",
-        "### 4. Concurrent PDFium Single-Page Render (`_PDFIUM_LOCK`)",
-        "",
-        (
-            f"- **Config**: `concurrency={s4['config']['concurrency']}`, "
-            f"`scale={s4['config']['scale']}`, `page_size_pt={s4['config']['page_size_pt']}`."
+            f"- **Integrity**: `all_200={s3['pdfium_all_200']}`, `all_valid_png={s3['all_valid_png']}`, "
+            f"`all_private_no_store={s3['all_private_no_store']}`, `png_bytes={s3['png_bytes']}`."
         ),
         (
-            f"- **Integrity**: `all_200={s4['pdfium_all_200']}`, `all_valid_png={s4['all_valid_png']}`, "
-            f"`all_private_no_store={s4['all_private_no_store']}`, `png_bytes={s4['png_bytes']}`."
-        ),
-        (
-            f"- **Latency (ms)**: P50 `{s4['latency']['p50_ms']}`, "
-            f"P95 `{s4['latency']['p95_ms']}`, Max `{s4['latency']['max_ms']}` "
-            f"(wall `{s4['wall_time_ms']} ms`, throughput `{s4['throughput_rps']} req/s`)."
+            f"- **Latency (ms)**: P50 `{s3['latency']['p50_ms']}`, "
+            f"P95 `{s3['latency']['p95_ms']}`, Max `{s3['latency']['max_ms']}` "
+            f"(wall `{s3['wall_time_ms']} ms`, throughput `{s3['throughput_rps']} req/s`)."
         ),
         "",
         "## Reproduction Command",

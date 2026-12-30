@@ -60,10 +60,6 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
         "/api/v1/answer",
         "/api/v1/answer/stream",
         "/api/v1/search/literature",
-        "/api/v1/feedback",
-        "/api/v1/projects",
-        "/api/v1/projects/import",
-        "/api/v1/projects/template.xlsx",
         "/api/v1/review/queue",
         "/api/v1/review-queue/batch-decide",
         "/api/v1/catalog/overview",
@@ -75,10 +71,6 @@ _EXACT_PATH_GROUPS: frozenset[str] = frozenset(
 )
 
 _EVIDENCE_PAGE_IMAGE_RE = re.compile(r"^/api/v1/evidence/[^/]+/page-image$")
-_PROJECT_SUBPATH_RE = re.compile(r"^/api/v1/projects/[^/]+/(.+)$")
-_PROJECT_ITEM_RE = re.compile(r"^/api/v1/projects/[^/]+$")
-_PROJECT_CONFIRM_RE = re.compile(r"^report-drafts/[^/]+/confirm$")
-_PROJECT_RUN_RE = re.compile(r"^runs/[^/]+$")
 _REVIEW_DECISION_RE = re.compile(r"^/api/v1/review/[^/]+/decision$")
 _DOCUMENT_REVISIONS_RE = re.compile(r"^/api/v1/documents/[^/]+/revisions$")
 _DOCUMENT_ITEM_RE = re.compile(r"^/api/v1/documents/[^/]+$")
@@ -100,7 +92,6 @@ _DEFAULT_PROVIDER_TTL_S = 5.0
 _SSE_PATH_GROUPS: frozenset[str] = frozenset(
     {
         "/api/v1/answer/stream",
-        "/api/v1/projects/{code}/advise/stream",
     }
 )
 
@@ -186,18 +177,6 @@ def _normalize_path_group(path: str) -> str:
         return "/api/v1/documents/{id}"
     if _REVIEW_DECISION_RE.match(cleaned):
         return "/api/v1/review/{id}/decision"
-    if _PROJECT_ITEM_RE.match(cleaned):
-        return "/api/v1/projects/{code}"
-    project_match = _PROJECT_SUBPATH_RE.match(cleaned)
-    if project_match:
-        sub = project_match.group(1)
-        if sub in {"snapshot", "doe", "advise", "advise/stream", "runs/clone", "report-drafts/extract"}:
-            return f"/api/v1/projects/{{code}}/{sub}"
-        if _PROJECT_RUN_RE.match(sub):
-            return "/api/v1/projects/{project_code}/runs/{run_code}"
-        if _PROJECT_CONFIRM_RE.match(sub):
-            return "/api/v1/projects/{code}/report-drafts/{id}/confirm"
-        return "/api/v1/projects/{code}/other"
     return "/other"
 
 

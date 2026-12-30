@@ -733,7 +733,7 @@ def test_get_evidence_source_p1_4_strict_contiguity() -> None:
 def test_openapi_paths_and_mcp_tool_count_invariants() -> None:
     app = create_app(PolymerKBService())
     paths = app.openapi()["paths"]
-    assert len(paths) == 15
+    assert len(paths) == 12
 
     mcp = create_mcp_server(PolymerKBService())
     import asyncio
