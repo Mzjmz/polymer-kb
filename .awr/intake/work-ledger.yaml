@@ -2096,6 +2096,16 @@ work_items:
   "priority": "P1"
   "evidence": [".awr/artifacts/m1-1-tail-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-82cb60a8488beb7afd668d7e182fd8eb"
+  "title": "M2-B（Stage 3）：彻底剥离 experiments/ 与 /feedback，升版纯 Headless RAG OpenAPI v2.0（12 路径 / 27 显式路由）"
+  "status": "completed"
+  "acceptance": ["Barrier 0 先抽离 api/workflows.py 13 个共享 helper 至 api/_helpers.py 并更新 5 处导入，确保零 ImportError。","删除 src/polymer_kb/experiments/、api/wave6d.py 与 /feedback 路由；拆分 lifecycle.py/workflows.py/portal_extras.py 保留 document_lifecycle/review_api/evidence_api；清除全部 3 处 experiment_runs 隐性探测（grade_resolver/service/trgm_search）；严守 27 条显式纯 RAG 路由 + 公开 OpenAPI 正式升版 v2.0（12 条纯 RAG 路径）+ /mcp（4 工具）+ PROJECT_REPORT，LAB_EXPERIMENT 读兼容写拒收。","严守 sql/001..011 字节零改动（规避 MigrationChecksumError），新增严格 IF EXISTS 幂等 sql/012_archive_legacy_studio_tables.sql 与 sql/README.md 归档说明，同步清理 deploy/、charts/、scripts/bench_gateway_load.py 与 .github/workflows/ci.yml（加 0 experiments/ 红线），绝不删除 my_project_exp.xlsx。","同步更新 13 个 OpenAPI 15->12 契约锁测试与裁剪/迁移涉实验耦合测试，polymer-kb 全量离线 pytest + ruff 绿灯，且经独立只读 Toxic-Reviewer-M2B (Gemini Helium (XHigh)) 复审获得 VERDICT: PASS。"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Attach acceptance evidence and complete WORK-82cb60a8488beb7afd668d7e182fd8eb."
+  "priority": "P0"
+  "evidence": [".awr/artifacts/m2b-pure-rag-v2-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
