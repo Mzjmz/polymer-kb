@@ -2106,6 +2106,16 @@ work_items:
   "priority": "P0"
   "evidence": [".awr/artifacts/m2b-pure-rag-v2-report.json"]
   "verification": {"evidence_level":"locally_verified"}
+- "id": "WORK-782a900f532fe838226dbec5e4fad9f2"
+  "title": "KB-OPT-01：消除 Milvus 物理集合 describe_alias 错误日志并支持 Query Planner 超时可配"
+  "status": "completed"
+  "acceptance": ["MilvusIndexStore.describe_alias 对 list_collections() 中的物理集合直接返回 None，消除 pymilvus RPC error 噪音且不影响真实 alias 解析","PolymerKBSettings 新增可配 query_planner_timeout_s（默认 12.0s，范围 (0, 30]）并透传至 runtime/service 的 query_planner 与 bilingual_rewriter","不修改 sql/001..011 与公开 12/27 路由契约，零 import awr，全量 ruff/pytest/独立只读 Toxic-Reviewer (VERDICT: PASS) 通过"]
+  "goal": ["evolution-goal"]
+  "kind": "implementation"
+  "next_action": "Complete WORK-782a900f532fe838226dbec5e4fad9f2 with verified evidence"
+  "priority": "P1"
+  "evidence": [".awr/artifacts/kb-opt-01-report.json"]
+  "verification": {"evidence_level":"locally_verified"}
 
 
 
