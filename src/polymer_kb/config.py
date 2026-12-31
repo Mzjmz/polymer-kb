@@ -82,6 +82,13 @@ class Settings(BaseSettings):
             "rewrite_model",
         ),
     )
+    query_planner_timeout_s: float = Field(
+        default=12.0,
+        gt=0.0,
+        le=30.0,
+        allow_inf_nan=False,
+        validation_alias=AliasChoices("QUERY_PLANNER_TIMEOUT_S", "query_planner_timeout_s"),
+    )
     answer_model: str = Field(
         default="qwen-plus",
         validation_alias=AliasChoices("answer_model", "dashscope_llm_model"),
@@ -309,6 +316,17 @@ class Settings(BaseSettings):
                 "gateway_outbox_bg_sync_interval_s": 5.0,
             }
             return defaults[info.field_name]
+        return value
+
+    @field_validator("query_planner_timeout_s", mode="before")
+    @classmethod
+    def _validate_query_planner_timeout_s(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError(  # noqa: TRY004 - Pydantic v2 only wraps ValueError into ValidationError
+                "query_planner_timeout_s must be a number, not bool"
+            )
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 12.0
         return value
 
     @field_validator("gateway_reject_pypdf_fallback", mode="before")

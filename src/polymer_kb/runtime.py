@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import math
 import os
 import re
 from collections.abc import Sequence
@@ -292,6 +293,32 @@ def redact_secrets(
     return redacted
 
 
+_MAX_QUERY_PLANNER_TIMEOUT_S: float = 30.0
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+
+
+def _resolve_query_planner_timeout_s(settings: Any) -> float | None:
+    raw = getattr(settings, "query_planner_timeout_s", None)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        timeout = float(raw)
+    except OverflowError:
+        return None
+    if not math.isfinite(timeout) or timeout <= 0.0:
+        return None
+    return min(timeout, _MAX_QUERY_PLANNER_TIMEOUT_S)
+
+
 def _close_quietly(resource: Any) -> None:
     closer = getattr(resource, "close", None)
     if callable(closer):
@@ -522,12 +549,25 @@ def build_runtime(
                 with suppress(AttributeError, TypeError):
                     setattr(store, "expected_embedding_model", embedding_model)  # noqa: B010
 
+        planner_timeout_s = _resolve_query_planner_timeout_s(resolved_settings)
+
         query_planner = None
         if callable(getattr(client, "extract_structured", None)):
+            planner_kwargs: dict[str, Any] = {"model_id": rewrite_model}
+            if planner_timeout_s is not None and _accepts_kwarg(
+                dashscope_query_planner, "timeout_s"
+            ):
+                planner_kwargs["timeout_s"] = planner_timeout_s
             query_planner = dashscope_query_planner(
                 client,
-                model_id=rewrite_model,
+                **planner_kwargs,
             )
+
+        rewriter_kwargs: dict[str, Any] = {"model_id": rewrite_model}
+        if planner_timeout_s is not None and _accepts_kwarg(
+            dashscope_bilingual_query_rewriter, "timeout_s"
+        ):
+            rewriter_kwargs["timeout_s"] = planner_timeout_s
 
         retriever = HybridRetriever(
             index_store=store,
@@ -539,7 +579,7 @@ def build_runtime(
             llm_parser=dashscope_structured_query_parser(client),
             bilingual_rewriter=dashscope_bilingual_query_rewriter(
                 client,
-                model_id=rewrite_model,
+                **rewriter_kwargs,
             ),
             query_planner=query_planner,
         )

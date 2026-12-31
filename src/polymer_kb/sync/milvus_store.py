@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import inspect
 import logging
+import math
 import re
 import threading
 import time
@@ -323,6 +325,56 @@ class MilvusIndexStore:
         """Return alias metadata, or ``None`` if the alias does not exist."""
 
         self._validate_alias_name(alias)
+        # Milvus forbids sharing a name between a physical collection and an alias.
+        # Calling client.describe_alias() on a physical collection name logs a full
+        # pymilvus RPC ERROR traceback before raising MilvusException; pre-check
+        # list_collections() when available. Propagate timeout/connection/auth
+        # (and any non-compatibility) errors immediately to avoid double-waiting.
+        fatal_markers = (
+            "timeout",
+            "timed out",
+            "deadline",
+            "unavailable",
+            "connection",
+            "unauthenticated",
+            "permission denied",
+            "failed to connect",
+        )
+        list_collections = getattr(self.client, "list_collections", None)
+        if callable(list_collections):
+            list_kwargs: dict[str, Any] = {}
+            raw_timeout = getattr(self, "_timeout", None)
+            if not isinstance(raw_timeout, bool) and isinstance(raw_timeout, (int, float)):
+                try:
+                    timeout_val = float(raw_timeout)
+                except OverflowError:
+                    timeout_val = math.nan
+                if math.isfinite(timeout_val) and timeout_val > 0.0:
+                    try:
+                        params = inspect.signature(list_collections).parameters
+                    except (TypeError, ValueError):
+                        params = {}
+                    if "timeout" in params or any(
+                        param.kind == inspect.Parameter.VAR_KEYWORD
+                        for param in params.values()
+                    ):
+                        list_kwargs["timeout"] = timeout_val
+            try:
+                existing_collections: Any = list_collections(**list_kwargs)
+            except Exception as exc:
+                text = str(exc).casefold()
+                if isinstance(exc, (TimeoutError, ConnectionError)) or any(
+                    marker in text for marker in fatal_markers
+                ):
+                    raise
+                if not isinstance(exc, (TypeError, NotImplementedError, AttributeError)):
+                    raise
+                existing_collections = None
+            if (
+                isinstance(existing_collections, (list, tuple, set, frozenset))
+                and alias in existing_collections
+            ):
+                return None
         try:
             raw = self.client.describe_alias(alias)
         except Exception as exc:

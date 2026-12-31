@@ -111,7 +111,7 @@ from polymer_kb.query.retriever import (
     extract_mechanism_subquery,
 )
 from polymer_kb.query.router import RouteDecision, dashscope_structured_query_parser
-from polymer_kb.runtime import redact_secrets
+from polymer_kb.runtime import _resolve_query_planner_timeout_s, redact_secrets
 from polymer_kb.sync import MilvusIndexStore, create_index_store
 from polymer_kb.sync.worker import dashscope_embedder
 
@@ -605,18 +605,25 @@ def build_default_retriever(database_url: str | None = None) -> HybridRetriever:
         if _accepts_kwarg(dashscope_reranker, "model_id")
         else dashscope_reranker(client)
     )
-    bilingual_rewriter = (
-        dashscope_bilingual_query_rewriter(client, model_id=rewrite_model)
-        if _accepts_kwarg(dashscope_bilingual_query_rewriter, "model_id")
-        else dashscope_bilingual_query_rewriter(client)
-    )
+    planner_timeout_s = _resolve_query_planner_timeout_s(settings)
+    rewriter_kwargs: dict[str, Any] = {}
+    if _accepts_kwarg(dashscope_bilingual_query_rewriter, "model_id"):
+        rewriter_kwargs["model_id"] = rewrite_model
+    if planner_timeout_s is not None and _accepts_kwarg(
+        dashscope_bilingual_query_rewriter, "timeout_s"
+    ):
+        rewriter_kwargs["timeout_s"] = planner_timeout_s
+    bilingual_rewriter = dashscope_bilingual_query_rewriter(client, **rewriter_kwargs)
     query_planner = None
     if callable(getattr(client, "extract_structured", None)):
-        query_planner = (
-            dashscope_query_planner(client, model_id=rewrite_model)
-            if _accepts_kwarg(dashscope_query_planner, "model_id")
-            else dashscope_query_planner(client)
-        )
+        planner_kwargs: dict[str, Any] = {}
+        if _accepts_kwarg(dashscope_query_planner, "model_id"):
+            planner_kwargs["model_id"] = rewrite_model
+        if planner_timeout_s is not None and _accepts_kwarg(
+            dashscope_query_planner, "timeout_s"
+        ):
+            planner_kwargs["timeout_s"] = planner_timeout_s
+        query_planner = dashscope_query_planner(client, **planner_kwargs)
     retriever_kwargs: dict[str, Any] = {
         "index_store": store,
         "embed_fn": embed_fn,
